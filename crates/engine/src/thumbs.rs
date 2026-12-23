@@ -56,9 +56,9 @@ const RUN_REACH: i64 = 2_000_000;
 /// whole, and a broken one is not decoded every frame.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
 
-/// How long after its last picture a [`ThumbDrawer`] is told to rest. What
-/// it draws with takes seconds to make ready, and a library is often looked
-/// through in steps.
+/// How long after its last picture a [`ThumbDrawer`] is told to rest: a
+/// library is often looked through in steps, and what it draws with is not
+/// to be made ready again at each.
 const REST_AFTER: Duration = Duration::from_secs(10);
 
 /// Files the worker keeps open between asks.

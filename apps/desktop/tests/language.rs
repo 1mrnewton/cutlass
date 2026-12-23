@@ -64,7 +64,14 @@ impl Bench {
             language: setting.to_owned(),
             ..Settings::default()
         };
-        let generation = cutlass_settings::save(&self.file(), 0, &settings).unwrap();
+        cutlass_settings::save(&self.file(), 0, &settings).unwrap();
+        self.restarted()
+    }
+
+    /// The window as it starts, with the settings its file holds.
+    fn restarted(&self) -> Harness<'static, Window> {
+        let kept = cutlass_settings::load(&self.file()).unwrap();
+        let (settings, generation) = (kept.settings, kept.generation);
         let (decoders, encoders) = cutlass::register_codecs();
         let mut shell = Shell::new(decoders, encoders, settings);
         shell.keep_settings_file(self.file(), generation);
@@ -176,6 +183,25 @@ fn choose(harness: &mut Harness<'_, Window>, name: &str) {
     harness.run_steps(4);
 }
 
+/// Change the language as the assistant does, with its `settings.set`.
+fn set_by_assistant(
+    harness: &mut Harness<'_, Window>,
+    bench: &Bench,
+    tag: impl Into<serde_json::Value>,
+) -> cutlass_agent::ToolOutcome {
+    let generation = cutlass_settings::load(&bench.file()).unwrap().generation;
+    let call = cutlass_agent::ToolCall {
+        id: "s".to_owned(),
+        name: "settings.set".to_owned(),
+        arguments: serde_json::json!({
+            "expected_generation": generation,
+            "changes": { "language": tag.into() },
+        })
+        .to_string(),
+    };
+    harness.state_mut().shell.run_agent_tool(&call, &[]).outcome
+}
+
 fn follow_the_system() -> String {
     cutlass_i18n::t!("settings-language-system", language = system().name())
 }
@@ -226,6 +252,57 @@ fn a_saved_language_is_the_windows_from_its_first_frame() {
     assert_eq!(harness.state().changes, [other]);
 }
 
+/// One person's week with it: the system's language, one picked in Settings,
+/// one the assistant sets, and the app closed and opened after each.
+#[test]
+fn each_way_of_changing_the_language_is_kept_over_a_restart() {
+    let bench = Bench::new("restart");
+    let shown_in = |harness: &Harness<'_, Window>| {
+        // The File menu's title is on the screen in the window's language.
+        let file = cutlass_i18n::t!("menu-file");
+        assert!(painted(harness).iter().any(|(text, _)| text == file));
+        (current(), file)
+    };
+    // As a new process starts: in English, until the window says otherwise.
+    let restart = |harness: Harness<'static, Window>| {
+        drop(harness);
+        set_current(language("en"));
+        bench.restarted()
+    };
+    let mut harness = restart(bench.window(""));
+    let first = shown_in(&harness);
+    assert_eq!(first.0, system());
+
+    let picked = another();
+    open_settings(&mut harness);
+    list(&harness).click();
+    harness.run_steps(4);
+    choose(&mut harness, picked.name());
+    let before = shown_in(&harness);
+    assert_eq!(before.0, picked);
+    assert_ne!(before.1, first.1);
+    let mut harness = restart(harness);
+    assert_eq!(shown_in(&harness), before);
+
+    let asked = if picked == language("ja") { "ar" } else { "ja" };
+    let done = set_by_assistant(&mut harness, &bench, asked);
+    assert!(!done.is_error, "{}", done.content);
+    harness.run_steps(4);
+    let before = shown_in(&harness);
+    assert_eq!(before.0, language(asked));
+    let mut harness = restart(harness);
+    assert_eq!(shown_in(&harness), before);
+    open_settings(&mut harness);
+    assert_eq!(shown(&harness), language(asked).name());
+
+    // Null gives it back to the system.
+    let done = set_by_assistant(&mut harness, &bench, serde_json::Value::Null);
+    assert!(!done.is_error, "{}", done.content);
+    let harness = restart(harness);
+    assert_eq!(shown_in(&harness), first);
+    assert_eq!(bench.saved(), "");
+}
+
 #[test]
 fn a_language_this_version_lacks_follows_the_system_and_stays_in_the_file() {
     let bench = Bench::new("unknown");
@@ -246,25 +323,12 @@ fn the_assistants_change_shows_in_the_open_window_on_its_next_frame() {
     let bench = Bench::new("assistant");
     let mut harness = bench.window("");
     let other = another();
-    let generation = cutlass_settings::load(&bench.file()).unwrap().generation;
-    let set = |harness: &mut Harness<'_, Window>, generation: u64, tag: &str| {
-        let call = cutlass_agent::ToolCall {
-            id: "s".to_owned(),
-            name: "settings.set".to_owned(),
-            arguments: serde_json::json!({
-                "expected_generation": generation,
-                "changes": { "language": tag },
-            })
-            .to_string(),
-        };
-        harness.state_mut().shell.run_agent_tool(&call, &[]).outcome
-    };
-    let refused = set(&mut harness, generation, "xx");
+    let refused = set_by_assistant(&mut harness, &bench, "xx");
     assert!(refused.is_error);
     harness.step();
     assert_eq!(current(), system());
 
-    let done = set(&mut harness, generation, other.tag());
+    let done = set_by_assistant(&mut harness, &bench, other.tag());
     assert!(!done.is_error, "{}", done.content);
     assert_eq!(current(), system(), "not in the middle of a frame");
     harness.step();

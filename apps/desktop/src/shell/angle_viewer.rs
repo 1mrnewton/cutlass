@@ -116,6 +116,9 @@ pub(crate) struct AngleViewer {
     take: Option<u64>,
     /// Whether the draft of a revision has a multi-camera clip.
     has: Cell<Option<(u64, bool)>>,
+    /// The time of each picture put up, for tests.
+    #[cfg(test)]
+    put_up: Vec<Micros>,
 }
 
 impl Default for AngleViewer {
@@ -137,6 +140,8 @@ impl Default for AngleViewer {
             trouble: None,
             take: None,
             has: Cell::new(None),
+            #[cfg(test)]
+            put_up: Vec::new(),
         }
     }
 }
@@ -245,11 +250,18 @@ impl AngleViewer {
 
     /// Put the newest picture the thread made on the canvas.
     fn hang(&mut self, gpu: &mut crate::gpu::Preview) {
-        let Some(WallPicture { scene, layers, .. }) =
-            self.frames.as_ref().and_then(AngleFrames::take)
+        let Some(WallPicture {
+            scene,
+            layers,
+            #[cfg(test)]
+            time,
+            ..
+        }) = self.frames.as_ref().and_then(AngleFrames::take)
         else {
             return;
         };
+        #[cfg(test)]
+        self.put_up.push(time);
         let layers = match layers {
             Ok(layers) => layers,
             Err(error) => {
@@ -599,5 +611,7 @@ impl Shell {
     }
 }
 
+#[cfg(test)]
+mod measure;
 #[cfg(test)]
 pub(crate) mod tests;

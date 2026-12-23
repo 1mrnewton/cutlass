@@ -527,7 +527,7 @@ mod tests {
         cut_at(&mut desktop, 10);
         desktop.select(Some(SegmentId::new("second-cut")));
         desktop.set_notice("");
-        let mut harness = window(desktop, Vec2::new(1280.0, 1100.0));
+        let mut harness = window(desktop, Vec2::new(1280.0, 1200.0));
         keep(&mut harness, "multicam-panel");
         assert_eq!(angles(&harness).shown, "angle-2");
 

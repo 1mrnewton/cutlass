@@ -2,7 +2,9 @@
 //!
 //! A surround clip is folded into stereo by [`downmix`]. Each clip is resampled to the mix rate the caller chooses. Speed goes
 //! through [`stretch`]: keeping pitch uses overlap-add, and letting the
-//! pitch follow the speed is a resample. Fades are per clip: a window of a
+//! pitch follow the speed is a resample. Both take a whole buffer; a clip
+//! mixed a window at a time goes through a [`Stream`], which joins its
+//! windows. Fades are per clip: a window of a
 //! clip is faded by where it sits in that clip. The limiter runs on the
 //! mixed buffer; [`Limiter`] is the true-peak one an export masters with.
 //!
@@ -31,6 +33,7 @@ mod fill;
 mod limit;
 mod meter;
 mod resample;
+mod stream;
 mod stretch;
 mod voice;
 
@@ -41,6 +44,7 @@ pub use fill::{Ear, fill_channel};
 pub use limit::{LOSSY_HEADROOM_DB, Limiter, MAX_CEILING_DB, MIN_CEILING_DB, limit, lossy_ceiling};
 pub use meter::{Levels, Meter, channel_weight};
 pub use resample::resample;
+pub use stream::{Reach, Stream, StreamWindow, reach};
 pub use stretch::stretch;
 pub use voice::{
     VOICE_CHARACTERS, VOICE_FILTERS, VOICE_LEAD_SECONDS, Voice, VoicePreset, voice_preset,

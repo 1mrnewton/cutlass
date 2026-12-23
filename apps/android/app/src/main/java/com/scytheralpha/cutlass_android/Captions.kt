@@ -28,7 +28,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,7 +36,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -154,11 +152,7 @@ fun SpeechBanner(model: EditorModel, modifier: Modifier = Modifier) {
             exit = slideOutVertically { -it } + fadeOut(),
         ) {
             val shown = work ?: return@AnimatedVisibility
-            val view = LocalView.current
-            DisposableEffect(view) {
-                view.keepScreenOn = true
-                onDispose { view.keepScreenOn = false }
-            }
+            KeepScreenOn()
             val downloading = shown.stage == SpeechStage.DOWNLOADING
             Row(
                 Modifier

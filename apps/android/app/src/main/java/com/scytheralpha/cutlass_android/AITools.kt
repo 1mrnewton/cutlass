@@ -25,12 +25,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -304,11 +302,7 @@ fun AIBanner(model: EditorModel, modifier: Modifier = Modifier) {
             exit = slideOutVertically { -it } + fadeOut(),
         ) {
             val shown = work ?: return@AnimatedVisibility
-            val view = LocalView.current
-            DisposableEffect(view) {
-                view.keepScreenOn = true
-                onDispose { view.keepScreenOn = false }
-            }
+            KeepScreenOn()
             Row(
                 Modifier
                     .padding(top = 8.dp)

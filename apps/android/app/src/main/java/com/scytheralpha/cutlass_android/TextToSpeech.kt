@@ -33,7 +33,6 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -43,7 +42,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -357,12 +355,7 @@ fun TextToSpeechPanel(model: EditorModel, clip: String, done: () -> Unit) {
     val refusal = remember { voiceModel(Places.root, Places.memory).refusal }
     val picked = pick.voice.ifEmpty { voiceList.firstOrNull()?.id.orEmpty() }
     // The screen stays on while the model downloads or speaks.
-    val view = LocalView.current
-    DisposableEffect(view, work != null) {
-        val busy = work != null
-        if (busy) view.keepScreenOn = true
-        onDispose { if (busy) view.keepScreenOn = false }
-    }
+    KeepScreenOn(work != null)
     PanelFrame(title = "Text to speech", close = {
         model.closeVoice()
         done()
@@ -560,11 +553,7 @@ fun VoiceBanner(model: EditorModel, hidden: Boolean, modifier: Modifier = Modifi
             exit = slideOutVertically { -it } + fadeOut(),
         ) {
             val shown = work ?: return@AnimatedVisibility
-            val view = LocalView.current
-            DisposableEffect(view) {
-                view.keepScreenOn = true
-                onDispose { view.keepScreenOn = false }
-            }
+            KeepScreenOn()
             Row(
                 Modifier
                     .padding(top = 8.dp)

@@ -49,7 +49,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -139,11 +138,7 @@ internal fun ExportSheet(
 
     // The screen stays on from the tap on Export to the movie's end: the
     // sounds can take minutes to clean before the first frame is written.
-    val view = LocalView.current
-    DisposableEffect(view, busy) {
-        if (busy) view.keepScreenOn = true
-        onDispose { if (busy) view.keepScreenOn = false }
-    }
+    KeepScreenOn(busy)
 
     DisposableEffect(Unit) {
         onDispose {

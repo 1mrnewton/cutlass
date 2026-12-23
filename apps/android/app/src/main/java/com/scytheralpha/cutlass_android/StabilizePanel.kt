@@ -14,13 +14,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -130,12 +128,7 @@ fun StabilizePanel(model: EditorModel, clip: String, done: () -> Unit) {
     val work = model.steadying
     val level = model.stableLevel(clip)
     // The screen stays on while the camera is measured.
-    val view = LocalView.current
-    DisposableEffect(view, work != null) {
-        val measuring = work != null
-        if (measuring) view.keepScreenOn = true
-        onDispose { if (measuring) view.keepScreenOn = false }
-    }
+    KeepScreenOn(work != null)
     PanelFrame(title = "Stabilize", close = done) {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             when {

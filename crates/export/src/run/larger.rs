@@ -239,7 +239,7 @@ fn a_larger_export_draws_a_title_with_its_own_pixels() {
     let Some(renderer) = gpu() else { return };
     let words = title();
     let small = picture(&words, CANVAS.1, Some(&renderer));
-    assert!(small.iter().any(|byte| *byte == 255), "it is drawn");
+    assert!(small.contains(&255), "it is drawn");
     // Edge pixels are part covered: a title drawn at the canvas's size and
     // stretched has a band of them all along its outline.
     let edges = |rgba: &[u8]| {

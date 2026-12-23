@@ -211,7 +211,7 @@ impl Transport {
     /// Queue `frames` of the mix at `at`, for a scrub or a host with no
     /// stream.
     pub fn queue(&mut self, program: Program<'_>, at: Micros, frames: u32) {
-        if self.resting {
+        if self.resting || self.output.lost() {
             self.wake();
         }
         self.queued_peak = queue_mix_peak(
@@ -235,7 +235,8 @@ impl Transport {
     /// frame, lands on the heard time, and then leans toward it. Past `end`
     /// play stops there, or wraps to the start when `looping`. An empty
     /// timeline stops at zero. A draft changed while playing restarts the
-    /// stream at the playhead, so the edit is heard.
+    /// stream at the playhead, so the edit is heard, and so does a device
+    /// that closed its stream, on the output the sound moved to.
     pub fn tick(
         &mut self,
         program: Program<'_>,
@@ -256,6 +257,11 @@ impl Transport {
                 playhead,
                 playing: true,
             };
+        }
+        // A closed stream plays nothing more: its count of heard frames stands
+        // still, and would hold the playhead there for good.
+        if self.stream.is_some() && self.output.lost() {
+            self.start(program, playhead, end);
         }
         let wall = playhead.0.saturating_add(elapsed);
         let mut next = match self.streamed_playhead(wall, elapsed) {
@@ -504,6 +510,56 @@ mod tests {
             false,
         );
         assert!(transport.resting, "play that ends lets the output rest");
+    }
+
+    #[test]
+    fn a_lost_output_is_opened_again_for_the_next_sound() {
+        let session = color_session(1_000_000, 1_000_000);
+        let readers = ReaderFactory::default();
+        let mut transport = Transport::new();
+        transport.queue(program(&session, &readers), Micros(0), 480);
+        transport.output.lose();
+        transport.queue(program(&session, &readers), Micros(0), 480);
+        assert!(!transport.output().lost(), "a scrub stays silent");
+        transport.output.lose();
+        transport.start(program(&session, &readers), Micros(0), Micros(1_000_000));
+        assert!(!transport.output().lost(), "play stays silent");
+    }
+
+    /// Tick at the screen's pace from `playhead`, `times` times.
+    fn run(transport: &mut Transport, program: Program<'_>, playhead: Micros, times: u32) -> i64 {
+        let mut playhead = playhead;
+        let mut last = std::time::Instant::now();
+        for _ in 0..times {
+            std::thread::sleep(std::time::Duration::from_micros(16_667));
+            let now = std::time::Instant::now();
+            let elapsed = i64::try_from(now.duration_since(last).as_micros()).unwrap_or(0);
+            last = now;
+            playhead = transport
+                .tick(program, playhead, elapsed, Micros(9_000_000), false)
+                .playhead;
+        }
+        playhead.0
+    }
+
+    #[test]
+    #[ignore = "needs an audio output device"]
+    fn a_device_lost_while_playing_is_opened_again_and_play_goes_on() {
+        let session = color_session(9_000_000, 9_000_000);
+        let readers = ReaderFactory::default();
+        let program = program(&session, &readers);
+        let mut transport = Transport::new();
+        transport.open(AudioHost::current());
+        if transport.output().clock().is_none() {
+            return;
+        }
+        transport.start(program, Micros(0), Micros(9_000_000));
+        let before = run(&mut transport, program, Micros(0), 60);
+        assert!(before > 300_000, "playback moved to {before}");
+        transport.output.lose();
+        let after = run(&mut transport, program, Micros(before), 60);
+        assert!(after > before + 300_000, "play stood still at {after}");
+        assert!(transport.is_streaming(), "the sound came back");
     }
 
     #[test]

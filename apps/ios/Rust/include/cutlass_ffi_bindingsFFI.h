@@ -2431,6 +2431,27 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_func_edited_label(int64_t modified_ms,
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_project_glow(uint32_t width, uint32_t height, RustBuffer rgba, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_LANGUAGES
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_LANGUAGES
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_languages(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_SET_LANGUAGE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_SET_LANGUAGE
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_set_language(RustBuffer setting, RustBuffer system_tags, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_TEXT
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_TEXT
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_text(RustBuffer id, RustBuffer args, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_TEXTS
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_TEXTS
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_texts(RustBuffer ids, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_MEDIA_LENGTH
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_MEDIA_LENGTH
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_media_length(int64_t length_us, RustCallStatus *_Nonnull out_status
@@ -3428,6 +3449,30 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_edited_label(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_PROJECT_GLOW
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_PROJECT_GLOW
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_project_glow(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_LANGUAGES
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_LANGUAGES
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_languages(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_SET_LANGUAGE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_SET_LANGUAGE
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_set_language(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_TEXT
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_TEXT
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_text(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_TEXTS
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_TEXTS
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_texts(void
     
 );
 #endif

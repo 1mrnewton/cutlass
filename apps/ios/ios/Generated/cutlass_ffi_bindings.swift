@@ -8602,6 +8602,85 @@ nonisolated public func FfiConverterTypeAnimationPreset_lower(_ value: Animation
 
 
 /**
+ * A language the app has.
+ */
+nonisolated public struct AppLanguage: Equatable, Hashable {
+    /**
+     * What a setting keeps, such as `pt-BR`.
+     */
+    public var tag: String
+    /**
+     * Its name in the language itself, never translated.
+     */
+    public var name: String
+    /**
+     * Whether its screens run from right to left.
+     */
+    public var rightToLeft: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * What a setting keeps, such as `pt-BR`.
+         */tag: String, 
+        /**
+         * Its name in the language itself, never translated.
+         */name: String, 
+        /**
+         * Whether its screens run from right to left.
+         */rightToLeft: Bool) {
+        self.tag = tag
+        self.name = name
+        self.rightToLeft = rightToLeft
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension AppLanguage: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeAppLanguage: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppLanguage {
+        return
+            try AppLanguage(
+                tag: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                rightToLeft: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AppLanguage, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.tag, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterBool.write(value.rightToLeft, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeAppLanguage_lift(_ buf: RustBuffer) throws -> AppLanguage {
+    return try FfiConverterTypeAppLanguage.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeAppLanguage_lower(_ value: AppLanguage) -> RustBuffer {
+    return FfiConverterTypeAppLanguage.lower(value)
+}
+
+
+/**
  * A drawn background the picker offers.
  */
 nonisolated public struct BackgroundDesign: Equatable, Hashable {
@@ -15834,6 +15913,63 @@ nonisolated public func FfiConverterTypeTemplateWords_lower(_ value: TemplateWor
 
 
 /**
+ * A variable of a message, by the name it has there without the `$`.
+ */
+nonisolated public struct TextArg: Equatable, Hashable {
+    public var name: String
+    public var value: TextValue
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, value: TextValue) {
+        self.name = name
+        self.value = value
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension TextArg: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeTextArg: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TextArg {
+        return
+            try TextArg(
+                name: FfiConverterString.read(from: &buf), 
+                value: FfiConverterTypeTextValue.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TextArg, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterTypeTextValue.write(value.value, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeTextArg_lift(_ buf: RustBuffer) throws -> TextArg {
+    return try FfiConverterTypeTextArg.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeTextArg_lower(_ value: TextArg) -> RustBuffer {
+    return FfiConverterTypeTextArg.lower(value)
+}
+
+
+/**
  * What a text clip says, the face it says it in, and how it looks.
  */
 nonisolated public struct TextInfo: Equatable, Hashable {
@@ -19816,6 +19952,92 @@ nonisolated public func FfiConverterTypeTextStyleChange_lower(_ value: TextStyle
 
 
 /**
+ * What fills a variable of a message. A count is a number, not its digits:
+ * the number picks the plural.
+ */
+
+nonisolated public enum TextValue: Equatable, Hashable {
+    
+    case words(words: String
+    )
+    case whole(number: Int64
+    )
+    case decimal(number: Double
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+nonisolated extension TextValue: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeTextValue: FfiConverterRustBuffer {
+    typealias SwiftType = TextValue
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TextValue {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .words(words: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 2: return .whole(number: try FfiConverterInt64.read(from: &buf)
+        )
+        
+        case 3: return .decimal(number: try FfiConverterDouble.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: TextValue, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .words(words):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(words, into: &buf)
+            
+        
+        case let .whole(number):
+            writeInt(&buf, Int32(2))
+            FfiConverterInt64.write(number, into: &buf)
+            
+        
+        case let .decimal(number):
+            writeInt(&buf, Int32(3))
+            FfiConverterDouble.write(number, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeTextValue_lift(_ buf: RustBuffer) throws -> TextValue {
+    return try FfiConverterTypeTextValue.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeTextValue_lower(_ value: TextValue) -> RustBuffer {
+    return FfiConverterTypeTextValue.lower(value)
+}
+
+
+
+/**
  * A phone tool bar. See [`tool_bar`].
  */
 
@@ -21947,6 +22169,31 @@ nonisolated fileprivate struct FfiConverterSequenceTypeAnimationPreset: FfiConve
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterSequenceTypeAppLanguage: FfiConverterRustBuffer {
+    typealias SwiftType = [AppLanguage]
+
+    public static func write(_ value: [AppLanguage], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAppLanguage.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AppLanguage] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AppLanguage]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAppLanguage.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterSequenceTypeBackgroundDesign: FfiConverterRustBuffer {
     typealias SwiftType = [BackgroundDesign]
 
@@ -23197,6 +23444,31 @@ nonisolated fileprivate struct FfiConverterSequenceTypeTemplateWords: FfiConvert
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterSequenceTypeTextArg: FfiConverterRustBuffer {
+    typealias SwiftType = [TextArg]
+
+    public static func write(_ value: [TextArg], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTextArg.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TextArg] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TextArg]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTextArg.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterSequenceTypeTextPresetLook: FfiConverterRustBuffer {
     typealias SwiftType = [TextPresetLook]
 
@@ -24376,6 +24648,58 @@ nonisolated public func projectGlow(width: UInt32, height: UInt32, rgba: Data) -
 })
 }
 /**
+ * Every language for the setting's list, English first and the rest by tag.
+ */
+nonisolated public func languages() -> [AppLanguage]  {
+    return try!  FfiConverterSequenceTypeAppLanguage.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_languages(uniffiCallStatus
+    )
+})
+}
+/**
+ * Show the app in the language of `setting`, a tag or empty to follow the
+ * phone, and give the language that is. `system_tags` are the phone's
+ * languages, the preferred one first. A setting this version does not know
+ * follows the phone too. Call it at start and when the setting changes, then
+ * draw the screens again.
+ */
+nonisolated public func setLanguage(setting: String, systemTags: [String]) -> AppLanguage  {
+    return try!  FfiConverterTypeAppLanguage_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_set_language(
+        FfiConverterString.lower(setting),
+        FfiConverterSequenceString.lower(systemTags),uniffiCallStatus
+    )
+})
+}
+/**
+ * The words of the message `id`, with its variables filled in, or those of
+ * its attribute for `id.attribute`. A translation that is missing shows in
+ * English.
+ */
+nonisolated public func text(id: String, args: [TextArg]) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_text(
+        FfiConverterString.lower(id),
+        FfiConverterSequenceTypeTextArg.lower(args),uniffiCallStatus
+    )
+})
+}
+/**
+ * The words of messages without variables, in the order asked for: a
+ * screen's words in one call.
+ */
+nonisolated public func texts(ids: [String]) -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_texts(
+        FfiConverterSequenceString.lower(ids),uniffiCallStatus
+    )
+})
+}
+/**
  * A video's length on its browser tile, such as `0:07` or `1:02:03`.
  */
 nonisolated public func mediaLength(lengthUs: Int64) -> String  {
@@ -25236,6 +25560,18 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_project_glow() != 24094) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_languages() != 61937) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_set_language() != 43092) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_text() != 34679) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_texts() != 39635) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_media_length() != 1690) {

@@ -16,6 +16,7 @@ ai-test-levels = []
 cutlass-session = { path = "../session", version = "0.9.1" }
 cutlass-store = { path = "../store", version = "0.9.1" }
 cutlass-storage = { path = "../storage", version = "0.9.1" }
+cutlass-i18n = { path = "../i18n", version = "0.9.1" }
 cutlass-playback = { path = "../playback", version = "0.9.1" }
 cutlass-logger = { path = "../logger", version = "0.9.1" }
 cutlass-model = { path = "../model", version = "0.9.1" }

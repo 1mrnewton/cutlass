@@ -1035,6 +1035,7 @@ dependencies = [
  "cutlass-h264",
  "cutlass-heic",
  "cutlass-hevc",
+ "cutlass-i18n",
  "cutlass-isobmff",
  "cutlass-jpeg",
  "cutlass-licenses",

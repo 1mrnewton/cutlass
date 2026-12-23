@@ -4674,6 +4674,39 @@ mod tests {
     }
 
     #[test]
+    fn a_job_left_running_cannot_save_over_the_project_opened_again() {
+        let temp = Temp::new();
+        let texts = |editor: &Editor| -> usize {
+            let lanes = editor.lanes().unwrap();
+            lanes.iter().map(|lane| lane.clips.len()).sum()
+        };
+        // The editor a long job keeps alive after its screen is gone.
+        let old = temp.open();
+        old.add_text("before".to_owned(), String::new(), 0).unwrap();
+        old.save().unwrap();
+        // The same project opened again and edited three times.
+        let new = temp.open();
+        assert_eq!(texts(&new), 1);
+        for word in ["one", "two", "three"] {
+            new.add_text(word.to_owned(), String::new(), 0).unwrap();
+            new.save().unwrap();
+        }
+        // The job ends, adds its result to its old copy and saves it.
+        old.add_text("the job's result".to_owned(), String::new(), 0)
+            .unwrap();
+        let saved = old.save();
+        drop(old);
+        drop(new);
+        // Whichever write went first, the later open's edits are on the
+        // disk, and the old copy's save said why it was not.
+        let again = temp.open();
+        assert_eq!(texts(&again), 4);
+        if let Err(error) = saved {
+            assert!(error.to_string().contains("opened again"), "{error}");
+        }
+    }
+
+    #[test]
     fn a_project_starts_in_each_ratio_the_editor_offers() {
         let temp = Temp::new();
         let root = temp.root();

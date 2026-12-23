@@ -6,13 +6,66 @@
 //! skipping any it was given while busy. A failure is answered by the next
 //! save or by [`Writer::settle`]. Dropping the writer waits for the last
 //! folder, so a closed project is on the disk.
+//!
+//! One folder can be open twice in a process: a long job keeps the editor
+//! that started it alive after its screen is gone, and the project is
+//! opened again. Each open takes a turn, and every write goes through
+//! [`write_newest`]: once a later open has written the folder, an earlier
+//! one is refused, so a job that ends late cannot put its old copy of the
+//! project over edits saved since.
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 
 use cutlass_session::SavedHistory;
-use cutlass_store::{Folder, StoreError};
+use cutlass_store::Folder;
+
+use crate::FfiError;
+
+/// The turn of the latest open that has written each folder. A folder
+/// stays listed after it closes, so a copy still open from before is
+/// refused for as long as it lives.
+static NEWEST: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
+static TURNS: AtomicU64 = AtomicU64::new(1);
+
+/// The turn of a project opened now: later than every open before it.
+pub(crate) fn next_turn() -> u64 {
+    TURNS.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Whether an open of `root` later than `turn` has written it.
+pub(crate) fn superseded(root: &Path, turn: u64) -> bool {
+    lock(&NEWEST).get(root).is_some_and(|&newest| newest > turn)
+}
+
+/// What a copy of a project is told once a later open has saved.
+pub(crate) fn superseded_error() -> FfiError {
+    FfiError::Refused {
+        reason: "This project was opened again and changed there, so this older copy was not saved"
+            .to_owned(),
+    }
+}
+
+/// Write `folder` to `root` for the open with `turn`, unless a later open
+/// has written it. One write at a time, so the check holds while the
+/// files are written.
+pub(crate) fn write_newest(
+    folder: &Folder,
+    root: &Path,
+    history: &SavedHistory,
+    turn: u64,
+) -> Result<(), FfiError> {
+    let mut newest = lock(&NEWEST);
+    if newest.get(root).is_some_and(|&newest| newest > turn) {
+        return Err(superseded_error());
+    }
+    cutlass_editor::write_with_history(folder, root, history)?;
+    newest.insert(root.to_path_buf(), turn);
+    Ok(())
+}
 
 /// Saves still to write in this process, for [`settle_all`].
 static WRITING: Mutex<usize> = Mutex::new(0);
@@ -34,6 +87,8 @@ pub fn settle_all() {
 pub struct Writer {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
+    /// The turn of the open this writes for.
+    turn: u64,
 }
 
 #[derive(Debug)]
@@ -48,13 +103,14 @@ struct State {
     /// after it.
     next: Option<(Folder, SavedHistory)>,
     busy: bool,
-    failed: Option<StoreError>,
+    failed: Option<FfiError>,
     stop: bool,
 }
 
 impl Writer {
-    /// A writer for the folder at `root`, with its thread started.
-    pub fn new(root: PathBuf) -> Self {
+    /// A writer for the folder at `root`, opened at `turn`, with its
+    /// thread started.
+    pub fn new(root: PathBuf, turn: u64) -> Self {
         let shared = Arc::new(Shared {
             state: Mutex::new(State::default()),
             changed: Condvar::new(),
@@ -62,9 +118,13 @@ impl Writer {
         let worker = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
             .name("cutlass-save".to_owned())
-            .spawn(move || write_loop(&worker, &root))
+            .spawn(move || write_loop(&worker, &root, turn))
             .ok();
-        Self { shared, thread }
+        Self {
+            shared,
+            thread,
+            turn,
+        }
     }
 
     /// Hand `folder` over to be written, then `history` beside it,
@@ -72,14 +132,9 @@ impl Writer {
     /// on the writing thread. Returns the failure of an earlier write, if
     /// one failed since the last answer; `folder` is still taken. Without a
     /// thread, it writes here.
-    pub fn save(
-        &self,
-        folder: Folder,
-        history: SavedHistory,
-        root: &std::path::Path,
-    ) -> Result<(), StoreError> {
+    pub fn save(&self, folder: Folder, history: SavedHistory, root: &Path) -> Result<(), FfiError> {
         if self.thread.is_none() {
-            return cutlass_editor::write_with_history(&folder, root, &history);
+            return write_newest(&folder, root, &history, self.turn);
         }
         let mut state = lock(&self.shared.state);
         let earlier = state.failed.take();
@@ -93,7 +148,7 @@ impl Writer {
 
     /// Wait until every folder handed over is written, and answer the
     /// failure of the last one that failed.
-    pub fn settle(&self) -> Result<(), StoreError> {
+    pub fn settle(&self) -> Result<(), FfiError> {
         let mut state = lock(&self.shared.state);
         while state.next.is_some() || state.busy {
             state = self
@@ -116,13 +171,13 @@ impl Drop for Writer {
     }
 }
 
-fn write_loop(shared: &Shared, root: &std::path::Path) {
+fn write_loop(shared: &Shared, root: &Path, turn: u64) {
     let mut state = lock(&shared.state);
     loop {
         if let Some((folder, history)) = state.next.take() {
             state.busy = true;
             drop(state);
-            let written = cutlass_editor::write_with_history(&folder, root, &history);
+            let written = write_newest(&folder, root, &history, turn);
             state = lock(&shared.state);
             state.busy = false;
             if let Err(error) = written {
@@ -160,7 +215,7 @@ mod tests {
     fn a_handed_over_folder_is_on_the_disk_once_settled_and_after_drop() {
         let temp = tempfile_dir("writer");
         let root = temp.join("project");
-        let writer = Writer::new(root.clone());
+        let writer = Writer::new(root.clone(), next_turn());
         let mut folder = Folder::new(Draft::empty("draft-a"));
         writer
             .save(folder.clone(), SavedHistory::default(), &root)
@@ -189,7 +244,7 @@ mod tests {
         // A file where the folder should be cannot be written into.
         let root = temp.join("taken");
         std::fs::write(&root, b"a file").unwrap();
-        let writer = Writer::new(root.clone());
+        let writer = Writer::new(root.clone(), next_turn());
         let folder = Folder::new(Draft::empty("draft-a"));
         writer
             .save(folder.clone(), SavedHistory::default(), &root)
@@ -202,6 +257,35 @@ mod tests {
         settle_all();
         assert!(writer.save(folder, SavedHistory::default(), &root).is_err());
         drop(writer);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn a_folder_handed_over_before_a_later_open_saved_is_not_written_after_it() {
+        let temp = tempfile_dir("writer-turns");
+        let root = temp.join("project");
+        let (old, new) = (next_turn(), next_turn());
+        let mut folder = Folder::new(Draft::empty("draft-a"));
+        folder.draft.name = "new".to_owned();
+        write_newest(&folder, &root, &SavedHistory::default(), new).unwrap();
+        // The older open's writing thread finds the folder taken.
+        let writer = Writer::new(root.clone(), old);
+        folder.draft.name = "old".to_owned();
+        writer
+            .save(folder.clone(), SavedHistory::default(), &root)
+            .unwrap();
+        let error = writer.settle().unwrap_err();
+        assert!(error.to_string().contains("opened again"), "{error}");
+        drop(writer);
+        assert!(superseded(&root, old));
+        assert!(!superseded(&root, new));
+        let reopened = cutlass_store::open(&root).unwrap();
+        assert_eq!(reopened.folder.draft.name, "new");
+        // The later open goes on saving.
+        folder.draft.name = "newer".to_owned();
+        write_newest(&folder, &root, &SavedHistory::default(), new).unwrap();
+        let reopened = cutlass_store::open(&root).unwrap();
+        assert_eq!(reopened.folder.draft.name, "newer");
         let _ = std::fs::remove_dir_all(&temp);
     }
 

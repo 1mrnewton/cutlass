@@ -655,17 +655,19 @@ fn a_turntable_turns_a_model_a_quarter_in_two_seconds_and_closes_its_round() {
     let segment = &mut draft.tracks[0].segments[0];
     segment.target.duration = Micros(20 * SECOND);
     segment.source_range = Some(TimeRange::new(0, 20 * SECOND));
-    let still = stood(&draft, "robot", 0.0, -15.0, 20.0);
-    let turning = asked(
-        &still,
-        json!([{
-            "op": "set_animation", "segment_id": "robot", "kind": "loop",
-            "animation": "cutlass-anim-loop-turntable", "duration": 8 * SECOND,
-        }]),
-    );
+    let turned = |draft: &Draft, id: &str, tilt: f64, turn: f64| {
+        asked(
+            &stood(draft, id, 0.0, tilt, turn),
+            json!([{
+                "op": "set_animation", "segment_id": id, "kind": "loop",
+                "animation": "cutlass-anim-loop-turntable", "duration": 8 * SECOND,
+            }]),
+        )
+    };
+    let turning = turned(&draft, "robot", 0.0, 20.0);
     let at = |time: i64| shoot(&renderer, &turning, time);
     let held = |turn: f64| {
-        let draft = stood(&draft, "robot", 0.0, -15.0, turn);
+        let draft = stood(&draft, "robot", 0.0, 0.0, turn);
         shoot(&renderer, &draft, 0)
     };
     let start = at(0);
@@ -678,6 +680,20 @@ fn a_turntable_turns_a_model_a_quarter_in_two_seconds_and_closes_its_round() {
     same("turntable-round", &at(8 * SECOND), &start);
     same("turntable-just-before", &at(8 * SECOND - 100), &start);
     same("turntable-second-round", &at(10 * SECOND), &quarter);
+
+    // Tipped toward the viewer it stays so, and does not swing to its side:
+    // a cube looks the same each quarter, however it is tipped.
+    let mut draft = empty(&folder);
+    lay(&mut draft, "models", &["green"]);
+    let segment = &mut draft.tracks[0].segments[0];
+    segment.target.duration = Micros(8 * SECOND);
+    segment.source_range = Some(TimeRange::new(0, 8 * SECOND));
+    let tipped = turned(&draft, "green", -20.0, 0.0);
+    let start = shoot(&renderer, &tipped, 0);
+    for quarter in 1..4 {
+        let time = quarter * 2 * SECOND;
+        same("turntable-tipped", &shoot(&renderer, &tipped, time), &start);
+    }
 }
 
 #[test]

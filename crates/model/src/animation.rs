@@ -764,7 +764,46 @@ fn swing(clip: &mut Clip, uniform: &mut UniformScale, motion: LoopMotion, round:
             grow(clip, uniform, 1.0 + 0.05 * rise);
             clip.alpha *= 1.0 - 0.2 * rise;
         }
-        LoopMotion::Turntable => clip.space.rotation_y += 360.0 * round,
+        LoopMotion::Turntable => spin(clip, 360.0 * round),
+    }
+}
+
+/// Turn `clip` by `degrees` about its own upright line, as a thing on a
+/// turntable goes round: one that is tipped stays tipped the same way.
+/// [`crate::Space::rotation_y`] alone turns it about the scene's upright
+/// line, tip and all, and would swing a tipped clip over to its side.
+fn spin(clip: &mut Clip, degrees: f64) {
+    let space = &mut clip.space;
+    if clip.rotation == 0.0 && space.rotation_x == 0.0 {
+        space.rotation_y += degrees;
+        return;
+    }
+    let sin_cos = |degrees: f64| degrees.to_radians().sin_cos();
+    let ((sin, cos), (sin_x, cos_x)) = (sin_cos(clip.rotation), sin_cos(space.rotation_x));
+    let (sin_y, cos_y) = sin_cos(space.rotation_y);
+    // The clip's right and front as it stands: turned in its own plane,
+    // tipped, then turned.
+    let stood = |[x, y, z]: [f64; 3]| {
+        let (y, z) = (y * cos_x + z * sin_x, z * cos_x - y * sin_x);
+        [x * cos_y + z * sin_y, y, z * cos_y - x * sin_y]
+    };
+    let (right, front) = (stood([cos, sin, 0.0]), stood([0.0, 0.0, 1.0]));
+    // Its upright line stays, and the other two go round it.
+    let (away, toward) = sin_cos(degrees);
+    let (right, front) = (
+        [0, 1, 2].map(|axis| toward * right[axis] - away * front[axis]),
+        [0, 1, 2].map(|axis| away * right[axis] + toward * front[axis]),
+    );
+    // The three angles that stand a clip so.
+    let level = front[0].hypot(front[2]);
+    space.rotation_x = front[1].atan2(level).to_degrees();
+    if level > 1e-9 {
+        space.rotation_y = front[0].atan2(front[2]).to_degrees();
+        clip.rotation = right[1].atan2(cos * cos_x).to_degrees();
+    } else {
+        // On its back or its face, where both turns are the same one.
+        space.rotation_y = 0.0;
+        clip.rotation = (-right[2] * front[1]).atan2(right[0]).to_degrees();
     }
 }
 
@@ -1242,6 +1281,57 @@ mod tests {
         assert!((turned(7.999_999) - (30.0 + 360.0)).abs() < 1e-4);
         assert!((turned(8.0) - 30.0).abs() < 1e-9);
         assert!((turned(10.0) - turned(2.0)).abs() < 1e-9);
+    }
+
+    /// A clip's right, up and front in space, as the renderer stands them.
+    fn axes(clip: &Clip) -> [[f64; 3]; 3] {
+        let sin_cos = |degrees: f64| degrees.to_radians().sin_cos();
+        let (sin, cos) = sin_cos(clip.rotation);
+        let (sin_x, cos_x) = sin_cos(clip.space.rotation_x);
+        let (sin_y, cos_y) = sin_cos(clip.space.rotation_y);
+        [[cos, sin, 0.0], [-sin, cos, 0.0], [0.0, 0.0, 1.0]].map(|[x, y, z]| {
+            let (y, z) = (y * cos_x + z * sin_x, -y * sin_x + z * cos_x);
+            [x * cos_y + z * sin_y, y, -x * sin_y + z * cos_y]
+        })
+    }
+
+    #[test]
+    fn a_tipped_clip_goes_round_its_own_upright_line_and_not_the_scenes() {
+        for (rotation, tilt, turn) in [
+            (0.0, -15.0, 0.0),
+            (0.0, 25.0, 140.0),
+            (30.0, -40.0, -70.0),
+            (-120.0, 0.0, 10.0),
+            (0.0, 90.0, 20.0),
+            (15.0, -90.0, 0.0),
+            (90.0, 0.0, 0.0),
+        ] {
+            let mut clip = Clip {
+                rotation,
+                ..Clip::default()
+            };
+            clip.space.rotation_x = tilt;
+            clip.space.rotation_y = turn;
+            let [right, up, front] = axes(&clip);
+            for degrees in (0..=360).step_by(15).map(f64::from) {
+                let mut turned = clip.clone();
+                spin(&mut turned, degrees);
+                let (sin, cos) = degrees.to_radians().sin_cos();
+                let wanted = [
+                    [0, 1, 2].map(|axis| cos * right[axis] - sin * front[axis]),
+                    up,
+                    [0, 1, 2].map(|axis| sin * right[axis] + cos * front[axis]),
+                ];
+                for (found, wanted) in axes(&turned).iter().zip(wanted) {
+                    for (found, wanted) in found.iter().zip(wanted) {
+                        assert!(
+                            (found - wanted).abs() < 1e-6,
+                            "{rotation}, {tilt}, {turn} by {degrees}: {turned:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

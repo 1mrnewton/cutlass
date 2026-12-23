@@ -36,6 +36,17 @@ const MAX_THREADS: usize = 16;
 /// 16,888 samples a stream may have.
 const MAX_PLANAR_EDGE: u32 = 16_880;
 
+/// Most pictures one packet may hold, and most luma samples they may add
+/// up to: two of the largest picture. A packet is one access unit, which
+/// is one picture; a few in one packet are decoded all the same. All of
+/// them hold their buffers at once.
+const MAX_PACKET_PICTURES: usize = 64;
+const MAX_PACKET_LUMA: u64 = 2 * ps::MAX_LUMA_SAMPLES;
+/// Pictures waiting to be handed out past which the failed ones among them
+/// are dropped: each call reports one failed picture, and a packet may
+/// hold many.
+const MAX_WAITING: usize = 2 * MAX_THREADS;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Marking {
     Unused,
@@ -370,6 +381,8 @@ pub struct HevcDecoder {
     /// otherwise chosen per picture by [`Self::split`].
     split: Option<(usize, usize)>,
     form: OutForm,
+    /// Most luma samples of the pictures of one packet.
+    packet_luma: u64,
     shared: Arc<Shared>,
     workers: Arc<Workers>,
     /// Pictures whose jobs were started, oldest first, until they end.
@@ -400,6 +413,7 @@ impl HevcDecoder {
             threads,
             split: None,
             form: OutForm::Planes,
+            packet_luma: MAX_PACKET_LUMA,
             shared: Arc::new(Shared::default()),
             workers: Arc::new(Workers::default()),
             running: VecDeque::new(),
@@ -416,6 +430,13 @@ impl HevcDecoder {
         let (frames, rows) = (frames.clamp(1, MAX_THREADS), rows.clamp(1, MAX_THREADS));
         self.threads = frames;
         self.split = Some((frames, rows));
+    }
+
+    /// Refuse a packet whose pictures add up to more than `luma` luma
+    /// samples, before their samples are decoded: for a caller that knows
+    /// how large a picture it can use, as a HEIC photo's tiles.
+    pub fn set_packet_limit(&mut self, luma: u64) {
+        self.packet_luma = luma.min(MAX_PACKET_LUMA);
     }
 
     /// Pictures decoding at once and threads for the rows of a wavefront
@@ -476,6 +497,7 @@ impl HevcDecoder {
         let mut out = Vec::new();
         let mut current: Option<Pending> = None;
         let mut skipping = false;
+        let (mut pictures, mut luma) = (0usize, 0u64);
         // The messages before the slices of the next picture.
         let mut sei = Sei::default();
         for nal in nals {
@@ -511,6 +533,13 @@ impl HevcDecoder {
                             self.start_picture(state, &nal, &header, (packet, before), &mut out)?;
                         skipping = current.is_none();
                         if let Some(pending) = current.as_mut() {
+                            pictures += 1;
+                            luma += (pending.pic.width * pending.pic.height) as u64;
+                            if pictures > MAX_PACKET_PICTURES || luma > self.packet_luma {
+                                return Err(CodecError::Limit {
+                                    what: "pictures in one packet",
+                                });
+                            }
                             add_slice(pending, Arc::new(nal), header)?;
                         }
                     } else if !skipping && let Some(pending) = current.as_mut() {
@@ -924,6 +953,9 @@ impl HevcDecoder {
             }
         }
         self.queue.extend(bumped);
+        if self.queue.len() > MAX_WAITING {
+            self.queue.retain(|(frame, _)| !frame.failed());
+        }
         self.drained = false;
         self.collect(self.threads <= 1)
     }
@@ -1472,4 +1504,25 @@ fn _assert_send() {
     fn send<T: Send>() {}
     send::<Job<u8>>();
     send::<Job<u16>>();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HevcDecoder, MAX_WAITING};
+    use cutlass_decode::{CodecId, CodecParams, Packet};
+
+    #[test]
+    fn failed_pictures_do_not_pile_up() {
+        // Its headers are good and its slice data is broken.
+        let picture = include_bytes!("../tests/fixtures/wavefront-broken-row.hevc");
+        let packet = picture.repeat(20);
+        let params = CodecParams::video(CodecId::Hevc, 0, 0);
+        let mut decoder = HevcDecoder::open_with_threads(&params, 4).unwrap();
+        for n in 0..40 {
+            let packet = Packet::video(packet.clone(), n, 1, 30, true);
+            let _ = decoder.push_pictures(&packet);
+            // Those still decoding come on top.
+            assert!(decoder.queue.len() <= MAX_WAITING + 20, "push {n}");
+        }
+    }
 }

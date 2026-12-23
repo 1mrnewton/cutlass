@@ -198,6 +198,7 @@ To run it again: `cargo build --release -p media-bench`, then `python3 scripts/b
 | Picture area | 35,651,584 luma samples (level 6.2) | the same |
 | Pictures in the buffer | 16 | `CodecError::Malformed` |
 | NAL units in one access unit | 4096 | `Limit { what: "nal units in one access unit" }` |
+| Pictures in one packet | 64, and 71,303,168 luma samples together (`HevcDecoder::set_packet_limit` lowers the samples) | `Limit { what: "pictures in one packet" }` |
 | Parameter set ids | 16 SPS, 64 PPS | `Malformed` |
 | Workers | 16 | |
 

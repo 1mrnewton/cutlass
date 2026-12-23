@@ -6,8 +6,8 @@
 //! `IMFMediaType` continue from 33, `IMFMediaBuffer` and `IMFTransform` start
 //! at 3. [`Com`] owns one reference and releases it on drop.
 
-use std::ffi::c_void;
-use std::mem::transmute;
+use std::ffi::{CStr, c_char, c_void};
+use std::mem::{transmute, transmute_copy};
 use std::ptr;
 use std::sync::OnceLock;
 
@@ -283,21 +283,93 @@ unsafe extern "system" {
     fn CoTaskMemFree(memory: *mut c_void);
 }
 
-#[link(name = "mfplat")]
+#[link(name = "kernel32")]
 unsafe extern "system" {
-    fn MFStartup(version: u32, flags: u32) -> Hresult;
-    fn MFCreateMediaType(out: *mut *mut c_void) -> Hresult;
-    fn MFCreateSample(out: *mut *mut c_void) -> Hresult;
-    fn MFCreateMemoryBuffer(max: u32, out: *mut *mut c_void) -> Hresult;
-    fn MFTEnumEx(
-        category: Guid,
-        flags: u32,
-        input: *const TypeInfo,
-        output: *const TypeInfo,
-        activates: *mut *mut *mut c_void,
-        count: *mut u32,
-    ) -> Hresult;
-    fn MFCreateDXGIDeviceManager(token: *mut u32, manager: *mut *mut c_void) -> Hresult;
+    fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
+    fn GetProcAddress(library: *mut c_void, name: *const c_char) -> Option<Slot>;
+}
+
+const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x800;
+
+/// `HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND)`.
+const NO_LIBRARY: Hresult = 0x8007_007E_u32 as i32;
+
+type Create = unsafe extern "system" fn(*mut *mut c_void) -> Hresult;
+type Startup = unsafe extern "system" fn(u32, u32) -> Hresult;
+type CreateBuffer = unsafe extern "system" fn(u32, *mut *mut c_void) -> Hresult;
+type CreateManager = unsafe extern "system" fn(*mut u32, *mut *mut c_void) -> Hresult;
+type EnumTransforms = unsafe extern "system" fn(
+    Guid,
+    u32,
+    *const TypeInfo,
+    *const TypeInfo,
+    *mut *mut *mut c_void,
+    *mut u32,
+) -> Hresult;
+
+/// The calls made into `mfplat.dll`. A Windows N edition without the media
+/// feature pack does not have the file, and a program that links it does
+/// not start there, so it is loaded on first use.
+struct Platform {
+    startup: Startup,
+    create_media_type: Create,
+    create_sample: Create,
+    create_memory_buffer: CreateBuffer,
+    enum_transforms: EnumTransforms,
+    create_device_manager: CreateManager,
+}
+
+impl Platform {
+    fn get() -> Result<&'static Self, Hresult> {
+        static LOADED: OnceLock<Option<Platform>> = OnceLock::new();
+        LOADED.get_or_init(Self::load).as_ref().ok_or(NO_LIBRARY)
+    }
+
+    fn load() -> Option<Self> {
+        let library = system_library("mfplat")?;
+        // SAFETY: `library` is mfplat.dll, which is never unloaded, and each
+        // type is the signature of that function in mfapi.h.
+        unsafe {
+            Some(Self {
+                startup: symbol::<Startup>(library, c"MFStartup")?,
+                create_media_type: symbol::<Create>(library, c"MFCreateMediaType")?,
+                create_sample: symbol::<Create>(library, c"MFCreateSample")?,
+                create_memory_buffer: symbol::<CreateBuffer>(library, c"MFCreateMemoryBuffer")?,
+                enum_transforms: symbol::<EnumTransforms>(library, c"MFTEnumEx")?,
+                create_device_manager: symbol::<CreateManager>(
+                    library,
+                    c"MFCreateDXGIDeviceManager",
+                )?,
+            })
+        }
+    }
+}
+
+/// Load the library `name`, given without its `.dll`, from the system
+/// folder and nowhere else, or `None` when this Windows does not have it.
+/// It stays loaded.
+pub(super) fn system_library(name: &str) -> Option<*mut c_void> {
+    let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    // SAFETY: `wide` ends in a zero and outlives the call, and the reserved
+    // file handle is null, as it must be.
+    let library =
+        unsafe { LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    (!library.is_null()).then_some(library)
+}
+
+/// Look `name` up in `library` as a function of type `F`.
+///
+/// # Safety
+///
+/// `library` must be a loaded library that is never unloaded, and `F` the
+/// function pointer type of the symbol.
+unsafe fn symbol<F: Copy>(library: *mut c_void, name: &CStr) -> Option<F> {
+    const { assert!(size_of::<F>() == size_of::<Slot>()) };
+    // SAFETY: the caller passes a loaded library, and `name` is a C string.
+    let found = unsafe { GetProcAddress(library, name.as_ptr()) }?;
+    // SAFETY: `F` is a function pointer, as the caller promises, and is the
+    // size of one.
+    Some(unsafe { transmute_copy::<Slot, F>(&found) })
 }
 
 #[link(name = "d3d11")]
@@ -416,9 +488,12 @@ pub fn enter() -> Result<(), CodecError> {
         return Err(CodecError::Unsupported { what: "com" });
     }
     static STARTED: OnceLock<Hresult> = OnceLock::new();
-    // SAFETY: MFStartup takes two plain values. The OnceLock calls it once
-    // for the process, and MFShutdown is never called.
-    let started = *STARTED.get_or_init(|| unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) });
+    let started = *STARTED.get_or_init(|| match Platform::get() {
+        // SAFETY: MFStartup takes two plain values. The OnceLock calls it
+        // once for the process, and MFShutdown is never called.
+        Ok(platform) => unsafe { (platform.startup)(MF_VERSION, MFSTARTUP_FULL) },
+        Err(code) => code,
+    });
     if started < 0 {
         return Err(CodecError::Unsupported {
             what: "media foundation",
@@ -457,10 +532,11 @@ fn owned(code: Hresult, raw: *mut c_void) -> Result<Com, Hresult> {
 }
 
 pub fn media_type() -> Result<Com, Hresult> {
+    let platform = Platform::get()?;
     let mut out = ptr::null_mut();
     // SAFETY: `out` is a local that receives one new reference, which
     // `owned` takes.
-    let code = unsafe { MFCreateMediaType(&mut out) };
+    let code = unsafe { (platform.create_media_type)(&mut out) };
     owned(code, out)
 }
 
@@ -606,14 +682,18 @@ pub fn sample_from(bytes: &[u8], time: i64, duration: i64) -> Result<Com, Hresul
 /// A sample with one empty buffer of `size` bytes.
 pub fn empty_sample(size: usize) -> Result<Com, Hresult> {
     let size = u32::try_from(size.max(1)).map_err(|_| MF_E_NOTACCEPTING)?;
+    let platform = Platform::get()?;
     let mut raw = ptr::null_mut();
     // SAFETY: `raw` is a local that receives one new sample reference,
     // which `owned` takes.
-    let sample = owned(unsafe { MFCreateSample(&mut raw) }, raw)?;
+    let sample = owned(unsafe { (platform.create_sample)(&mut raw) }, raw)?;
     let mut raw = ptr::null_mut();
     // SAFETY: `raw` is a local that receives one new buffer reference of at
     // least `size` bytes, which `owned` takes.
-    let buffer = owned(unsafe { MFCreateMemoryBuffer(size, &mut raw) }, raw)?;
+    let buffer = owned(
+        unsafe { (platform.create_memory_buffer)(size, &mut raw) },
+        raw,
+    )?;
     check(com!(sample.raw(), 42, fn(*mut c_void), buffer.raw()))?;
     Ok(sample)
 }
@@ -770,6 +850,9 @@ pub fn message_with(transform: &Com, message: u32, param: usize) -> Result<(), H
 /// The registered transforms that turn `input` into `output`, best first.
 /// Each is an `IMFActivate`; [`activate`] makes the transform.
 pub fn enumerate(category: &Guid, flags: u32, input: &TypePair, output: &TypePair) -> Vec<Com> {
+    let Ok(platform) = Platform::get() else {
+        return Vec::new();
+    };
     let input = TypeInfo {
         major: input.0,
         subtype: input.1,
@@ -783,7 +866,9 @@ pub fn enumerate(category: &Guid, flags: u32, input: &TypePair, output: &TypePai
     // SAFETY: `input` and `output` are locals laid out as
     // `MFT_REGISTER_TYPE_INFO`, and `array` and `count` are locals that
     // receive a CoTaskMem array of `count` activate pointers.
-    let code = unsafe { MFTEnumEx(*category, flags, &input, &output, &mut array, &mut count) };
+    let code = unsafe {
+        (platform.enum_transforms)(*category, flags, &input, &output, &mut array, &mut count)
+    };
     if code < 0 || array.is_null() {
         return Vec::new();
     }
@@ -952,6 +1037,7 @@ impl DeviceManager {
         const HARDWARE: u32 = 1;
         const VIDEO_SUPPORT: u32 = 0x800;
         const SDK_VERSION: u32 = 7;
+        let platform = Platform::get()?;
         let mut device = ptr::null_mut();
         // SAFETY: a null adapter, software module, and feature-level list
         // with a count of 0 ask for the default hardware device. `device` is
@@ -979,7 +1065,7 @@ impl DeviceManager {
         let mut manager = ptr::null_mut();
         // SAFETY: `token` and `manager` are locals the call writes; `owned`
         // takes the manager reference.
-        let code = unsafe { MFCreateDXGIDeviceManager(&mut token, &mut manager) };
+        let code = unsafe { (platform.create_device_manager)(&mut token, &mut manager) };
         let manager = owned(code, manager)?;
         check(com!(
             manager.raw(),

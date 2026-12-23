@@ -464,3 +464,26 @@ fn b_pictures_come_back_in_display_order() {
         }
     }
 }
+
+/// A Windows N edition without the media feature pack has no Media
+/// Foundation library, and Windows refuses to start a program that links
+/// one that is missing.
+#[test]
+fn the_program_starts_without_media_foundation() {
+    let program = std::fs::read(std::env::current_exe().expect("path")).expect("program");
+    // Written backwards, so the name looked for is not in the program.
+    let links = |backwards: &str| {
+        let name: Vec<u8> = backwards.bytes().rev().collect();
+        program
+            .windows(name.len())
+            .any(|part| part.eq_ignore_ascii_case(&name))
+    };
+    assert!(links("lld.23elo"), "the program's imports were not read");
+    assert!(!links("lld.talpfm"));
+}
+
+#[test]
+fn a_library_this_windows_lacks_is_none() {
+    assert!(super::com::system_library("cutlass-no-such-library").is_none());
+    assert!(super::com::system_library("kernel32").is_some());
+}

@@ -6,35 +6,12 @@ use cutlass_ffi::{Micros, SegmentId};
 
 use crate::{Editor, EditorError};
 
-/// Where a dragged clip or edge sits, and the snap line it is pulled to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct SnapLook {
-    /// A moved clip's start, or a trimmed edge's time.
-    pub time_us: i64,
-    /// Where to draw the snap line; `None` when nothing is near.
-    pub line_us: Option<i64>,
-}
-
-/// One drag's snapping, taken when the drag starts. Asking it does not wait
-/// on the editor, so a phone asks on every finger move, or gives it to its
-/// [`StripTouch`](crate::strip_touch::StripTouch).
+/// One drag's snapping, taken when the drag starts, for
+/// [`StripTouch`](crate::strip_touch::StripTouch) to ask on every finger move
+/// without waiting on the editor.
 #[derive(uniffi::Object)]
 pub struct DragSnap {
     pub(crate) snap: Arc<cutlass_ffi::DragSnap>,
-}
-
-#[uniffi::export]
-impl DragSnap {
-    /// Where the clip starts, or the edge sits, with the finger at
-    /// `time_us` and the playhead at `playhead_us`.
-    #[must_use]
-    pub fn at(&self, time_us: i64, playhead_us: i64) -> SnapLook {
-        let look = self.snap.at(Micros(time_us), Micros(playhead_us));
-        SnapLook {
-            time_us: look.time.0,
-            line_us: look.line.map(|line| line.0),
-        }
-    }
 }
 
 #[uniffi::export]

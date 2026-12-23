@@ -105,6 +105,7 @@ pub use cutlass_audio::{VOICE_CHARACTERS, VOICE_FILTERS, VoicePreset};
 pub use cutlass_content::{Library as ContentLibrary, OfferedSet};
 pub use cutlass_download::Http;
 pub use cutlass_editor::ClipSound;
+pub use cutlass_editor::RowGroup;
 pub use cutlass_editor::SpeechLine;
 pub use cutlass_editor::{
     Bar, CAPTION_PRESETS, CaptionRow, EVEN_CURVE, LetterCase, PRESET_CATEGORIES, Tool, ToolId,
@@ -112,7 +113,6 @@ pub use cutlass_editor::{
     drag_curve_point, fling_start, fling_step, remove_curve_point, speed_at, speed_position, tools,
     volume_at, volume_position,
 };
-pub use cutlass_editor::{RowGroup, StackClip, grouped_rows, stack_clips};
 pub use cutlass_effects::MattingMode;
 pub use cutlass_effects::{bundled_look, look_poster};
 pub use cutlass_export::{LIMITER_CEILINGS, LOUDNESS_TARGETS, video_bitrate};
@@ -195,7 +195,7 @@ pub use stage::PhoneStage;
 pub use strip::{PhoneFilm, PhoneTick, PhoneTile, PhoneWave, Strip};
 pub use strip_touch::{
     DropSpot, Dropped, Grab, HeldLook, HeldPlace, HeldStart, StripAdd, StripLine, StripRow,
-    StripRows, StripTouch, StripView, Tick,
+    StripRows, StripTouch, Tick,
 };
 pub use template::PhoneTemplateMark;
 pub use template_make::{MakeClip, MakeSound, MakeText, PhoneTemplateMaking};
@@ -1691,8 +1691,9 @@ impl PhoneHost {
 
     /// Where `segment_id` would land if let go at `drag`: a row, or a new
     /// row opened in a gap. `None` when it would miss the rows. Nothing is
-    /// written.
-    pub fn move_landing(
+    /// written. What a held clip's own answers are checked against.
+    #[cfg(test)]
+    pub(crate) fn move_landing(
         &self,
         segment_id: &SegmentId,
         drag: Drag,

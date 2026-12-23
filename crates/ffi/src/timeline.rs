@@ -217,6 +217,7 @@ pub(crate) fn move_requests(
 
 /// Where `segment_id` would land if let go at `drag`, without writing the
 /// draft. `None` when the drop would miss the rows.
+#[cfg(test)]
 pub(crate) fn landing(
     draft: &Draft,
     segment_id: &SegmentId,
@@ -395,9 +396,9 @@ impl DragSnap {
         }
     }
 
-    /// Where the clip would land if let go at `drag`, as
-    /// [`PhoneHost::move_landing`](crate::PhoneHost::move_landing) answers it
-    /// for the draft the drag began on.
+    /// Where the clip would land if let go at `drag`, on the draft the drag
+    /// began on: a row, or a new row opened in a gap. `None` when it would
+    /// miss the rows.
     pub fn landing(&self, drag: Drag, spot: Spot) -> Result<Option<Landing>, FfiError> {
         let gesture = move_drag(&self.segment_id, drag);
         let plan = match spot {

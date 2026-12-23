@@ -463,19 +463,19 @@ fn sizes_that_are_not_sizes_leave_the_view_alone() {
     let furthest = 100.0 - 160.0;
     strip.set_view(390.0, 100.0, 0.001);
     assert_eq!(strip.scroll_to(-1_000.0), furthest);
-    let view = strip.view();
+    let view = strip.view;
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         assert_eq!(strip.set_view(bad, bad, bad), furthest, "{bad}");
-        assert_eq!(strip.view(), view, "{bad}");
+        assert_eq!(strip.view, view, "{bad}");
     }
     for zoom in [0.0, -0.0, -1.0] {
         strip.set_view(390.0, 100.0, zoom);
-        assert_eq!(strip.view(), view, "{zoom}");
+        assert_eq!(strip.view, view, "{zoom}");
     }
     // A strip with no room, as one is before it is laid out.
     for none in [0.0, -36.0] {
         assert_eq!(strip.set_view(none, none, 0.001), furthest);
-        assert_eq!((strip.view().width, strip.view().shown), (0.0, 0.0));
+        assert_eq!((strip.view.width, strip.view.shown), (0.0, 0.0));
         assert_eq!(strip.scroll_to(-1_000.0), -160.0);
         assert_eq!(strip.set_view(390.0, 100.0, 0.001), furthest);
     }

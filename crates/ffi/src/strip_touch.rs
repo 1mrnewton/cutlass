@@ -99,12 +99,12 @@ pub struct StripRows {
 
 /// The strip's size on screen, and its zoom.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct StripView {
-    pub width: f64,
+struct StripView {
+    width: f64,
     /// How much height the rows show in, from the top of main.
-    pub shown: f64,
+    shown: f64,
     /// Points a microsecond takes.
-    pub pixel_size: f64,
+    pixel_size: f64,
 }
 
 /// A row, or the gap above it; the row count is the gap under the last.
@@ -217,12 +217,6 @@ impl StripTouch {
         }
         self.keep_squares();
         self.scroll_to(self.scroll)
-    }
-
-    /// The size and zoom in use.
-    #[must_use]
-    pub const fn view(&self) -> StripView {
-        self.view
     }
 
     /// Scroll the rows after main to `y`, and answer where they are: between

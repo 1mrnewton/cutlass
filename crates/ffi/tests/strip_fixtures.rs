@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cutlass_ffi::{RowGroup, StackClip, grouped_rows, stack_clips};
+use cutlass_editor::{RowGroup, StackClip, grouped_rows, stack_clips};
 use serde_json::Value;
 
 const ROWS: &str = include_str!("data/strip/rows.json");

@@ -191,15 +191,6 @@ struct TimelineStrip: View {
         return (trim, clip.endUs)
     }
 
-    /// Whether `cut` sits on an edge of the selected main clip. Its button
-    /// would cover that edge's grip, so it hides until the clip is let go.
-    private func onSelectedEdge(_ cut: Cut, in lane: Lane) -> Bool {
-        guard let id = model.selectedClip,
-              let clip = lane.clips.first(where: { $0.id == id })
-        else { return false }
-        return cut.outgoingId == id || cut.atUs == clip.startUs
-    }
-
     private func movingIn(_ lane: Lane) -> Bool {
         guard let held = model.held, held.moves else { return false }
         return lane.clips.contains { $0.id == held.clip }
@@ -234,7 +225,7 @@ struct TimelineStrip: View {
                 .zIndex(movingClip == clip.id ? 2 : model.selectedClip == clip.id ? 1 : 0)
             }
             if lane.main {
-                ForEach(model.cuts.filter { !onSelectedEdge($0, in: lane) }, id: \.outgoingId) { cut in
+                ForEach(shownCuts(model.cuts, on: lane.clips, selected: model.selectedClip), id: \.outgoingId) { cut in
                     junction(cut)
                         .offset(x: x(cut.atUs) - 11 + push(cut.atUs), y: (height - 22) / 2)
                 }

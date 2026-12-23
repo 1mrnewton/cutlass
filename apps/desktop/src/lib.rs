@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 pub mod assistant;
+mod awake;
 pub mod cli;
 pub mod cloud;
 mod dialogs;

@@ -148,7 +148,10 @@ impl<L: Send + 'static> Job<L> {
         std::thread::Builder::new()
             .name(format!("cutlass job: {label}"))
             .spawn(move || {
+                // Left alone, the computer would sleep part way through.
+                let awake = crate::awake::Awake::hold(&shared.label);
                 let landing = work(&shared);
+                drop(awake);
                 // A cancelled job has no one waiting.
                 let _ = sender.send(landing);
             })?;

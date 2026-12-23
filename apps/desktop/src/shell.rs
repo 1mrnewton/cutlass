@@ -7251,6 +7251,13 @@ impl Shell {
         self.faces.clone()
     }
 
+    /// The faces found on this computer, which the window's words are drawn
+    /// in too where its own lack them.
+    #[must_use]
+    pub fn window_faces(&self) -> &Arc<FaceTable> {
+        &self.face
+    }
+
     /// Add fonts to `folder` and not to the person's own.
     #[cfg(test)]
     pub(crate) fn keep_fonts_folder(&mut self, folder: PathBuf) {

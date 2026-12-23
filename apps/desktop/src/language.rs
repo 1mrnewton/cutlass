@@ -8,17 +8,35 @@ use std::sync::OnceLock;
 
 use cutlass_i18n::Language;
 
+use crate::ui_fonts;
+
 /// The languages the system is set to, the preferred one first. They are
 /// read once: a system that changes its language asks for a restart itself.
-fn preferred() -> &'static [String] {
+pub(crate) fn preferred() -> &'static [String] {
     static PREFERRED: OnceLock<Vec<String>> = OnceLock::new();
     PREFERRED.get_or_init(|| sys_locale::get_locales().collect())
 }
 
-/// The language shown while the setting follows the system.
+/// The language shown while the setting follows the system. It is one the
+/// computer has a font for: nobody asked for a window of boxes.
 #[must_use]
 pub fn system() -> Language {
-    cutlass_i18n::choose("", preferred())
+    static SYSTEM: OnceLock<Language> = OnceLock::new();
+    *SYSTEM.get_or_init(|| {
+        shown_among(preferred(), |language| {
+            // The fonts are only looked through for a language that needs them.
+            ui_fonts::draws_itself(language) || ui_fonts::draws(language, &crate::face::installed())
+        })
+    })
+}
+
+/// The first language of the list `preferred` that the app has and that
+/// `drawn` says can be shown; English when there is none.
+fn shown_among(preferred: &[String], drawn: impl Fn(Language) -> bool) -> Language {
+    (0..preferred.len())
+        .map(|from| cutlass_i18n::choose("", &preferred[from..]))
+        .find(|language| drawn(*language))
+        .unwrap_or_else(|| cutlass_i18n::choose("", &[]))
 }
 
 /// The language a setting names, or `None` while it follows the system: it
@@ -47,7 +65,10 @@ impl Follower {
             return None;
         }
         self.followed = Some(setting.to_owned());
-        let language = cutlass_i18n::choose(setting, preferred());
+        let language = match chosen(setting) {
+            Some(_) => cutlass_i18n::choose(setting, &[]),
+            None => system(),
+        };
         if language == cutlass_i18n::current() {
             return None;
         }
@@ -62,5 +83,23 @@ impl Follower {
     #[must_use]
     pub fn follows(&self, setting: &str) -> bool {
         self.followed.as_deref() == Some(setting)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shown_among;
+
+    #[test]
+    fn the_systems_first_language_that_can_be_drawn_is_shown() {
+        let system = |tags: &[&str], no_font: &[&str]| {
+            let tags: Vec<String> = tags.iter().map(|tag| (*tag).to_owned()).collect();
+            shown_among(&tags, |language| !no_font.contains(&language.tag())).tag()
+        };
+        assert_eq!(system(&["ja-JP", "de-DE"], &[]), "ja");
+        assert_eq!(system(&["ja-JP", "de-DE"], &["ja"]), "de");
+        assert_eq!(system(&["xx", "ja-JP", "zh-HK"], &["ja"]), "zh-TW");
+        assert_eq!(system(&["ja-JP"], &["ja"]), "en");
+        assert_eq!(system(&[], &[]), "en");
     }
 }

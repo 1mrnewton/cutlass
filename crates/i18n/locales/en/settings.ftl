@@ -18,6 +18,11 @@ settings-language = Language
 # The first choice in that list: use the computer's own language. $language is that
 # language's name in the language itself, such as Deutsch. Keep it short.
 settings-language-system = Follow the system ({ $language })
+# In that list, in place of a language's own name when the computer has no font to draw
+# it. $language is the language's code, such as ja. Keep it short.
+settings-language-no-font = { $language } (needs a font)
+# Shown over such a language in the list.
+settings-language-no-font-hint = No font on this computer has the letters of this language. Install one, then open Cutlass again.
 
 # A heading, over how the preview plays.
 settings-playback = Playback

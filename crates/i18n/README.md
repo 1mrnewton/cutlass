@@ -156,6 +156,12 @@ crate's tests name the languages the app ships, so add the tag to `TAGS` in
 A language with more than one written form in use, such as Chinese, may also
 need a rule in `Catalog::closest`, which picks one for the system's tag.
 
+A new script needs nothing here either: the desktop window draws what its own
+faces lack with the fonts on the computer (`apps/desktop/src/ui_fonts.rs`). Where
+none has the letters, the list of languages shows the tag and says a font is
+needed. A language that draws Han characters its own way needs a line in
+`Han::of_language` in `cutlass-playback`.
+
 Plurals come from `intl_pluralrules`, whose data misreads a few languages.
 `src/plural.rs` says which and puts them right; for a new language, add its rule
 to `expected_plural` in the tests to have it checked.

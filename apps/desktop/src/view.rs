@@ -2018,7 +2018,7 @@ fn settings_window(
                     });
                     match view.settings_tab {
                         SettingsTab::General => {
-                            language_setting(ui, &mut settings.language);
+                            language_setting(ui, &mut settings.language, shell.window_faces());
                             settings_heading(ui, t!("settings-playback"));
                             ui.add(
                                 ui::Check::new(
@@ -2700,7 +2700,11 @@ fn assistant_settings(
 
 /// The language the app is shown in: the system's, or one chosen by its own
 /// name, which reads the same whatever the app is in now.
-fn language_setting(ui: &mut Ui, setting: &mut String) {
+///
+/// A language that no face of `faces` draws says so, and can be picked all
+/// the same: a font may be added for it later.
+fn language_setting(ui: &mut Ui, setting: &mut String, faces: &crate::face::FaceTable) {
+    use crate::ui_fonts::label;
     let chosen = crate::language::chosen(setting);
     let system = t!(
         "settings-language-system",
@@ -2709,7 +2713,7 @@ fn language_setting(ui: &mut Ui, setting: &mut String) {
     ui.add_space(10.0);
     choice_row(ui, t!("settings-language"), |ui| {
         let list = egui::ComboBox::from_id_salt("app-language")
-            .selected_text(chosen.map_or(system.as_str(), |language| language.name()))
+            .selected_text(chosen.map_or(system.as_str().into(), |language| label(language, faces)))
             .height(420.0)
             .show_ui(ui, |ui| {
                 if ui
@@ -2719,10 +2723,13 @@ fn language_setting(ui: &mut Ui, setting: &mut String) {
                     setting.clear();
                 }
                 for language in cutlass_i18n::languages() {
-                    if ui
-                        .add(ui::Choice::new(chosen == Some(*language), language.name()).wide())
-                        .clicked()
-                    {
+                    let name = label(*language, faces);
+                    let choice = ui::Choice::new(chosen == Some(*language), name.as_ref()).wide();
+                    let mut choice = ui.add(choice);
+                    if name != language.name() {
+                        choice = choice.on_hover_text(t!("settings-language-no-font-hint"));
+                    }
+                    if choice.clicked() {
                         language.tag().clone_into(setting);
                     }
                 }
@@ -24837,42 +24844,73 @@ mod tests {
     #[test]
     fn the_settings_pages_hold_longer_words_and_no_plain_english() {
         let stretched = cutlass_i18n::Language::from_tag("en-XA").unwrap();
-        cutlass_i18n::within(stretched, || {
-            let mut full = full_settings();
-            // The model that hears more than one language has a row more.
-            full.speech.model = cutlass_speech::model::WHISPER.id.to_owned();
-            stretched_settings_fit(
-                full,
-                "Titles in sentence case.",
-                "sk-not-a-real-key",
-                vec!["qwen3.8:27b".to_owned(), "gemma4:latest".to_owned()],
-                "full",
-            );
-            let mut empty = Settings::default();
-            empty.model.local = true;
-            empty.model.cloud = true;
-            empty.memory = true;
-            empty.mcp_servers = vec![
-                cutlass_settings::McpServer {
-                    kind: cutlass_settings::McpServer::STDIO.to_owned(),
-                    ..cutlass_settings::McpServer::default()
-                },
-                cutlass_settings::McpServer {
-                    kind: cutlass_settings::McpServer::REMOTE.to_owned(),
-                    ..cutlass_settings::McpServer::default()
-                },
-            ];
-            stretched_settings_fit(empty, "", "", Vec::new(), "empty");
-        });
+        cutlass_i18n::within(stretched, settings_fit_full_and_empty);
     }
 
-    fn stretched_settings_fit(
+    /// The same pages in the real words of every language, drawn in the
+    /// faces this computer has. A language it has no font for is skipped,
+    /// and the test says so.
+    #[test]
+    fn the_settings_pages_fit_in_every_language_this_computer_can_draw() {
+        let table = crate::face::installed();
+        let (drawn, lacking): (Vec<cutlass_i18n::Language>, Vec<_>) = cutlass_i18n::languages()
+            .iter()
+            .copied()
+            .partition(|language| crate::ui_fonts::draws(*language, &table));
+        for language in lacking {
+            eprintln!("skipped {}: no font here draws it", language.tag());
+        }
+        let fitted = drawn.len();
+        // Each page is drawn many times over, so a few go at once.
+        std::thread::scope(|scope| {
+            for some in drawn.chunks(fitted.div_ceil(4).max(1)) {
+                scope.spawn(move || {
+                    for language in some {
+                        cutlass_i18n::within(*language, settings_fit_full_and_empty);
+                    }
+                });
+            }
+        });
+        // The window's own faces draw these many on any computer.
+        assert!(fitted >= 8, "{fitted}");
+    }
+
+    fn settings_fit_full_and_empty() {
+        let mut full = full_settings();
+        // The model that hears more than one language has a row more.
+        full.speech.model = cutlass_speech::model::WHISPER.id.to_owned();
+        settings_fit(
+            full,
+            "Titles in sentence case.",
+            "sk-not-a-real-key",
+            vec!["qwen3.8:27b".to_owned(), "gemma4:latest".to_owned()],
+            "full",
+        );
+        let mut empty = Settings::default();
+        empty.model.local = true;
+        empty.model.cloud = true;
+        empty.memory = true;
+        empty.mcp_servers = vec![
+            cutlass_settings::McpServer {
+                kind: cutlass_settings::McpServer::STDIO.to_owned(),
+                ..cutlass_settings::McpServer::default()
+            },
+            cutlass_settings::McpServer {
+                kind: cutlass_settings::McpServer::REMOTE.to_owned(),
+                ..cutlass_settings::McpServer::default()
+            },
+        ];
+        settings_fit(empty, "", "", Vec::new(), "empty");
+    }
+
+    fn settings_fit(
         mut settings: Settings,
         notes: &str,
         key: &str,
         models: Vec<String>,
         name: &str,
     ) {
+        let tag = cutlass_i18n::current().tag();
         settings.ensure_default_shortcuts();
         // One command with no keys says so.
         settings.bind("play", "");
@@ -24915,7 +24953,7 @@ mod tests {
         };
 
         let temp = std::env::temp_dir().join(format!(
-            "cutlass-settings-stretched-{name}-{}",
+            "cutlass-settings-fit-{tag}-{name}-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&temp);
@@ -24941,8 +24979,12 @@ mod tests {
         } else {
             builder
         };
+        let mut fonts = crate::ui_fonts::WindowFonts::default();
         let mut harness = builder.build_ui_state(
-            |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+            |ui, (shell, view): &mut (Shell, ViewState)| {
+                fonts.follow(shell.window_faces(), ui.ctx());
+                show(shell, ui, view, None);
+            },
             (shell, view),
         );
         let left = (window.x - SETTINGS_WIDTH) * 0.5 + SETTINGS_PAD;
@@ -24976,20 +25018,20 @@ mod tests {
                     let image = window_image(&mut harness);
                     std::fs::create_dir_all(dir).unwrap();
                     image
-                        .save(dir.join(format!("settings-xa-{name}-{page}-{part}.png")))
+                        .save(dir.join(format!("settings-{tag}-{name}-{page}-{part}.png")))
                         .unwrap();
                 }
                 assert!(words.len() > 5, "{page} {part}: {words:?}");
                 for (text, rect) in &words {
                     let bracketed = text.starts_with('[') && text.ends_with(']');
                     assert!(
-                        bracketed || plain.contains(text) || is_key(text),
+                        tag != "en-XA" || bracketed || plain.contains(text) || is_key(text),
                         "plain words on the {page} page: {text}"
                     );
                     // A letter's ink may stand a point outside its place.
                     assert!(
                         rect.left() >= left - 1.5 && rect.right() <= right + 1.5,
-                        "{text} at {rect:?} is not within {left}..{right}"
+                        "{tag}: {text} at {rect:?} is not within {left}..{right}"
                     );
                 }
                 for (at, (text, rect)) in words.iter().enumerate() {
@@ -24997,7 +25039,7 @@ mod tests {
                         let shared = rect.shrink(0.5).intersect(beside.shrink(0.5));
                         assert!(
                             !shared.is_positive(),
-                            "{text} at {rect:?} lies on {other} at {beside:?}"
+                            "{tag}: {text} at {rect:?} lies on {other} at {beside:?}"
                         );
                     }
                 }
@@ -25005,7 +25047,7 @@ mod tests {
                 for rect in boxes.iter().filter(|rect| rect.width() > 14.0) {
                     assert!(
                         rect.left() >= left - 0.5 && rect.right() <= right + 0.5,
-                        "a box at {rect:?} on the {page} page is not within {left}..{right}"
+                        "{tag}: a box at {rect:?} on the {page} page is not within {left}..{right}"
                     );
                 }
                 let end = seen == words;
@@ -25025,7 +25067,7 @@ mod tests {
             }
             assert!(
                 seen.iter().any(|(text, _)| *text == last),
-                "the foot of the {page} page was not reached: {seen:?}"
+                "{tag}: the foot of the {page} page was not reached: {seen:?}"
             );
         }
         // The words shown over a row are the page's too.

@@ -14,6 +14,7 @@ use cutlass::language::{Follower, system};
 use cutlass::menu;
 use cutlass::menubar::MENUS;
 use cutlass::shell::Shell;
+use cutlass::ui_fonts::{WindowFonts, draws, label};
 use cutlass::view::{ViewState, show};
 use cutlass_i18n::{Language, current, languages, set_current};
 use cutlass_settings::Settings;
@@ -68,11 +69,8 @@ impl Bench {
         let mut shell = Shell::new(decoders, encoders, settings);
         shell.keep_settings_file(self.file(), generation);
         shell.open_folder(&self.folder.join("project")).unwrap();
-        let builder = Harness::builder()
-            .with_size(egui::vec2(1280.0, 800.0))
-            // Every language is listed in its own script, and what the
-            // window's fonts lack is a box here.
-            .allow_missing_glyphs();
+        // A character no font draws stops the test.
+        let builder = Harness::builder().with_size(egui::vec2(1280.0, 800.0));
         let builder = if pictures().is_some() {
             builder.wgpu()
         } else {
@@ -84,6 +82,7 @@ impl Bench {
                 window
                     .changes
                     .extend(window.follower.follow(setting, ui.ctx()));
+                window.fonts.follow(window.shell.window_faces(), ui.ctx());
                 show(&mut window.shell, ui, &mut window.view, None);
                 if let Some(entries) = window.menu {
                     menu::show(
@@ -99,6 +98,7 @@ impl Bench {
                 shell,
                 view: ViewState::new(),
                 follower: Follower::default(),
+                fonts: WindowFonts::default(),
                 changes: Vec::new(),
                 menu: None,
             },
@@ -119,7 +119,8 @@ struct Window {
     shell: Shell,
     view: ViewState,
     follower: Follower,
-    /// What the menu bar and the fonts would be told.
+    fonts: WindowFonts,
+    /// What the menu bar would be told.
     changes: Vec<Language>,
     /// A right-click menu to draw over the window.
     menu: Option<&'static [menu::Entry<'static>]>,
@@ -194,7 +195,8 @@ fn a_language_picked_in_settings_shows_at_once_and_is_saved_and_the_system_comes
     list(&harness).click();
     harness.run_steps(4);
     for known in languages() {
-        harness.get_by_role_and_label(egui::accesskit::Role::RadioButton, known.name());
+        let name = label(*known, harness.state().shell.window_faces());
+        harness.get_by_role_and_label(egui::accesskit::Role::RadioButton, &name);
     }
     picture(&mut harness, "language-list");
     choose(&mut harness, other.name());
@@ -391,6 +393,62 @@ fn the_windows_menus_follow_the_language_there_and_back_twice() {
         }
         set(&mut harness, "en");
         assert_eq!(window_menus(&mut harness), english);
+    }
+}
+
+/// The menus in the real words of every language, drawn in the faces this
+/// computer has: a character none of them holds stops the test. A language
+/// it has no font for is skipped, and the test says so. With
+/// `CUTLASS_RENDER_DIR` set the pictures are kept to look at.
+#[test]
+fn the_menus_are_drawn_whole_in_every_language_this_computer_can_draw() {
+    use cutlass_model::TrackType;
+
+    let bench = Bench::new("every-language");
+    let mut harness = bench.window("en");
+    // Room for the longest menu, so that none of its rows is scrolled away.
+    harness.set_size(egui::vec2(1280.0, 1000.0));
+    harness.run_steps(2);
+    let english = window_menus(&mut harness);
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1000.0));
+    for language in languages() {
+        let tag = language.tag();
+        if !draws(*language, harness.state().shell.window_faces()) {
+            eprintln!("skipped {tag}: no font here draws it");
+            continue;
+        }
+        harness
+            .state_mut()
+            .shell
+            .update_settings(|settings| settings.language = tag.to_owned());
+        harness.run_steps(4);
+        assert_eq!(current(), *language);
+        for ((title, rows), (was, before)) in window_menus(&mut harness).iter().zip(&english) {
+            assert_eq!(
+                rows.len(),
+                before.len(),
+                "{was}, {title} in {tag}: {rows:?}"
+            );
+        }
+        let entries = menu::clip_entries_for(&TrackType::Video, true, true);
+        harness.state_mut().menu = Some(entries);
+        harness.run_steps(2);
+        picture(&mut harness, &format!("right-click-{tag}"));
+        let shown = painted(&harness);
+        for entry in entries {
+            let menu::Entry::Item(item) = entry else {
+                continue;
+            };
+            let words = item.label.text();
+            assert!(
+                shown
+                    .iter()
+                    .any(|(text, rect)| text == words && window.contains_rect(*rect)),
+                "{words} is not whole in {tag}"
+            );
+        }
+        harness.state_mut().menu = None;
+        harness.run_steps(2);
     }
 }
 

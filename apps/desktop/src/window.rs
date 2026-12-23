@@ -114,11 +114,14 @@ pub fn run() -> eframe::Result {
             }
             // Before the first frame, so no frame is laid out without them.
             crate::view::install_fonts(&creation.egui_ctx);
+            let mut fonts = crate::ui_fonts::WindowFonts::default();
+            fonts.follow(shell.window_faces(), &creation.egui_ctx);
             Ok(Box::new(DesktopWindow {
                 shell,
                 view: ViewState::new(),
                 last_time: None,
                 language,
+                fonts,
                 #[cfg(target_os = "macos")]
                 menu_bar: None,
             }))
@@ -183,6 +186,7 @@ struct DesktopWindow {
     view: ViewState,
     last_time: Option<f64>,
     language: crate::language::Follower,
+    fonts: crate::ui_fonts::WindowFonts,
     /// The system menu bar, kept for as long as the window is up.
     #[cfg(target_os = "macos")]
     menu_bar: Option<crate::menubar::Native>,
@@ -205,6 +209,7 @@ impl eframe::App for DesktopWindow {
         let language = self
             .language
             .follow(&self.shell.settings().language, ui.ctx());
+        self.fonts.follow(self.shell.window_faces(), ui.ctx());
         #[cfg(target_os = "macos")]
         if language.is_some()
             && let Some(bar) = self.menu_bar.as_mut()

@@ -1241,3 +1241,30 @@ fn an_island_and_a_tick_keep_their_way_in_a_window_that_is_turned_over() {
         assert_eq!(at, Some(pos2(300.0, 300.0)));
     });
 }
+
+/// What `CUTLASS_PARTS` runs of words that keep their way cost, as a long
+/// chat has, for `/usr/bin/time -l`: with a screen reader listening unless
+/// `CUTLASS_UNHEARD` is set, and in Arabic unless `CUTLASS_LATIN` is.
+#[test]
+#[ignore = "a measurement"]
+fn frames_of_many_parts() {
+    let parts = std::env::var("CUTLASS_PARTS").map_or(3_000, |parts| parts.parse().unwrap());
+    let latin = std::env::var_os("CUTLASS_LATIN").is_some();
+    within(language(if latin { "en" } else { "ar" }), || {
+        let ctx = context();
+        install(&ctx);
+        if std::env::var_os("CUTLASS_UNHEARD").is_none() {
+            ctx.enable_accesskit();
+        }
+        for _ in 0..50 {
+            let mut output = ctx.run_ui(input(vec![]), |ui| {
+                for part in 0..parts {
+                    let at = pos2(10.0, 10.0 + part as f32);
+                    let place = Rect::from_min_size(at, vec2(200.0, 20.0));
+                    let _ = island(ui, place, |ui| ui.put(place, egui::Label::new("words")));
+                }
+            });
+            output.textures_delta.clear();
+        }
+    });
+}

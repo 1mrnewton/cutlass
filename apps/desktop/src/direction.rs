@@ -652,11 +652,15 @@ impl Turned {
                 .map(|(layer, order)| maps.widget(pass, layer, order));
             let mut nodes = HashMap::new();
             if viewport.this_pass.accesskit_state.is_some() {
+                let held = widgets.layers();
+                let held = held.map(|(layer, widgets)| (*layer, widgets.len()));
+                let drawn = maps.widgets(pass, held);
                 for (layer, widgets) in widgets.layers() {
-                    for (order, widget) in widgets.iter().enumerate() {
-                        let map = maps.widget(pass, *layer, order);
-                        nodes.insert(widget.id.accesskit_id(), map);
-                    }
+                    let maps = drawn.get(layer).into_iter().flatten();
+                    nodes.extend(
+                        (widgets.iter().zip(maps))
+                            .map(|(widget, map)| (widget.id.accesskit_id(), *map)),
+                    );
                 }
             }
             (focus, nodes)

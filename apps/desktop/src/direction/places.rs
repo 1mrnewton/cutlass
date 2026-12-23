@@ -353,6 +353,32 @@ impl Maps {
         });
         inside.map_or_else(|| self.layer(layer), |index| self.region(index))
     }
+
+    /// How each widget of a pass is drawn, as [`Self::widget`] says of one,
+    /// for layers that hold so many. A long chat has a region for each run of
+    /// words, so they are gone through once and not for every widget.
+    pub fn widgets(
+        &self,
+        pass: &Pass,
+        layers: impl Iterator<Item = (LayerId, usize)>,
+    ) -> HashMap<LayerId, Vec<Map>> {
+        let mut widgets: HashMap<LayerId, Vec<Map>> = layers
+            .map(|(layer, count)| (layer, vec![self.layer(layer); count]))
+            .collect();
+        for (index, region) in pass.regions.iter().enumerate() {
+            if region.kind == Kind::Upright {
+                continue;
+            }
+            // One begun later lies in or after those before it.
+            if let Some(maps) = widgets.get_mut(&region.layer) {
+                let end = region.widgets.end.min(maps.len());
+                if let Some(within) = maps.get_mut(region.widgets.start..end) {
+                    within.fill(self.region(index));
+                }
+            }
+        }
+        widgets
+    }
 }
 
 pub(super) fn window(ctx: &Context) -> Map {
@@ -579,5 +605,82 @@ impl Pass {
                 .collect(),
             window: window(ctx),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn region(layer: LayerId, kind: Kind, widgets: Range<usize>) -> Region {
+        Region {
+            layer,
+            kind,
+            rect: Rect::ZERO,
+            outer: Rect::ZERO,
+            shapes: 0..0,
+            widgets,
+        }
+    }
+
+    /// `regions`, each with a map of its own.
+    fn drawn(regions: Vec<Region>) -> (Pass, Maps) {
+        #[allow(clippy::cast_precision_loss)]
+        let maps = Maps {
+            layers: vec![(LayerId::background(), Map::Flip(-1.0))],
+            regions: (0..regions.len())
+                .map(|index| Map::Shift(index as f32))
+                .collect(),
+            window: Map::Flip(-2.0),
+        };
+        let mut pass = Pass::new(egui::ViewportId::ROOT);
+        pass.regions = regions;
+        (pass, maps)
+    }
+
+    #[test]
+    fn all_widgets_at_once_are_drawn_as_each_of_them_is() {
+        let (back, menu) = (LayerId::background(), LayerId::debug());
+        let (pass, maps) = drawn(vec![
+            region(back, Kind::Island, 1..6),
+            // In the first, then over nothing, then not one of the widgets'.
+            region(back, Kind::Cover, 2..4),
+            region(menu, Kind::Field, 0..1),
+            region(back, Kind::Upright, 0..usize::MAX),
+            region(back, Kind::Field, 7..7),
+            // Never ended, and begun past the last widget.
+            region(back, Kind::Island, 8..usize::MAX),
+            region(back, Kind::Island, 40..usize::MAX),
+        ]);
+        let all = maps.widgets(&pass, [(back, 10), (menu, 3)].into_iter());
+        for (layer, count) in [(back, 10), (menu, 3)] {
+            let each: Vec<Map> = (0..count)
+                .map(|order| maps.widget(&pass, layer, order))
+                .collect();
+            assert_eq!(all[&layer], each);
+        }
+        let own = [-1.0, 0.0, 1.0, 1.0, 0.0, 0.0, -1.0, -1.0, 5.0, 5.0];
+        let shown = own.map(|at| {
+            if at < 0.0 {
+                Map::Flip(at)
+            } else {
+                Map::Shift(at)
+            }
+        });
+        assert_eq!(all[&back], shown);
+    }
+
+    /// Each widget looking through all regions is five thousand million
+    /// steps here, which takes minutes; going through them once takes none.
+    #[test]
+    fn a_chat_of_very_many_parts_is_gone_through_once() {
+        const MANY: usize = 100_000;
+        let back = LayerId::background();
+        let regions = (0..MANY).map(|at| region(back, Kind::Island, at..at + 1));
+        let (pass, maps) = drawn(regions.collect());
+        let from = std::time::Instant::now();
+        let all = maps.widgets(&pass, [(back, MANY)].into_iter());
+        assert!(from.elapsed().as_secs() < 5, "{:?}", from.elapsed());
+        assert_eq!(all[&back].last(), Some(&maps.region(MANY - 1)));
     }
 }

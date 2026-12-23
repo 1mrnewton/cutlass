@@ -101,6 +101,12 @@ impl Shell {
         }
     }
 
+    /// The draft of each level above the open compound clip, the project
+    /// first; none on the project.
+    pub(super) fn outer_drafts(&self) -> impl Iterator<Item = &Draft> + Clone {
+        self.outer.iter().map(|outer| outer.session.draft())
+    }
+
     /// How many compound clips deep the window is: 0 on the project.
     #[must_use]
     pub fn compound_depth(&self) -> usize {

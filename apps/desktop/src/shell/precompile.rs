@@ -14,6 +14,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
 
 use cutlass_codec::{CodecId, ContainerId};
 use cutlass_model::{Draft, FrameRate, MaterialRef, SegmentId, TimeRange, template_length};
@@ -23,15 +24,69 @@ use cutlass_session::Session;
 use super::render_space::touch;
 use super::{Shell, ShellError, export_failure, locate};
 
-/// The draft's id and revision a copy was made from, and the copy.
-type Made = (String, u64, Option<Rc<Session>>);
+/// How often a copy in use looks whether its files are still in the
+/// folder. Another Cutlass on the same folder can delete one for room.
+const FILE_LOOK: Duration = Duration::from_secs(1);
+/// A file played that was last marked as used longer ago than this is
+/// marked again, so one played every day outlasts renders left behind.
+const USED_AGAIN: Duration = Duration::from_secs(60 * 60);
+
+/// A copy of the open draft and what it was made from.
+struct Made {
+    /// The draft's id and revision.
+    id: String,
+    revision: u64,
+    /// `None` when no clip in the draft has a file.
+    copy: Option<Rc<Session>>,
+    /// The files the copy plays.
+    files: Vec<PathBuf>,
+    /// When the files were last seen in the folder.
+    seen: Instant,
+}
+
+impl Made {
+    /// The copy for the draft `id` at `revision`, or `None` when this one
+    /// is of another draft or a file it plays has gone. The files are
+    /// looked for once every [`FILE_LOOK`], not on every frame.
+    fn copy_for(&mut self, id: &str, revision: u64, now: Instant) -> Option<Option<Rc<Session>>> {
+        if self.id != id || self.revision != revision {
+            return None;
+        }
+        if now.saturating_duration_since(self.seen) >= FILE_LOOK {
+            if !self.files.iter().all(|file| file.is_file()) {
+                return None;
+            }
+            self.seen = now;
+        }
+        Some(self.copy.clone())
+    }
+}
+
+/// Whether `file` is there, marking it as used now when it has not been
+/// for [`USED_AGAIN`].
+fn played(file: &std::path::Path) -> bool {
+    let Ok(meta) = std::fs::metadata(file) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    let stale = meta
+        .modified()
+        .ok()
+        .and_then(|used| SystemTime::now().duration_since(used).ok())
+        .is_some_and(|ago| ago >= USED_AGAIN);
+    if stale {
+        touch(file);
+    }
+    true
+}
 
 /// The preview's copy of the open draft with each pre-processed clip
 /// playing its file, made again when the draft changes.
 #[derive(Default)]
 pub(crate) struct Precompiled {
-    /// The draft's id and revision the copy was made from, and the copy:
-    /// `None` when no clip in it has a file.
+    /// The copy last made.
     made: RefCell<Option<Made>>,
     /// Pictures of the copy, apart from the timeline's.
     pub(crate) cache: RefCell<FrameCache>,
@@ -189,6 +244,10 @@ impl Shell {
     /// pre-processed clip playing its file, or `None` when no clip has one
     /// and the draft itself is drawn.
     pub(crate) fn precompiled_session(&self) -> Option<Rc<Session>> {
+        self.precompiled_session_at(Instant::now())
+    }
+
+    fn precompiled_session_at(&self, now: Instant) -> Option<Rc<Session>> {
         let session = self.session.as_ref()?;
         let draft = session.draft();
         if draft.materials.drafts.is_empty() {
@@ -196,22 +255,21 @@ impl Shell {
         }
         let id = draft.id.to_string();
         let revision = session.revision();
-        if let Some((seen, at, made)) = self.precompiled.made.borrow().as_ref()
-            && *seen == id
-            && *at == revision
+        if let Some(made) = self.precompiled.made.borrow_mut().as_mut()
+            && let Some(copy) = made.copy_for(&id, revision, now)
         {
-            return made.clone();
+            return copy;
         }
         let folder = self.renders_folder();
         let mut copy = draft.clone();
-        let mut any = false;
+        let mut files = Vec::new();
         for material in &mut copy.materials.drafts {
             let Some(inside) = material.draft.as_deref() else {
                 continue;
             };
             let key = key_of(inside);
             let path = file_for(&folder, key);
-            if !path.is_file() {
+            if !played(&path) {
                 continue;
             }
             let length = template_length(inside);
@@ -219,16 +277,22 @@ impl Shell {
                 cutlass_export::stand_in(inside, &path, &TimeRange::new(0, length.0), key);
             stand.id = format!("precompiled-{key:016x}").into();
             material.draft = Some(Box::new(stand));
-            any = true;
+            files.push(path);
         }
-        let made = any.then(|| {
+        let made = (!files.is_empty()).then(|| {
             // Its own id per revision, so a picture drawn from one copy is
             // never taken for another's.
             copy.id = format!("{id}-precompiled-{revision}").into();
             Rc::new(Session::open(copy))
         });
         self.precompiled.cache.borrow_mut().clear();
-        *self.precompiled.made.borrow_mut() = Some((id, revision, made.clone()));
+        *self.precompiled.made.borrow_mut() = Some(Made {
+            id,
+            revision,
+            copy: made.clone(),
+            files,
+            seen: now,
+        });
         made
     }
 }

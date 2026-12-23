@@ -73,17 +73,32 @@ impl Shell {
     /// Hold the folder of renders and pre-processed clips to its budget.
     pub(super) fn prune_renders(&mut self) {
         let went = prune(&self.renders_folder(), self.renders.budget(), || {
-            let inside = self
-                .draft()
-                .into_iter()
-                .flat_map(|draft| &draft.materials.drafts)
-                .filter_map(|material| material.draft.as_deref())
-                .map(precompile::key_of);
-            inside.chain(self.render_key_now()).collect()
+            self.keys_played()
         });
         if went {
             self.renders.forget_gone();
+            // Its copy may name a file that went.
+            self.precompiled.forget();
         }
+    }
+
+    /// The keys of every file the open project can play as it is: the
+    /// renders and the pre-processed clips of the draft in the window and,
+    /// with a compound clip open, of each level above it. Back from the
+    /// inside shows those levels again without another look in the folder.
+    fn keys_played(&self) -> HashSet<u64> {
+        let mut keys: HashSet<u64> = self.render_key_now().into_iter().collect();
+        let above = self.outer_drafts();
+        keys.extend(above.clone().map(cutlass_export::render_key));
+        keys.extend(
+            self.draft()
+                .into_iter()
+                .chain(above)
+                .flat_map(|draft| &draft.materials.drafts)
+                .filter_map(|material| material.draft.as_deref())
+                .map(precompile::key_of),
+        );
+        keys
     }
 }
 

@@ -2125,7 +2125,8 @@ fn animation_side(
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(6.0);
-        let presets = cutlass_editor::animation_choices(kind, letters, animations.spaced).into_iter();
+        let presets =
+            cutlass_editor::animation_choices(kind, letters, animations.spaced).into_iter();
         let tiles = std::iter::once(("None", None)).chain(
             presets.map(|preset| (preset.name, Some((preset.resource_id, preset.duration)))),
         );

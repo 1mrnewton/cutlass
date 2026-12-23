@@ -1,8 +1,8 @@
 //! A clip's in and out animations, as the Animation panels show them.
 
 use cutlass_model::{
-    ANIMATION_PRESETS, AnimType, AnimationPreset, Draft, TrackType, animation_preset,
-    in_space, segment_animations,
+    ANIMATION_PRESETS, AnimType, AnimationPreset, Draft, TrackType, animation_preset, in_space,
+    segment_animations,
 };
 use cutlass_session::{Micros, SegmentId};
 

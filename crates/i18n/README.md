@@ -74,7 +74,8 @@ A message that is not translated yet shows in English and is only a warning, so
 it never holds up a feature. The release's summary lists what is still missing.
 
 To change English words, edit them and do steps 3 to 5: the translations made
-from the old words come up again. To take a message away, delete it from the
+from the old words come up again. To correct a translation, change its words in place
+and leave the line above them. To take a message away, delete it from the
 code and the English, then run `cargo run -p i18n -- tidy`, which takes it out of
 every other language.
 

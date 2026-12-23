@@ -4379,12 +4379,15 @@ const PROXY_CLOCK_ROOM: f32 = 16.0;
 fn paint_proxy_clock(painter: &egui::Painter, center: Pos2, seconds: f64) {
     const RADIUS: f32 = 5.5;
     let stroke = egui::Stroke::new(1.2, tokens::MUTED);
-    painter.circle_stroke(center, RADIUS, stroke);
     let turn = (seconds / 2.0).fract() as f32 * std::f32::consts::TAU;
-    for (angle, reach) in [(turn, RADIUS - 1.8), (turn / 12.0, RADIUS - 3.0)] {
-        let hand = Vec2::new(angle.sin(), -angle.cos()) * reach;
-        painter.line_segment([center, center + hand], stroke);
-    }
+    let face = Rect::from_center_size(center, Vec2::splat(2.0 * RADIUS));
+    upright(painter, face, |painter| {
+        painter.circle_stroke(center, RADIUS, stroke);
+        for (angle, reach) in [(turn, RADIUS - 1.8), (turn / 12.0, RADIUS - 3.0)] {
+            let hand = Vec2::new(angle.sin(), -angle.cos()) * reach;
+            painter.line_segment([center, center + hand], stroke);
+        }
+    });
 }
 
 /// The badge before the name of a file that plays its proxy. Returns the
@@ -12511,6 +12514,52 @@ mod tests {
         let mut kept: Vec<i64> = textures.shown.keys().map(|key| key.time.0).collect();
         kept.sort_unstable();
         assert_eq!(kept, [0, 6, 7]);
+    }
+
+    #[test]
+    fn a_proxy_clock_runs_clockwise_in_every_language() {
+        // Half a second on, the long hand points at three, and then goes down.
+        let hands = |tag: &str, time: f64| -> Vec<Vec2> {
+            let language = cutlass_i18n::Language::from_tag(tag).unwrap();
+            cutlass_i18n::within(language, || {
+                let ctx = egui::Context::default();
+                crate::direction::install(&ctx);
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0))),
+                    time: Some(time),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    let card = BinCard {
+                        id: "movie".to_owned(),
+                        name: "movie.mp4".to_owned(),
+                        meta: String::new(),
+                        on_timeline: false,
+                        look: CardLook::Swatch,
+                    };
+                    let place = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::splat(120.0));
+                    let making = crate::shell::ProxyState::Making(None);
+                    paint_bin_card(ui, place, 90.0, &card, false, making);
+                });
+                output.textures_delta.clear();
+                let hands = output.shapes.iter().filter_map(|one| match one.shape {
+                    egui::Shape::LineSegment { points, .. } => Some(points[1] - points[0]),
+                    _ => None,
+                });
+                hands.collect()
+            })
+        };
+        for time in [0.5, 0.7] {
+            let english = hands("en", time);
+            assert_eq!(english.len(), 2, "a long hand and a short one");
+            assert!(english[0].x > 1.0, "{english:?}");
+            for (english, arabic) in english.iter().zip(hands("ar", time)) {
+                assert!(
+                    (*english - arabic).length() < 0.01,
+                    "{english:?} {arabic:?}"
+                );
+            }
+        }
     }
 
     #[test]

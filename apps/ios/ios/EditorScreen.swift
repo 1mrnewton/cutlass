@@ -445,9 +445,7 @@ struct EditorScreen: View {
                 .disabled(!model.hasClips)
                 .accessibilityLabel("Full screen")
                 .padding(.trailing, 10)
-            Text(clock(timeUs: model.playheadUs) + " / " + clock(timeUs: model.durationUs))
-                .font(.footnote.monospacedDigit())
-                .foregroundStyle(.white.opacity(0.7))
+            PlayClock(model: model)
             Spacer()
             if let keys = model.keys, keys.inSpan {
                 Button { panel = .graphs } label: { HugeIcon("graphs") }
@@ -915,5 +913,18 @@ struct WaitSpinner: View {
             try? await Task.sleep(for: .milliseconds(300))
             if !Task.isCancelled { waited = true }
         }
+    }
+}
+
+/// The playhead's time and the project's length. A view of its own: read
+/// in the editor screen, the playhead built the whole screen and its
+/// timeline again on every step of play or a scrub.
+private struct PlayClock: View {
+    let model: EditorModel
+
+    var body: some View {
+        Text(clock(timeUs: model.playheadUs) + " / " + clock(timeUs: model.durationUs))
+            .font(.footnote.monospacedDigit())
+            .foregroundStyle(.white.opacity(0.7))
     }
 }

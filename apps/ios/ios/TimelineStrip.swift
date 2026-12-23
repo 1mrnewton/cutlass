@@ -169,10 +169,14 @@ struct TimelineStrip: View {
                 model.refreshStrip(halfWidth: middle)
             }
             .onChange(of: model.pixelSize) { model.refreshStrip(halfWidth: middle) }
-            // Time sliding under a held edge moves the edge too.
-            .onChange(of: model.playheadUs) {
-                updateSnap()
-                if trimming != nil { askTrimFilm() }
+            // Time sliding under a held edge moves the edge too. Watched
+            // from a view of its own: read here, each step of the playhead
+            // built every row again.
+            .background {
+                PlayheadWatch(model: model) {
+                    updateSnap()
+                    if trimming != nil { askTrimFilm() }
+                }
             }
             .onChange(of: model.rows) {
                 model.refreshStrip(halfWidth: middle)
@@ -1332,6 +1336,19 @@ struct KeyDiamond: View {
             .frame(width: Self.side / 1.414, height: Self.side / 1.414)
             .rotationEffect(.degrees(45))
             .frame(width: Self.side, height: Self.side)
+    }
+}
+
+/// Calls `moved` each time the playhead moves, and draws nothing. The
+/// strip hears of a step through it without being built again itself.
+private struct PlayheadWatch: View {
+    let model: EditorModel
+    let moved: () -> Void
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .onChange(of: model.playheadUs) { moved() }
     }
 }
 

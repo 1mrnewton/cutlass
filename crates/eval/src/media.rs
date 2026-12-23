@@ -363,7 +363,7 @@ impl OpenClips {
         let mut near = HashSet::new();
         for (row, track) in draft.tracks.iter().enumerate() {
             for (place, segment) in track.segments.iter().enumerate() {
-                let range = segment.target;
+                let range = &segment.target;
                 let end = range.start.0.saturating_add(range.duration.0);
                 if end.saturating_add(LINGER.0) >= time
                     && crate::transition::first_drawn(draft, row, place)

@@ -460,11 +460,14 @@ unsafe extern "C" {
 
     pub static kCVImageBufferTransferFunction_ITU_R_2020: *const c_void;
 
-    pub fn CVBufferCopyAttachment(
+    /// Borrowed from the buffer. The call that returns it retained,
+    /// `CVBufferCopyAttachment`, is only in macOS 12 and later, and an app
+    /// that names it is killed on macOS 11 when it is first called.
+    pub fn CVBufferGetAttachment(
         buffer: *mut c_void,
         key: *const c_void,
         mode: *mut u32,
-    ) -> *mut c_void;
+    ) -> *const c_void;
 
     pub fn CVBufferSetAttachment(
         buffer: *mut c_void,

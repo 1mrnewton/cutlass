@@ -6,9 +6,9 @@
 //! made the clip plays its own file. A clip inside a compound clip asks for
 //! it as any other does, so every finder walks the draft here.
 
-use cutlass_engine::{contributes_sound, track_is_muted};
+use cutlass_engine::contributes_sound;
 use cutlass_model::{
-    Draft, DraftId, MaterialRef, Segment, SegmentId, TimeRange, TrackAttribute, matte_sources,
+    Draft, DraftId, MaterialRef, PlayedRows, Segment, SegmentId, TimeRange, matte_sources,
 };
 
 use crate::nest::{descend, skips_child};
@@ -21,10 +21,12 @@ pub struct NestedClip<'a> {
     pub draft: &'a Draft,
     pub segment: &'a Segment,
     /// It is drawn, or cuts a clip that is: neither it nor a compound clip
-    /// it is in is hidden.
+    /// it is in is hidden, nor is it on an angle its multi-camera clip does
+    /// not show.
     pub drawn: bool,
     /// Its sound is mixed: neither it nor a compound clip it is in is off,
-    /// silent or on a muted row.
+    /// silent or on a muted row, nor is it on an angle its multi-camera
+    /// clip does not sound.
     pub heard: bool,
 }
 
@@ -34,12 +36,14 @@ pub struct NestedClip<'a> {
 #[must_use]
 pub fn nested_clips<'a>(draft: &'a Draft, range: Option<&TimeRange>) -> Vec<NestedClip<'a>> {
     let mut clips = Vec::new();
-    walk(draft, range, (true, true), &[], &mut clips);
+    let rows = PlayedRows::plain();
+    walk(draft, &rows, range, (true, true), &[], &mut clips);
     clips
 }
 
 fn walk<'a>(
     draft: &'a Draft,
+    rows: &PlayedRows<'_>,
     range: Option<&TimeRange>,
     (drawn, heard): (bool, bool),
     ancestors: &[DraftId],
@@ -47,8 +51,8 @@ fn walk<'a>(
 ) {
     let sources = matte_sources(draft);
     for track in &draft.tracks {
-        let hidden = track.attribute.contains(TrackAttribute::HIDE);
-        let muted = track_is_muted(track);
+        let hidden = !rows.drawn(track);
+        let muted = !rows.heard(track);
         for segment in &track.segments {
             if range.is_some_and(|range| !segment.target.overlaps(range).unwrap_or(false)) {
                 continue;
@@ -70,7 +74,8 @@ fn walk<'a>(
                 && !skips_child(draft, child, ancestors)
             {
                 let chain = descend(ancestors, &draft.id);
-                walk(child, None, (drawn, heard), &chain, clips);
+                let rows = PlayedRows::of(material, segment);
+                walk(child, &rows, None, (drawn, heard), &chain, clips);
             }
         }
     }

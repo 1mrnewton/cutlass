@@ -180,14 +180,16 @@ fn sound_on(inside: &Draft, row: &Track) -> Sound {
     row.segments
         .iter()
         .filter(|clip| clip.visible)
-        .map(|clip| match inside.materials.get(clip.material_id.as_str()) {
-            Some(MaterialRef::Audio(_)) => Sound::Known,
-            Some(MaterialRef::Video(video)) if video.has_sound_separated => Sound::None,
-            Some(MaterialRef::Video(video)) if video.has_audio => Sound::Known,
-            Some(MaterialRef::Video(video)) if video.kind == "video" => Sound::Perhaps,
-            Some(MaterialRef::Draft(_)) => Sound::Perhaps,
-            _ => Sound::None,
-        })
+        .map(
+            |clip| match inside.materials.get(clip.material_id.as_str()) {
+                Some(MaterialRef::Audio(_)) => Sound::Known,
+                Some(MaterialRef::Video(video)) if video.has_sound_separated => Sound::None,
+                Some(MaterialRef::Video(video)) if video.has_audio => Sound::Known,
+                Some(MaterialRef::Video(video)) if video.kind == "video" => Sound::Perhaps,
+                Some(MaterialRef::Draft(_)) => Sound::Perhaps,
+                _ => Sound::None,
+            },
+        )
         .max()
         .unwrap_or(Sound::None)
 }

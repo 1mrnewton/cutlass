@@ -19,9 +19,7 @@ use cutlass_audio::{
     Ear, FadeCurve, FadeSpan, downmix, fade_window, fill_channel, limit, resample, stretch,
 };
 use cutlass_codec::access::{ChannelLayout, Pcm};
-use cutlass_model::{
-    Draft, FillChannel, KeyframeGraph, MaterialRef, Micros, Segment, Track, TrackAttribute,
-};
+use cutlass_model::{Draft, FillChannel, KeyframeGraph, MaterialRef, Micros, Segment, Track};
 
 use crate::clock::ClockKind;
 use crate::error::EngineError;

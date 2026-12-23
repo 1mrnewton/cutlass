@@ -15,6 +15,8 @@
 //! onto a canvas the parent's size through the compound's pose (see
 //! [`cutlass_model::GroupPose`]), so nothing is cut at its canvas's edge
 //! and, in 3D, its clips keep their own depth and turn about its pivot.
+//! A multi-camera clip's child is played with only the angle it shows
+//! drawn (see [`cutlass_model::played_inside`]).
 //! Playback does not read `sub_draft_stack`.
 
 use cutlass_compositor::Device;
@@ -286,9 +288,10 @@ fn place_child<D: Device>(
         return Ok(None);
     };
     let crop = material.crop;
-    let Some(child) = material.draft.as_deref() else {
+    let Some(child) = material.played(segment) else {
         return Ok(None);
     };
+    let child = child.as_ref();
     if skips_child(draft, child, pass.ancestors) {
         return Ok(None);
     }
@@ -481,6 +484,9 @@ fn covers(start: i64, duration: i64, time: i64) -> bool {
 
 #[cfg(test)]
 mod frameless_tests;
+
+#[cfg(test)]
+mod multicam_tests;
 
 #[cfg(test)]
 mod tests {

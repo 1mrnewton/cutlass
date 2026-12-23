@@ -1220,16 +1220,19 @@ pub fn effect_stack(
 /// A hidden clip, a clip on a hidden row and an effect bound to a clip the
 /// draft no longer has are drawn by neither, and are not named. A compound
 /// that covers any of `range` names every recipe effect clip its child
-/// has, whichever part of the child it plays.
+/// has, whichever part of the child it plays, and a multi-camera clip only
+/// those of the angle it shows.
 #[must_use]
 pub fn recipe_effect_clips(draft: &Draft, range: &TimeRange) -> Vec<SegmentId> {
     let mut clips = Vec::new();
-    recipe_clips_in(draft, Some(range), &[], &mut clips);
+    let rows = cutlass_model::PlayedRows::plain();
+    recipe_clips_in(draft, &rows, Some(range), &[], &mut clips);
     clips
 }
 
 fn recipe_clips_in(
     draft: &Draft,
+    rows: &cutlass_model::PlayedRows<'_>,
     range: Option<&TimeRange>,
     ancestors: &[DraftId],
     clips: &mut Vec<SegmentId>,
@@ -1237,7 +1240,7 @@ fn recipe_clips_in(
     let shown = draft
         .tracks
         .iter()
-        .filter(|track| !track.attribute.contains(TrackAttribute::HIDE))
+        .filter(|track| rows.drawn(track))
         .flat_map(|track| &track.segments)
         .filter(|segment| {
             segment.visible
@@ -1253,14 +1256,20 @@ fn recipe_clips_in(
                     && !crate::nest::skips_child(draft, child, ancestors)
                 {
                     let chain = crate::nest::descend(ancestors, &draft.id);
-                    recipe_clips_in(child, None, &chain, clips);
+                    let rows = cutlass_model::PlayedRows::of(material, segment);
+                    recipe_clips_in(child, &rows, None, &chain, clips);
                 }
             }
             Some(MaterialRef::Effect(_) | MaterialRef::VideoEffect(_) | MaterialRef::Plugin(_)) => {
                 let recipe = segment_package_id(draft, segment).and_then(find_recipe);
-                let bound_to_nothing = segment
-                    .bound_clip()
-                    .is_some_and(|clip| find_segment(draft, &clip).is_none());
+                // An angle the multi-camera clip does not show is not there
+                // to run on either.
+                let bound_to_nothing = segment.bound_clip().is_some_and(|clip| {
+                    find_segment(draft, &clip).is_none_or(|(row, _)| {
+                        let row = &draft.tracks[row];
+                        rows.is_angle(row) && !rows.drawn(row)
+                    })
+                });
                 if recipe.is_some() && !bound_to_nothing {
                     clips.push(segment.id.clone());
                 }

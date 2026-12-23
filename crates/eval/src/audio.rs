@@ -197,9 +197,10 @@ where
     else {
         return Ok(Compound::Media);
     };
-    let Some(child) = material.draft.as_deref() else {
+    let Some(child) = material.played(segment) else {
         return Ok(Compound::Drop);
     };
+    let child = child.as_ref();
     if skips_child(draft, child, ancestors) {
         return Ok(Compound::Drop);
     }

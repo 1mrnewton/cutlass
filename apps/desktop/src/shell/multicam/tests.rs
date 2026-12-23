@@ -620,6 +620,31 @@ fn flatten_leaves_plain_clips_and_the_kept_sound() {
     assert_eq!(played, ["wide.wav", "close.wav"]);
 }
 
+/// Slowed, sped up and played backwards, one cut changes and the others go
+/// on sharing the one clip, so its names and sound stay set for them all.
+#[test]
+fn one_cut_plays_at_another_speed_and_backwards() {
+    let temp = Temp::new();
+    let mut desktop = made(&temp);
+    let (left, right) = cut_at(&mut desktop, 10);
+    desktop.select(Some(right.clone()));
+    let (from, to) = span(&desktop, &right);
+    one_step(&mut desktop, |desktop| desktop.set_speed(2.0).unwrap());
+    assert_eq!(span(&desktop, &right), (from, from + (to - from) / 2));
+    assert!(desktop.reverse_enabled() && !desktop.reversed());
+    one_step(&mut desktop, |desktop| desktop.toggle_reverse().unwrap());
+    assert!(desktop.reversed());
+    let draft = desktop.draft().unwrap();
+    let clip = |id: &SegmentId| super::locate(draft, id).unwrap().0;
+    assert_eq!(clip(&left).material_id, clip(&right).material_id);
+    assert_eq!(view(&desktop).shown, "angle-2");
+    refused(
+        &mut desktop,
+        "the clip plays backwards; turn Reverse off first",
+        Shell::flatten_multicam,
+    );
+}
+
 #[test]
 fn a_gap_in_an_angle_is_said_with_what_to_do() {
     let temp = Temp::new();
@@ -788,3 +813,5 @@ fn a_transition_stops_a_rolled_cut_where_it_still_fits() {
     let frame = cutlass_editor::frame_margin(desktop.draft().unwrap()).0;
     assert!(kept > frame && kept < 2 * SECOND, "{kept}");
 }
+
+mod real_edit;

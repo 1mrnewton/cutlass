@@ -644,6 +644,10 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     fun endExport() {
         exporting = false
         reload()
+        speechAfterExport?.let { clip ->
+            speechAfterExport = null
+            transcribe(clip)
+        }
     }
 
     // Edits
@@ -2186,7 +2190,12 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     }
 
     /** Download the model, then hear the clip that waited for it. */
-    fun acceptSpeechModel() {
+    fun acceptSpeechModel() = acceptSpeechModel { root, wanted, progress ->
+        downloadSpeechModelOf(root, wanted, progress)
+    }
+
+    /** [acceptSpeechModel] with the download given, off the main thread, for a test. */
+    internal fun acceptSpeechModel(download: (String, String, SpeechProgress) -> Unit) {
         askSpeechModel = false
         val clip = speechClip ?: return
         speechClip = null
@@ -2197,7 +2206,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         val wanted = chosenSpeechModel().id
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { downloadSpeechModelOf(root, wanted, speechProgress) }
+                runCatching { download(root, wanted, speechProgress) }
             }
             result.onSuccess { transcribe(clip) }.onFailure {
                 speech = null
@@ -2209,10 +2218,22 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     /** Stop the download; what came in is kept. */
     fun stopSpeech() {
         speechStop = true
+        if (speechAfterExport != null) {
+            speechAfterExport = null
+            speech = null
+        }
     }
 
+    /** The clip to hear once the export that has the editor ends: its model came in meanwhile. */
+    private var speechAfterExport: String? = null
+
     private fun transcribe(clip: String) {
-        val editor = offMain ?: return
+        val editor = offMain
+        if (editor == null) {
+            // The banner stays: the captions still come, after the export.
+            if (exporting) speechAfterExport = clip else speech = null
+            return
+        }
         speech = SpeechWork(SpeechStage.LOADING)
         scope.launch {
             val result = withContext(Dispatchers.Default) {

@@ -347,15 +347,18 @@ fn a_fade_stays_whole_or_is_refused() {
             span("flat-sound-2", 2.0, 6.0)
         ]
     );
-    let sound = bench.segment("flat-sound-1");
-    let fades = sound.extra_material_refs.iter();
-    let kept: Vec<_> = fades
-        .filter_map(|id| match bench.draft().materials.get(id.as_str()) {
+    let kept = |id: &str| -> Vec<(Micros, Micros)> {
+        let refs = bench.segment(id).extra_material_refs.iter();
+        refs.filter_map(|id| match bench.draft().materials.get(id.as_str()) {
             Some(MaterialRef::Fade(fade)) => Some((fade.fade_in_duration, fade.fade_out_duration)),
             _ => None,
         })
-        .collect();
-    assert_eq!(kept, [(Micros(S), Micros(S))]);
+        .collect()
+    };
+    // A fade is the picture's as much as the sound's.
+    assert_eq!(kept("flat-sound-1"), [(Micros(S), Micros(S))]);
+    assert_eq!(kept("flat-1"), [(Micros(S), Micros(S))]);
+    assert_eq!(kept("flat-2"), []);
 
     // The recorder fades in over its first 5 s, and the clip starts at 4 s.
     let mut bench = edited(1.0, |draft| {
@@ -736,9 +739,11 @@ fn footage_comes_out_of_the_clip_under_a_free_id() {
         let one = videos.find(|video| video.id.as_str() == "m-one").unwrap();
         one.path = "/another.mp4".to_owned();
     };
-    let edits: [(&dyn Fn(&mut Draft), &str); 2] = [(&gone, "/one.mp4"), (&taken, "/another.mp4")];
-    for (edit, path) in edits {
-        let mut bench = edited(1.0, edit);
+    for (bench, path) in [
+        (edited(1.0, gone), "/one.mp4"),
+        (edited(1.0, taken), "/another.mp4"),
+    ] {
+        let mut bench = bench;
         bench.apply(flat("cam", "kept"));
         assert_eq!(one(bench.draft()), path);
         let first = plays(bench.draft(), bench.segment("flat-1"));

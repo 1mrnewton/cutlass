@@ -112,7 +112,7 @@ impl std::fmt::Display for FlattenError {
             ),
             Self::Fade { clip } => write!(
                 f,
-                "a sound fade of clip \"{clip}\" would be cut through; take the fade off first"
+                "a fade of clip \"{clip}\" would be cut through; take the fade off first"
             ),
             Self::Gap { at } => write!(
                 f,
@@ -909,6 +909,37 @@ fn part_of_fade(
     Ok((into > 0 || out > 0).then_some(fade))
 }
 
+/// The fade `span` of an angle's clip has through `cut`. It fades the
+/// picture as it does the sound.
+fn faded(
+    draft: &Draft,
+    inside: &Draft,
+    cut: &Cut,
+    span: &Span<'_>,
+) -> Result<Option<MaterialAudioFade>, EditError> {
+    let child = span.child;
+    let spanned = (span.start, span.end);
+    match (fade_of(draft, &cut.clip), fade_of(inside, child)) {
+        (Some(_), Some(_)) => Err(FlattenError::TwoVolumes {
+            cut: cut.clip.id.clone(),
+            clip: child.id.clone(),
+        }
+        .into()),
+        (Some(fade), None) => part_of_fade(fade, (cut.start(), cut.end()), spanned, &cut.clip.id),
+        (None, Some(mut fade)) => {
+            let slow = 1.0 / cut.speed;
+            fade.fade_in_duration = Micros(scaled(fade.fade_in_duration.0, slow));
+            fade.fade_out_duration = Micros(scaled(fade.fade_out_duration.0, slow));
+            let start = span
+                .start
+                .saturating_add(scaled(child.target.start.0 - span.from, slow));
+            let owner = (start, start + scaled(child.target.duration.0, slow));
+            part_of_fade(fade, owner, spanned, &child.id)
+        }
+        (None, None) => Ok(None),
+    }
+}
+
 /// How `span` of an angle's clip sounds through `cut`.
 fn heard(draft: &Draft, inside: &Draft, cut: &Cut, span: &Span<'_>) -> Result<Heard, EditError> {
     let child = span.child;
@@ -936,19 +967,6 @@ fn heard(draft: &Draft, inside: &Draft, cut: &Cut, span: &Span<'_>) -> Result<He
     let since = scaled(child.target.start.0 - span.from, slow);
     retime(&mut inner, slow, since, cut.clip.volume * gain);
     outer.append(&mut inner);
-    let spanned = (span.start, span.end);
-    let fade = match (fade_of(draft, &cut.clip), fade_of(inside, child)) {
-        (Some(_), Some(_)) => return Err(two().into()),
-        (Some(fade), None) => part_of_fade(fade, (cut.start(), cut.end()), spanned, &cut.clip.id)?,
-        (None, Some(mut fade)) => {
-            fade.fade_in_duration = Micros(scaled(fade.fade_in_duration.0, slow));
-            fade.fade_out_duration = Micros(scaled(fade.fade_out_duration.0, slow));
-            let start = span.start.saturating_add(since);
-            let owner = (start, start + scaled(child.target.duration.0, slow));
-            part_of_fade(fade, owner, spanned, &child.id)?
-        }
-        (None, None) => None,
-    };
     let plain = |speed: f64| (speed - 1.0).abs() <= 1e-9;
     let tone = if plain(own) {
         cut.clip.is_tone_modify
@@ -964,7 +982,7 @@ fn heard(draft: &Draft, inside: &Draft, cut: &Cut, span: &Span<'_>) -> Result<He
     Ok(Heard {
         volume: child.volume * cut.clip.volume * gain,
         keys: outer,
-        fade,
+        fade: faded(draft, inside, cut, span)?,
         normalize,
         fill: child.fill_channel.or(cut.clip.fill_channel),
         tone,
@@ -1310,6 +1328,8 @@ impl Maker {
             ) {
                 clip.volume = 0.0;
             }
+            let fade = faded(draft, inside, cut, span)?;
+            set_fade(draft, &mut clip, fade)?;
             return Ok(clip);
         }
         let sound = heard(draft, inside, cut, span)?;
@@ -1413,14 +1433,24 @@ fn set_sound(draft: &mut Draft, clip: &mut Segment, sound: Heard) -> Result<(), 
     clip.normalize = sound.normalize;
     clip.fill_channel = sound.fill;
     clip.is_tone_modify = sound.tone;
-    if let Some(mut fade) = sound.fade {
-        fade.id = MaterialId::new(format!("{}:fade", clip.id));
-        if draft.materials.get(fade.id.as_str()).is_some() {
-            return Err(EditError::duplicate_material(fade.id.as_str()));
-        }
-        clip.extra_material_refs.push(fade.id.clone());
-        draft.materials.audio_fades.push(fade);
+    set_fade(draft, clip, sound.fade)
+}
+
+/// Give `clip` a fade of its own, when there is one.
+fn set_fade(
+    draft: &mut Draft,
+    clip: &mut Segment,
+    fade: Option<MaterialAudioFade>,
+) -> Result<(), EditError> {
+    let Some(mut fade) = fade else {
+        return Ok(());
+    };
+    fade.id = MaterialId::new(format!("{}:fade", clip.id));
+    if draft.materials.get(fade.id.as_str()).is_some() {
+        return Err(EditError::duplicate_material(fade.id.as_str()));
     }
+    clip.extra_material_refs.push(fade.id.clone());
+    draft.materials.audio_fades.push(fade);
     Ok(())
 }
 

@@ -2734,8 +2734,9 @@ pub(crate) fn model_view(
     (numbers.copied().all(f64::is_finite) && view.focal.is_finite()).then_some(view)
 }
 
-/// The card of a 3D model's clip as move blur follows it: through the
-/// model's middle, sized and spun as the clip is but never tipped or
+/// The card of a 3D model's clip as move blur follows it, and the canvas of
+/// a frameless compound as the masks on a model in it do: through its
+/// middle, sized and spun as the clip is but never tipped or
 /// turned, for a body has no edge to be seen from. So one that moves,
 /// grows, spins in the picture's plane or is passed by the camera leaves a
 /// path, and one that only turns on the spot leaves none. The spin of a
@@ -2827,14 +2828,50 @@ pub(crate) fn flat_place(
 /// Canvas pixel centre to the clip's own frame at `time`: -1 to 1 across
 /// and up, so a mask follows the clip as it moves, turns and flips. The
 /// clip's media size gives its shape; a shape's frame is its outline as it
-/// is drawn; without either it fills the canvas.
+/// is drawn; without either it fills the canvas. A 3D model's is the canvas
+/// itself: a body has no flat card for a mask to lie on, and one that was
+/// tipped and turned with it would close to a line as the model turns.
 pub(crate) fn clip_frame(
     draft: &Draft,
     segment: &Segment,
     time: Micros,
     canvas: (u32, u32),
 ) -> Option<Projective> {
+    if crate::model3d::shows_model(draft, segment) {
+        return canvas_frame(draft, time, canvas);
+    }
     frame_at(draft, segment, time, canvas, true)
+}
+
+/// Canvas pixel centre to `draft`'s own canvas, -1 to 1 across and up. In a
+/// frameless compound that is the compound's canvas where the compound puts
+/// it, facing the viewer as [`body_place`] has it.
+fn canvas_frame(draft: &Draft, time: Micros, canvas: (u32, u32)) -> Option<Projective> {
+    let place = match group_fill(draft, time, canvas) {
+        Some(whole) => body_place(whole, canvas, canvas)?,
+        None => Projective([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]),
+    };
+    Some(centred(place, canvas))
+}
+
+/// `place`, a map to the pixels of `picture`, as one to -1 to 1 across it
+/// and up.
+fn centred(place: Projective, picture: (u32, u32)) -> Projective {
+    let [a, b, c, d, e, f, g, h, i] = place.0;
+    let (kx, ky) = (2.0 / f64::from(picture.0), 2.0 / f64::from(picture.1));
+    // Picture pixels (u, v) = (row 0, row 1) / row 2 to -1 to 1 with y up:
+    // u kx - 1 and 1 - v ky, over the same divisor.
+    Projective([
+        a * kx - g,
+        b * kx - h,
+        c * kx - i,
+        g - d * ky,
+        h - e * ky,
+        i - f * ky,
+        g,
+        h,
+        i,
+    ])
 }
 
 /// The map from `segment`'s own frame (-1 to 1 over what shows of it, y
@@ -2909,8 +2946,8 @@ pub(crate) fn selection_frame(
 
 /// As [`clip_frame`], a shape's frame its keyed outline when `keyed`, else
 /// the outline it is stored with, so only the clip's own move, turn, scale
-/// and camera change it. A 3D model's is then the [`body_place`] of its
-/// card, which a turntable never shows edge on.
+/// and camera change it. A 3D model's is the [`body_place`] of its card,
+/// which a turntable never shows edge on.
 fn frame_at(
     draft: &Draft,
     segment: &Segment,
@@ -2951,26 +2988,12 @@ fn frame_at(
         _ => None,
     }
     .unwrap_or(canvas);
-    let place = if model && !keyed {
+    let place = if model {
         body_place(transform, picture, canvas)?
     } else {
         gpu_place(transform, picture, canvas)?
     };
-    let [a, b, c, d, e, f, g, h, i] = place.0;
-    let (kx, ky) = (2.0 / f64::from(picture.0), 2.0 / f64::from(picture.1));
-    // Picture pixels (u, v) = (row 0, row 1) / row 2 to -1 to 1 with y up:
-    // u kx - 1 and 1 - v ky, over the same divisor.
-    Some(Projective([
-        a * kx - g,
-        b * kx - h,
-        c * kx - i,
-        g - d * ky,
-        h - e * ky,
-        i - f * ky,
-        g,
-        h,
-        i,
-    ]))
+    Some(centred(place, picture))
 }
 
 /// `segment`'s move blur at `time` on a `canvas`: where each point of

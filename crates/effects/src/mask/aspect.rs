@@ -7,15 +7,20 @@ use cutlass_model::{Crop, Draft, MaterialRef, Micros, Segment, shape_style_at};
 /// turned or put in 3D, all of which a mask goes through with its clip. A
 /// video or photo is what its crop leaves of it, a shape its own size as
 /// keyed, and anything else (a title, a compound, an adjustment layer, an
-/// effect) the canvas, whose frame it has.
+/// effect) the canvas, whose frame it has. A 3D model has no flat picture, so
+/// its masks are on the canvas too.
 #[must_use]
 pub fn clip_aspect(draft: &Draft, segment: &Segment, time: Micros) -> f32 {
     let sides = match draft.materials.get(segment.material_id.as_str()) {
-        Some(MaterialRef::Video(video)) if video.width > 0 && video.height > 0 => Some(cropped(
-            video.crop,
-            video.crop_scale,
-            (f64::from(video.width), f64::from(video.height)),
-        )),
+        Some(MaterialRef::Video(video))
+            if video.width > 0 && video.height > 0 && !video.is_model() =>
+        {
+            Some(cropped(
+                video.crop,
+                video.crop_scale,
+                (f64::from(video.width), f64::from(video.height)),
+            ))
+        }
         Some(MaterialRef::Shape(stored)) => {
             let keyed = shape_style_at(stored, segment, &draft.keyframe_graph_list, time);
             let (width, height) = keyed.as_ref().unwrap_or(stored).size();
@@ -96,5 +101,19 @@ mod tests {
         assert!((at(&draft) - 9.0 / 16.0).abs() < 1e-6);
         draft.canvas_config.height = 0;
         assert!((at(&draft) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_3d_models_masks_are_measured_on_the_canvas() {
+        let mut draft = Draft::empty("d");
+        draft.canvas_config.width = 1080;
+        draft.canvas_config.height = 1920;
+        let mut video = MaterialVideo::new("v");
+        video.path = "robot.glb".to_owned();
+        (video.width, video.height) = (1600, 900);
+        draft.materials.videos.push(video);
+        let segment = Segment::new("s", "v", TimeRange::new(0, 1_000_000));
+        let aspect = clip_aspect(&draft, &segment, Micros(0));
+        assert!((aspect - 9.0 / 16.0).abs() < 1e-6, "{aspect}");
     }
 }

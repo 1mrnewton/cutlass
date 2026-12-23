@@ -1060,8 +1060,9 @@ fn a_mask_cuts_a_model() {
     let draft = alone(&folder);
     let plain = shoot(&renderer, &draft, 0);
     let masked = |invert: bool| {
+        // Parts of the canvas, over a model a third of it high.
         let mask = json!({
-            "shape": "circle", "x": 0.0, "y": 0.0, "width": 0.4, "height": 0.4,
+            "shape": "circle", "x": 0.0, "y": 0.0, "width": 0.2, "height": 0.2,
             "rotation": 0.0, "feather": 0.0, "round": 0.0, "invert": invert,
         });
         let request = json!({
@@ -1083,6 +1084,89 @@ fn a_mask_cuts_a_model() {
     );
     let middle = (WIDTH / 2, HEIGHT / 2);
     assert!(drawn(inside.at(middle.0, middle.1)) && !drawn(outside.at(middle.0, middle.1)));
+}
+
+#[test]
+fn a_mask_on_a_model_stays_where_it_is_on_the_canvas_as_the_model_turns_and_moves() {
+    let Some(renderer) = renderer() else { return };
+    let folder = Folder::new("mask-turn");
+    let base = alone(&folder);
+    // The upper half of the canvas, to a row of pixels.
+    let upper = |draft: &Draft| {
+        let mask = json!({
+            "shape": "rectangle", "x": 0.0, "y": 0.5, "width": 1.0, "height": 0.5,
+            "rotation": 0.0, "feather": 0.0, "round": 0.0, "invert": false,
+        });
+        asked(
+            draft,
+            json!([{
+                "op": "set_mask", "segment_id": "robot", "material_id": "mask", "mask": mask,
+            }]),
+        )
+    };
+    let halves = |label: &str, draft: &Draft, time: i64| {
+        let whole = shoot(&renderer, draft, time);
+        let cut = shoot(&renderer, &upper(draft), time);
+        let at = (WIDTH * (HEIGHT / 2)) as usize;
+        let (kept, gone) = cut.0.split_at(at);
+        same(label, &Shot(kept.to_vec()), &Shot(whole.0[..at].to_vec()));
+        let row = WIDTH as usize;
+        let left = gone[row..].iter().filter(|pixel| drawn(**pixel)).count();
+        if left > 0 {
+            cut.keep(&format!("{label}-left.png"));
+        }
+        assert_eq!(left, 0, "{label}: drawn under the mask");
+        assert!(whole.count(drawn) > 1000, "{label}: nothing to cut");
+    };
+    for turn in [0.0, 60.0, 85.0, 90.0, 95.0, 180.0] {
+        halves(
+            &format!("mask-turn-{turn}"),
+            &stood(&base, "robot", 0.0, 0.0, turn),
+            0,
+        );
+    }
+    halves("mask-tilt", &stood(&base, "robot", 0.0, 90.0, 0.0), 0);
+    let turntable = asked(
+        &base,
+        json!([{
+            "op": "set_animation", "segment_id": "robot", "kind": "loop",
+            "animation": "cutlass-anim-loop-turntable", "duration": 4 * SECOND,
+        }]),
+    );
+    for time in [0, SECOND / 2, SECOND * 19 / 20, SECOND] {
+        halves(&format!("mask-turntable-{time}"), &turntable, time);
+    }
+    let moved = asked(
+        &base,
+        json!([
+            {"op": "set_position", "segment_id": "robot", "x": 0.4, "y": 0.2},
+            {"op": "set_rotation", "segment_id": "robot", "degrees": 30.0},
+        ]),
+    );
+    halves("mask-moved", &moved, 0);
+    // The colour kept to a mask is kept to the same place.
+    let bright = asked(
+        &stood(&base, "robot", 0.0, 0.0, 90.0),
+        json!([
+            {"op": "add_mask", "segment_id": "robot", "material_id": "part", "color": true,
+             "mask": {"shape": "rectangle", "x": 0.0, "y": 0.5, "width": 1.0, "height": 0.5,
+                "rotation": 0.0, "feather": 0.0, "round": 0.0, "invert": false}},
+            {"op": "set_adjust", "segment_id": "robot", "material_id": "dark",
+             "key": "exposure", "value": -0.8},
+        ]),
+    );
+    let plain = shoot(&renderer, &stood(&base, "robot", 0.0, 0.0, 90.0), 0);
+    let bright = shoot(&renderer, &bright, 0);
+    let at = (WIDTH * (HEIGHT / 2)) as usize;
+    let row = WIDTH as usize;
+    let half = |shot: &Shot, from: usize, to: usize| Shot(shot.0[from..to].to_vec());
+    let end = plain.0.len();
+    differs("mask-colour", &half(&bright, 0, at), &half(&plain, 0, at));
+    same(
+        "mask-colour",
+        &half(&bright, at + row, end),
+        &half(&plain, at + row, end),
+    );
 }
 
 #[test]

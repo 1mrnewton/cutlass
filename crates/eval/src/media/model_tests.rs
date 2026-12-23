@@ -151,7 +151,8 @@ fn cases() -> Vec<(&'static str, Case)> {
     ]
 }
 
-fn seen(case: &Case) -> (PictureTransform, ModelView) {
+/// A project with the camera and the compound of `case`.
+fn staged(case: &Case) -> Draft {
     let mut draft = Draft::empty("draft");
     draft.group_pose = case.group;
     if let Some(at) = case.camera {
@@ -173,6 +174,11 @@ fn seen(case: &Case) -> (PictureTransform, ModelView) {
         });
         assert_eq!(cutlass_model::camera_at(&draft, Micros(0)), Some(at));
     }
+    draft
+}
+
+fn seen(case: &Case) -> (PictureTransform, ModelView) {
+    let draft = staged(case);
     let separate = UniformScale {
         on: false,
         ..UniformScale::default()
@@ -325,4 +331,68 @@ fn a_model_scaled_to_nothing_or_past_counting_is_not_seen() {
         max: [f32::INFINITY; 3],
     };
     assert!(view(1.0, &huge).is_none());
+}
+
+/// A mask on a model is measured on the canvas, however the model stands
+/// and whatever sees it.
+#[test]
+fn a_models_masks_are_measured_on_the_canvas() {
+    for (label, case) in cases() {
+        let map = mask_map(&case);
+        let at = |x: f64, y: f64| map.apply(x, y).expect("ahead");
+        if case.group.is_none() {
+            near(label, at(320.0, 180.0), (0.0, 0.0));
+            near(label, at(0.0, 0.0), (-1.0, 1.0));
+            near(label, at(640.0, 360.0), (1.0, -1.0));
+        }
+    }
+}
+
+/// In a frameless compound it is that compound's canvas, moved, sized and
+/// spun as the compound is, and never seen edge on.
+#[test]
+fn a_models_masks_go_along_with_the_frameless_compound_it_is_in() {
+    let mut turned = posed();
+    turned.space.rotation_y = 90.0;
+    let map = mask_map(&Case {
+        clip: turned.clone(),
+        group: Some(GroupPose {
+            offset: [60.0, -20.0, 0.0],
+            ..group(false)
+        }),
+        ..Case::default()
+    });
+    let at = |x: f64, y: f64| map.apply(x, y).expect("ahead");
+    near("its middle", at(380.0, 200.0), (0.0, 0.0));
+    // Half the size and turned a quarter: its right side is up.
+    near("its right side", at(380.0, 40.0), (1.0, 0.0));
+    near("its upper side", at(290.0, 200.0), (0.0, 1.0));
+
+    // The compound itself turned until its canvas is seen edge on.
+    let map = mask_map(&Case {
+        clip: turned,
+        group: Some(GroupPose {
+            linear: [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]],
+            offset: [0.0; 3],
+            in_space: true,
+        }),
+        ..Case::default()
+    });
+    let at = |x: f64, y: f64| map.apply(x, y).expect("ahead");
+    near("edge on, its middle", at(320.0, 180.0), (0.0, 0.0));
+    near("edge on, its corner", at(640.0, 0.0), (1.0, 1.0));
+}
+
+/// Where a mask on the model of `case` is measured.
+fn mask_map(case: &Case) -> crate::media::Projective {
+    let mut draft = staged(case);
+    draft.materials.videos.push(cutlass_model::MaterialVideo {
+        path: "robot.glb".to_owned(),
+        width: PICTURE.0 as i32,
+        height: PICTURE.1 as i32,
+        ..cutlass_model::MaterialVideo::new("robot")
+    });
+    let mut segment = Segment::new("robot", "robot", TimeRange::new(0, 1_000_000));
+    segment.clip = case.clip.clone();
+    crate::media::clip_frame(&draft, &segment, Micros(0), CANVAS).expect("a frame")
 }

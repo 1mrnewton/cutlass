@@ -1,4 +1,5 @@
-//! Every control on the window's screens has a name a screen reader reads.
+//! Every control on the window's screens has a name a screen reader reads,
+//! and the words around them are light enough to read.
 
 use cutlass_model::{
     MaterialAudio, MaterialVideo, Micros, Segment, SegmentId, TimeRange, Track, TrackType,
@@ -9,6 +10,7 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _, by};
 
 use super::{SettingsTab, Shelf, ViewState, cover, inspector, show, template};
 use crate::shell::Shell;
+use crate::tokens;
 
 type Window<'a> = egui_kittest::Harness<'a, (Shell, ViewState)>;
 
@@ -247,5 +249,80 @@ fn every_control_in_the_dialogs_has_a_name() {
     view.licenses = Some(cutlass_licenses::notices());
     unnamed(&mut window, "licenses", &mut bad);
     assert_named(&mut bad);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Words drawn in the faintest ink, which is for what cannot be used.
+fn faint_words(window: &mut Window<'_>, screen: &str, found: &mut Vec<String>) {
+    fn walk(shape: &egui::Shape, screen: &str, found: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|each| walk(each, screen, found)),
+            egui::Shape::Text(text) => {
+                let own = |color| match color {
+                    egui::Color32::PLACEHOLDER => text.fallback_color,
+                    color => color,
+                };
+                let faint = match text.override_text_color {
+                    Some(color) => color == tokens::FAINT,
+                    None => (text.galley.job.sections.iter())
+                        .any(|section| own(section.format.color) == tokens::FAINT),
+                };
+                let words = text.galley.text();
+                if faint && words.chars().any(char::is_alphanumeric) {
+                    found.push(format!("{screen}: {words}"));
+                }
+            }
+            _ => {}
+        }
+    }
+    window.run_steps(3);
+    for clipped in &window.output().shapes {
+        walk(&clipped.shape, screen, found);
+    }
+}
+
+#[test]
+fn words_people_need_are_never_in_the_faintest_ink() {
+    let (mut window, root) = window("faint");
+    let mut found = Vec::new();
+    for shelf in Shelf::ALL {
+        window.state_mut().1.library_shelf = shelf;
+        faint_words(&mut window, shelf.label(), &mut found);
+    }
+    window.state_mut().0.select(Some(SegmentId::new("first")));
+    faint_words(&mut window, "inspector", &mut found);
+    window.state_mut().1.assistant.open = true;
+    faint_words(&mut window, "assistant", &mut found);
+    window.state_mut().1.assistant.open = false;
+    for tab in [
+        SettingsTab::General,
+        SettingsTab::Assistant,
+        SettingsTab::Shortcuts,
+    ] {
+        let view = &mut window.state_mut().1;
+        view.settings_open = true;
+        view.settings_tab = tab;
+        faint_words(&mut window, &format!("settings {tab:?}"), &mut found);
+    }
+    let (shell, view) = window.state_mut();
+    view.settings_open = false;
+    view.project_dialog = shell.draft().map(cutlass_editor::project_settings);
+    faint_words(&mut window, "project settings", &mut found);
+    window.state_mut().1.project_performance = true;
+    faint_words(&mut window, "performance", &mut found);
+    let view = &mut window.state_mut().1;
+    view.project_dialog = None;
+    view.export_open = true;
+    faint_words(&mut window, "export", &mut found);
+    let view = &mut window.state_mut().1;
+    view.export_open = false;
+    view.licenses = Some(cutlass_licenses::notices());
+    faint_words(&mut window, "licenses", &mut found);
+    window.state_mut().1.licenses = None;
+    window.state_mut().0.close_project().unwrap();
+    faint_words(&mut window, "home", &mut found);
+    found.sort();
+    found.dedup();
+    assert!(found.is_empty(), "too faint:\n{}", found.join("\n"));
     let _ = std::fs::remove_dir_all(&root);
 }

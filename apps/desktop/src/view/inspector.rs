@@ -3308,7 +3308,7 @@ fn font_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspecti
                     ui.label(
                         RichText::new("No font has that name")
                             .size(12.0)
-                            .color(tokens::FAINT),
+                            .color(tokens::MUTED),
                     );
                 }
                 for (face, label) in matching {

@@ -856,10 +856,10 @@ fn projects_home(
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(menu), |ui| {
         ui.horizontal_centered(|ui| {
-            ui.menu_button(RichText::new("File").color(tokens::FAINT), |ui| {
+            ui.menu_button(RichText::new("File").color(tokens::MUTED), |ui| {
                 file_menu(shell, ui, view, parent);
             });
-            ui.menu_button(RichText::new("Help").color(tokens::FAINT), |ui| {
+            ui.menu_button(RichText::new("Help").color(tokens::MUTED), |ui| {
                 help_menu(shell, ui, view, parent);
             });
         });
@@ -1651,19 +1651,19 @@ fn menus(
             if ui.add(ui::Button::ghost("Projects")).clicked() {
                 return_to_projects(shell, view);
             }
-            ui.menu_button(RichText::new("File").color(tokens::FAINT), |ui| {
+            ui.menu_button(RichText::new("File").color(tokens::MUTED), |ui| {
                 file_menu(shell, ui, view, parent);
             });
-            ui.menu_button(RichText::new("Edit").color(tokens::FAINT), |ui| {
+            ui.menu_button(RichText::new("Edit").color(tokens::MUTED), |ui| {
                 edit_menu(shell, ui);
                 menu_items(shell, ui, view, parent, "Edit", &["undo", "redo"]);
             });
             for title in ["Clip", "Timeline", "Playback"] {
-                ui.menu_button(RichText::new(title).color(tokens::FAINT), |ui| {
+                ui.menu_button(RichText::new(title).color(tokens::MUTED), |ui| {
                     menu_items(shell, ui, view, parent, title, &[]);
                 });
             }
-            ui.menu_button(RichText::new("Help").color(tokens::FAINT), |ui| {
+            ui.menu_button(RichText::new("Help").color(tokens::MUTED), |ui| {
                 help_menu(shell, ui, view, parent);
             });
         });
@@ -1954,7 +1954,7 @@ fn licenses_window(ui: &mut Ui, view: &mut ViewState) {
                         .show(ui, |ui| {
                             ui.label(RichText::new(&krate.license).color(tokens::MUTED));
                             if !krate.repository.is_empty() {
-                                ui.label(RichText::new(&krate.repository).color(tokens::FAINT));
+                                ui.label(RichText::new(&krate.repository).color(tokens::MUTED));
                             }
                             for text in notices.texts_of(krate) {
                                 ui.add_space(4.0);
@@ -1979,7 +1979,7 @@ fn sticker_credits(ui: &mut Ui) {
             "{} by {}, licensed {}.",
             credit.set, credit.author, credit.license
         ));
-        ui.label(RichText::new(credit.link).color(tokens::FAINT));
+        ui.label(RichText::new(credit.link).color(tokens::MUTED));
         egui::CollapsingHeader::new(format!("{} license", credit.set))
             .id_salt(("sticker license", credit.set))
             .show(ui, |ui| {
@@ -2000,7 +2000,7 @@ fn word_list_credits(ui: &mut Ui) {
                 "{} by {}, licensed under the {}.",
                 words.name, words.author, words.license
             ));
-            ui.label(RichText::new(words.link).color(tokens::FAINT));
+            ui.label(RichText::new(words.link).color(tokens::MUTED));
             ui.label(RichText::new(words.text).monospace().size(10.0));
         });
 }
@@ -2033,7 +2033,7 @@ fn model_credits(ui: &mut Ui) {
                     "{} by {}, licensed under the {}.",
                     model.name, model.author, model.license
                 ));
-                ui.label(RichText::new(model.link).color(tokens::FAINT));
+                ui.label(RichText::new(model.link).color(tokens::MUTED));
                 ui.label(RichText::new(model.text).monospace().size(10.0));
             });
     }
@@ -2049,7 +2049,7 @@ fn font_credits(ui: &mut Ui, shown: &mut bool) {
             "{} by {}, licensed under the {}.",
             face.family, face.author, face.license
         ));
-        ui.label(RichText::new(face.link).color(tokens::FAINT));
+        ui.label(RichText::new(face.link).color(tokens::MUTED));
         egui::CollapsingHeader::new(format!("{} license", face.family))
             .id_salt(("font license", face.name))
             .show(ui, |ui| {
@@ -2062,7 +2062,7 @@ fn font_credits(ui: &mut Ui, shown: &mut bool) {
             "{} by {}, licensed under the {}.",
             family.name, family.author, family.license
         ));
-        ui.label(RichText::new(family.link).color(tokens::FAINT));
+        ui.label(RichText::new(family.link).color(tokens::MUTED));
         egui::CollapsingHeader::new(format!("{} license", family.name))
             .id_salt(("symbol font license", family.name))
             .show(ui, |ui| {
@@ -2090,7 +2090,7 @@ fn font_credits(ui: &mut Ui, shown: &mut bool) {
             "{} by {}, licensed under the {}.",
             family.name, family.author, family.license
         ));
-        ui.label(RichText::new(family.link).color(tokens::FAINT));
+        ui.label(RichText::new(family.link).color(tokens::MUTED));
         egui::CollapsingHeader::new(format!("{} license", family.name))
             .id_salt(("font family license", family.name))
             .show(ui, |ui| {
@@ -2723,7 +2723,7 @@ fn assistant_settings(
                             "Kept on this computer, with each project's chat. Sent to a model only as part of the chat.",
                         )
                         .size(11.0)
-                        .color(tokens::FAINT),
+                        .color(tokens::MUTED),
                     )
                     .wrap(),
                 );
@@ -2938,7 +2938,7 @@ fn settings_heading(ui: &mut Ui, text: &str) {
 /// A line of small words about the rows above it, wrapped in the page's
 /// width.
 fn settings_hint(ui: &mut Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).size(11.0).color(tokens::FAINT)).wrap());
+    ui.add(egui::Label::new(RichText::new(text).size(11.0).color(tokens::MUTED)).wrap());
 }
 
 /// A line of words about the switch above it, wrapped in the page's width.
@@ -3006,7 +3006,7 @@ fn speech_settings(ui: &mut Ui, speech: &mut cutlass_settings::Speech) {
 }
 
 fn settings_note(ui: &mut Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).color(tokens::FAINT)).wrap());
+    ui.add(egui::Label::new(RichText::new(text).color(tokens::MUTED)).wrap());
 }
 
 /// `add`, indented to start where the fields of the [`choice_row`]s do.
@@ -3131,12 +3131,10 @@ fn shelf_button(ui: &mut Ui, shelf: Shelf, active: bool) -> egui::Response {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(10), tokens::ACTIVE);
     }
-    let color = if active {
+    let color = if active || response.hovered() {
         tokens::TEXT
-    } else if response.hovered() {
-        tokens::MUTED
     } else {
-        tokens::FAINT
+        tokens::MUTED
     };
     let mark = Rect::from_center_size(rect.center() - Vec2::new(0.0, 8.0), Vec2::splat(20.0));
     ui.painter().text(
@@ -3152,7 +3150,7 @@ fn shelf_button(ui: &mut Ui, shelf: Shelf, active: bool) -> egui::Response {
             Align2::CENTER_CENTER,
             error.to_string(),
             FontId::proportional(9.0),
-            tokens::FAINT,
+            tokens::MUTED,
         );
     }
     response.on_hover_text(shelf.label())
@@ -3716,7 +3714,7 @@ fn segmented(ui: &mut Ui, id: &str, labels: &[&str], current: usize) -> Option<u
         let color = if on || response.hovered() {
             tokens::TEXT
         } else {
-            tokens::FAINT
+            tokens::MUTED
         };
         ui.painter().text(
             segment.center(),
@@ -6719,7 +6717,7 @@ fn quality_button(shell: &mut Shell, ui: &mut Ui, rect: Rect) {
                 ui.label(
                     RichText::new("Export is always full quality.")
                         .size(11.5)
-                        .color(tokens::FAINT),
+                        .color(tokens::MUTED),
                 );
             });
             ui.add_space(4.0);
@@ -7599,14 +7597,14 @@ fn transcribe_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, enabled
                 let (model, language) = shell.speech_choice();
                 (model.id.to_owned(), language.unwrap_or_default())
             });
-            let faint = |ui: &mut Ui, text: &str| {
+            let heading = |ui: &mut Ui, text: &str| {
                 ui.label(
                     RichText::new(text)
                         .size(tokens::TYPE_SIZE - 1.0)
-                        .color(tokens::FAINT),
+                        .color(tokens::MUTED),
                 );
             };
-            faint(ui, "Model");
+            heading(ui, "Model");
             for model in MODELS {
                 let here = shell.speech_model_present(model);
                 let label = format!(
@@ -7628,7 +7626,7 @@ fn transcribe_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, enabled
             let model = chosen(model_id);
             if model.multilingual() {
                 ui.add_space(6.0);
-                faint(ui, "Language");
+                heading(ui, "Language");
                 ui::Field::new(&mut view.transcribe_search)
                     .hint("Search languages")
                     .name("Search languages")
@@ -8804,7 +8802,7 @@ fn paint_meter(ui: &Ui, rect: Rect, channels: [cutlass_playback::ChannelReading;
             Align2::RIGHT_CENTER,
             format!("{}", -db as i32),
             FontId::proportional(8.0),
-            tokens::FAINT,
+            tokens::MUTED,
         );
     }
     let bar_width = (span.width() - 2.0) / 2.0;

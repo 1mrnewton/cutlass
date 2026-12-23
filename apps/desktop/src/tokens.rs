@@ -41,9 +41,11 @@ pub const ACCENT_INK: Color32 = shared(theme::ACCENT_INK);
 pub const ACCENT_HOVER: Color32 = shared(theme::ACCENT_HOVER);
 /// Primary text.
 pub const TEXT: Color32 = shared(theme::TEXT);
-/// Secondary text.
+/// Secondary text: the faintest ink for words people need, such as notes,
+/// headings and names.
 pub const MUTED: Color32 = shared(theme::MUTED);
-/// Tertiary text.
+/// What cannot be used, a text box's hint, and marks that are not words. Too
+/// dark for words people need.
 pub const FAINT: Color32 = shared(theme::FAINT);
 /// A ruler tick.
 pub const RULER_TICK: Color32 = Color32::from_rgb(0x5a, 0x5a, 0x5a);
@@ -65,8 +67,6 @@ pub const DIALOG_HEAD: Color32 = Color32::from_rgb(0x32, 0x32, 0x32);
 pub const FIELD: Color32 = Color32::from_rgb(0x1e, 0x1e, 0x1e);
 /// A switch track that is off.
 pub const SWITCH_OFF: Color32 = Color32::from_rgb(0x1a, 0x1a, 0x1a);
-/// A section heading in a dialog.
-pub const SECTION: Color32 = Color32::from_rgb(0x80, 0x80, 0x80);
 /// A problem: the red of the macOS close button.
 pub const CLOSE: Color32 = Color32::from_rgb(0xff, 0x5f, 0x57);
 /// The window's close button under the pointer, off macOS.
@@ -339,5 +339,25 @@ mod tests {
         assert_eq!(SPLIT, 6.0);
         assert_eq!(SELECTED_EDGE, 1.0);
         assert_eq!(STROKE, 1.5);
+    }
+
+    /// The WCAG bar for text is 4.5.
+    #[test]
+    fn secondary_words_stay_readable_on_every_ground() {
+        let light = |color: Color32| {
+            let [r, g, b, _] = egui::Rgba::from(color).to_array();
+            0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+        };
+        for (name, ground) in [
+            ("panel", PANEL),
+            ("bar", PROJECT_BAR),
+            ("raised", RAISED),
+            ("menu", MENU),
+            ("field", FIELD),
+            ("active", ACTIVE),
+        ] {
+            let found = light(MUTED) / light(ground);
+            assert!(found >= 4.5, "{name}: {found:.2}");
+        }
     }
 }

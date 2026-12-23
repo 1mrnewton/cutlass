@@ -312,7 +312,7 @@ fn draw(ui: &Ui, frame: &Frame, points: &[(f64, f64)]) {
             },
             label,
             egui::FontId::proportional(10.0),
-            tokens::FAINT,
+            tokens::MUTED,
         );
     }
     let line: Vec<Pos2> = curve_line(points)

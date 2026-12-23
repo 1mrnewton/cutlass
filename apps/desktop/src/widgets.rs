@@ -482,7 +482,7 @@ pub fn form_section(ui: &mut Ui, title: &str) {
         RichText::new(title.to_uppercase())
             .size(11.0)
             .extra_letter_spacing(1.5)
-            .color(tokens::SECTION),
+            .color(tokens::MUTED),
     );
     ui.add_space(10.0);
 }
@@ -515,7 +515,7 @@ pub fn form_row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> 
 pub fn form_hint(ui: &mut Ui, text: &str) {
     ui.horizontal(|ui| {
         ui.add_space(FORM_LABEL + ui.spacing().item_spacing.x);
-        ui.add(egui::Label::new(RichText::new(text).size(12.0).color(tokens::FAINT)).wrap());
+        ui.add(egui::Label::new(RichText::new(text).size(12.0).color(tokens::MUTED)).wrap());
     });
     ui.add_space(10.0);
 }

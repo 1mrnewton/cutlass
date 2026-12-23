@@ -1,0 +1,93 @@
+# The word this language uses for each editing term. What a term means is in
+# locales/en/glossary.txt.
+
+# The project
+
+project = プロジェクト
+media = メディア
+library = ライブラリ
+timeline = タイムライン
+clip = クリップ
+track = トラック
+main track = メイントラック
+playhead = 再生ヘッド
+preview = プレビュー
+canvas = キャンバス
+cover = カバー
+template = テンプレート
+compound clip = 複合クリップ
+export = 書き出し
+import = 読み込み
+
+# Editing on the timeline
+
+split = 分割
+trim = トリム
+crop = クロップ
+ripple delete = リップル削除
+slip = スリップ
+freeze frame = フリーズフレーム
+marker = マーカー
+mark in = イン点
+mark out = アウト点
+snap = スナップ
+magnet = マグネット
+linkage = 連動
+group = グループ化
+ungroup = グループ解除
+undo = 取り消す
+redo = やり直す
+
+# The picture
+
+keyframe = キーフレーム
+transition = トランジション
+effect = エフェクト
+filter = フィルター
+adjustment = 調整
+overlay = オーバーレイ
+opacity = 不透明度
+blend mode = 描画モード
+mask = マスク
+matte = マット
+chroma key = クロマキー
+cutout = 切り抜き
+stabilize = 手ぶれ補正
+tracking = トラッキング
+motion blur = モーションブラー
+aspect ratio = アスペクト比
+reframe = リフレーム
+frame = フレーム
+frame rate = フレームレート
+speed curve = 速度カーブ
+reverse = 逆再生
+LUT = LUT
+stroke = 境界線
+letterbox = レターボックス
+still = 静止画
+
+# Words on the picture
+
+title = タイトル
+caption = 字幕
+sticker = ステッカー
+text style = テキストスタイル
+
+# Sound
+
+volume = 音量
+fade = フェード
+mute = ミュート
+solo = ソロ
+beat = ビート
+voiceover = ナレーション
+loudness = ラウドネス
+limiter = リミッター
+
+# Files and speed
+
+proxy = プロキシ
+render = レンダリング
+bitrate = ビットレート
+codec = コーデック
+resolution = 解像度

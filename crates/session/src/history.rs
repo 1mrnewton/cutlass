@@ -3,7 +3,8 @@
 //! A step made in this run holds its whole draft. A step read back from a
 //! saved history holds only the patch from the draft above it, and turns
 //! into a draft when it is undone or redone: opening a project with a long
-//! history stays fast and small.
+//! history stays fast and small. Where the drafts would take more than
+//! [`UNDO_BYTES`], the oldest steps are packed into such patches too.
 
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex, Weak};
@@ -29,13 +30,15 @@ struct RecordedStep {
     after: Arc<Draft>,
 }
 
-/// Undo steps kept. Each step is a whole draft, so an uncapped stack grows
-/// with project size times session length; the oldest step goes first.
+/// Undo steps kept. An uncapped stack grows with project size times session
+/// length; the oldest step goes first.
 pub const UNDO_LIMIT: usize = 100;
 
-/// Bytes the undo stack may hold, measured as each step's draft written as
-/// JSON. A big project reaches this before [`UNDO_LIMIT`]; the oldest steps
-/// go first, and the newest step always stays.
+/// Bytes the undo steps may hold, and the redo steps, measured as each
+/// step's draft or patch written as JSON. Past it the oldest drafts become
+/// patches, so a big project keeps its [`UNDO_LIMIT`] steps; if the patches
+/// alone are more than this the oldest go. The newest step always stays a
+/// draft.
 pub const UNDO_BYTES: usize = 256 * 1024 * 1024;
 
 /// Bytes of patches a saved history holds, newest first; the older steps
@@ -49,8 +52,8 @@ pub const SAVED_BYTES: usize = 64 * 1024 * 1024;
 enum Kept {
     /// The draft itself.
     Draft(Arc<Draft>),
-    /// A step read back from a saved history: the patch that turns the
-    /// draft above it into its own.
+    /// A step read back from a saved history, or packed to save memory:
+    /// the patch that turns the draft above it into its own.
     Saved(Arc<Patch>),
 }
 
@@ -73,7 +76,7 @@ struct Worked {
 #[derive(Clone, Debug)]
 struct Step {
     kept: Kept,
-    /// Its size, counted for undo steps only.
+    /// Its size as JSON, counted for the steps of a [`History`].
     bytes: usize,
     worked: Arc<Mutex<Option<Worked>>>,
 }
@@ -87,12 +90,42 @@ impl Step {
         }
     }
 
+    fn measured(draft: Arc<Draft>) -> Self {
+        Self {
+            bytes: json_bytes(&*draft),
+            ..Self::of(draft)
+        }
+    }
+
     fn saved(patch: Patch) -> Self {
         Self {
             bytes: json_bytes(&patch),
             kept: Kept::Saved(Arc::new(patch)),
             worked: Arc::default(),
         }
+    }
+
+    /// This step as the patch from `above`, the step above it: the one a
+    /// save worked out, or worked out now. `None` when either holds no
+    /// draft or cannot be written.
+    fn packed(&self, above: &Self) -> Option<Self> {
+        let (Kept::Draft(draft), Kept::Draft(above)) = (&self.kept, &above.kept) else {
+            return None;
+        };
+        let patch = match self.worked_from(above) {
+            Some(patch) => patch,
+            None => {
+                let from = serde_json::to_value(&**above).ok()?;
+                let to = serde_json::to_value(&**draft).ok()?;
+                // Two drafts the same are a step that changes nothing.
+                Arc::new(diff(&from, &to).unwrap_or_default())
+            }
+        };
+        Some(Self {
+            bytes: json_bytes(&*patch),
+            kept: Kept::Saved(patch),
+            worked: Arc::default(),
+        })
     }
 
     /// The step's draft, `above` being the draft above it; `None` for a
@@ -154,9 +187,8 @@ fn patched(above: &Draft, patch: &Patch) -> Option<Draft> {
 #[derive(Clone, Debug)]
 pub struct History {
     undo: Vec<Step>,
-    /// The sum of the undo steps' sizes.
-    undo_bytes: usize,
-    /// The most the undo steps may add up to, [`UNDO_BYTES`] outside tests.
+    /// The most the undo steps, and the redo steps, may add up to,
+    /// [`UNDO_BYTES`] outside tests.
     byte_budget: usize,
     redo: Vec<Step>,
     open: Option<OpenHistory>,
@@ -168,13 +200,45 @@ impl Default for History {
     fn default() -> Self {
         Self {
             undo: Vec::new(),
-            undo_bytes: 0,
             byte_budget: UNDO_BYTES,
             redo: Vec::new(),
             open: None,
             recording: false,
             steps: Vec::new(),
         }
+    }
+}
+
+/// The bytes `steps` hold.
+fn held(steps: &[Step]) -> usize {
+    steps
+        .iter()
+        .fold(0, |sum: usize, step| sum.saturating_add(step.bytes))
+}
+
+/// Bring `steps`, oldest first, within `budget` bytes: the oldest drafts
+/// become patches from the step above them, which keeps the saved and
+/// packed ones below every draft; with none left to pack, the oldest steps
+/// go. The newest stays as it is.
+fn fit(steps: &mut Vec<Step>, budget: usize) {
+    let mut bytes = held(steps);
+    while bytes > budget && steps.len() > 1 {
+        let oldest = steps
+            .iter()
+            .position(|step| matches!(step.kept, Kept::Draft(_)));
+        if let Some(place) = oldest
+            && let Some(above) = steps.get(place + 1)
+        {
+            if let Some(packed) = steps[place].packed(above) {
+                steps[place] = packed;
+            } else {
+                // Nothing below it can be reached without it.
+                steps.drain(..=place);
+            }
+        } else {
+            steps.remove(0);
+        }
+        bytes = held(steps);
     }
 }
 
@@ -220,24 +284,17 @@ impl History {
     }
 
     fn push_step(&mut self, draft: Arc<Draft>) {
-        let mut step = Step::of(draft);
-        if let Kept::Draft(draft) = &step.kept {
-            step.bytes = json_bytes(&**draft);
-        }
-        self.undo_bytes = self.undo_bytes.saturating_add(step.bytes);
-        self.undo.push(step);
+        self.undo.push(Step::measured(draft));
         self.trim();
     }
 
-    /// Drop the oldest steps past [`UNDO_LIMIT`] or the byte budget. The
-    /// newest stays.
+    /// Drop the oldest undo steps past [`UNDO_LIMIT`], and fit both stacks
+    /// in the byte budget.
     fn trim(&mut self) {
-        while self.undo.len() > 1
-            && (self.undo.len() > UNDO_LIMIT || self.undo_bytes > self.byte_budget)
-        {
-            let oldest = self.undo.remove(0);
-            self.undo_bytes = self.undo_bytes.saturating_sub(oldest.bytes);
-        }
+        let over = self.undo.len().saturating_sub(UNDO_LIMIT);
+        self.undo.drain(..over);
+        fit(&mut self.undo, self.byte_budget);
+        fit(&mut self.redo, self.byte_budget);
     }
 
     /// Sets how many bytes the undo steps may add up to.
@@ -249,7 +306,7 @@ impl History {
     /// The undo steps' sizes added up.
     #[cfg(test)]
     pub(crate) fn undo_bytes(&self) -> usize {
-        self.undo_bytes
+        held(&self.undo)
     }
 
     pub fn can_undo(&self) -> bool {
@@ -265,17 +322,16 @@ impl History {
     /// one above: there is then nothing to undo.
     pub fn pop_undo(&mut self, current: &Draft) -> Option<Draft> {
         let step = self.undo.pop()?;
-        self.undo_bytes = self.undo_bytes.saturating_sub(step.bytes);
         let draft = step.draft(current);
         if draft.is_none() {
             self.undo.clear();
-            self.undo_bytes = 0;
         }
         draft
     }
 
     pub fn push_redo(&mut self, draft: Draft) {
-        self.redo.push(Step::of(Arc::new(draft)));
+        self.redo.push(Step::measured(Arc::new(draft)));
+        self.trim();
     }
 
     /// The draft after `current`, as [`Self::pop_undo`] the other way.
@@ -302,16 +358,10 @@ impl History {
             return;
         };
         let held = patched(current, patch);
-        let Some(top) = self.undo.pop() else {
-            return;
-        };
-        self.undo_bytes = self.undo_bytes.saturating_sub(top.bytes);
+        self.undo.pop();
         match held {
             Some(draft) => self.push_step(Arc::new(draft)),
-            None => {
-                self.undo.clear();
-                self.undo_bytes = 0;
-            }
+            None => self.undo.clear(),
         }
     }
 
@@ -339,10 +389,6 @@ impl History {
         let body = SavedBody::<Patch>::deserialize(saved)?;
         let skip = body.undo.len().saturating_sub(UNDO_LIMIT);
         self.undo = body.undo.into_iter().skip(skip).map(Step::saved).collect();
-        self.undo_bytes = self
-            .undo
-            .iter()
-            .fold(0, |sum: usize, step| sum.saturating_add(step.bytes));
         self.redo = body.redo.into_iter().map(Step::saved).collect();
         self.trim();
         Ok(())
@@ -355,7 +401,6 @@ impl History {
             return Err(EditError::HistoryOpen);
         }
         self.undo.clear();
-        self.undo_bytes = 0;
         self.redo.clear();
         Ok(())
     }
@@ -530,7 +575,7 @@ fn worked_out(steps: &[Step], top: Option<&Value>, room: &mut usize) -> Vec<Arc<
             Kept::Saved(patch) => {
                 // Only saved steps lie below a saved step.
                 below_saved = true;
-                Some(Arc::clone(patch))
+                (!patch.0.is_empty()).then(|| Arc::clone(patch))
             }
             Kept::Draft(_) if below_saved => break,
             Kept::Draft(draft) => {
@@ -920,5 +965,133 @@ mod tests {
         assert!(!session.can_undo() && !session.can_redo());
         assert_eq!(session.draft(), &draft);
         assert!(session.history_to_save().is_empty());
+    }
+
+    /// A session of twenty clips after `edits` edits that each change one of
+    /// them, with room for about three of its drafts, and each draft it went
+    /// through, oldest first. With `save`, each edit is saved as the phones
+    /// save it.
+    fn crowded(edits: usize, save: bool) -> (Session, Vec<Draft>) {
+        let mut draft = crate::edit::test_draft("D");
+        draft.config.maintrack_adsorb = false;
+        draft.tracks[0].id = TrackId::new("main");
+        let mut session = Session::open(draft);
+        let places: Vec<Request> = (0..20)
+            .map(|index| place(&format!("s{index}"), index * 2_000_000))
+            .collect();
+        session.apply(0, &places).unwrap();
+        let mut session = Session::open(session.draft().clone());
+        let room = super::json_bytes(session.draft()) * 7 / 2;
+        session.history.set_byte_budget(room);
+        let mut drafts = vec![session.draft().clone()];
+        for edit in 0..edits {
+            #[allow(clippy::cast_precision_loss)]
+            let dim = Request::SetOpacity {
+                segment_id: format!("s{}", edit % 20).as_str().into(),
+                opacity: 0.9 - edit as f64 / 100.0,
+            };
+            session.apply(session.revision(), &[dim]).unwrap();
+            drafts.push(session.draft().clone());
+            if save {
+                saved(&session);
+            }
+        }
+        (session, drafts)
+    }
+
+    fn drafts_in(steps: &[Step]) -> usize {
+        steps
+            .iter()
+            .filter(|step| matches!(step.kept, Kept::Draft(_)))
+            .count()
+    }
+
+    #[test]
+    fn old_steps_of_a_big_project_are_packed_and_none_is_lost() {
+        for save in [true, false] {
+            let (mut session, drafts) = crowded(40, save);
+            let room = session.history.byte_budget;
+            let within = |session: &Session| {
+                let history = &session.history;
+                assert!(super::held(&history.undo) <= room);
+                assert!(super::held(&history.redo) <= room);
+                assert!(drafts_in(&history.undo) <= 3 && drafts_in(&history.redo) <= 3);
+            };
+            within(&session);
+            assert_eq!(session.history.undo.len(), 40);
+            assert!(
+                drafts_in(&session.history.undo) >= 2,
+                "the newest are quick"
+            );
+            // All the way back and forward through the same drafts, twice.
+            for _ in 0..2 {
+                for want in drafts[..40].iter().rev() {
+                    session.undo().unwrap();
+                    assert_eq!(session.draft(), want);
+                    within(&session);
+                }
+                assert_eq!(session.undo(), Err(EditError::EmptyUndo));
+                for want in &drafts[1..] {
+                    session.redo().unwrap();
+                    assert_eq!(session.draft(), want);
+                    within(&session);
+                }
+                assert_eq!(session.redo(), Err(EditError::EmptyRedo));
+            }
+        }
+    }
+
+    #[test]
+    fn a_packed_history_saves_and_edits_as_one_of_whole_drafts() {
+        let (mut packed, drafts) = crowded(30, true);
+        let (mut whole, _) = crowded(0, false);
+        whole.history.set_byte_budget(usize::MAX);
+        for draft in &drafts[1..] {
+            whole.restore(whole.revision(), draft.clone()).unwrap();
+        }
+        assert_eq!(drafts_in(&whole.history.undo), 30);
+        assert_eq!(saved(&packed), saved(&whole));
+        // Back past the packed ones, then a fold, a transaction and an edit.
+        for _ in 0..25 {
+            packed.undo().unwrap();
+            whole.undo().unwrap();
+        }
+        for session in [&mut packed, &mut whole] {
+            let dim = |id: &str| Request::SetOpacity {
+                segment_id: id.into(),
+                opacity: 0.05,
+            };
+            session.fold(session.revision(), &[dim("s1")]).unwrap();
+            session.begin().unwrap();
+            session.apply(session.revision(), &[dim("s2")]).unwrap();
+            session.commit().unwrap();
+            session.apply(session.revision(), &[dim("s3")]).unwrap();
+        }
+        assert_eq!(saved(&packed), saved(&whole));
+        loop {
+            assert_eq!(packed.draft(), whole.draft());
+            let undone = packed.undo();
+            assert_eq!(undone.is_ok(), whole.undo().is_ok());
+            if undone.is_err() {
+                break;
+            }
+        }
+        assert_eq!(packed.draft(), &drafts[0]);
+    }
+
+    #[test]
+    fn a_step_that_changed_nothing_is_still_a_step_once_packed() {
+        let mut history = History::default();
+        history.set_byte_budget(super::json_bytes(&named("same")) * 3 / 2);
+        for name in ["first", "same", "same", "last"] {
+            history.push_undo(named(name));
+        }
+        assert_eq!(drafts_in(&history.undo), 1);
+        let mut current = named("here");
+        for want in ["last", "same", "same", "first"] {
+            current = history.pop_undo(&current).unwrap();
+            assert_eq!(current.name, want);
+        }
+        assert!(!history.can_undo());
     }
 }

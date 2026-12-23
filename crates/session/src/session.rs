@@ -10,7 +10,7 @@ use crate::request::Request;
 pub struct Session {
     draft: Draft,
     revision: u64,
-    history: History,
+    pub(crate) history: History,
     linkage: LinkageSettings,
 }
 
@@ -1546,7 +1546,7 @@ mod tests {
     }
 
     #[test]
-    fn the_undo_stack_drops_its_oldest_steps_past_its_byte_budget() {
+    fn the_undo_stack_stays_in_its_byte_budget_and_drops_the_oldest_steps_last() {
         let (mut stack, track) = session();
         let step = crate::history::json_bytes(stack.draft());
         // Room for about three steps of this size.
@@ -1561,14 +1561,15 @@ mod tests {
                 .unwrap();
         }
         assert!(
-            stack.history.undo_bytes() <= step * 4,
+            stack.history.undo_bytes() <= step * 3 + step / 2,
             "the stack kept too much"
         );
         let mut undone = 0;
         while stack.undo().is_ok() {
             undone += 1;
         }
-        assert!((1..6).contains(&undone), "{undone} steps were kept");
+        // The oldest are held as patches, and none is lost.
+        assert_eq!(undone, 6);
         assert_eq!(stack.history.undo_bytes(), 0);
 
         // A single step larger than the budget still stays.

@@ -246,8 +246,8 @@ fn the_draft_need_not_say_a_model_is_in_3d_and_a_card_s_shape_is_ignored() {
 
 #[test]
 fn a_look_lights_the_model_by_name_angle_and_height() {
-    let studio = ModelLight::default();
-    assert_eq!(light_of(&ModelLook::default()), studio);
+    let studio = light_of(&ModelLook::default());
+    assert_eq!(studio.room.id, "studio");
     let look = |light: &str, light_angle: f64, light_height: f64| {
         light_of(&ModelLook {
             light: light.into(),
@@ -258,16 +258,15 @@ fn a_look_lights_the_model_by_name_angle_and_height() {
     };
     assert_eq!(look("neon", 0.0, 0.0), studio);
     assert_eq!(look("studio", f64::NAN, f64::INFINITY), studio);
-    let flat = look("flat", 0.0, 0.0);
-    assert_eq!((flat.sun, flat.sky), (0.0, 1.0));
-    assert!(look("hard", 0.0, 0.0).sun > studio.sun);
-    assert!(look("soft", 0.0, 0.0).sun < studio.sun);
+    for known in cutlass_model::MODEL_LIGHTS {
+        assert_eq!(look(known.id, 0.0, 0.0).room.id, known.id);
+    }
     // Turned to the right it comes from farther right, raised from higher.
-    assert!(look("studio", 60.0, 0.0).from[0] > 0.3);
-    let round = look("studio", 180.0, 0.0).from;
+    assert!(look("studio", 70.0, 0.0).toward()[0] > 0.3);
+    let round = look("studio", 180.0, 0.0).toward();
     assert!(round[2] < 0.0 && round[1] > 0.3, "{round:?}");
-    assert!(look("studio", 0.0, 90.0).from[1] > 0.999);
-    assert!(look("studio", 0.0, -90.0).from[1] < 0.0);
+    assert!(look("studio", 0.0, 90.0).toward()[1] > 0.999);
+    assert!(look("studio", 0.0, -90.0).toward()[1] < 0.0);
 }
 
 /// What `draft` draws at 1.5 s, bottom first.

@@ -11,15 +11,23 @@
 //! floating point's precision evenly over the distance. What crosses the
 //! camera's plane is cut at the near plane by the GPU.
 //!
+//! The light on a surface is all from the room the model stands in; see
+//! [`crate::model_room`].
+//!
 //! There is no CPU twin. A device that cannot draw this way says so with
 //! [`RenderError::Model`].
 
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use cutlass_eval::{ModelFrame, ModelView};
-use cutlass_glb::{AlphaMode, Filter, Material, Model, Primitive, Sampler, TextureUse, Wrap};
+use cutlass_glb::{
+    AlphaMode, Filter, Image, Material, Model, Primitive, Sampler, TextureUse, Wrap,
+};
 use wgpu::util::DeviceExt as _;
 
+use crate::model_room::Rooms;
 use crate::model_store::{Kept, Part};
 use crate::pool::{Bind, Pool, TextureKey};
 use crate::{CANVAS_FORMAT, RenderError, layer};
@@ -28,17 +36,67 @@ const SHADER: &str = include_str!("../shaders/model.wgsl");
 const FINAL: &str = include_str!("../shaders/model_final.wgsl");
 const MIPS: &str = include_str!("../shaders/model_mips.wgsl");
 
-const LIGHT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub(crate) const LIGHT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Colours, and plain numbers.
 const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+const DATA_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const SAMPLES: u32 = 4;
 
 /// Bytes of a vertex: a place in floats, a normal in shorts, two sets of
-/// texture coordinates in floats, and a colour in shorts.
-const VERTEX: u64 = 12 + 8 + 16 + 8;
-/// Bytes in the shader's `View` and `Part`.
-const VIEW: u64 = 3 * 16;
-const PART: u64 = 10 * 16;
+/// texture coordinates in floats, and a colour and a tangent in shorts.
+const VERTEX: u64 = 12 + 8 + 16 + 8 + 8;
+/// Bytes in the shader's `View`, `Part` and `Look`.
+const VIEW: u64 = 8 * 16;
+const PART: u64 = 7 * 16;
+const LOOK: u64 = 13 * 16;
+
+/// What a texture's texels mean, which decides how smaller copies of it are
+/// made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Holds {
+    Color,
+    Data,
+    Normals,
+}
+
+impl Holds {
+    const ALL: [Self; 3] = [Self::Color, Self::Data, Self::Normals];
+
+    fn format(self) -> wgpu::TextureFormat {
+        match self {
+            Self::Color => COLOR_FORMAT,
+            Self::Data | Self::Normals => DATA_FORMAT,
+        }
+    }
+
+    fn entry(self) -> &'static str {
+        match self {
+            Self::Color => "fs_color",
+            Self::Data => "fs_data",
+            Self::Normals => "fs_normals",
+        }
+    }
+}
+
+/// A material's textures in the order the shader has them.
+fn slots(material: &Material) -> [(Option<TextureUse>, Holds, f32); 5] {
+    [
+        (material.base_color_texture, Holds::Color, 1.0),
+        (material.metallic_roughness_texture, Holds::Data, 1.0),
+        (
+            material.normal_texture,
+            Holds::Normals,
+            material.normal_scale,
+        ),
+        (
+            material.occlusion_texture,
+            Holds::Data,
+            material.occlusion_strength,
+        ),
+        (material.emissive_texture, Holds::Color, 1.0),
+    ]
+}
 
 /// Which triangles are left out: those facing away, those facing the
 /// viewer, or none.
@@ -69,7 +127,9 @@ pub(crate) struct Meshes {
     masked: Surface,
     blended: Surface,
     last: wgpu::RenderPipeline,
-    mips: wgpu::RenderPipeline,
+    /// One for each of [`Holds::ALL`].
+    mips: [wgpu::RenderPipeline; 3],
+    pub(crate) rooms: Rooms,
     frame_layout: wgpu::BindGroupLayout,
     material_layout: wgpu::BindGroupLayout,
     /// One texture: what the last pass and the smaller copies read.
@@ -91,7 +151,7 @@ struct Drawn<'a> {
 
 /// Runs `make` and says what the device refused in it, instead of stopping
 /// the program as wgpu does with an error no one looks for.
-fn watched<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> Result<T, String> {
+pub(crate) fn watched<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> Result<T, String> {
     let scopes = [
         wgpu::ErrorFilter::Internal,
         wgpu::ErrorFilter::OutOfMemory,
@@ -126,14 +186,14 @@ fn texture_entry(binding: u32, filterable: bool) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn module(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderModule {
+pub(crate) fn module(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderModule {
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
         source: wgpu::ShaderSource::Wgsl(source.into()),
     })
 }
 
-fn pipeline_layout(
+pub(crate) fn pipeline_layout(
     device: &wgpu::Device,
     label: &str,
     layouts: &[Option<&wgpu::BindGroupLayout>],
@@ -145,28 +205,27 @@ fn pipeline_layout(
     })
 }
 
-/// A pass over a whole picture that reads another.
-fn over_all(
+/// A pass over a whole picture: `entry` of `module`.
+pub(crate) fn over_all(
     device: &wgpu::Device,
     label: &str,
-    source: &str,
-    reads: &wgpu::BindGroupLayout,
+    module: &wgpu::ShaderModule,
+    entry: &str,
+    layout: &wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
-    let module = module(device, label, source);
-    let layout = pipeline_layout(device, label, &[Some(reads)]);
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
-        layout: Some(&layout),
+        layout: Some(layout),
         vertex: wgpu::VertexState {
-            module: &module,
+            module,
             entry_point: Some("vs"),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             buffers: &[],
         },
         fragment: Some(wgpu::FragmentState {
-            module: &module,
-            entry_point: Some("fs"),
+            module,
+            entry_point: Some(entry),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(format.into())],
         }),
@@ -179,11 +238,11 @@ fn over_all(
 }
 
 /// Clear `target` and run `pipeline` over all of it.
-fn fill(
+pub(crate) fn fill(
     encoder: &mut wgpu::CommandEncoder,
     label: &str,
     pipeline: &wgpu::RenderPipeline,
-    reads: &wgpu::BindGroup,
+    reads: Option<&wgpu::BindGroup>,
     target: &wgpu::TextureView,
 ) {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -203,7 +262,9 @@ fn fill(
         multiview_mask: None,
     });
     pass.set_pipeline(pipeline);
-    pass.set_bind_group(0, reads, &[]);
+    if let Some(reads) = reads {
+        pass.set_bind_group(0, reads, &[]);
+    }
     pass.draw(0..3, 0..1);
 }
 
@@ -277,27 +338,35 @@ impl Meshes {
             label: Some("cutlass-render model frame"),
             entries: &[uniform(0, VIEW, false), uniform(1, PART, true)],
         });
+        // The look, then each texture and its sampler.
+        let mut looks = vec![uniform(0, LOOK, false)];
+        for slot in 0..5 {
+            looks.push(texture_entry(slot * 2 + 1, true));
+            looks.push(wgpu::BindGroupLayoutEntry {
+                binding: slot * 2 + 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            });
+        }
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cutlass-render model material"),
-            entries: &[
-                texture_entry(0, true),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
+            entries: &looks,
         });
         let picture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cutlass-render model picture"),
             entries: &[texture_entry(0, false)],
         });
+        let rooms = Rooms::new(device);
         let shader = module(device, "cutlass-render model", SHADER);
         let layout = pipeline_layout(
             device,
             "cutlass-render model",
-            &[Some(&frame_layout), Some(&material_layout)],
+            &[
+                Some(&frame_layout),
+                Some(&material_layout),
+                Some(&rooms.layout),
+            ],
         );
         let surface = |entry: &str, see_through: bool| {
             let blend = see_through.then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
@@ -316,7 +385,8 @@ impl Meshes {
                                 0 => Float32x3,
                                 1 => Snorm16x4,
                                 2 => Float32x4,
-                                3 => Unorm16x4
+                                3 => Unorm16x4,
+                                4 => Snorm16x4
                             ],
                         })],
                     },
@@ -363,26 +433,37 @@ impl Meshes {
             surface("fs_mask", false),
             surface("fs_blend", true),
         );
+        let reads = pipeline_layout(
+            device,
+            "cutlass-render model picture",
+            &[Some(&picture_layout)],
+        );
         let last = over_all(
             device,
             "cutlass-render model final",
-            FINAL,
-            &picture_layout,
+            &module(device, "cutlass-render model final", FINAL),
+            "fs",
+            &reads,
             CANVAS_FORMAT,
         );
-        let mips = over_all(
-            device,
-            "cutlass-render model mips",
-            MIPS,
-            &picture_layout,
-            COLOR_FORMAT,
-        );
+        let halve = module(device, "cutlass-render model mips", MIPS);
+        let mips = Holds::ALL.map(|holds| {
+            over_all(
+                device,
+                "cutlass-render model mips",
+                &halve,
+                holds.entry(),
+                &reads,
+                holds.format(),
+            )
+        });
         Self {
             solid,
             masked,
             blended,
             last,
             mips,
+            rooms,
             frame_layout,
             material_layout,
             picture_layout,
@@ -446,58 +527,75 @@ impl Meshes {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("cutlass-render model textures"),
         });
-        let mut picture = |width, height, rgba: &[u8]| {
+        let mut picture = |width, height, rgba: &[u8], holds| {
             let (view, size) =
-                self.color_texture(device, queue, &mut encoder, (width, height), rgba)?;
+                self.texture(device, queue, &mut encoder, (width, height), rgba, holds)?;
             bytes += size;
             Ok::<_, RenderError>(view)
         };
-        let white = picture(1, 1, &[255; 4])?;
-        let mut images: Vec<Option<wgpu::TextureView>> = vec![None; model.images.len()];
+        let white = picture(1, 1, &[255; 4], Holds::Data)?;
+        // One picture can be a colour in one place and numbers in another.
+        let mut images: HashMap<(usize, Holds), wgpu::TextureView> = HashMap::new();
         let mut samplers: Vec<(Sampler, wgpu::Sampler)> = Vec::new();
         let mut materials = Vec::with_capacity(model.materials.len());
         for material in &model.materials {
-            let texture = material
-                .base_color_texture
-                .and_then(|used| model.textures.get(used.texture));
-            let wanted = texture.map(|texture| texture.sampler).unwrap_or_default();
-            let sampler = match samplers.iter().find(|(made, _)| *made == wanted) {
-                Some((_, sampler)) => sampler.clone(),
-                None => {
-                    let sampler = sampler(device, wanted);
-                    samplers.push((wanted, sampler.clone()));
-                    sampler
-                }
-            };
-            let view = match texture {
-                None => white.clone(),
-                Some(texture) => match images.get(texture.image).cloned().flatten() {
-                    Some(view) => view,
+            let mut held = Vec::with_capacity(5);
+            for (used, holds, _) in slots(material) {
+                let texture = used.and_then(|used| model.textures.get(used.texture));
+                let wanted = texture.map(|texture| texture.sampler).unwrap_or_default();
+                let sampler = match samplers.iter().find(|(made, _)| *made == wanted) {
+                    Some((_, sampler)) => sampler.clone(),
                     None => {
-                        let Some(image) = model.images.get(texture.image) else {
-                            return Err(RenderError::Model("a texture has no picture".to_owned()));
-                        };
-                        let view = picture(image.width, image.height, &image.rgba)?;
-                        images[texture.image] = Some(view.clone());
-                        view
+                        let sampler = sampler(device, wanted);
+                        samplers.push((wanted, sampler.clone()));
+                        sampler
                     }
-                },
-            };
+                };
+                let view = match texture {
+                    None => white.clone(),
+                    Some(texture) => match images.get(&(texture.image, holds)) {
+                        Some(view) => view.clone(),
+                        None => {
+                            let Some(image) = model.images.get(texture.image) else {
+                                return Err(RenderError::Model(
+                                    "a texture has no picture".to_owned(),
+                                ));
+                            };
+                            let rgba = texels(image, holds);
+                            let view = picture(image.width, image.height, &rgba, holds)?;
+                            images.insert((texture.image, holds), view.clone());
+                            view
+                        }
+                    },
+                };
+                held.push((view, sampler));
+            }
+            let look = buffer(
+                "cutlass-render model look",
+                &look_bytes(material),
+                wgpu::BufferUsages::UNIFORM,
+            );
+            let mut entries = vec![wgpu::BindGroupEntry {
+                binding: 0,
+                resource: look.as_entire_binding(),
+            }];
+            for (slot, (view, sampler)) in (0..).zip(&held) {
+                entries.push(wgpu::BindGroupEntry {
+                    binding: slot * 2 + 1,
+                    resource: wgpu::BindingResource::TextureView(view),
+                });
+                entries.push(wgpu::BindGroupEntry {
+                    binding: slot * 2 + 2,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                });
+            }
             materials.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("cutlass-render model material"),
                 layout: &self.material_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&sampler),
-                    },
-                ],
+                entries: &entries,
             }));
         }
+        bytes += LOOK * materials.len() as u64;
         submit(encoder.finish());
         Ok(Kept {
             vertices,
@@ -508,15 +606,22 @@ impl Meshes {
         })
     }
 
-    /// An sRGB picture with every smaller copy of it, and its bytes.
-    fn color_texture(
+    /// A picture with every smaller copy of it, and its bytes.
+    fn texture(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         (width, height): (u32, u32),
         rgba: &[u8],
+        holds: Holds,
     ) -> Result<(wgpu::TextureView, u64), RenderError> {
+        let [color, data, normals] = &self.mips;
+        let mips = match holds {
+            Holds::Color => color,
+            Holds::Data => data,
+            Holds::Normals => normals,
+        };
         layer::check(device, width, height, rgba.len(), 4)?;
         let levels = width.max(height).ilog2() + 1;
         let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -529,7 +634,7 @@ impl Meshes {
             mip_level_count: levels,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: COLOR_FORMAT,
+            format: holds.format(),
             usage: wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_DST
                 | wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -561,8 +666,8 @@ impl Meshes {
             fill(
                 encoder,
                 "cutlass-render model mips",
-                &self.mips,
-                &reads,
+                mips,
+                Some(&reads),
                 &level(smaller),
             );
         }
@@ -571,14 +676,15 @@ impl Meshes {
     }
 
     /// Clear `target`, `size` pixels large and all of the frame's canvas,
-    /// and draw the model into it from what is `kept` of it.
+    /// and draw the model into it from what is `kept` of it, in the `room`
+    /// its light names, from [`Rooms::of`].
     pub(crate) fn draw(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         frame: &ModelFrame,
-        kept: &Kept,
+        (kept, room): (&Kept, &wgpu::BindGroup),
         (target, size): (&wgpu::TextureView, (u32, u32)),
     ) -> Result<(), RenderError> {
         let drawn = near_plane(frame).map(|near| (view_bytes(frame, near), arranged(frame, kept)));
@@ -646,6 +752,7 @@ impl Meshes {
                 multiview_mask: None,
             });
             pass.set_vertex_buffer(0, kept.vertices.slice(..));
+            pass.set_bind_group(2, room, &[]);
             pass.set_index_buffer(kept.indices.slice(..), wgpu::IndexFormat::Uint32);
             let mut at = 0_u32;
             let mut paint = |surface: &Surface, parts: &[Drawn<'_>], see_through: bool| {
@@ -677,7 +784,7 @@ impl Meshes {
             encoder,
             "cutlass-render model final",
             &self.last,
-            &reads,
+            Some(&reads),
             target,
         );
         Ok(())
@@ -721,7 +828,7 @@ fn near_plane(frame: &ModelFrame) -> Option<f64> {
     (near > 0.0).then_some(near)
 }
 
-fn floats(bytes: &mut Vec<u8>, values: impl IntoIterator<Item = f64>) {
+pub(crate) fn floats(bytes: &mut Vec<u8>, values: impl IntoIterator<Item = f64>) {
     for value in values {
         bytes.extend_from_slice(&(value as f32).to_le_bytes());
     }
@@ -737,10 +844,6 @@ fn view_bytes(frame: &ModelFrame, near: f64) -> Vec<u8> {
         ..
     } = frame.view;
     let (width, height) = (f64::from(canvas.0), f64::from(canvas.1));
-    let from = frame.light.from.map(f64::from);
-    let toward = turn.map(|row| row[0] * from[0] + row[1] * from[1] + row[2] * from[2]);
-    let length = toward.iter().map(|part| part * part).sum::<f64>().sqrt();
-    let toward = toward.map(|part| if length > 0.0 { part / length } else { 0.0 });
     let mut bytes = Vec::with_capacity(VIEW as usize);
     floats(
         &mut bytes,
@@ -749,16 +852,19 @@ fn view_bytes(frame: &ModelFrame, near: f64) -> Vec<u8> {
             2.0 * focal / height,
             2.0 * shift[0] / width,
             2.0 * shift[1] / height,
-            toward[0],
-            toward[1],
-            toward[2],
-            f64::from(frame.light.sun),
-            f64::from(frame.light.sky),
             near,
+            f64::from(frame.light.room.shine),
             0.0,
             0.0,
         ],
     );
+    // From the camera's frame back to the canvas's space, then the room's.
+    for rows in [frame.light.room_rows(), frame.light.key_rows()] {
+        for row in rows {
+            let [x, y, z] = turn.map(|to| to[0] * row[0] + to[1] * row[1] + to[2] * row[2]);
+            floats(&mut bytes, [x, y, z, 0.0]);
+        }
+    }
     bytes
 }
 
@@ -783,7 +889,7 @@ fn arranged<'a>(frame: &'a ModelFrame, kept: &'a Kept) -> [Vec<Drawn<'a>>; 3] {
             let [x, y, z] = part.middle.map(f64::from);
             let [_, _, row] = place;
             let ahead = -(row[0] * x + row[1] * y + row[2] * z + row[3]);
-            let Some(record) = record(&place, &turn, part, material, mirrored) else {
+            let Some(record) = record(&place, &turn, part, mirrored) else {
                 continue;
             };
             let list = match material.alpha {
@@ -845,12 +951,8 @@ fn record(
     place: &[[f64; 4]; 3],
     turn: &[[f64; 3]; 3],
     part: &Part,
-    material: &Material,
     mirrored: bool,
 ) -> Option<Vec<u8>> {
-    let used = material
-        .base_color_texture
-        .filter(|used| part.uvs.get(used.uv).copied().unwrap_or(false));
     let mut bytes = Vec::with_capacity(PART as usize);
     floats(&mut bytes, place.iter().flatten().copied());
     let finite = bytes
@@ -865,25 +967,54 @@ fn record(
         &mut bytes,
         turn.iter().flat_map(|row| [row[0], row[1], row[2], 0.0]),
     );
+    let flag = |on: bool| if on { 1.0 } else { 0.0 };
+    let [first, second] = part.uvs;
+    floats(&mut bytes, [flag(first), flag(second), flag(mirrored), 0.0]);
+    Some(bytes)
+}
+
+/// The shader's `Look`.
+fn look_bytes(material: &Material) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(LOOK as usize);
     floats(&mut bytes, material.base_color.map(f64::from));
-    for row in texture_rows(used.as_ref()) {
-        floats(&mut bytes, row);
-    }
+    let [r, g, b] = material.emissive.map(f64::from);
+    floats(
+        &mut bytes,
+        [r, g, b, if material.unlit { 1.0 } else { 0.0 }],
+    );
     let cutoff = match material.alpha {
         AlphaMode::Mask(cutoff) => cutoff,
         AlphaMode::Opaque | AlphaMode::Blend => 0.0,
     };
-    let flag = |on: bool| if on { 1.0 } else { 0.0 };
     floats(
         &mut bytes,
         [
-            used.map_or(-1.0, |used| used.uv as f64),
+            f64::from(material.metallic),
+            f64::from(material.roughness),
             f64::from(cutoff),
-            flag(material.unlit),
-            flag(mirrored),
+            0.0,
         ],
     );
-    Some(bytes)
+    for (used, _, strength) in slots(material) {
+        let [mut x, mut y] = texture_rows(used.as_ref());
+        x[3] = used.map_or(-1.0, |used| used.uv as f64);
+        y[3] = f64::from(strength);
+        floats(&mut bytes, x.into_iter().chain(y));
+    }
+    bytes
+}
+
+/// The texels of `image` as the GPU gets them. A file may keep anything in
+/// the alpha of a normal map; ours says how even the slopes are.
+fn texels(image: &Image, holds: Holds) -> Cow<'_, [u8]> {
+    let mut texels = Cow::Borrowed(&image.rgba[..]);
+    let even = |rgba: &[u8]| rgba.as_chunks::<4>().0.iter().all(|texel| texel[3] == 255);
+    if holds == Holds::Normals && !even(&texels) {
+        for texel in texels.to_mut().as_chunks_mut::<4>().0 {
+            texel[3] = 255;
+        }
+    }
+    texels
 }
 
 /// Rows of the map a material puts on its texture coordinates.
@@ -969,6 +1100,13 @@ fn put_vertices(bytes: &mut Vec<u8>, primitive: &Primitive) {
         for value in color.copied().unwrap_or([1.0; 4]) {
             bytes.extend_from_slice(&share(value).to_le_bytes());
         }
+        let tangent = primitive
+            .tangents
+            .as_ref()
+            .and_then(|tangents| tangents.get(at));
+        for value in tangent.copied().unwrap_or([0.0; 4]) {
+            bytes.extend_from_slice(&signed(value).to_le_bytes());
+        }
     }
 }
 
@@ -1017,5 +1155,7 @@ fn sampler(device: &wgpu::Device, wanted: Sampler) -> wgpu::Sampler {
     })
 }
 
+#[cfg(test)]
+mod light_tests;
 #[cfg(test)]
 mod tests;

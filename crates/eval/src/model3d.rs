@@ -19,8 +19,9 @@ use cutlass_model::{
 };
 use cutlass_picture::{PictureSource, Sample};
 
-use crate::gpu::{GpuLayer, GpuSource, ModelFrame, ModelLight};
+use crate::gpu::{GpuLayer, GpuSource, ModelFrame};
 use crate::media::{OpenClips, model_transform, model_view};
+use crate::model_rig::{ModelRig, ModelRoom};
 
 /// The 3D model `segment` of `draft` shows, when it shows one.
 pub(crate) fn model_video<'a>(draft: &'a Draft, segment: &Segment) -> Option<&'a MaterialVideo> {
@@ -73,30 +74,13 @@ fn pose_at(draft: &Draft, segment: &Segment, time: Micros, model: &Model) -> Opt
     Some(model.pose(seconds, play, look.repeats))
 }
 
-/// The light a clip's `look` asks for: its preset, turned round the model
-/// and raised from the preset's own place.
-fn light_of(look: &ModelLook) -> ModelLight {
-    let studio = ModelLight::default();
-    let (sun, sky) = match look.light.as_str() {
-        "soft" => (0.4, 0.6),
-        "hard" => (0.95, 0.05),
-        "flat" => (0.0, 1.0),
-        _ => (studio.sun, studio.sky),
-    };
-    let part = |value: f64| if value.is_finite() { value } else { 0.0 };
-    let (angle, height) = (part(look.light_angle), part(look.light_height));
-    let from = if angle == 0.0 && height == 0.0 {
-        studio.from
-    } else {
-        let [x, y, z] = studio.from.map(f64::from);
-        let round = x.atan2(z) + angle.to_radians();
-        let up = (y.atan2(x.hypot(z)) + height.to_radians())
-            .clamp(-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2);
-        #[allow(clippy::cast_possible_truncation)]
-        let from = [round.sin() * up.cos(), up.sin(), round.cos() * up.cos()].map(|v| v as f32);
-        from
-    };
-    ModelLight { from, sun, sky }
+/// The light a clip's `look` asks for.
+fn light_of(look: &ModelLook) -> ModelRig {
+    ModelRig::turned(
+        ModelRoom::named(&look.light),
+        look.light_angle,
+        look.light_height,
+    )
 }
 
 /// `segment`, a clip of `draft`, at `time` as `model` in `pose`, on a canvas

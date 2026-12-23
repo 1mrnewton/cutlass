@@ -2,17 +2,24 @@
 // and within 0 to 1, so that the samples of a pixel, and one see-through
 // surface over another, mix as light does. `model_final.wgsl` turns the
 // finished picture into the canvas's colours.
+//
+// Surfaces are the format's: a base colour that is matt or metal, with a
+// shine as wide as it is rough. All the light on them is the room's, from the
+// cube maps `model_room.wgsl` draws.
 
 struct View {
     // A point (x, y, z) in the camera's frame, w = -z ahead of it, is drawn
     // at clip.xy * (x, y) + clip.zw * w.
     clip: vec4<f32>,
-    // Toward the light in the camera's frame, and its strength.
-    sun: vec4<f32>,
-    // Light from all round, and the depth nothing nearer is drawn at.
-    sky: f32,
+    // The depth nothing nearer is drawn at, and how much of its shine a
+    // surface that is no metal keeps.
     near: f32,
+    shine: f32,
     pad: vec2<f32>,
+    // Rows that take a direction in the camera's frame to the room's, and to
+    // the one the main light is kept in.
+    room: array<vec4<f32>, 3>,
+    key: array<vec4<f32>, 3>,
 };
 
 struct Part {
@@ -20,32 +27,73 @@ struct Part {
     place: array<vec4<f32>, 3>,
     // Rows that turn a normal of the mesh the same way.
     turn: array<vec4<f32>, 3>,
-    color: vec4<f32>,
-    // Rows that take the mesh's coordinates to the texture's.
-    uv: array<vec4<f32>, 2>,
-    // Which coordinates, or -1 for no texture; the least alpha shown; 1 for
-    // a surface no light falls on; 1 where the part is mirrored, so that its
-    // front runs clockwise.
+    // 1 where the mesh has its first and second texture coordinates; 1 where
+    // the part is mirrored, so that its front runs clockwise.
     kind: vec4<f32>,
+};
+
+// A texture's place on the mesh: rows that take the mesh's coordinates to the
+// texture's. The first row's w is which coordinates, or -1 for no texture;
+// the second's is how strongly it counts.
+struct Use {
+    x: vec4<f32>,
+    y: vec4<f32>,
+};
+
+struct Look {
+    color: vec4<f32>,
+    // w: 1 for a surface no light falls on.
+    glow: vec4<f32>,
+    // How much of a metal it is, how rough, and the least alpha shown.
+    kind: vec4<f32>,
+    color_use: Use,
+    surface_use: Use,
+    normal_use: Use,
+    shade_use: Use,
+    glow_use: Use,
 };
 
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> part: Part;
-@group(1) @binding(0) var color_map: texture_2d<f32>;
-@group(1) @binding(1) var color_sampler: sampler;
+
+@group(1) @binding(0) var<uniform> look: Look;
+@group(1) @binding(1) var color_map: texture_2d<f32>;
+@group(1) @binding(2) var color_sampler: sampler;
+@group(1) @binding(3) var surface_map: texture_2d<f32>;
+@group(1) @binding(4) var surface_sampler: sampler;
+@group(1) @binding(5) var normal_map: texture_2d<f32>;
+@group(1) @binding(6) var normal_sampler: sampler;
+@group(1) @binding(7) var shade_map: texture_2d<f32>;
+@group(1) @binding(8) var shade_sampler: sampler;
+@group(1) @binding(9) var glow_map: texture_2d<f32>;
+@group(1) @binding(10) var glow_sampler: sampler;
+
+// What a mirror and a matt surface get from the room and from its main
+// light, and how much of it a surface sends back.
+@group(2) @binding(0) var room_shine: texture_cube<f32>;
+@group(2) @binding(1) var key_shine: texture_cube<f32>;
+@group(2) @binding(2) var room_glow: texture_cube<f32>;
+@group(2) @binding(3) var key_glow: texture_cube<f32>;
+@group(2) @binding(4) var shares: texture_2d<f32>;
+@group(2) @binding(5) var smooth_sampler: sampler;
 
 struct Vertex {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec4<f32>,
     @location(2) uv: vec4<f32>,
     @location(3) color: vec4<f32>,
+    @location(4) tangent: vec4<f32>,
 };
 
 struct Point {
     @builtin(position) position: vec4<f32>,
-    @location(0) normal: vec3<f32>,
-    @location(1) uv: vec2<f32>,
-    @location(2) color: vec4<f32>,
+    // In the camera's frame.
+    @location(0) seen: vec3<f32>,
+    // In the mesh's.
+    @location(1) normal: vec3<f32>,
+    @location(2) tangent: vec4<f32>,
+    @location(3) uv: vec4<f32>,
+    @location(4) color: vec4<f32>,
 };
 
 @vertex
@@ -58,34 +106,137 @@ fn vs(vertex: Vertex) -> Point {
     // which is where floating point has the most room. Past the near plane,
     // and behind the camera, it is over 1, so the triangle is cut there.
     out.position = vec4<f32>(view.clip.xy * seen.xy + view.clip.zw * ahead, view.near, ahead);
-    let n = vertex.normal.xyz;
-    out.normal = vec3<f32>(
-        dot(part.turn[0].xyz, n),
-        dot(part.turn[1].xyz, n),
-        dot(part.turn[2].xyz, n),
-    );
-    let uv = vec3<f32>(select(vertex.uv.xy, vertex.uv.zw, part.kind.x > 0.5), 1.0);
-    out.uv = vec2<f32>(dot(part.uv[0].xyz, uv), dot(part.uv[1].xyz, uv));
-    out.color = vertex.color * part.color;
+    out.seen = seen;
+    out.normal = vertex.normal.xyz;
+    out.tangent = vertex.tangent;
+    out.uv = vertex.uv;
+    out.color = vertex.color * look.color;
     return out;
+}
+
+// Whether the texture of `used` is on this part.
+fn on(used: Use) -> bool {
+    return used.x.w >= 0.0 && select(part.kind.x, part.kind.y, used.x.w > 0.5) > 0.5;
+}
+
+fn place_of(used: Use, uv: vec4<f32>) -> vec2<f32> {
+    let own = vec3<f32>(select(uv.xy, uv.zw, used.x.w > 0.5), 1.0);
+    return vec2<f32>(dot(used.x.xyz, own), dot(used.y.xyz, own));
 }
 
 // The surface's own colour, straight alpha.
 fn surface(in: Point) -> vec4<f32> {
-    let texel = textureSample(color_map, color_sampler, in.uv);
-    return in.color * select(vec4<f32>(1.0), texel, part.kind.x >= 0.0);
+    if !on(look.color_use) {
+        return in.color;
+    }
+    return in.color * textureSample(color_map, color_sampler, place_of(look.color_use, in.uv));
+}
+
+fn faced(rows: array<vec4<f32>, 3>, v: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(dot(rows[0].xyz, v), dot(rows[1].xyz, v), dot(rows[2].xyz, v));
+}
+
+fn unit(v: vec3<f32>) -> vec3<f32> {
+    return v / max(length(v), 1e-20);
+}
+
+// The way light past what a screen shows is held in it. Up to KNEE nothing
+// changes, so a colour in an even light stays that colour. Past it the
+// brightest part nears 1 without reaching it, the other two follow so that
+// the hue stays, and the more there was too much the whiter it gets, as a
+// lamp does.
+const KNEE = 0.8;
+
+fn held(light: vec3<f32>) -> vec3<f32> {
+    let peak = max(max(light.r, light.g), light.b);
+    if peak <= KNEE {
+        return light;
+    }
+    let shown = 1.0 - (1.0 - KNEE) * exp(-(peak - KNEE) / (1.0 - KNEE));
+    let over = peak - shown;
+    return mix(light * (shown / peak), vec3<f32>(shown), over / (over + 6.0));
 }
 
 fn lit(in: Point, color: vec3<f32>, front: bool) -> vec3<f32> {
-    let length = length(in.normal);
-    var normal = in.normal / max(length, 1e-20);
+    // Every texture is read before anything branches on a pixel's own value.
+    var metal = look.kind.x;
+    var rough = look.kind.y;
+    if on(look.surface_use) {
+        let at = place_of(look.surface_use, in.uv);
+        let texel = textureSample(surface_map, surface_sampler, at);
+        rough *= texel.g;
+        metal *= texel.b;
+    }
+    var open = 1.0;
+    if on(look.shade_use) {
+        let at = place_of(look.shade_use, in.uv);
+        let texel = textureSample(shade_map, shade_sampler, at);
+        open = 1.0 + look.shade_use.y.w * (texel.r - 1.0);
+    }
+    var glow = look.glow.rgb;
+    if on(look.glow_use) {
+        glow *= textureSample(glow_map, glow_sampler, place_of(look.glow_use, in.uv)).rgb;
+    }
+
+    // The slope is put on in the mesh's own space and turned with it, so a
+    // part stretched or mirrored bends light as its true surface would.
+    let smooth_normal = unit(in.normal);
+    var bent = smooth_normal;
+    var uneven = 0.0;
+    if on(look.normal_use) {
+        let at = place_of(look.normal_use, in.uv);
+        let texel = textureSample(normal_map, normal_sampler, at);
+        let along = in.tangent.xyz - smooth_normal * dot(smooth_normal, in.tangent.xyz);
+        let tangent = unit(along);
+        let across = cross(smooth_normal, tangent) * select(-1.0, 1.0, in.tangent.w > 0.0);
+        let strength = look.normal_use.y.w;
+        let slope = (texel.xyz * 2.0 - 1.0) * vec3<f32>(strength, strength, 1.0);
+        let whole = tangent * slope.x + across * slope.y + smooth_normal * slope.z;
+        if dot(along, along) > 1e-8 && dot(whole, whole) > 1e-12 {
+            bent = whole;
+        }
+        uneven = (1.0 - texel.a) * strength;
+    }
+    var normal = unit(faced(part.turn, bent));
+    // Slopes finer than a pixel, of the map and of the mesh, spread the shine
+    // as wide as they are apart; drawn as they fall they would sparkle.
+    let dx = dpdx(normal);
+    let dy = dpdy(normal);
+    let apart = min(0.5 * (dot(dx, dx) + dot(dy, dy)), 0.18) + 2.0 * uneven * uneven;
     // The back of a surface seen from both sides faces the viewer too.
-    if front == (part.kind.w > 0.5) {
+    if front == (part.kind.z > 0.5) {
         normal = -normal;
     }
-    let sun = view.sun.w * max(dot(normal, view.sun.xyz), 0.0);
-    let light = select(view.sky + sun, 1.0, part.kind.z > 0.5);
-    return clamp(color * light, vec3<f32>(0.0), vec3<f32>(1.0));
+    if look.glow.w > 0.5 {
+        return clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+
+    let spread = clamp(rough * rough, 0.0, 1.0);
+    rough = sqrt(sqrt(min(spread * spread + apart, 1.0)));
+    let viewer = -unit(in.seen);
+    let facing = clamp(dot(normal, viewer), 0.0, 1.0);
+    let mirrored = reflect(-viewer, normal);
+
+    // What is sent back at once, and by facets that light met twice. What is
+    // not goes into the surface and comes out in its colour, but for metal.
+    let share = textureSampleLevel(
+        shares, smooth_sampler, (vec2<f32>(facing, rough) * 63.0 + 0.5) / 64.0, 0.0
+    ).rg;
+    let own = mix(vec3<f32>(0.04 * view.shine), color, metal);
+    let edge = mix(view.shine, 1.0, metal);
+    let once = own * share.x + edge * share.y;
+    let sent = once * (1.0 + own * (1.0 / max(share.x + share.y, 1e-3) - 1.0));
+    let kept = max(1.0 - max(max(sent.r, sent.g), sent.b), 0.0);
+    let matt = color * (1.0 - metal) * kept;
+
+    let level = pow(rough, 0.8) * 5.0;
+    let shine = textureSampleLevel(room_shine, smooth_sampler, faced(view.room, mirrored), level).rgb
+        + textureSampleLevel(key_shine, smooth_sampler, faced(view.key, mirrored), level).rgb;
+    let falls = textureSampleLevel(room_glow, smooth_sampler, faced(view.room, normal), 0.0).rgb
+        + textureSampleLevel(key_glow, smooth_sampler, faced(view.key, normal), 0.0).rgb;
+    // A hollow sees less of the room, and a rough one mirrors more of it.
+    let clear = clamp(mix(1.0, open, 0.5 + 0.5 * rough), 0.0, 1.0);
+    return held(sent * shine * clear + matt * falls * open + glow);
 }
 
 @fragment
@@ -111,13 +262,14 @@ fn covered(alpha: f32, cutoff: f32) -> u32 {
 @fragment
 fn fs_mask(in: Point, @builtin(front_facing) front: bool) -> Masked {
     let color = surface(in);
-    let count = covered(color.a, part.kind.y);
+    let light = lit(in, color.rgb, front);
+    let count = covered(color.a, look.kind.z);
     if count == 0u {
         discard;
     }
     var masks = array<u32, 5>(0u, 1u, 9u, 11u, 15u);
     var out: Masked;
-    out.color = vec4<f32>(lit(in, color.rgb, front), 1.0);
+    out.color = vec4<f32>(light, 1.0);
     out.samples = masks[count];
     return out;
 }

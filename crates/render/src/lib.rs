@@ -36,6 +36,7 @@ mod keep;
 mod layer;
 mod mix;
 mod model;
+mod model_room;
 mod model_store;
 mod on_use;
 mod package;
@@ -765,8 +766,13 @@ impl Renderer {
                             &frame.model,
                         )
                     })?;
+                    let room = meshes.rooms.of(
+                        device,
+                        &|commands| self.submit(commands),
+                        frame.light.room,
+                    )?;
                     let view = blur::scratch(&self.pool, device, size);
-                    meshes.draw(device, queue, encoder, frame, &kept, (&view, size))?;
+                    meshes.draw(device, queue, encoder, frame, (&kept, &room), (&view, size))?;
                     bound.push(self.layers.bind(
                         &self.pool,
                         device,

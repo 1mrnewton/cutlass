@@ -12,10 +12,10 @@ use serde_json::{Value, json};
 
 use crate::{RenderError, Renderer, model_store};
 
-const WIDTH: u32 = 320;
-const HEIGHT: u32 = 180;
+pub(super) const WIDTH: u32 = 320;
+pub(super) const HEIGHT: u32 = 180;
 
-fn renderer() -> Option<Renderer> {
+pub(super) fn renderer() -> Option<Renderer> {
     let renderer = Renderer::for_test().expect("a GPU is required");
     if renderer.is_none() {
         eprintln!("skipped: no GPU");
@@ -23,12 +23,12 @@ fn renderer() -> Option<Renderer> {
     renderer
 }
 
-fn read(glb: &Glb) -> Arc<Model> {
+pub(super) fn read(glb: &Glb) -> Arc<Model> {
     Arc::new(Model::parse(&glb.bytes()).expect("a model"))
 }
 
 /// `model` as a clip of a square picture changed by `change`.
-fn layer(model: &Arc<Model>, change: impl FnOnce(&mut Draft, &mut Segment)) -> GpuLayer {
+pub(super) fn layer(model: &Arc<Model>, change: impl FnOnce(&mut Draft, &mut Segment)) -> GpuLayer {
     let mut draft = Draft::empty("draft");
     let mut segment = Segment::new("clip", "model", TimeRange::new(0, 1_000_000));
     segment.clip.space.on = true;
@@ -60,27 +60,27 @@ fn frame(layers: Vec<GpuLayer>) -> FrameLayers {
     }
 }
 
-struct Picture {
-    rgba: Vec<u8>,
+pub(super) struct Picture {
+    pub(super) rgba: Vec<u8>,
     width: u32,
 }
 
 impl Picture {
-    fn at(&self, x: u32, y: u32) -> [u8; 4] {
+    pub(super) fn at(&self, x: u32, y: u32) -> [u8; 4] {
         let at = ((y * self.width + x) * 4) as usize;
         [0, 1, 2, 3].map(|part| self.rgba[at + part])
     }
 
-    fn middle(&self) -> [u8; 4] {
+    pub(super) fn middle(&self) -> [u8; 4] {
         self.at(WIDTH / 2, HEIGHT / 2)
     }
 
-    fn shown(&self) -> usize {
+    pub(super) fn shown(&self) -> usize {
         self.rgba.chunks(4).filter(|pixel| pixel[3] > 0).count()
     }
 }
 
-fn draw(renderer: &Renderer, layers: Vec<GpuLayer>) -> Picture {
+pub(super) fn draw(renderer: &Renderer, layers: Vec<GpuLayer>) -> Picture {
     let canvas = renderer.canvas(WIDTH, HEIGHT).expect("a canvas");
     renderer.draw_frame(&canvas, &frame(layers)).expect("drawn");
     Picture {
@@ -90,17 +90,17 @@ fn draw(renderer: &Renderer, layers: Vec<GpuLayer>) -> Picture {
 }
 
 /// `model` at rest, seen from the front.
-fn front(renderer: &Renderer, model: &Arc<Model>) -> Picture {
+pub(super) fn front(renderer: &Renderer, model: &Arc<Model>) -> Picture {
     draw(renderer, vec![layer(model, |_, _| {})])
 }
 
-fn close(label: &str, got: [u8; 4], wanted: [u8; 4], by: u8) {
+pub(super) fn close(label: &str, got: [u8; 4], wanted: [u8; 4], by: u8) {
     let near = got.iter().zip(&wanted).all(|(a, b)| a.abs_diff(*b) <= by);
     assert!(near, "{label}: {got:?} is not {wanted:?}");
 }
 
 /// The 8-bit sRGB value of `linear`.
-fn coded(linear: f64) -> u8 {
+pub(super) fn coded(linear: f64) -> u8 {
     let value = if linear <= 0.003_130_8 {
         linear * 12.92
     } else {
@@ -111,7 +111,7 @@ fn coded(linear: f64) -> u8 {
 
 /// A square two units a side facing the viewer at depth `z`, `material` on
 /// it, with its texture upright.
-fn square(glb: &mut Glb, z: f32, material: usize) -> usize {
+pub(super) fn square(glb: &mut Glb, z: f32, material: usize) -> usize {
     let places = glb.floats(&[
         [-1.0, -1.0, z],
         [1.0, -1.0, z],
@@ -139,7 +139,7 @@ fn plain(color: [f64; 4]) -> Value {
 }
 
 /// Squares one behind another, each a depth and a material.
-fn squares(list: &[(f32, Value)]) -> Glb {
+pub(super) fn squares(list: &[(f32, Value)]) -> Glb {
     let mut glb = Glb::new();
     for (z, material) in list {
         let material = glb.push("materials", material.clone());
@@ -749,12 +749,12 @@ fn a_model_goes_to_the_gpu_once_and_leaves_with_its_last_owner() {
     let layers = || vec![layer(&model, |_, _| {}), layer(&model, posed)];
     let first = draw(&renderer, layers());
     let bytes = renderer.model_bytes();
-    // Four points, six corners, the texture with a third more, and a white
-    // texel.
+    // Four points, six corners, the texture with a third more, a white texel
+    // and the material's numbers.
     let texture = (0..=6)
         .map(|level| (64_u64 >> level).pow(2) * 4)
         .sum::<u64>();
-    assert_eq!(bytes, 4 * super::VERTEX + 6 * 4 + texture + 4);
+    assert_eq!(bytes, 4 * super::VERTEX + 6 * 4 + texture + 4 + super::LOOK);
     let made = renderer.pool.created();
     let second = draw(&renderer, layers());
     assert_eq!(first.rgba, second.rgba);

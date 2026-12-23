@@ -126,7 +126,7 @@ pub struct ModelFrame {
     /// Where its parts stand, from this model.
     pub pose: cutlass_glb::Pose,
     pub view: ModelView,
-    pub light: ModelLight,
+    pub light: crate::ModelRig,
 }
 
 impl PartialEq for ModelFrame {
@@ -191,29 +191,6 @@ impl ModelView {
             f64::from(self.canvas.0) / 2.0 + self.shift[0] - self.focal * x / z,
             f64::from(self.canvas.1) / 2.0 - self.shift[1] + self.focal * y / z,
         ))
-    }
-}
-
-/// One plain light on a model, and the light that comes from all round it.
-/// Both are shares of a surface's own colour in linear light, so a surface
-/// square to a light whose shares add to one shows its colour as it is.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ModelLight {
-    /// Toward the light, in the canvas's space: x right, y up, z toward the
-    /// viewer. Any length but zero.
-    pub from: [f32; 3],
-    pub sun: f32,
-    pub sky: f32,
-}
-
-impl Default for ModelLight {
-    /// From above, a little to the left, on the viewer's side.
-    fn default() -> Self {
-        Self {
-            from: [-0.4, 0.6, 0.7],
-            sun: 0.7,
-            sky: 0.3,
-        }
     }
 }
 

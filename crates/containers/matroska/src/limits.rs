@@ -50,6 +50,9 @@ pub const MAX_CLUSTER_SCAN: u32 = 4_000_000;
 /// ends as at the end of the file.
 pub const MAX_SEEK_SKIPS: u32 = 1_000_000;
 
+/// BlockMore elements read from one BlockGroup. Real blocks have one or two.
+pub const MAX_BLOCK_ADDITIONS: usize = 256;
+
 /// Header-stripping bytes kept per track (ContentCompSettings).
 pub const MAX_STRIPPED_HEADER: usize = 4 * 1024;
 

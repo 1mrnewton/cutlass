@@ -86,7 +86,9 @@ use crate::ebml::{
 };
 use crate::error::Error;
 use crate::ids;
-use crate::limits::{CLUSTER_BYTES, CLUSTER_SPAN_NS, MAX_COVER_BYTES, MAX_HELD_BEFORE_HEADER};
+use crate::limits::{
+    CLUSTER_BYTES, CLUSTER_SPAN_NS, MAX_BLOCK_ADDITIONS, MAX_COVER_BYTES, MAX_HELD_BEFORE_HEADER,
+};
 use crate::meta::DocType;
 
 const SECOND_NS: i128 = 1_000_000_000;
@@ -1151,6 +1153,10 @@ impl<W: Write + Seek + Send> Mux for MatroskaMux<W> {
         // A BlockAddID of 0 is outside the schema's range.
         if packet.additions().iter().any(|addition| addition.id == 0) {
             return Err(self.fail(rejected("BlockAddID 0")));
+        }
+        // The reader refuses more.
+        if packet.additions().len() > MAX_BLOCK_ADDITIONS {
+            return Err(self.fail(rejected("too many block additions")));
         }
         let bytes = held_bytes(packet);
         if bytes > self.limits.max_packet_bytes {

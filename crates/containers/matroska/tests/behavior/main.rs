@@ -290,6 +290,12 @@ fn block_additions_ride_on_their_packet_with_the_default_id() {
             (b"plain".to_vec(), false, vec![]),
         ]
     );
+    // No more are kept than any real block has, however little they take.
+    for (count, reads) in [(256, true), (257, false)] {
+        let mores = vec![addition(None, b""); count];
+        let mut demux = open(bytes_of(vec![with(0, b"key", &mores, None)])).expect("open");
+        assert_eq!(demux.read_packet().is_ok(), reads, "{count} additions");
+    }
     // A BlockAddID of 0 is outside the schema's range.
     let zero = bytes_of(vec![with(0, b"key", &[addition(Some(0), b"a")], None)]);
     let mut demux = open(zero).expect("open");

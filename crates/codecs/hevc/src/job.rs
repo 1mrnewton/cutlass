@@ -2,7 +2,7 @@
 //! CTB row behind reconstruction, and the final rows and motion published
 //! to the pictures that reference this one as they become final.
 
-use std::sync::atomic::Ordering::SeqCst;
+use std::sync::atomic::Ordering::{Relaxed, SeqCst};
 use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::{Arc, Mutex};
 
@@ -158,6 +158,11 @@ impl<P: Pixel> Job<P> {
         let mut result = Ok(());
         for (i, slice) in slices.iter().enumerate() {
             let last = i + 1 == slices.len();
+            let before = i.checked_sub(1).map(|b| slices[b].segment);
+            if let Err(e) = pipe.pass_missing(before, slice.segment) {
+                result = Err(e);
+                break;
+            }
             if let Err(e) = decode_slice(&pic, &work, &pipe, slice, (row_threads, last)) {
                 result = Err(e);
                 break;
@@ -697,6 +702,40 @@ impl<'p, P: Pixel> Pipeline<'p, P> {
             return;
         }
         self.nudge(Some(row));
+    }
+
+    /// The CTBs between the slice segment that started at `before` and the
+    /// one about to start at `segment` that no slice segment brought (one
+    /// was lost) will not come: count them, so that the filters pass them
+    /// and no row waits for them. Slice segments come in decoding order
+    /// (clause 7.4.2.4.5); one that goes back is refused, as the rows it
+    /// names are filtered and their buffers in use again. Called between
+    /// slice segments, when no thread decodes a row.
+    fn pass_missing(&self, before: Option<usize>, segment: usize) -> Result<(), CodecError> {
+        let layout = &self.pic.layout;
+        let at = |rs: usize| layout.rs_to_ts.get(rs).copied();
+        if before.is_some_and(|b| at(segment) <= at(b)) {
+            return Err(CodecError::Malformed {
+                at_bit: 0,
+                what: "slice segments out of order",
+            });
+        }
+        // Tiles bring the CTBs of a row apart, and each row then has a
+        // buffer of its own.
+        if self.pic.pps.tiles {
+            return Ok(());
+        }
+        let mut missing = false;
+        for rs in before.unwrap_or(0)..segment {
+            if self.pic.ctb_slice[rs].load(Relaxed) == u16::MAX {
+                self.counts[rs / layout.ctb_width as usize].fetch_add(1, SeqCst);
+                missing = true;
+            }
+        }
+        if missing {
+            self.nudge(None);
+        }
+        Ok(())
     }
 
     /// Wait until the row buffer of CTB row `row` is free: the final

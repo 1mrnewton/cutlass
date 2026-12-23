@@ -205,7 +205,7 @@ Threads: several pictures decode at once, each on a thread of its own, a picture
 
 Gaps:
 
-- No error concealment. A damaged access unit is an error and the decoder keeps its earlier state.
+- No error concealment. A damaged access unit is an error and the decoder keeps its earlier state. A slice that never came is not noticed as one: the picture is returned, and the samples of its missing CTBs are whatever the row buffers held.
 - The SEI messages named under "What it supports" are read; every other one is skipped, and the Dolby Vision RPU is not returned.
 - Fields are returned one picture each, with `pic_struct` from `push_pictures`. No code pairs fields into frames.
 - The vector kernels need x86-64 with AVX2; other CPUs use the scalar code, which is several times slower. For samples above 8 bits, interpolation, default weighting, SAO, and the inverse transforms have kernels; deblocking and explicit weighting of those samples are scalar code compiled for AVX2.

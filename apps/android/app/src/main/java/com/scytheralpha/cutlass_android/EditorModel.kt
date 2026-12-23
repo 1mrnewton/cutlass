@@ -1609,7 +1609,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     /** The last answer of each reading, by key. */
     private val readings = mutableStateMapOf<String, Read>()
-    private val readStamps = HashMap<String, ReadStamp>()
+
+    /** The stamp of each of them, the one asked for longest ago first. */
+    private val readStamps = LinkedHashMap<String, ReadStamp>(16, 0.75f, true)
     private val readsOut = HashSet<String>()
 
     /** What to read next for a key whose read is out: the last one asked for, which has its own time in it. */
@@ -1650,12 +1652,29 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
             val value = result.getOrElse { fallback }
             val held = readings[key]
             if (held == null || held.value != value) {
-                // Old reads of clips long gone are let go now and then.
-                if (readings.size > 400) readings.clear()
+                if (held == null) dropOldReadings()
                 readings[key] = Read(value)
             }
             // Moved on since: the panel asks once more when it next draws.
             readsNext.remove(key)?.invoke()
+        }
+    }
+
+    /**
+     * Make room for one more reading: let go of those asked for longest
+     * ago, such as of clips long gone, each with its stamp, so it is read
+     * again if a panel wants it. One read since the last edit stays, as it
+     * may be on screen: let go, it would be read again and push out another.
+     */
+    private fun dropOldReadings() {
+        var over = readings.size + 1 - MOST_READINGS
+        if (over <= 0) return
+        val oldest = readStamps.entries.iterator()
+        while (over > 0 && oldest.hasNext()) {
+            val (key, stamp) = oldest.next()
+            if (stamp.edits == edits) continue
+            oldest.remove()
+            if (readings.remove(key) != null) over -= 1
         }
     }
 
@@ -2323,6 +2342,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
         /** How long after the last save the disk is asked how it went: longer than a save takes, so nothing waits for it. */
         private const val SAVE_CHECK_MS = 1_000L
+
+        /** How many readings are kept, but for those read since the last edit. */
+        private const val MOST_READINGS = 400
 
         /** The longest the calls already sent are waited for before a left editor closes. */
         private const val DRAIN_SECONDS = 30L

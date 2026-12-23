@@ -124,6 +124,41 @@ class PanelReadTest {
         assertPlace(0.0, 0.0, truth(0))
     }
 
+    /** Ask for a value as a panel does, until its answer is in. */
+    private fun shown(key: String): String {
+        var value = ""
+        repeat(2) { act { value = model.reading(key, fallback = "none yet") { "read" } } }
+        return value
+    }
+
+    @Test
+    fun a_value_on_screen_stays_when_hundreds_of_others_are_read() {
+        assertEquals("read", shown("open panel"))
+        // Every answer that lands draws the panel again, which asks again.
+        for (some in (0 until 1000).chunked(50)) {
+            act {
+                for (other in some) model.reading("other $other", fallback = "none yet") { "read" }
+                assertEquals("read", model.reading("open panel", fallback = "none yet") { "read" })
+            }
+        }
+        assertEquals("read", shown("open panel"))
+        assertEquals("read", shown("other 0"))
+    }
+
+    @Test
+    fun a_value_let_go_is_read_again_when_its_panel_opens() {
+        assertEquals("read", shown("closed panel"))
+        act { model.toggleKeyframe() }
+        assertEquals("read", shown("open panel"))
+        act { for (other in 0 until 500) model.reading("other $other", fallback = "none yet") { "read" } }
+        var first = ""
+        act { first = model.reading("closed panel", fallback = "none yet") { "read" } }
+        assertEquals("the values of earlier edits are kept for ever", "none yet", first)
+        assertEquals("read", shown("closed panel"))
+        act { first = model.reading("open panel", fallback = "none yet") { "read" } }
+        assertEquals("read", first)
+    }
+
     private companion object {
         const val END = 2_000_000L
     }

@@ -611,20 +611,24 @@ pub fn show<'a>(
     let frame = ctx.cumulative_frame_nr();
     ctx.data_mut(|data| data.insert_temp(last_shown_id(), frame));
     let window = ctx.input(|input| input.viewport().inner_rect);
+    let opens = crate::direction::opens(ctx, at);
     let (Some(window), false) = (window, ctx.embed_viewports()) else {
-        return show_in(
-            ctx,
-            id,
-            ctx.content_rect().shrink(EDGE),
-            at,
-            entries,
-            enabled,
-        )
-        .0;
+        let mut screen = ctx.content_rect().shrink(EDGE);
+        if let Some(opens) = opens {
+            screen = opens.turn(screen);
+            for layer in [id, id.with("sub")] {
+                crate::direction::place(ctx, LayerId::new(Order::Foreground, layer), opens);
+            }
+        }
+        return show_in(ctx, id, screen, at, entries, enabled).0;
     };
     let monitor = ctx.input(|input| input.viewport().monitor_size);
     let area = menu_area(window, monitor);
-    let bounds = area.shrink(EDGE);
+    // In a window that is turned over the menu is laid out as its own mirror
+    // image, and its window goes where that is seen.
+    let opens = opens.map(|opens| opens.on_monitor(window.min));
+    let turn = |rect: Rect| opens.map_or(rect, |opens| opens.turn(rect));
+    let bounds = turn(area.shrink(EDGE));
     let full = size(ctx, entries);
     let at = window.min + at.to_vec2();
     let menu = place(bounds, at, Vec2::new(full.x, full.y.min(bounds.height())));
@@ -663,7 +667,7 @@ pub fn show<'a>(
         .with_taskbar(false)
         .with_active(false)
         .with_window_level(egui::WindowLevel::AlwaysOnTop)
-        .with_position(canvas.min)
+        .with_position(turn(canvas).min)
         .with_inner_size(canvas.size());
     let offset = canvas.min.to_vec2();
     let (mut shown, menu_focused) = ctx.show_viewport_immediate(
@@ -819,9 +823,28 @@ pub fn paint_keys(
     shortcut: &str,
     color: egui::Color32,
 ) {
-    let mut x = end.x - keys_width(ctx, shortcut);
+    let left = end.x - keys_width(ctx, shortcut);
+    let all = Rect::from_x_y_ranges(
+        left..=end.x,
+        end.y - KEY_ICON / 2.0..=end.y + KEY_ICON / 2.0,
+    );
+    // The keys keep the order they are pressed in, and an arrow the way it
+    // points, in every language.
+    crate::direction::upright(painter, all, |painter| {
+        paint_keys_from(ctx, painter, left, end.y, shortcut, color);
+    });
+}
+
+fn paint_keys_from(
+    ctx: &Context,
+    painter: &egui::Painter,
+    mut x: f32,
+    y: f32,
+    shortcut: &str,
+    color: egui::Color32,
+) {
     for key in keys(shortcut, MAC) {
-        let icon = Rect::from_min_size(Pos2::new(x, end.y - KEY_ICON / 2.0), Vec2::splat(KEY_ICON));
+        let icon = Rect::from_min_size(Pos2::new(x, y - KEY_ICON / 2.0), Vec2::splat(KEY_ICON));
         match key {
             Key::Icon(name) => {
                 if let Err(error) = crate::icons::paint(painter, icon, name, color) {
@@ -833,7 +856,7 @@ pub fn paint_keys(
             }
             Key::Text(text) => {
                 painter.text(
-                    Pos2::new(x, end.y),
+                    Pos2::new(x, y),
                     Align2::LEFT_CENTER,
                     text,
                     FontId::proportional(KEY_SIZE),
@@ -891,10 +914,10 @@ fn show_in<'a>(
     let mut open: Option<Id> = ctx.data(|data| data.get_temp(open_key)).flatten();
     let full = size(ctx, entries);
     let rect = place(screen, at, Vec2::new(full.x, full.y.min(screen.height())));
-    let (pressed, pointer, escape, wheel) = ctx.input(|input| {
+    let pointer = crate::direction::pointer(ctx, LayerId::new(Order::Foreground, id));
+    let (pressed, escape, wheel) = ctx.input(|input| {
         (
             input.pointer.primary_pressed(),
-            input.pointer.interact_pos(),
             input.key_pressed(egui::Key::Escape),
             input.smooth_scroll_delta.y,
         )

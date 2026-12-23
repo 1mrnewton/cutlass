@@ -186,6 +186,7 @@ fn free_slot(
 }
 
 /// The requests that add the whole of `material_id` at the end of its lane.
+/// A picture on main gets the blur or drawn background the others have.
 pub(crate) fn append_requests(
     draft: &Draft,
     material_id: &str,
@@ -222,11 +223,15 @@ pub(crate) fn append_requests(
         TimeRange::new(append.start.0, duration.0),
     );
     segment.source_range = Some(TimeRange::new(part.start.0, duration.0));
+    let on_main = draft.main_track().is_some_and(|main| main.id == track_id);
     requests.push(Request::Place {
         track_id,
         segment: Box::new(segment),
     });
     requests.extend(cutlass_session::follow_first_picture(draft, material_id));
+    if on_main {
+        requests.extend(crate::canvas::same_background(draft, &segment_id, &taken));
+    }
     Ok((requests, segment_id))
 }
 

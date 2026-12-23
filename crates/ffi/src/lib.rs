@@ -3196,6 +3196,68 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_added_later_has_the_background_the_others_have() {
+        use crate::{PhoneBackground, background_designs};
+
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let id = host
+            .import_probed(&fixture("pattern.png"), still(1_000_000))
+            .unwrap();
+        let first = host.append(&id).unwrap();
+        let design = PhoneBackground::Pattern(background_designs()[0].name.clone());
+        for background in [design.clone(), PhoneBackground::Blur(0.05)] {
+            host.set_background(&background).unwrap();
+            let before = host.draft().clone();
+            let added = host.append(&id).unwrap();
+            assert_eq!(host.background(), background);
+            // Behind the new clip as behind the first, each its own.
+            let canvas = |clip: &cutlass_session::SegmentId| {
+                let main = host.draft().main_track().unwrap();
+                let segment = main.segments.iter().find(|own| own.id == *clip).unwrap();
+                let mut canvases = host.draft().materials.canvases.iter();
+                canvases
+                    .find(|canvas| segment.extra_material_refs.contains(&canvas.id))
+                    .unwrap()
+                    .clone()
+            };
+            let (one, two) = (canvas(&first), canvas(&added));
+            assert_ne!(one.id, two.id);
+            assert_eq!((&one.kind, one.blur), (&two.kind, two.blur));
+            assert_eq!(one.pattern, two.pattern);
+            // One step, the clip and what is behind it.
+            host.undo().unwrap();
+            assert_eq!(host.draft(), &before);
+        }
+
+        // An overlay and a sound have nothing behind them, and a color is
+        // the project's, not the clip's.
+        host.add_overlay(&id, Micros(0)).unwrap();
+        assert_eq!(host.draft().materials.canvases.len(), 1);
+        host.undo().unwrap();
+        host.set_background(&PhoneBackground::Color("#E5484D".to_owned()))
+            .unwrap();
+        host.append(&id).unwrap();
+        assert!(host.draft().materials.canvases.is_empty());
+
+        // Clips that differ are left as they are: there is none to follow.
+        host.set_background(&design).unwrap();
+        let revision = host.revision();
+        host.apply(
+            revision,
+            &[Request::SetLetterboxBlur {
+                segment_id: first.clone(),
+                blur: None,
+                canvas_id: cutlass_model::MaterialId::new(""),
+            }],
+        )
+        .unwrap();
+        host.append(&id).unwrap();
+        assert_eq!(host.draft().materials.canvases.len(), 1);
+    }
+
+    #[test]
     fn a_blur_goes_behind_every_main_picture_and_a_color_takes_its_place() {
         use crate::PhoneBackground;
 

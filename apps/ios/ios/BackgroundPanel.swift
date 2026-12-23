@@ -143,8 +143,18 @@ struct SwatchTile: View {
                 )
                 .overlay(ChosenRing(chosen: chosen))
         }
-        .accessibilityLabel(color)
+        .accessibilityLabel(name)
         .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+
+    /// The color in words: the system's, but for two of ours that it calls
+    /// brown and red orange.
+    private var name: String {
+        switch color.uppercased() {
+        case "#F76B15": "orange"
+        case "#8D6E63": "brown"
+        default: UIColor(Color(hex: color)).accessibilityName
+        }
     }
 }
 

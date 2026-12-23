@@ -11,6 +11,7 @@ struct HeldClip: Equatable {
     var letGo = false
 
     var moves: Bool { grab == .move }
+    var reorders: Bool { grab == .reorder }
     /// Whether a trim takes the start edge.
     var startEdge: Bool { grab == .trimStart }
 
@@ -33,6 +34,25 @@ struct HeldClip: Equatable {
         return Trimmed(cut: cut, width: width, shownUs: shownUs, push: push, lead: lead)
     }
 
+    /// How main shows folded into squares while one of its clips is
+    /// reordered.
+    var squares: Squares? {
+        guard case let .reorder(middle, first, place, square, step) = look.place else { return nil }
+        return Squares(middle: middle, first: first, place: Int(place), side: square, step: step)
+    }
+
+    /// See `HeldPlace.reorder`.
+    struct Squares {
+        let middle: CGFloat
+        let first: CGFloat
+        let place: Int
+        let side: CGFloat
+        let step: CGFloat
+
+        /// The left edge of the place at `index`.
+        func left(_ index: Int) -> CGFloat { first + CGFloat(index) * step }
+    }
+
     /// See `HeldPlace.trim`.
     struct Trimmed {
         let cut: CGFloat
@@ -43,16 +63,19 @@ struct HeldClip: Equatable {
     }
 }
 
-/// Moving and trimming on the strip. The strip view recognizes the touch;
-/// Rust snaps, slides time and says where a drop goes, and the edits here
-/// send that on.
+/// Moving, trimming and reordering on the strip. The strip view recognizes
+/// the touch; Rust snaps, slides time or the squares and says where a drop
+/// goes, and the edits here send that on.
 extension EditorModel {
     /// A finger took hold of `clip`. Nothing is held when it has gone or its
     /// row is locked.
     func hold(_ clip: String, _ grab: StripGrab) {
         endHold()
         guard let start = strip.begin(clipId: clip, grab: grab, playheadUs: playheadUs) else { return }
-        held = HeldClip(clip: clip, grab: grab, look: start.look)
+        folding(grab) { held = HeldClip(clip: clip, grab: grab, look: start.look) }
+        #if DEBUG
+        if grab == .reorder { MoveBench.begin(clips: lanes.first(where: \.main)?.clips.count ?? 0) }
+        #endif
         holdSnapUs = start.snapUs
         askSnap()
     }
@@ -89,6 +112,17 @@ extension EditorModel {
             moveClip(clip, to: spot, startUs: startUs, snapUs: snapUs, landed: landed)
         case let .trim(clip, startEdge, timeUs, snapUs):
             trim(clip, startEdge: startEdge, timeUs: timeUs, snapUs: snapUs, landed: landed)
+        case let .reorder(clip, place):
+            #if DEBUG
+            MoveBench.end { read in
+                reorder(clip, place: Int(place)) {
+                    read()
+                    landed()
+                }
+            }
+            #else
+            reorder(clip, place: Int(place), read: landed)
+            #endif
         }
     }
 
@@ -111,7 +145,8 @@ extension EditorModel {
     /// Ask for the held clip's snapping. Until it comes the clip follows the
     /// finger, and Rust drops an answer for an earlier drag.
     private func askSnap() {
-        guard let held else { return }
+        // A reorder snaps to nothing.
+        guard let held, !held.reorders else { return }
         let edge: Bool? = held.moves ? nil : held.startEdge
         dragSnap(held.clip, edge: edge, snapUs: holdSnapUs) { [weak self] snap in
             guard let self,
@@ -137,9 +172,23 @@ extension EditorModel {
     private func endHold() {
         slideEdge(false)
         if let held {
-            self.held = nil
-            if !held.moves { endTrimPreview() }
+            folding(held.grab) { self.held = nil }
+            if held.trimmed != nil { endTrimPreview() }
+            #if DEBUG
+            // Let go in place, or taken away: nothing is read back.
+            if held.reorders { MoveBench.end { _ in } }
+            #endif
         }
         followSelection()
+    }
+
+    /// Main folds into squares, and out of them, at an ease. Any other clip
+    /// is taken and put back at once.
+    private func folding(_ grab: StripGrab, _ change: () -> Void) {
+        if grab == .reorder {
+            withAnimation(.easeOut(duration: 0.18), change)
+        } else {
+            change()
+        }
     }
 }

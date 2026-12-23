@@ -7744,9 +7744,10 @@ nonisolated public protocol StripTouchProtocol: AnyObject, Sendable {
     
     /**
      * A finger took hold of `clip_id` with the playhead at `playhead_us`.
-     * Nil, and nothing is held, when the clip has gone, is locked, or is on
-     * main and would be moved. Otherwise ask `Editor.drag_snap` for its
-     * snapping, off the main thread, and pass that to `give_snap`.
+     * Nil, and nothing is held, when the clip has gone, is locked, is on
+     * main and would be moved, or is off it and would be reordered.
+     * Otherwise, but for a reorder, ask `Editor.drag_snap` for its snapping,
+     * off the main thread, and pass that to `give_snap`.
      */
     func begin(clipId: String, grab: StripGrab, playheadUs: Int64)  -> HeldStart?
     
@@ -7828,8 +7829,9 @@ nonisolated public protocol StripTouchProtocol: AnyObject, Sendable {
     func setView(width: Double, shown: Double, pixelSize: Double)  -> Double
     
     /**
-     * `seconds` have gone by since the last frame of sliding time. Seek to
-     * `seek_us`, then ask `look` with the playhead that leaves.
+     * `seconds` have gone by since the last frame of sliding. Seek to
+     * `seek_us`, if any, then ask `look` with the playhead that leaves,
+     * after the last tick too.
      */
     func tick(seconds: Double, playheadUs: Int64)  -> StripTick
     
@@ -7904,9 +7906,10 @@ public convenience init() {
     
     /**
      * A finger took hold of `clip_id` with the playhead at `playhead_us`.
-     * Nil, and nothing is held, when the clip has gone, is locked, or is on
-     * main and would be moved. Otherwise ask `Editor.drag_snap` for its
-     * snapping, off the main thread, and pass that to `give_snap`.
+     * Nil, and nothing is held, when the clip has gone, is locked, is on
+     * main and would be moved, or is off it and would be reordered.
+     * Otherwise, but for a reorder, ask `Editor.drag_snap` for its snapping,
+     * off the main thread, and pass that to `give_snap`.
      */
 nonisolated open func begin(clipId: String, grab: StripGrab, playheadUs: Int64) -> HeldStart?  {
     return try!  FfiConverterOptionTypeHeldStart.lift(try! rustCall() {
@@ -8094,8 +8097,9 @@ nonisolated open func setView(width: Double, shown: Double, pixelSize: Double) -
 }
     
     /**
-     * `seconds` have gone by since the last frame of sliding time. Seek to
-     * `seek_us`, then ask `look` with the playhead that leaves.
+     * `seconds` have gone by since the last frame of sliding. Seek to
+     * `seek_us`, if any, then ask `look` with the playhead that leaves,
+     * after the last tick too.
      */
 nonisolated open func tick(seconds: Double, playheadUs: Int64) -> StripTick  {
     return try!  FfiConverterTypeStripTick_lift(try! rustCall() {
@@ -12227,7 +12231,8 @@ nonisolated public struct HeldLook: Equatable, Hashable {
      */
     public var lineUs: Int64?
     /**
-     * Time is sliding under the finger: call `tick` each frame.
+     * Time, or the row of squares, is sliding under the finger: call `tick`
+     * each frame.
      */
     public var ticking: Bool
     public var place: HeldPlace
@@ -12242,7 +12247,8 @@ nonisolated public struct HeldLook: Equatable, Hashable {
          * The time of the line the clip or edge is pulled to.
          */lineUs: Int64?, 
         /**
-         * Time is sliding under the finger: call `tick` each frame.
+         * Time, or the row of squares, is sliding under the finger: call `tick`
+         * each frame.
          */ticking: Bool, place: HeldPlace) {
         self.drag = drag
         self.lineUs = lineUs
@@ -12302,7 +12308,7 @@ nonisolated public func FfiConverterTypeHeldLook_lower(_ value: HeldLook) -> Rus
  */
 nonisolated public struct HeldStart: Equatable, Hashable {
     /**
-     * What to ask `Editor.drag_snap` with.
+     * What to ask `Editor.drag_snap` with, but for a reorder.
      */
     public var snapUs: Int64
     public var look: HeldLook
@@ -12311,7 +12317,7 @@ nonisolated public struct HeldStart: Equatable, Hashable {
     // declare one manually.
     public init(
         /**
-         * What to ask `Editor.drag_snap` with.
+         * What to ask `Editor.drag_snap` with, but for a reorder.
          */snapUs: Int64, look: HeldLook) {
         self.snapUs = snapUs
         self.look = look
@@ -16154,7 +16160,8 @@ nonisolated public func FfiConverterTypeStripRows_lower(_ value: StripRows) -> R
  */
 nonisolated public struct StripTick: Equatable, Hashable {
     /**
-     * Where to seek. A seek stops at the ends of the timeline.
+     * Where to seek. A seek stops at the ends of the timeline. Nil when it
+     * is the squares that slide.
      */
     public var seekUs: Int64?
     /**
@@ -16166,7 +16173,8 @@ nonisolated public struct StripTick: Equatable, Hashable {
     // declare one manually.
     public init(
         /**
-         * Where to seek. A seek stops at the ends of the timeline.
+         * Where to seek. A seek stops at the ends of the timeline. Nil when it
+         * is the squares that slide.
          */seekUs: Int64?, 
         /**
          * Whether to tick again.
@@ -18550,6 +18558,11 @@ nonisolated public enum Dropped: Equatable, Hashable {
      */
     case trim(clipId: String, startEdge: Bool, timeUs: Int64, snapUs: Int64
     )
+    /**
+     * For `Editor.reorder`.
+     */
+    case reorder(clipId: String, place: UInt32
+    )
 
 
 
@@ -18579,6 +18592,9 @@ nonisolated public struct FfiConverterTypeDropped: FfiConverterRustBuffer {
         case 3: return .trim(clipId: try FfiConverterString.read(from: &buf), startEdge: try FfiConverterBool.read(from: &buf), timeUs: try FfiConverterInt64.read(from: &buf), snapUs: try FfiConverterInt64.read(from: &buf)
         )
         
+        case 4: return .reorder(clipId: try FfiConverterString.read(from: &buf), place: try FfiConverterUInt32.read(from: &buf)
+        )
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -18605,6 +18621,12 @@ nonisolated public struct FfiConverterTypeDropped: FfiConverterRustBuffer {
             FfiConverterBool.write(startEdge, into: &buf)
             FfiConverterInt64.write(timeUs, into: &buf)
             FfiConverterInt64.write(snapUs, into: &buf)
+            
+        
+        case let .reorder(clipId,place):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(clipId, into: &buf)
+            FfiConverterUInt32.write(place, into: &buf)
             
         }
     }
@@ -19043,7 +19065,8 @@ nonisolated public func FfiConverterTypeFillSide_lower(_ value: FillSide) -> Rus
 
 
 /**
- * Where the held clip shows, in points, or dp, from where it rests.
+ * Where the held clip shows, in points, or dp: from where it rests, or for
+ * a reorder from the strip's left side.
  */
 
 nonisolated public enum HeldPlace: Equatable, Hashable {
@@ -19073,6 +19096,22 @@ nonisolated public enum HeldPlace: Equatable, Hashable {
          * Where the edge is, for the frames the trim would show.
          */edgeUs: Int64
     )
+    /**
+     * Main is folded into squares, one for each clip. The place at `n` has
+     * its left edge at `first + n * step`.
+     */
+    case reorder(
+        /**
+         * The middle of the held square.
+         */middle: Double, first: Double, 
+        /**
+         * The place left open for it. The other clips take the rest in
+         * their order.
+         */place: UInt32, 
+        /**
+         * The side of a square.
+         */square: Double, step: Double
+    )
 
 
 
@@ -19100,6 +19139,9 @@ nonisolated public struct FfiConverterTypeHeldPlace: FfiConverterRustBuffer {
         case 2: return .trim(cut: try FfiConverterDouble.read(from: &buf), width: try FfiConverterDouble.read(from: &buf), shownUs: try FfiConverterInt64.read(from: &buf), push: try FfiConverterDouble.read(from: &buf), lead: try FfiConverterDouble.read(from: &buf), edgeUs: try FfiConverterInt64.read(from: &buf)
         )
         
+        case 3: return .reorder(middle: try FfiConverterDouble.read(from: &buf), first: try FfiConverterDouble.read(from: &buf), place: try FfiConverterUInt32.read(from: &buf), square: try FfiConverterDouble.read(from: &buf), step: try FfiConverterDouble.read(from: &buf)
+        )
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -19123,6 +19165,15 @@ nonisolated public struct FfiConverterTypeHeldPlace: FfiConverterRustBuffer {
             FfiConverterDouble.write(push, into: &buf)
             FfiConverterDouble.write(lead, into: &buf)
             FfiConverterInt64.write(edgeUs, into: &buf)
+            
+        
+        case let .reorder(middle,first,place,square,step):
+            writeInt(&buf, Int32(3))
+            FfiConverterDouble.write(middle, into: &buf)
+            FfiConverterDouble.write(first, into: &buf)
+            FfiConverterUInt32.write(place, into: &buf)
+            FfiConverterDouble.write(square, into: &buf)
+            FfiConverterDouble.write(step, into: &buf)
             
         }
     }
@@ -20504,6 +20555,10 @@ nonisolated public enum StripGrab: Equatable, Hashable {
     case move
     case trimStart
     case trimEnd
+    /**
+     * A clip on main, to change its place. It asks for no snapping.
+     */
+    case reorder
 
 
 
@@ -20531,6 +20586,8 @@ nonisolated public struct FfiConverterTypeStripGrab: FfiConverterRustBuffer {
         
         case 3: return .trimEnd
         
+        case 4: return .reorder
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -20549,6 +20606,10 @@ nonisolated public struct FfiConverterTypeStripGrab: FfiConverterRustBuffer {
         
         case .trimEnd:
             writeInt(&buf, Int32(3))
+        
+        
+        case .reorder:
+            writeInt(&buf, Int32(4))
         
         }
     }
@@ -27362,7 +27423,7 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_jobprogress_fraction() != 50612) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_begin() != 29638) {
+    if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_begin() != 45871) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_cancel() != 4338) {
@@ -27398,7 +27459,7 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_set_view() != 62267) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_tick() != 49038) {
+    if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_tick() != 57201) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_templatepick_choose() != 45017) {

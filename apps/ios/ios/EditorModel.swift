@@ -260,7 +260,8 @@ final class EditorModel {
     private var playback: Task<Void, Never>?
     /// The strip sliding on after a swipe.
     private var coasting: Task<Void, Never>?
-    /// Time sliding under a clip or edge held near a side of the strip.
+    /// Time sliding under a clip or edge held near a side of the strip, or
+    /// main's squares under the one held there.
     private var edgeSliding: Task<Void, Never>?
     /// The window the ticks and tiles cover, and the edit they were read for.
     private var stripWindow: (from: Int64, to: Int64, pixelSize: Double, edit: Int)?
@@ -374,7 +375,8 @@ final class EditorModel {
     }
 
     /// While a held clip or edge is near a side of the strip, slide time
-    /// under it, as fast as Rust says at each frame.
+    /// under it, or the squares of a reorder, as fast as Rust says at each
+    /// frame.
     func slideEdge(_ on: Bool) {
         guard on else {
             edgeSliding?.cancel()
@@ -396,7 +398,8 @@ final class EditorModel {
                 last = now
                 let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
                 let tick = strip.tick(seconds: seconds, playheadUs: playheadUs)
-                if let time = tick.seekUs { seek(time) }
+                // A seek shows the clip again itself.
+                if let time = tick.seekUs { seek(time) } else { lookHeld() }
                 guard tick.going else {
                     edgeSliding = nil
                     return
@@ -1610,7 +1613,8 @@ final class EditorModel {
         edit { try $0.setAnimationOn(clipId: clip, side: side, id: id, durationUs: durationUs) }
     }
 
-    /// Put a main clip at `place` in the main row's order.
+    /// Put a main clip at `place` in the main row's order. `read` runs as the
+    /// rows are read back, refused or not.
     func reorder(_ clip: String, place: Int, read: @escaping () -> Void = {}) {
         edit({ try $0.reorder(clipId: clip, place: UInt32(max(place, 0))) }, read: read)
     }

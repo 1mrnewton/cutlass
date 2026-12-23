@@ -125,6 +125,8 @@ enum MoveBench {
     private static var refreshes: Refreshes?
     private static var watch: MainWatch?
     private static var count = 0
+    /// The finger lifted, and the second after it is still timed.
+    private static var ending = false
 
     /// The main row folded into squares.
     static func begin(clips: Int) {
@@ -136,9 +138,11 @@ enum MoveBench {
     }
 
     /// The finger lifted; `commit` runs the reorder, if any, and calls its
-    /// argument once the project is read again.
+    /// argument once the project is read again. The first call after a hold
+    /// is the one timed.
     static func end(_ commit: (@escaping () -> Void) -> Void) {
-        guard on, let refreshes, let watch else { return commit {} }
+        guard on, !ending, let refreshes, let watch else { return commit {} }
+        ending = true
         let lifted = CACurrentMediaTime()
         commit {
             print(String(format: "BENCH move reorder read back %.1f ms after release",
@@ -152,6 +156,7 @@ enum MoveBench {
                 .map { String(format: "%.0f@%.2f", $0.late * 1000, $0.at) }.joined(separator: " "))
             Self.refreshes = nil
             Self.watch = nil
+            ending = false
         }
     }
 }

@@ -362,8 +362,10 @@ internal fun ExportSheetBody(busy: Boolean, close: () -> Unit, rows: @Composable
         Column(
             Modifier
                 .fillMaxWidth()
+                // The rows scroll under the title's line, not over the grip.
+                .padding(top = 16.dp)
                 .verticalScroll(rememberScrollState())
-                .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 24.dp),
+                .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {

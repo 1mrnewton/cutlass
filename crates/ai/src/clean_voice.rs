@@ -237,6 +237,9 @@ fn load(dirs: ModelDirs<'_>, job: &dyn Job) -> Result<Denoiser, JobError> {
     Denoiser::load(&dirs(AiModel::Voice)).map_err(|error| JobError::Failed(error.to_string()))
 }
 
+/// The share of the job that is reading the file; cleaning is the rest.
+const READ_SHARE: f32 = 0.1;
+
 impl From<VoiceError> for JobError {
     fn from(error: VoiceError) -> Self {
         match error {
@@ -390,6 +393,7 @@ fn run(
             .map(|rest| SoundFile::create(root, rest, shape))
             .transpose()?,
         source: VecDeque::new(),
+        cleaned: 0.0,
         part,
     };
     clean_through(denoiser, shape, how, &mut work)?;
@@ -414,7 +418,19 @@ struct Work<'a> {
     /// The voice, kept while Enhance voice hears how loud it is.
     aside: Option<Aside>,
     aside_path: PathBuf,
+    /// The share of the cleaning that is done.
+    cleaned: f32,
     part: &'a Part<'a>,
+}
+
+impl Work<'_> {
+    /// Say how far the job is, and answer whether to go on.
+    fn heard(&self) -> bool {
+        let read = self.stretch.read as f32 / self.stretch.shape.frames.max(1) as f32;
+        self.part
+            .fraction(READ_SHARE * read + (1.0 - READ_SHARE) * self.cleaned);
+        !self.part.job.cancelled()
+    }
 }
 
 impl Through for Work<'_> {
@@ -425,6 +441,9 @@ impl Through for Work<'_> {
             return Err(JobError::Stopped);
         }
         self.stretch.next(into);
+        if !self.heard() {
+            return Err(JobError::Stopped);
+        }
         if self.rest.is_some() {
             self.source.extend(into.iter());
         }
@@ -466,8 +485,8 @@ impl Through for Work<'_> {
     }
 
     fn done(&mut self, share: f32) -> bool {
-        self.part.fraction(share);
-        !self.part.job.cancelled()
+        self.cleaned = share;
+        self.heard()
     }
 }
 

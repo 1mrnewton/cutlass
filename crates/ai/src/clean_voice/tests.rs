@@ -313,7 +313,7 @@ fn reduce_noise_makes_a_cleaned_sound_lined_up_with_the_file() {
 
 #[test]
 fn stopping_keeps_no_sound() {
-    // Enhance voice is stopped while it writes, its voice put aside too.
+    // Enhance voice is stopped while it polishes the voice it put aside.
     let enhance = Some(CleanVoice {
         enhance: Some(75.0),
         ..CleanVoice::default()

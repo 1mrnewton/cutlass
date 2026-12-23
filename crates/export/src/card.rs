@@ -14,7 +14,8 @@ use cutlass_model::{Draft, Micros, THUMBNAIL_FILE};
 use crate::ExportError;
 use crate::cover::picture_jpeg;
 use crate::movie::{MovieSources, part_path};
-use crate::still::{still_picture, write_synced};
+use crate::run::small_rgba;
+use crate::still::write_synced;
 
 /// The most rows a card's picture keeps: twice a card's height, and some.
 pub const CARD_ROWS: u32 = 360;
@@ -128,8 +129,12 @@ fn preview_name(index: u32) -> String {
 }
 
 /// The frame at `at`, on black, at most `rows` rows.
-fn frame(sources: &MovieSources<'_>, at: Micros, rows: u32) -> Result<Thumb, ExportError> {
-    let (width, height, rgba) = still_picture(sources, at)?;
+pub(crate) fn frame(
+    sources: &MovieSources<'_>,
+    at: Micros,
+    rows: u32,
+) -> Result<Thumb, ExportError> {
+    let (width, height, rgba) = small_rgba(sources, at, rows)?;
     on_black(width, height, rgba, rows)
         .ok_or_else(|| ExportError::Picture("the frame is empty".to_owned()))
 }

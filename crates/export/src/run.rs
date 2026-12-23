@@ -26,11 +26,13 @@ use cutlass_eval::{
 use cutlass_gpu::Extent;
 use cutlass_model::{Draft, FrameRate, Micros, SegmentId, TimeRange};
 use cutlass_render::{RenderError, Renderer};
+use cutlass_renderer_software::SoftwareDevice;
 
 use crate::config::{
     AudioExport, ExportError, ExportRequest, MAX_LOUDNESS_GAIN, check_audio, coded_size,
     output_size, validate,
 };
+use crate::movie::MovieSources;
 use crate::sidecars::{file_name, sidecar_text, write_sidecar};
 use crate::tags::{tag_encoder, track_color};
 
@@ -1061,6 +1063,73 @@ pub(crate) fn still_rgba<D: Device>(
     ))
 }
 
+/// The most pixels a small picture's canvas and its photos have on their
+/// longer edge: enough to shrink a card from, and what preview draws from.
+const SMALL_EDGE: u32 = 2048;
+
+/// The picture at `time` as [`still_rgba`] draws it, for a card that keeps
+/// at most `rows` rows of it: a canvas longer than [`SMALL_EDGE`] is drawn
+/// at that length, and photos are made no longer. The canvas can be as large
+/// as its largest photo, and a full picture of a 64 megapixel one takes
+/// gigabytes, more than a phone lets an app have. Without a `renderer` the
+/// canvas keeps its size, as the CPU draws at no other.
+pub(crate) fn small_rgba(
+    sources: &MovieSources<'_>,
+    time: Micros,
+    rows: u32,
+) -> Result<(u32, u32, Vec<u8>), ExportError> {
+    let mut clips = OpenClips::new();
+    clips.set_still_edge(SMALL_EDGE);
+    let mut device = SoftwareDevice::new();
+    let Some(renderer) = sources.renderer else {
+        let evaluated = evaluated_frame(FrameInputs {
+            draft: sources.draft,
+            device: &mut device,
+            time,
+            ready_at: time,
+            media: sources.readers,
+            clips: &mut clips,
+            root: sources.root,
+            fonts: sources.fonts,
+            renderer: None,
+        })?;
+        return Ok((
+            evaluated.frame.width,
+            evaluated.frame.height,
+            evaluated.rgba,
+        ));
+    };
+    let snapshot = Snapshot::with_fonts(sources.draft, sources.fonts);
+    let layers = layers_in(
+        &snapshot,
+        time,
+        &mut device,
+        sources.readers,
+        &mut clips,
+        0,
+        sources.root,
+    )
+    .map_err(map_eval)?;
+    let (width, height) = small_size(layers.width, layers.height, rows);
+    let canvas = renderer.canvas(width, height).map_err(drawing)?;
+    renderer
+        .draw_frame_scaled(&canvas, &layers)
+        .map_err(drawing)?;
+    let rgba = renderer.read(&canvas).map_err(drawing)?;
+    Ok((width, height, rgba))
+}
+
+/// `width` by `height` brought down to [`SMALL_EDGE`] on its longer edge,
+/// or to `rows` rows when that is larger; never made larger.
+fn small_size(width: u32, height: u32, rows: u32) -> (u32, u32) {
+    let share = |to: u32, from: u32| f64::from(to) / f64::from(from.max(1));
+    let scale = share(SMALL_EDGE, width.max(height)).max(share(rows, height));
+    if scale >= 1.0 {
+        return (width, height);
+    }
+    cutlass_render::preview_size((width, height), scale)
+}
+
 /// `layers` drawn on the GPU and read back.
 fn drawn(renderer: &Renderer, layers: &cutlass_eval::FrameLayers) -> Result<Frame, ExportError> {
     let canvas = renderer
@@ -2042,28 +2111,44 @@ mod tests {
         }
     }
 
-    fn counted_still_readers() -> ReaderFactory {
+    /// The photo's file at `path`.
+    fn open_still(
+        path: &std::path::Path,
+    ) -> Result<Box<dyn cutlass_container::Demux>, cutlass_container::OpenError> {
+        let source = |error: std::io::Error| cutlass_container::OpenError::Source {
+            message: error.to_string(),
+        };
+        let file = std::fs::File::open(path).map_err(source)?;
+        let len = file.metadata().map_err(source)?.len();
+        let still = cutlass_still::StillDemux::open(cutlass_container::Input::random(
+            file,
+            len,
+            cutlass_still::still_limits(),
+        ))?;
+        Ok(Box::new(still))
+    }
+
+    /// The same, counted.
+    fn open_counted(
+        path: &std::path::Path,
+    ) -> Result<Box<dyn cutlass_container::Demux>, cutlass_container::OpenError> {
+        let still = open_still(path)?;
+        let live = LIVE.fetch_add(1, Ordering::SeqCst) + 1;
+        MOST.fetch_max(live, Ordering::SeqCst);
+        Ok(Box::new(CountedStill(still)))
+    }
+
+    type OpenStill = fn(
+        &std::path::Path,
+    )
+        -> Result<Box<dyn cutlass_container::Demux>, cutlass_container::OpenError>;
+
+    /// Readers of PNG photos whose files `open` opens.
+    fn still_readers(open: OpenStill) -> ReaderFactory {
         use cutlass_container::Probe as _;
 
         fn probe(header: &[u8]) -> cutlass_container::ProbeResult {
             cutlass_still::StillProbe.probe(header)
-        }
-        fn open(
-            path: &std::path::Path,
-        ) -> Result<Box<dyn cutlass_container::Demux>, cutlass_container::OpenError> {
-            let source = |error: std::io::Error| cutlass_container::OpenError::Source {
-                message: error.to_string(),
-            };
-            let file = std::fs::File::open(path).map_err(source)?;
-            let len = file.metadata().map_err(source)?.len();
-            let still = cutlass_still::StillDemux::open(cutlass_container::Input::random(
-                file,
-                len,
-                cutlass_still::still_limits(),
-            ))?;
-            let live = LIVE.fetch_add(1, Ordering::SeqCst) + 1;
-            MOST.fetch_max(live, Ordering::SeqCst);
-            Ok(Box::new(CountedStill(Box::new(still))))
         }
         fn open_png(params: &CodecParams) -> Result<Box<dyn cutlass_decode::Decoder>, CodecError> {
             Ok(Box::new(cutlass_png::PngDecoder::open(params)?))
@@ -2072,6 +2157,85 @@ mod tests {
         readers.register_container(probe, open);
         readers.decoders_mut().register(CodecId::Png, open_png);
         readers
+    }
+
+    #[test]
+    fn a_small_picture_is_drawn_small_whatever_the_canvas() {
+        use super::{SMALL_EDGE, small_size};
+        for ((width, height), rows, small) in [
+            // Up to the limit, its own size.
+            ((1920, 1080), 360, (1920, 1080)),
+            ((1080, 1920), 360, (1080, 1920)),
+            ((SMALL_EDGE, SMALL_EDGE), 360, (SMALL_EDGE, SMALL_EDGE)),
+            ((3840, 2160), 360, (2048, 1152)),
+            ((7680, 7680), 360, (2048, 2048)),
+            // A strip keeps the rows asked for.
+            ((7680, 720), 360, (3840, 360)),
+            ((7680, 100), 360, (7680, 100)),
+            ((100, 7680), 360, (27, 2048)),
+        ] {
+            assert_eq!(
+                small_size(width, height, rows),
+                small,
+                "{width}x{height} at {rows}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_card_of_a_large_photo_is_drawn_from_a_small_one_and_looks_the_same() {
+        use crate::card::shrink;
+        use image::ImageEncoder as _;
+
+        let Some(renderer) = gpu() else { return };
+        // A photo of four plain quarters, larger than a card is drawn from.
+        let (width, height) = (4096_u32, 1024_u32);
+        let rgb: Vec<u8> = (0..height)
+            .flat_map(|y| (0..width).map(move |x| (x < 2048, y < 512)))
+            .flat_map(|(left, top)| [if left { 220 } else { 30 }, if top { 200 } else { 60 }, 90])
+            .collect();
+        let path = std::env::temp_dir().join(format!("cutlass-card-{}.png", std::process::id()));
+        image::codecs::png::PngEncoder::new(std::fs::File::create(&path).unwrap())
+            .write_image(&rgb, width, height, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        let mut draft = Draft::empty("large");
+        draft.canvas_config.width = 4096;
+        draft.canvas_config.height = 1024;
+        let mut photo = cutlass_model::MaterialVideo::new("photo");
+        photo.path = path.display().to_string();
+        draft.materials.videos.push(photo);
+        let mut segment = Segment::new("photo", "photo", TimeRange::new(0, 1_000_000));
+        segment.source_range = Some(TimeRange::new(0, 1_000_000));
+        draft.tracks[0].segments.push(segment);
+        draft.duration = Micros(1_000_000);
+
+        let readers = still_readers(open_still);
+        let encoders = factory();
+        let sources = crate::movie::MovieSources {
+            draft: &draft,
+            root: None,
+            readers: &readers,
+            fonts: &cutlass_eval::NoFonts,
+            renderer: Some(&renderer),
+            encoders: &encoders,
+        };
+        let small = crate::card::frame(&sources, Micros(0), 360).unwrap();
+        // The photo goes to the GPU at most 2048 pixels long: 4 MB, not 16.
+        let held = renderer.texture_bytes();
+        assert!((1..=2048 * 512 * 4).contains(&held), "{held} bytes");
+
+        let (width, height, rgba) = crate::still::still_picture(&sources, Micros(0)).unwrap();
+        assert_eq!((width, height), (4096, 1024));
+        let full = shrink(width, height, &rgba, 360).unwrap();
+        assert_eq!((small.width, small.height), (full.width, full.height));
+        // The middle row and column hold the photo's edges, and blend.
+        for (at, (a, b)) in small.rgba.iter().zip(&full.rgba).enumerate() {
+            let (x, y) = (at / 4 % 1440, at / 4 / 1440);
+            let blends = (719..=720).contains(&x) || (179..=180).contains(&y);
+            let most = if blends { 8 } else { 1 };
+            assert!(a.abs_diff(*b) <= most, "{x},{y}: {a} for {b}");
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
@@ -2102,7 +2266,7 @@ mod tests {
             numerator: 4,
             denominator: 1,
         };
-        let readers = counted_still_readers();
+        let readers = still_readers(open_counted);
         let mut mux = MuxDraft::new(
             ContainerId::Isobmff,
             MuxMode::Progressive,

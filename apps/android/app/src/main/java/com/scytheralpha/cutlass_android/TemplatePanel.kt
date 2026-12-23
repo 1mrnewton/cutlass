@@ -30,6 +30,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
@@ -188,6 +189,7 @@ fun TemplatePanel(model: EditorModel, clip: String, close: () -> Unit) = key(cli
                     onValueChange = { words[text.textId] = it },
                     singleLine = true,
                     placeholder = { Text("Words") },
+                    textStyle = LocalTextStyle.current.copy(textDirection = typedDirection()),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = {
                         words[text.textId]?.let { model.setTemplateText(clip, text.textId, it) }

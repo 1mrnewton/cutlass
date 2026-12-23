@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
@@ -212,6 +213,7 @@ private fun TextRow(model: EditorModel, mask: ClipMask) {
             onValueChange = { words = it },
             singleLine = true,
             placeholder = { Text("Text") },
+            textStyle = LocalTextStyle.current.copy(textDirection = typedDirection()),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { if (words.isNotEmpty()) model.setMaskText(words) }),
             colors = OutlinedTextFieldDefaults.colors(

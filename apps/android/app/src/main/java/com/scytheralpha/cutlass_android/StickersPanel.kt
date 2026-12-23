@@ -402,7 +402,7 @@ private fun StickerSearch(query: String, change: (String) -> Unit) {
         value = query,
         onValueChange = change,
         singleLine = true,
-        textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
+        textStyle = TextStyle(color = Color.White, fontSize = 13.sp, textDirection = typedDirection()),
         cursorBrush = SolidColor(Palette.accent),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),

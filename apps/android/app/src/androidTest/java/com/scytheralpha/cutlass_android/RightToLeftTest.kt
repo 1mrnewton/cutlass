@@ -1,6 +1,22 @@
 package com.scytheralpha.cutlass_android
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.style.ResolvedTextDirection
+import androidx.compose.ui.window.Dialog
+import org.junit.Assert.assertNotNull
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -144,5 +160,122 @@ class RightToLeftTest {
         val (openRtl, selectedRtl) = both()
         assertEquals("the open project", open, openRtl)
         assertEquals("the selected clip", selected, selectedRtl)
+    }
+
+    /** How a text or a field has set its words. */
+    private fun SemanticsNodeInteraction.laidOut(): TextLayoutResult {
+        val results = mutableListOf<TextLayoutResult>()
+        performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+        return results.first()
+    }
+
+    /** The text panel on a title, inside the left-to-right editor, on a phone that reads `reads`. */
+    private fun textPanel(reads: LayoutDirection) {
+        lateinit var model: EditorModel
+        compose.runOnUiThread { model = EditorModel(createProject(Places.root), scope) }
+        compose.waitUntil(60_000) { !model.isOpening }
+        var title: String? = null
+        compose.runOnUiThread {
+            model.typeText(TypingTarget(null), "Hello world", "Inter[opsz,wght].ttf") { title = it }
+        }
+        compose.waitUntil(10_000) { title != null || model.notice != null }
+        assertNotNull(model.notice?.text ?: "no title was added", title)
+        compose.setContent {
+            CompositionLocalProvider(LocalLayoutDirection provides reads) {
+                LeftToRight {
+                    Column {
+                        Text(ARABIC, Modifier.fillMaxWidth().testTag("shown"))
+                        Text("00:00 / 00:06", Modifier.fillMaxWidth().testTag("clock"))
+                        TextPanel(model, title) {}
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun arabic_words_read_right_to_left_in_the_left_to_right_editor() {
+        textPanel(LayoutDirection.Rtl)
+        // A person's own words, shown: an Arabic sentence, aligned right,
+        // its "!" at the left end, where the sentence ends.
+        val shown = compose.onNodeWithTag("shown").laidOut()
+        assertEquals(ResolvedTextDirection.Rtl, shown.getParagraphDirection(0))
+        assertTrue("aligned right", shown.getBoundingBox(0).right > shown.size.width * 0.9f)
+        assertTrue("the ! ends the sentence", shown.getBoundingBox(ARABIC.lastIndex).left < shown.getBoundingBox(0).left)
+        // Digits alone keep their order: the time now, then the length.
+        val clock = compose.onNodeWithTag("clock").laidOut()
+        assertEquals(ResolvedTextDirection.Ltr, clock.getParagraphDirection(0))
+        assertTrue("aligned left", clock.getBoundingBox(0).left < clock.size.width * 0.1f)
+
+        // The title's field: Latin words typed on this phone are still a left-to-right line.
+        val field = compose.onNodeWithContentDescription("Enter text")
+        assertEquals(ResolvedTextDirection.Ltr, field.laidOut().getParagraphDirection(0))
+        // Typed in Arabic, with a number inside.
+        field.performTextReplacement(MIXED)
+        compose.waitForIdle()
+        val typed = field.laidOut()
+        assertEquals(ResolvedTextDirection.Rtl, typed.getParagraphDirection(0))
+        assertTrue(
+            "the ! ends the sentence",
+            typed.getBoundingBox(MIXED.lastIndex).left < typed.getBoundingBox(0).left,
+        )
+        assertTrue("the line starts at the field's right edge", typed.getBoundingBox(0).right > typed.size.width * 0.9f)
+        assertTrue("the words have the field's width", typed.size.width > field.fetchSemanticsNode().size.width * 0.8f)
+        assertTrue("the number is after the first word", typed.getBoundingBox(MIXED.indexOf('1')).left < typed.getBoundingBox(0).left)
+        assertTrue("the number is before the !", typed.getBoundingBox(MIXED.indexOf('1')).left > typed.getBoundingBox(MIXED.lastIndex).left)
+        // An empty field waits on the side this phone's words start from.
+        val search = compose.onNodeWithContentDescription("Search fonts").laidOut()
+        assertEquals(ResolvedTextDirection.Rtl, search.getParagraphDirection(0))
+    }
+
+    @Test
+    fun on_a_left_to_right_phone_an_empty_field_waits_on_the_left_and_arabic_still_reads_its_way() {
+        textPanel(LayoutDirection.Ltr)
+        val search = compose.onNodeWithContentDescription("Search fonts").laidOut()
+        assertEquals(ResolvedTextDirection.Ltr, search.getParagraphDirection(0))
+        val field = compose.onNodeWithContentDescription("Enter text")
+        field.performTextReplacement(MIXED)
+        compose.waitForIdle()
+        assertEquals(ResolvedTextDirection.Rtl, field.laidOut().getParagraphDirection(0))
+        field.performTextReplacement("Hello")
+        compose.waitForIdle()
+        assertTrue("a left-to-right line starts at the left edge", field.laidOut().getBoundingBox(0).left < 2f)
+        assertEquals(ResolvedTextDirection.Rtl, compose.onNodeWithTag("shown").laidOut().getParagraphDirection(0))
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Test
+    fun a_dialog_and_a_sheet_opened_from_the_editor_are_laid_out_left_to_right_too() {
+        var inDialog: LayoutDirection? = null
+        var inSheet: LayoutDirection? = null
+        compose.setContent {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                LeftToRight {
+                    Dialog(onDismissRequest = {}) {
+                        inDialog = LocalLayoutDirection.current
+                        Text(ARABIC, Modifier.fillMaxWidth().testTag("in dialog"))
+                    }
+                    ModalBottomSheet(onDismissRequest = {}) {
+                        inSheet = LocalLayoutDirection.current
+                        Text(ARABIC, Modifier.fillMaxWidth().testTag("in sheet"))
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        assertEquals(LayoutDirection.Ltr, inDialog)
+        assertEquals(LayoutDirection.Ltr, inSheet)
+        for (tag in listOf("in dialog", "in sheet")) {
+            assertEquals(tag, ResolvedTextDirection.Rtl, compose.onNodeWithTag(tag).laidOut().getParagraphDirection(0))
+        }
+    }
+
+    private companion object {
+        /** "Hello!" */
+        const val ARABIC = "\u0645\u0631\u062D\u0628\u0627!"
+
+        /** "Hello 12 world!" */
+        const val MIXED = "\u0645\u0631\u062D\u0628\u0627 12 \u0639\u0627\u0644\u0645!"
     }
 }

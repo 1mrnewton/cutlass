@@ -5,9 +5,12 @@
 //! an export waits. The store itself holds no model, only where one is while
 //! somebody does: [`Models`] keeps those of one open draft, across its
 //! revisions and shared with its compounds, so an edit elsewhere never reads
-//! a file again and closing the project lets them go. A file that did not
-//! read is remembered with why, until it changes on disk. The one exception
-//! is a model just imported, which [`lent`] holds until it is asked for.
+//! a file again and closing the project lets them go. A film may show more
+//! models than fit in memory, one after another, so past [`MOST`] those no
+//! frame has asked for lately go before that, and are read again when they
+//! are next shown. A file that did not read is remembered with why, until it
+//! changes on disk. The one exception is a model just imported, which
+//! [`lent`] holds until it is asked for.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -28,6 +31,10 @@ pub use lent::{lend_model, recall_models};
 /// The most files read at once off the caller's thread. A model takes many
 /// times its file while it is read.
 const READERS: usize = 2;
+
+/// What the models of one open draft may take together, in bytes. A frame
+/// always has the ones it draws, whatever they take.
+const MOST: usize = 512 << 20;
 
 /// Why a file could not be tried at all, or a reader stopped short.
 const UNREADABLE: &str = "the file could not be read";
@@ -372,6 +379,23 @@ struct Kept {
     stamp: Stamp,
     /// The revision its stamp was last read in.
     checked: u64,
+    /// The frame that last asked for it.
+    used: u64,
+}
+
+impl Kept {
+    /// About what it holds in memory.
+    fn bytes(&self) -> usize {
+        match &self.held {
+            Held::Made(Ok(model)) => model.bytes(),
+            Held::Made(Err(_)) => 0,
+            // Read ahead of time and not asked for since.
+            Held::Reading(job) => match locked(&job.made).as_ref() {
+                Some(Ok(model)) => model.bytes(),
+                _ => 0,
+            },
+        }
+    }
 }
 
 /// The models of one open draft and of the compounds in it.
@@ -380,16 +404,32 @@ pub(crate) struct Models {
     state: Mutex<State>,
 }
 
-#[derive(Default)]
 struct State {
     kept: HashMap<PathBuf, Kept>,
     revision: u64,
+    frame: u64,
+    /// See [`MOST`].
+    most: usize,
     /// A model was asked for that is still being read, or held back.
     waiting: bool,
     /// See [`Models::hold`].
     held: bool,
     /// See [`Models::set_gate`].
     gate: Option<ModelGate>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            kept: HashMap::new(),
+            revision: 0,
+            frame: 0,
+            most: MOST,
+            waiting: false,
+            held: false,
+            gate: None,
+        }
+    }
 }
 
 impl Models {
@@ -470,6 +510,34 @@ impl Models {
         }
     }
 
+    /// A frame is about to be drawn: while the models take more than they
+    /// may, those asked for longest ago go. What the last frame drew stays,
+    /// as this one most likely draws it too, and so does what was read ahead
+    /// of time since.
+    pub(crate) fn next_frame(&self) {
+        let mut state = locked(&self.state);
+        let last = state.frame;
+        state.frame = last.wrapping_add(1);
+        let gone = state.over(last);
+        // Letting go of a large model takes a while: not under the lock.
+        drop(state);
+        drop(gone);
+    }
+
+    /// Let the models take `most` bytes together in place of [`MOST`].
+    #[cfg(test)]
+    pub(crate) fn hold_at_most(&self, most: usize) {
+        locked(&self.state).most = most;
+    }
+
+    /// The files of the models it holds.
+    #[cfg(test)]
+    pub(crate) fn holding(&self) -> HashSet<PathBuf> {
+        let state = locked(&self.state);
+        let held = state.kept.iter().filter(|(_, kept)| kept.bytes() > 0);
+        held.map(|(path, _)| path.clone()).collect()
+    }
+
     pub(crate) fn clear(&self) {
         locked(&self.state).kept.clear();
     }
@@ -481,10 +549,42 @@ impl State {
         !self.held && self.gate.as_ref().is_none_or(|gate| gate(model))
     }
 
+    /// Takes the models asked for longest ago until the rest take what they
+    /// may, and none asked for since frame `last` began.
+    fn over(&mut self, last: u64) -> Vec<Kept> {
+        let mut gone = Vec::new();
+        if self.kept.len() < 2 {
+            return gone;
+        }
+        let mut held: Vec<(u64, usize, PathBuf)> = self
+            .kept
+            .iter()
+            .map(|(path, kept)| (kept.used, kept.bytes(), path.clone()))
+            .filter(|(_, bytes, _)| *bytes > 0)
+            .collect();
+        let mut total = held
+            .iter()
+            .fold(0_usize, |sum, (_, bytes, _)| sum.saturating_add(*bytes));
+        if total <= self.most {
+            return gone;
+        }
+        held.sort_unstable();
+        for (used, bytes, path) in held {
+            if total <= self.most || used >= last {
+                break;
+            }
+            total = total.saturating_sub(bytes);
+            gone.extend(self.kept.remove(&path));
+        }
+        gone
+    }
+
     /// What the file at `path` gave, or who is reading it. `None` when
     /// there is no such file, which is looked for again each time.
     fn find(&mut self, path: &Path, wait: bool) -> Option<Result<Made, Arc<Job>>> {
+        let frame = self.frame;
         if let Some(kept) = self.kept.get_mut(path) {
+            kept.used = frame;
             let same = kept.checked == self.revision || {
                 kept.checked = self.revision;
                 Stamp::of(path) == Some(kept.stamp)
@@ -513,6 +613,7 @@ impl State {
                 held,
                 stamp,
                 checked: self.revision,
+                used: frame,
             },
         );
         Some(found)

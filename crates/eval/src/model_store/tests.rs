@@ -219,6 +219,61 @@ fn a_long_compound_has_read_only_what_it_is_about_to_play() {
     assert_eq!(asked.load(Ordering::Relaxed), 2);
 }
 
+#[test]
+fn past_what_they_may_take_the_models_shown_longest_ago_go() {
+    let folder = Folder::new();
+    let paths: Vec<PathBuf> = (0..4)
+        .map(|at| folder.file(&format!("{at}.glb"), &triangle().bytes()))
+        .collect();
+    let one = read_model(&paths[0]).unwrap().bytes();
+    let models = Models::default();
+    models.hold_at_most(one * 2);
+    let holds = |wanted: &[usize]| {
+        let wanted: std::collections::HashSet<_> =
+            wanted.iter().map(|at| paths[*at].clone()).collect();
+        assert_eq!(models.holding(), wanted);
+    };
+    let frame = |shows: &[usize]| {
+        models.next_frame();
+        for at in shows {
+            assert!(models.get(&paths[*at], true).is_some());
+        }
+    };
+    frame(&[0]);
+    frame(&[1]);
+    frame(&[2]);
+    holds(&[0, 1, 2]);
+    // The next frame lets go of the oldest, and what is let go is freed.
+    frame(&[2]);
+    holds(&[1, 2]);
+    assert!(super::held_model(&paths[0]).is_none());
+    // One frame may show more than that, and keeps them while it does.
+    let before: Vec<usize> = paths.iter().map(|path| reads(path)).collect();
+    for _ in 0..5 {
+        frame(&[0, 1, 2, 3]);
+    }
+    holds(&[0, 1, 2, 3]);
+    let after: Vec<usize> = paths.iter().map(|path| reads(path)).collect();
+    assert_eq!(after, [before[0] + 1, before[1], before[2], before[3] + 1]);
+    // One read ahead of time counts, and is not let go before it is shown.
+    frame(&[3]);
+    frame(&[3]);
+    holds(&[2, 3]);
+    let mut draft = using(&[&paths[1]]);
+    let id = paths[1].to_string_lossy();
+    let mut soon = cutlass_model::Segment::new(
+        id.as_ref(),
+        id.as_ref(),
+        cutlass_model::TimeRange::new(0, 1_000_000),
+    );
+    soon.source_range = Some(cutlass_model::TimeRange::new(0, 1_000_000));
+    draft.tracks[0].segments.push(soon);
+    models.preroll(None, &draft, Micros(0), Micros(1_000_000));
+    read_model(&paths[1]).unwrap();
+    frame(&[3]);
+    holds(&[1, 3]);
+}
+
 /// A triangle with an animation of each length, called as it says.
 fn moving(list: &[(&str, f32)]) -> Glb {
     let mut glb = triangle();

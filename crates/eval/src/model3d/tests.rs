@@ -373,6 +373,35 @@ fn an_edit_elsewhere_does_not_read_the_file_again() {
 }
 
 #[test]
+fn a_film_of_many_models_holds_few_of_them_at_a_time() {
+    let folder = Folder::new();
+    let mut draft = Draft::empty("D");
+    (draft.canvas_config.width, draft.canvas_config.height) = CANVAS;
+    draft.duration = Micros(8_000_000);
+    for at in 0..8 {
+        let path = folder.file(&format!("{at}.glb"), &slider());
+        let id = format!("m{at}");
+        draft.materials.videos.push(model_material(&id, &path));
+        draft.tracks[0].segments.push(clip(&id, &id, at, 1));
+    }
+    let one = crate::read_model(&folder.0.join("0.glb")).unwrap().bytes();
+    let mut whole = crate::nested::grouped(draft.clone(), "outer");
+    whole.tracks[0].segments[0].target = TimeRange::new(0, 8_000_000);
+    whole.tracks[0].segments[0].source_range = Some(TimeRange::new(0, 8_000_000));
+    // On the timeline and in a compound clip alike.
+    for draft in [draft, whole] {
+        let mut clips = OpenClips::new();
+        clips.models().hold_at_most(one * 2);
+        for quarter in 0..32 {
+            let frame = drawn_with(&mut clips, &draft, quarter * 250_000, 0);
+            assert_eq!(models(&frame).len(), 1, "at {quarter}");
+            let held = clips.models().holding().len();
+            assert!(held <= 3, "{held} at {quarter}");
+        }
+    }
+}
+
+#[test]
 fn a_preview_draws_the_rest_while_a_large_file_is_read_and_an_export_waits() {
     let folder = Folder::new();
     let path = folder.file("large.glb", &triangle().bytes());

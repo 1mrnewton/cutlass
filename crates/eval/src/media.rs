@@ -394,6 +394,20 @@ impl OpenClips {
         self.models.get(&path, self.patient)
     }
 
+    /// A frame of the project is about to be drawn from these clips. A
+    /// compound clip's frame is part of its parent's.
+    pub(crate) fn next_frame(&self) {
+        if !self.nested {
+            self.models.next_frame();
+        }
+    }
+
+    /// The models kept, for a test to look at.
+    #[cfg(test)]
+    pub(crate) fn models(&self) -> &crate::model_store::Models {
+        &self.models
+    }
+
     /// The light over `segment` at `time`, opening its depth video the
     /// first time it is lit this revision. `None` when it is not relit.
     fn light(

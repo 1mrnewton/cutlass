@@ -836,6 +836,7 @@ fn with_layers<D: Device, T>(
     let draft = snapshot.draft();
     let extent = canvas_extent(draft).ok_or(EvalError::Canvas)?;
     clips.prepare(draft, revision);
+    clips.next_frame();
     if !gpu && let Some(clip) = crate::model3d::undrawable(draft, time) {
         return Err(EvalError::Model(clip));
     }

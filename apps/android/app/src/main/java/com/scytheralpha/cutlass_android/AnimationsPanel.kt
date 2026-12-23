@@ -21,12 +21,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
@@ -85,7 +83,7 @@ fun AnimationsPanel(model: EditorModel, done: () -> Unit) {
     // The slider's length while a finger is on it.
     val dragging = remember { mutableStateOf<Float?>(null) }
 
-    AnimationsPanelFrame(title = "Animations", close = done) {
+    PanelFrame(title = "Animations", close = done) {
         Column(
             Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -132,34 +130,6 @@ private fun animationsPanelSide(animations: ClipAnimations, side: AnimationSide)
         AnimationSide.OUT -> animations.outId to animations.outUs
         AnimationSide.LOOP -> animations.loopId to animations.loopUs
     }
-
-/** A panel over the tool bar: a title, the control, and a check that closes it. */
-@Composable
-private fun AnimationsPanelFrame(title: String, close: () -> Unit, content: @Composable () -> Unit) {
-    CompositionLocalProvider(LocalContentColor provides Color.White) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .background(Palette.tools)
-                .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-                Box(
-                    Modifier
-                        .align(Alignment.CenterEnd)
-                        .size(width = 40.dp, height = 32.dp)
-                        .clickable(onClick = close)
-                        .semantics { contentDescription = "Done" },
-                    contentAlignment = Alignment.Center,
-                ) { HugeIcon("done", size = 20.dp) }
-            }
-            content()
-        }
-    }
-}
 
 /** In, Out and a title's Loop as a segmented control, the chosen side raised. */
 @Composable

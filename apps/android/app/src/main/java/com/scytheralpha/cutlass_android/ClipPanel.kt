@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -51,7 +52,8 @@ import uniffi.cutlass_ffi_bindings.volumePosition
 /**
  * A tool panel over the tool bar: a title, the control, and a check that
  * closes it. A value is sent once the finger lifts, so one drag is one
- * undo step.
+ * undo step. Where the screen has less room than the control needs, a small
+ * phone or one held sideways, it scrolls under the title.
  */
 @Composable
 internal fun PanelFrame(title: String, close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
@@ -60,7 +62,7 @@ internal fun PanelFrame(title: String, close: () -> Unit, content: @Composable C
             Modifier
                 .fillMaxWidth()
                 .background(Palette.tools)
-                .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 16.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -75,7 +77,16 @@ internal fun PanelFrame(title: String, close: () -> Unit, content: @Composable C
                     contentAlignment = Alignment.Center,
                 ) { HugeIcon("done", size = 20.dp) }
             }
-            content()
+            Column(
+                Modifier
+                    .weight(1f, fill = false)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                content = content,
+            )
         }
     }
 }

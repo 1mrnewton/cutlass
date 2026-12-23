@@ -1,0 +1,145 @@
+package com.scytheralpha.cutlass_android
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.dp
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import uniffi.cutlass_ffi_bindings.ToolBar
+import uniffi.cutlass_ffi_bindings.createProject
+import uniffi.cutlass_ffi_bindings.deleteProject
+
+/** The tool panels where there is little height: a small phone, or one held sideways. */
+@RunWith(AndroidJUnit4::class)
+class SmallScreenTest {
+    @get:Rule
+    val compose = createComposeRule()
+
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val target = instrumentation.targetContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private lateinit var project: String
+    private lateinit var scratch: File
+    private lateinit var model: EditorModel
+
+    @Before
+    fun open() {
+        Places.set(target)
+        scratch = File(target.cacheDir, "small-${System.nanoTime()}").apply { mkdirs() }
+        val still = File(scratch, "pattern.png")
+        instrumentation.context.assets.open("pattern.png").use { input -> still.outputStream().use { input.copyTo(it) } }
+        project = createProject(Places.root)
+        compose.runOnUiThread { model = EditorModel(project, scope) }
+        compose.waitUntil(60_000) { !model.isOpening }
+        compose.runOnUiThread { model.importFile(still.path) }
+        settle()
+    }
+
+    @After
+    fun close() {
+        compose.runOnUiThread { model.close() }
+        scope.cancel()
+        scratch.deleteRecursively()
+        runCatching { deleteProject(Places.root, project) }
+    }
+
+    private fun settle() {
+        runBlocking(Dispatchers.Main) { model.settled() }
+        compose.waitForIdle()
+    }
+
+    private var panel by mutableStateOf<Panel?>(null)
+
+    /** The editor's bottom in the 230 dp a phone held sideways leaves it. */
+    private fun bottom() {
+        compose.setContent {
+            Column(Modifier.width(320.dp).height(230.dp)) {
+                Bottom(
+                    model = model,
+                    panel = panel,
+                    setPanel = { panel = it },
+                    openBar = ToolBar.ROOT,
+                    setOpenBar = {},
+                    clipBar = null,
+                    setClipBar = {},
+                    pick = {},
+                )
+            }
+        }
+    }
+
+    private fun show(next: Panel) {
+        compose.runOnUiThread { panel = next }
+        settle()
+    }
+
+    /** The slider called `name`, scrolled to: whole, as tall as its thumb. */
+    private fun slider(name: String): Rect {
+        val node = compose.onNode(hasContentDescription(name) and !hasSetTextAction())
+        node.performScrollTo().assertIsDisplayed()
+        val bounds = node.fetchSemanticsNode().boundsInRoot
+        val least = 40 * compose.density.density
+        assertTrue("$name is ${bounds.height} px tall, under $least", bounds.height >= least)
+        return bounds
+    }
+
+    @Test
+    fun every_mask_and_chroma_control_is_reached() {
+        bottom()
+        compose.runOnUiThread { model.addMask("circle") }
+        settle()
+        show(Panel.Mask)
+        slider("Feather")
+        val rotate = slider("Rotate")
+        val feather = compose.onNodeWithContentDescription("Feather").fetchSemanticsNode().boundsInRoot
+        assertTrue("Feather $feather is over Rotate $rotate", feather.bottom <= rotate.top)
+        // The title and its check stay in sight while the rest scrolls.
+        compose.onNodeWithContentDescription("Done").assertIsDisplayed()
+
+        show(Panel.ChromaKey)
+        slider("Clean up")
+    }
+
+    @Test
+    fun every_panel_opens_with_its_check_in_sight() {
+        bottom()
+        val panels = listOf(
+            Panel.Volume, Panel.Speed, Panel.Effects, Panel.Filters, Panel.Adjust, Panel.Ratio, Panel.Background,
+            Panel.Graphs, Panel.Animations, Panel.Fade, Panel.Opacity, Panel.Mask, Panel.Stickers, Panel.Draw,
+            Panel.Basic, Panel.Slip, Panel.Frameless, Panel.Layers, Panel.Template, Panel.Crop, Panel.ChromaKey,
+            Panel.Stabilize, Panel.RemoveBg, Panel.AiRemove, Panel.Retouch, Panel.Tracking, Panel.Deflicker,
+            Panel.Reframe, Panel.Normalize, Panel.FillChannel, Panel.VoiceChanger, Panel.ReduceNoise,
+            Panel.EnhanceVoice, Panel.IsolateVoice, Panel.ClipEffects,
+        )
+        for (next in panels) {
+            show(next)
+            val done = compose.onAllNodes(hasContentDescription("Done")).fetchSemanticsNodes()
+            assertTrue("$next has no check", done.isNotEmpty())
+            compose.onAllNodes(hasContentDescription("Done"))[0].assertIsDisplayed()
+        }
+    }
+}

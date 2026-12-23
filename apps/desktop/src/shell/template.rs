@@ -671,6 +671,7 @@ impl Shell {
         let link = self.settings.import.link;
         let probed = probe::probe(path).map_err(|error| ShellError::Probe(error.to_string()))?;
         let (stored, copy) = place_in_project(project, path, None, link)?;
+        self.media_paths.forget_missing();
         copied.extend(copy);
         Ok(match self.medium_request(probed, stored) {
             Request::Import {

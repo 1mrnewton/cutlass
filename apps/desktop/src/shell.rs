@@ -61,6 +61,7 @@ mod follow;
 mod group;
 pub(crate) use follow::clip_path;
 mod enhance;
+mod found;
 mod hear;
 mod idle;
 mod inspector;
@@ -2690,6 +2691,7 @@ impl Shell {
         let project = self.path.clone().ok_or(ShellError::NoProject)?;
         let link = self.settings.import.link;
         let (stored, copied) = place_in_project(&project, path, None, link)?;
+        self.media_paths.forget_missing();
         let imported = self.import_medium(probed, stored);
         if imported.is_err()
             && let Some(copied) = copied
@@ -6846,6 +6848,8 @@ impl Shell {
         let lands_here = running.anywhere || running.project == self.path;
         let (stopping, anywhere) = (running.stopping, running.anywhere);
         self.job = None;
+        // A job may have put a file where one was missing.
+        self.media_paths.forget_missing();
         // Another clip may still lack its matte. Steadying or reframing that
         // was stopped by hand waits for the next edit, or for an export.
         let held = stopping && [stable::STABILIZE_JOB, reframe::REFRAME_JOB].contains(&&*label);

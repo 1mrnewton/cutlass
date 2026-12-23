@@ -816,6 +816,9 @@ where
             .checked_add(run.request.late_by)
             .ok_or(ExportError::Range)?,
     );
+    // An export only goes forward: a clip the movie has passed is closed,
+    // so a movie of photos does not hold them all to its last frame.
+    clips.forward_to(time);
     let evaluated = evaluated_frame(FrameInputs {
         draft: run.draft,
         device: run.device,
@@ -1441,7 +1444,7 @@ pub(crate) fn stop<M: Mux>(mux: &mut M, error: ExportError) -> ExportError {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, OnceLock};
 
     use cutlass_codec::access::{CodecError, SideData};
@@ -1901,6 +1904,172 @@ mod tests {
             &gpu[2][..4]
         );
         assert_eq!(gpu[0], red(426, 240));
+    }
+
+    /// How many files the counted readers have open now, and the most
+    /// there were at once.
+    static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static MOST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// A photo's file, counted from its open to its drop.
+    struct CountedStill(Box<dyn cutlass_container::Demux>);
+
+    impl Drop for CountedStill {
+        fn drop(&mut self) {
+            LIVE.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    impl cutlass_container::Demux for CountedStill {
+        fn family(&self) -> ContainerId {
+            self.0.family()
+        }
+        fn streams(&self) -> &[cutlass_container::Stream] {
+            self.0.streams()
+        }
+        fn gaps(&self) -> &[cutlass_container::Gap] {
+            self.0.gaps()
+        }
+        fn read_packet(
+            &mut self,
+        ) -> Result<Option<cutlass_codec::Packet>, cutlass_container::ReadError> {
+            self.0.read_packet()
+        }
+        fn seek(
+            &mut self,
+            to: cutlass_container::SeekTo,
+        ) -> Result<cutlass_container::SeekLanding, cutlass_container::ReadError> {
+            self.0.seek(to)
+        }
+        fn cancel(&mut self) {
+            self.0.cancel();
+        }
+        fn consumed(&self) -> u64 {
+            self.0.consumed()
+        }
+        fn indexed_end(&self, track: cutlass_container::TrackId) -> Option<i64> {
+            self.0.indexed_end(track)
+        }
+    }
+
+    fn counted_still_readers() -> ReaderFactory {
+        use cutlass_container::Probe as _;
+
+        fn probe(header: &[u8]) -> cutlass_container::ProbeResult {
+            cutlass_still::StillProbe.probe(header)
+        }
+        fn open(
+            path: &std::path::Path,
+        ) -> Result<Box<dyn cutlass_container::Demux>, cutlass_container::OpenError> {
+            let source = |error: std::io::Error| cutlass_container::OpenError::Source {
+                message: error.to_string(),
+            };
+            let file = std::fs::File::open(path).map_err(source)?;
+            let len = file.metadata().map_err(source)?.len();
+            let still = cutlass_still::StillDemux::open(cutlass_container::Input::random(
+                file,
+                len,
+                cutlass_still::still_limits(),
+            ))?;
+            let live = LIVE.fetch_add(1, Ordering::SeqCst) + 1;
+            MOST.fetch_max(live, Ordering::SeqCst);
+            Ok(Box::new(CountedStill(Box::new(still))))
+        }
+        fn open_png(params: &CodecParams) -> Result<Box<dyn cutlass_decode::Decoder>, CodecError> {
+            Ok(Box::new(cutlass_png::PngDecoder::open(params)?))
+        }
+        let mut readers = ReaderFactory::new();
+        readers.register_container(probe, open);
+        readers.decoders_mut().register(CodecId::Png, open_png);
+        readers
+    }
+
+    #[test]
+    fn an_export_of_photos_closes_each_one_the_movie_has_passed() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../engine/fixtures/pattern.png");
+        let mut draft = Draft::empty("slides");
+        draft.canvas_config.width = 240;
+        draft.canvas_config.height = 240;
+        let mut photo = cutlass_model::MaterialVideo::new("photo");
+        photo.path = path.display().to_string();
+        draft.materials.videos.push(photo);
+        let photos = 6_i64;
+        for place in 0..photos {
+            let mut segment = Segment::new(
+                format!("photo-{place}"),
+                "photo",
+                TimeRange::new(place * 1_000_000, 1_000_000),
+            );
+            segment.source_range = Some(TimeRange::new(0, 1_000_000));
+            // Each sits somewhere else, so a frame shows which one it drew.
+            segment.clip.transform.x = 0.05 * place as f64;
+            draft.tracks[0].segments.push(segment);
+        }
+        draft.duration = Micros(photos * 1_000_000);
+        let mut request = gif_request(TimeRange::new(0, photos * 1_000_000));
+        request.frame_rate = FrameRate {
+            numerator: 4,
+            denominator: 1,
+        };
+        let readers = counted_still_readers();
+        let mut mux = MuxDraft::new(
+            ContainerId::Isobmff,
+            MuxMode::Progressive,
+            IndexPlace::End,
+            Limits::standard(),
+        );
+        let mut device = SoftwareDevice::new();
+        let factory = factory();
+        let result = export(
+            ExportRun {
+                draft: &draft,
+                device: &mut device,
+                request: &request,
+                factory: &factory,
+                readers: &readers,
+                mux: &mut mux,
+                destination: None,
+                root: None,
+                fonts: &cutlass_eval::NoFonts,
+                renderer: None,
+                progress: None,
+            },
+            |_, _, _, _| Ok(ClipPcm::Missing),
+        )
+        .expect("export");
+        // A photo holds two open files, its own and its decode thread's.
+        // The one on screen and those of the last second are open, never
+        // all six.
+        let most = MOST.load(Ordering::SeqCst);
+        assert!(most >= 2, "the photos were read through the counted reader");
+        assert!(most <= 6, "{most} files open at once for {photos} photos");
+        assert_eq!(LIVE.load(Ordering::SeqCst), 0, "all closed at the end");
+
+        // Every frame is the frame drawn with nothing closed.
+        let packets = result.finished.packets();
+        assert_eq!(packets.len(), 24);
+        let mut clips = OpenClips::new();
+        let mut seen = std::collections::HashSet::new();
+        for (index, packet) in packets.iter().enumerate() {
+            let time = request
+                .frame_rate
+                .frame_start(i64::try_from(index).expect("index"))
+                .expect("time");
+            let drawn = frame(
+                &Snapshot::new(&draft),
+                time,
+                &mut device,
+                &readers,
+                &mut clips,
+                0,
+            )
+            .expect("eval");
+            assert_eq!(packet.bytes(), drawn.rgba, "frame {index}");
+            seen.insert(drawn.rgba);
+        }
+        assert_eq!(clips.open_clips(), 6);
+        assert_eq!(seen.len(), 6, "each photo drew its own frame");
     }
 
     #[test]

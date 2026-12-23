@@ -406,11 +406,15 @@ private fun trimmedIn(model: EditorModel, lane: Lane): Pair<HeldPlace.Trim, Long
     return trim to clip.endUs
 }
 
-/** Whether `cut` sits on an edge of the selected main clip. Its button would cover that edge's grip, so it hides. */
-private fun onSelectedEdge(model: EditorModel, cut: Cut, lane: Lane): Boolean {
-    val id = model.selectedClip ?: return false
-    val clip = lane.clips.firstOrNull { it.id == id } ?: return false
-    return cut.outgoingId == id || cut.atUs == clip.startUs
+/**
+ * The cuts whose buttons show on main, whose clips are `clips`. A button on an edge of the selected clip would cover
+ * that edge's grip, so it hides. Main is drawn again on every move of a trim, so the clip is looked for once, not once
+ * for each cut.
+ */
+internal fun shownCuts(cuts: List<Cut>, clips: List<Clip>, selected: String?): List<Cut> {
+    if (selected == null) return cuts
+    val clip = clips.firstOrNull { it.id == selected } ?: return cuts
+    return cuts.filter { it.outgoingId != selected && it.atUs != clip.startUs }
 }
 
 // Ruler
@@ -503,8 +507,7 @@ private fun LaneRow(
                 key(clip.id) { ClipView(model, state, clip, row, pushAt(clip.startUs), origin, stripWidth) }
             }
             if (lane.main) {
-                for (cut in model.cuts) {
-                    if (onSelectedEdge(model, cut, lane)) continue
+                for (cut in shownCuts(model.cuts, lane.clips, model.selectedClip)) {
                     key(cut.outgoingId) {
                         val x = origin + model.stripX(cut.atUs) - 11 + pushAt(cut.atUs)
                         Junction(model, cut, openCut, Modifier.offset(x = (x - 6).dp, y = ((height - 22) / 2 - 6).dp))

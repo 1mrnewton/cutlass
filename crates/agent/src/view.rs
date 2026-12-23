@@ -18,8 +18,10 @@ const NOTE_START: &str = "\n\n[Editor now: ";
 /// The most clips one list of the note names; the rest are counted.
 const MOST_LISTED: usize = 20;
 
-/// The longest id the note writes, in letters.
-const LONGEST_ID: usize = 128;
+/// The longest id the note writes, in letters. The half of a linked clip
+/// that a split makes is named after both clips, so real ids grow with each
+/// further split.
+const LONGEST_ID: usize = 256;
 
 /// The note for an ask made with the playhead at `playhead` and `selected`
 /// selected, in the order they were picked. A clip is written as a range
@@ -95,11 +97,14 @@ fn list(note: &mut String, clips: &[(&Track, &Segment)]) {
 /// file, which may be someone else's, and the note is read as the user's own
 /// words: one with spaces, line breaks or brackets could end the note and go
 /// on as a request. The model finds such a clip with a read of its track.
+/// A `+` is let through: Cutlass joins two ids with one for the half of a
+/// linked clip that a split makes, and it can neither end the note nor part
+/// two words.
 fn plain_id(id: &str) -> &str {
     let plain = !id.is_empty()
         && id
             .chars()
-            .all(|letter| letter.is_alphanumeric() || "-_.:".contains(letter))
+            .all(|letter| letter.is_alphanumeric() || "-_.:+".contains(letter))
         && id.chars().count() <= LONGEST_ID;
     if plain { id } else { "?" }
 }
@@ -238,11 +243,91 @@ mod tests {
         for id in [
             "clip-12-video",
             "a_1.b:2",
+            "sticker-3+clip-7-right",
             "\u{30af}\u{30ea}\u{30c3}\u{30d7}1",
         ] {
             assert_eq!(super::plain_id(id), id);
         }
         assert!(crate::SYSTEM_PROMPT.contains("written ?"));
+    }
+
+    #[test]
+    fn the_half_of_a_linked_clip_a_split_makes_is_written_by_its_id() {
+        use cutlass_model::{MaterialVideo, TrackFlag};
+        use cutlass_session::{Request, Session};
+
+        let mut draft = Draft::empty("draft");
+        draft.materials.videos.push(MaterialVideo::new("media"));
+        draft.config.maintrack_adsorb = false;
+        draft.tracks[0].id = TrackId::new("main");
+        let mut over = Track::main("over");
+        over.flag = TrackFlag::SubVideo;
+        draft.tracks.push(over);
+        let place = |track: &str, id: &str| {
+            let mut segment = Segment::new(id, "media", TimeRange::new(0, 1_000_000));
+            segment.source_range = Some(TimeRange::new(0, 1_000_000));
+            Request::Place {
+                track_id: TrackId::new(track),
+                segment: Box::new(segment),
+            }
+        };
+        let mut session = Session::open(draft);
+        session
+            .apply(
+                0,
+                &[
+                    place("main", "clip-7"),
+                    place("over", "sticker-3"),
+                    Request::Link {
+                        owner: "clip-7".into(),
+                        dependent: "sticker-3".into(),
+                    },
+                ],
+            )
+            .unwrap();
+        // Two cuts of the main clip: each names the linked clip's new half
+        // after both clips.
+        for (revision, (clip, at, right)) in [
+            ("clip-7", 400_000, "clip-7-right"),
+            ("clip-7-right", 700_000, "clip-7-right-right"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            session
+                .apply(
+                    revision as u64 + 1,
+                    &[Request::Split {
+                        segment_id: clip.into(),
+                        at: Micros(at),
+                        right_id: right.into(),
+                    }],
+                )
+                .unwrap();
+        }
+        let made: Vec<&str> = session.draft().tracks[1]
+            .segments
+            .iter()
+            .map(|segment| segment.id.as_str())
+            .collect();
+        assert_eq!(
+            made,
+            [
+                "sticker-3",
+                "sticker-3+clip-7-right",
+                "sticker-3+clip-7-right+clip-7-right-right"
+            ]
+        );
+        let last = SegmentId::new(made[2]);
+        let note = view_note(session.draft(), Micros(800_000), &[last]);
+        assert_eq!(
+            note,
+            "playhead=800000; selected: \
+             sticker-3+clip-7-right+clip-7-right-right@700000+300000:over; \
+             at the playhead: clip-7-right-right@700000+300000:main \
+             sticker-3+clip-7-right+clip-7-right-right@700000+300000:over"
+        );
+        assert_eq!(typed(&ask_with_view("hi", &note)), "hi");
     }
 
     #[test]

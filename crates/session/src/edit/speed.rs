@@ -151,12 +151,7 @@ fn write_curve(
     if speed_id.is_empty() {
         return Err(EditError::MissingMaterial);
     }
-    if draft
-        .materials
-        .speeds
-        .iter()
-        .any(|speed| &speed.id == speed_id)
-    {
+    if draft.materials.get(speed_id.as_str()).is_some() {
         return Err(EditError::duplicate_material(speed_id.as_str()));
     }
     let speed_number = draft.tracks[track_index].segments[segment_index].speed;

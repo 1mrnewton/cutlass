@@ -187,3 +187,26 @@ fn a_clip_or_key_that_is_not_a_number_is_refused() {
     assert!(apply(&mut session, &[set(f64::INFINITY)]).is_err());
     apply(&mut session, &[set(0.5)]).unwrap();
 }
+
+#[test]
+fn a_speed_curve_never_takes_the_id_of_another_material() {
+    let mut session = session();
+    apply(&mut session, &[place("over", "a", "film", 0, 1_000_000)]).unwrap();
+    let point = |x, y| cutlass_model::SpeedPoint {
+        x,
+        y,
+        rest: Default::default(),
+    };
+    let curve = |id: &str| Request::SetCurveSpeed {
+        segment_id: "a".into(),
+        speed_id: id.into(),
+        points: vec![point(0.0, 1.0), point(1.0, 2.0)],
+        ease: false,
+    };
+    let taken = apply(&mut session, &[curve("song")]);
+    assert!(
+        matches!(taken, Err(EditError::DuplicateMaterial { .. })),
+        "{taken:?}"
+    );
+    apply(&mut session, &[curve("curve")]).unwrap();
+}

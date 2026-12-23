@@ -1,5 +1,5 @@
 //! The window's language, end to end: the picker in Settings, the assistant,
-//! and the settings file.
+//! the menus and the settings file.
 //!
 //! These tests are a program of their own because the language is the whole
 //! process's, and the window's other tests find their widgets by the English
@@ -11,6 +11,8 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use cutlass::language::{Follower, system};
+use cutlass::menu;
+use cutlass::menubar::MENUS;
 use cutlass::shell::Shell;
 use cutlass::view::{ViewState, show};
 use cutlass_i18n::{Language, current, languages, set_current};
@@ -83,12 +85,22 @@ impl Bench {
                     .changes
                     .extend(window.follower.follow(setting, ui.ctx()));
                 show(&mut window.shell, ui, &mut window.view, None);
+                if let Some(entries) = window.menu {
+                    menu::show(
+                        ui.ctx(),
+                        egui::Id::unique("right-click"),
+                        egui::pos2(300.0, 20.0),
+                        entries,
+                        &|_| true,
+                    );
+                }
             },
             Window {
                 shell,
                 view: ViewState::new(),
                 follower: Follower::default(),
                 changes: Vec::new(),
+                menu: None,
             },
         );
         harness.run_steps(4);
@@ -109,6 +121,8 @@ struct Window {
     follower: Follower,
     /// What the menu bar and the fonts would be told.
     changes: Vec<Language>,
+    /// A right-click menu to draw over the window.
+    menu: Option<&'static [menu::Entry<'static>]>,
 }
 
 fn language(tag: &str) -> Language {
@@ -272,4 +286,177 @@ fn following_tells_of_a_change_once_and_asks_for_a_frame() {
     assert!(!follower.follows(&same));
     assert_eq!(follower.follow(&same, &ctx), None);
     assert!(follower.follows(&same));
+}
+
+/// Every piece of text drawn, with where it is.
+fn painted(harness: &Harness<'_, Window>) -> Vec<(String, egui::Rect)> {
+    fn words(shape: &egui::Shape, into: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Text(text) => {
+                into.push((text.galley.text().to_owned(), text.visual_bounding_rect()));
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| words(shape, into)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for clipped in &harness.output().shapes {
+        words(&clipped.shape, &mut found);
+    }
+    found
+}
+
+fn bracketed(words: &str) -> bool {
+    words.starts_with('[') && words.ends_with(']')
+}
+
+/// Whether `words` name a key, as a row draws its shortcut.
+fn is_key(words: &str) -> bool {
+    ["Ctrl", "Alt"].contains(&words)
+        || cutlass_settings::ACTIONS.iter().any(|(action, _)| {
+            let keys = cutlass_settings::default_keys(action).unwrap_or("");
+            menu::shortcut_for(keys).trim_start_matches(['⌃', '⌥', '⇧', '⌘']) == words
+        })
+}
+
+/// Open the window's own menus one after another, and give for each its title
+/// and the texts it brought.
+fn window_menus(harness: &mut Harness<'_, Window>) -> Vec<(String, Vec<String>)> {
+    let mut menus = Vec::new();
+    for menu in MENUS {
+        let title = menu.title.text().to_owned();
+        let before: Vec<String> = painted(harness).into_iter().map(|(text, _)| text).collect();
+        assert!(before.contains(&title), "no {title} menu in {before:?}");
+        // The bar is at the top; a word may be used elsewhere too.
+        let press = |harness: &mut Harness<'_, Window>| {
+            harness
+                .get_all_by_label(&title)
+                .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+                .expect("the menu's button")
+                .click();
+            harness.run_steps(4);
+        };
+        press(harness);
+        let mut rows: Vec<String> = painted(harness).into_iter().map(|(text, _)| text).collect();
+        for text in &before {
+            if let Some(at) = rows.iter().position(|row| row == text) {
+                rows.remove(at);
+            }
+        }
+        assert!(!rows.is_empty(), "{title} opened nothing");
+        picture(harness, &format!("menu-{}-{}", menu.id, current().tag()));
+        press(harness);
+        menus.push((title, rows));
+    }
+    menus
+}
+
+#[test]
+fn the_windows_menus_follow_the_language_there_and_back_twice() {
+    let bench = Bench::new("menus");
+    let mut harness = bench.window("en");
+    let english = window_menus(&mut harness);
+    let titles: Vec<&str> = english.iter().map(|(title, _)| title.as_str()).collect();
+    assert_eq!(titles, ["File", "Edit", "Clip", "Playback", "Help"]);
+    let file = &english[0].1;
+    for row in ["Open…", "Settings…", "Save", "Import…", "Import captions…"] {
+        assert!(file.iter().any(|text| text == row), "no {row} in {file:?}");
+    }
+    let english_words: Vec<&str> = english
+        .iter()
+        .flat_map(|(title, rows)| std::iter::once(title).chain(rows))
+        .map(String::as_str)
+        .filter(|words| !is_key(words))
+        .collect();
+    assert!(english_words.len() > 40, "{english_words:?}");
+
+    for _ in 0..2 {
+        let set = |harness: &mut Harness<'_, Window>, tag: &str| {
+            harness
+                .state_mut()
+                .shell
+                .update_settings(|settings| settings.language = tag.to_owned());
+            harness.run_steps(4);
+            assert_eq!(current(), language(tag));
+        };
+        set(&mut harness, "en-XA");
+        let stretched = window_menus(&mut harness);
+        for ((title, rows), (was, before)) in stretched.iter().zip(&english) {
+            assert!(bracketed(title), "{was} still says {title}");
+            assert_eq!(rows.len(), before.len(), "{was}");
+            for row in rows {
+                assert!(bracketed(row) || is_key(row), "{row} in {was}");
+                assert!(!english_words.contains(&row.as_str()), "{row} in {was}");
+            }
+        }
+        set(&mut harness, "en");
+        assert_eq!(window_menus(&mut harness), english);
+    }
+}
+
+/// The right-click menus as the window draws them, stretched. With
+/// `CUTLASS_RENDER_DIR` set the pictures are kept to look at.
+#[test]
+fn a_right_click_menu_over_the_window_is_drawn_in_its_language() {
+    use cutlass_model::TrackType;
+
+    let bench = Bench::new("right-click");
+    let mut harness = bench.window("en-XA");
+    // Room for the longest menu, so that none of its rows is scrolled away.
+    harness.set_size(egui::vec2(1280.0, 1000.0));
+    harness.run_steps(2);
+    let before: Vec<String> = painted(&harness)
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect();
+    for (name, entries) in [
+        ("video", menu::clip_entries(&TrackType::Video)),
+        (
+            "compound",
+            menu::clip_entries_for(&TrackType::Video, true, true),
+        ),
+        ("audio", menu::clip_entries(&TrackType::Audio)),
+        ("text", menu::clip_entries(&TrackType::Text)),
+        ("track", menu::TRACK_HEAD),
+        ("library", menu::LIBRARY_CARD),
+        ("library-empty", menu::LIBRARY_EMPTY),
+    ] {
+        harness.state_mut().menu = Some(entries);
+        harness.run_steps(2);
+        // A row with a submenu, opened under the pointer.
+        let parent = entries.iter().rev().find_map(|entry| match entry {
+            menu::Entry::Item(item) if !item.children.is_empty() => Some(item),
+            _ => None,
+        });
+        if let Some(parent) = parent {
+            let (_, rect) = painted(&harness)
+                .into_iter()
+                .find(|(text, _)| text == parent.label.text())
+                .expect("the row");
+            harness.hover_at(rect.center());
+            harness.run_steps(4);
+        }
+        picture(&mut harness, &format!("right-click-{name}"));
+        let shown = painted(&harness);
+        let children = parent.map_or(&[][..], |parent| parent.children);
+        for entry in entries.iter().chain(children) {
+            let menu::Entry::Item(item) = entry else {
+                continue;
+            };
+            let words = item.label.text();
+            assert!(bracketed(words), "{words}");
+            assert!(
+                shown.iter().any(|(text, _)| text == words),
+                "{name} lacks {words}"
+            );
+        }
+        for (text, _) in &shown {
+            assert!(
+                bracketed(text) || is_key(text) || before.contains(text),
+                "{text} in {name}"
+            );
+        }
+        harness.state_mut().menu = None;
+        harness.run_steps(2);
+    }
 }

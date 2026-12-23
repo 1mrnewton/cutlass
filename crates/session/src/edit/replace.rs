@@ -126,17 +126,20 @@ impl File {
     }
 
     /// `self` with what a clip's own copy `old` was cut to and frozen at,
-    /// and its steadying, reframing and enhancing. What was worked out from
-    /// the old file, such as its reversed copy, is not carried. `None` when
+    /// and its steadying, reframing and enhancing. The crop is the one that
+    /// shows the shape the old one showed, which on media of another shape
+    /// is not the old crop's own fractions. What was worked out from the
+    /// old file, such as its reversed copy, is not carried. `None` when
     /// `old` was changed in no such way.
     fn edited_as(&self, old: &Self) -> Option<Self> {
         let (Self::Picture(new), Self::Picture(old)) = (self, old) else {
             return None;
         };
+        let size = |video: &MaterialVideo| (f64::from(video.width), f64::from(video.height));
         let mut made = new.clone();
         made.crop_ratio.clone_from(&old.crop_ratio);
         made.crop_scale = old.crop_scale;
-        made.crop = old.crop;
+        made.crop = super::crop::refit(old.crop, size(old), size(new));
         made.has_sound_separated = old.has_sound_separated;
         // A still is one frame already, and its range starts at 0. Nor is
         // there anything in it to steady, follow or fill in.
@@ -569,6 +572,169 @@ mod tests {
         assert_eq!(library[0].crop, cutlass_model::Crop::default());
         session.undo().unwrap();
         assert_eq!(session.draft(), &before);
+    }
+
+    /// A 720 by 1280 project whose clips `a` and `b` play one wide
+    /// 1280 by 720 file, with media of other shapes in the library.
+    fn tall_project() -> Session {
+        let mut draft = Draft::empty("D");
+        draft.config.maintrack_adsorb = false;
+        draft.canvas_config.width = 720;
+        draft.canvas_config.height = 1280;
+        let sizes = [
+            ("wide", 1280, 720),
+            ("tall", 720, 1280),
+            ("squarer", 1440, 1080),
+            ("larger", 2560, 1440),
+        ];
+        for (id, width, height) in sizes {
+            let mut material = MaterialVideo::new(id);
+            material.kind = "video".to_owned();
+            material.path = format!("{id}.mp4");
+            material.duration = Micros(10_000_000);
+            (material.width, material.height) = (width, height);
+            draft.materials.videos.push(material);
+        }
+        for (at, id) in [(0, "a"), (1_000_000, "b")] {
+            let mut segment = Segment::new(id, "wide", TimeRange::new(at, 1_000_000));
+            segment.source_range = Some(TimeRange::new(0, 1_000_000));
+            draft.tracks[0].segments.push(segment);
+        }
+        Session::open(draft)
+    }
+
+    fn fill(id: &str, focus: Option<[f64; 2]>) -> Request {
+        Request::SetFit {
+            segment_id: id.into(),
+            fit: crate::request::CanvasFit::Fill,
+            focus: focus.map(crate::request::FitFocus::At),
+        }
+    }
+
+    /// The left, top, right and bottom of the crop clip `id` is drawn with.
+    fn crop_of(draft: &Draft, id: &str) -> [f64; 4] {
+        let material = plays_id(draft, id);
+        let mut videos = draft.materials.videos.iter();
+        let crop = videos.find(|video| video.id == material).unwrap().crop;
+        [
+            crop.upper_left_x,
+            crop.upper_left_y,
+            crop.lower_right_x,
+            crop.lower_right_y,
+        ]
+    }
+
+    fn plays_id(draft: &Draft, id: &str) -> cutlass_model::MaterialId {
+        let mut segments = draft.tracks[0].segments.iter();
+        let segment = segments.find(|segment| segment.id.as_str() == id).unwrap();
+        segment.material_id.clone()
+    }
+
+    fn close(got: [f64; 4], want: [f64; 4]) {
+        for (got_edge, want_edge) in got.iter().zip(want) {
+            assert!(
+                (got_edge - want_edge).abs() < 1e-9,
+                "{got:?} is not {want:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_clip_that_filled_the_canvas_fills_it_with_media_of_another_shape() {
+        for (media, focus) in [
+            ("tall", None),
+            ("squarer", None),
+            ("squarer", Some([0.1, 0.5])),
+            ("squarer", Some([0.7, 0.5])),
+        ] {
+            let replace = Request::ReplaceMedia {
+                segment_id: "a".into(),
+                material_id: media.into(),
+                plain: false,
+            };
+            // Filled as wide footage, then replaced.
+            let mut session = tall_project();
+            session.apply(0, &[fill("a", focus)]).unwrap();
+            let wide = crop_of(session.draft(), "a");
+            assert!(wide[2] - wide[0] < 0.32, "a third of its width: {wide:?}");
+            session.apply(1, &[replace.clone()]).unwrap();
+            let replaced = crop_of(session.draft(), "a");
+            // Replaced plain, then filled about the point the old fill had
+            // in its middle: the same framing.
+            let middle = [f64::midpoint(wide[0], wide[2]), 0.5];
+            let mut filled = tall_project();
+            let plain = Request::ReplaceMedia {
+                segment_id: "a".into(),
+                material_id: media.into(),
+                plain: true,
+            };
+            filled.apply(0, &[plain, fill("a", Some(middle))]).unwrap();
+            let want = crop_of(filled.draft(), "a");
+            close(replaced, want);
+            // What shows has the canvas's shape, 720 by 1280, so no bars.
+            let video = session.draft().materials.videos.iter();
+            let video = video.filter(|video| video.path == format!("{media}.mp4"));
+            let (width, height) = video
+                .map(|video| (video.width, video.height))
+                .next()
+                .unwrap();
+            let shape = (replaced[2] - replaced[0]) * f64::from(width)
+                / ((replaced[3] - replaced[1]) * f64::from(height));
+            assert!((shape - 720.0 / 1280.0).abs() < 1e-9, "{media}: {shape}");
+            if media == "tall" {
+                close(replaced, [0.0, 0.0, 1.0, 1.0]);
+            }
+            // The same swap in every clip frames each the same way.
+            let mut session = tall_project();
+            session.apply(0, &[fill("a", focus)]).unwrap();
+            let everywhere = everywhere("a", media, ReplaceScope::Project);
+            session.apply(1, &[everywhere]).unwrap();
+            close(crop_of(session.draft(), "a"), want);
+            assert_eq!(plays_id(session.draft(), "b").as_str(), media);
+        }
+    }
+
+    #[test]
+    fn media_of_the_same_shape_takes_the_crop_as_it_is_and_a_closer_crop_stays_as_close() {
+        let replace = |media: &str| Request::ReplaceMedia {
+            segment_id: "a".into(),
+            material_id: media.into(),
+            plain: false,
+        };
+        // The same shape at another size: the very same fractions.
+        let mut session = tall_project();
+        session.apply(0, &[fill("a", Some([0.3, 0.5]))]).unwrap();
+        let before = crop_of(session.draft(), "a");
+        session.apply(1, &[replace("larger")]).unwrap();
+        assert_eq!(crop_of(session.draft(), "a"), before);
+
+        // The middle half of the wide picture, each way: a wide window
+        // half as large as the tall picture has room for, in its middle.
+        let mut session = tall_project();
+        let half = cutlass_model::Crop {
+            upper_left_x: 0.3,
+            upper_left_y: 0.25,
+            upper_right_x: 0.8,
+            upper_right_y: 0.25,
+            lower_left_x: 0.3,
+            lower_left_y: 0.75,
+            lower_right_x: 0.8,
+            lower_right_y: 0.75,
+        };
+        let crop = Request::SetCrop {
+            segment_id: "a".into(),
+            crop: half,
+        };
+        session.apply(0, &[crop]).unwrap();
+        session.apply(1, &[replace("tall")]).unwrap();
+        let down = 0.5 * (720.0 / 1280.0) / (1280.0 / 720.0);
+        close(
+            crop_of(session.draft(), "a"),
+            [0.3, 0.5 - down / 2.0, 0.8, 0.5 + down / 2.0],
+        );
+        // One undo step brings the old media and its crop back.
+        session.undo().unwrap();
+        assert_eq!(crop_of(session.draft(), "a"), [0.3, 0.25, 0.8, 0.75]);
     }
 
     #[test]

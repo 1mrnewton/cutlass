@@ -19,7 +19,8 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::SystemTime;
 
 use cutlass_eval::Fonts;
 
@@ -153,28 +154,46 @@ const GENERAL_FACES: &[&str] = &[
 /// How many folders deep a scan looks below each folder it is given.
 const MAX_DEPTH: usize = 3;
 
+/// What is made of a face's file on the first ask, and `None` once that
+/// failed. A later table that has the same face has the same one: see
+/// [`FaceTable::sharing`].
+type Once<T> = Arc<OnceLock<Option<T>>>;
+
 enum Bytes {
     Read(Vec<u8>),
     /// A face that is part of the program.
     Fixed(&'static [u8]),
     /// Read on the first ask, face `index` copied out of a collection. `None`
     /// once it failed to read as one face.
-    Later(Source, OnceLock<Option<Vec<u8>>>),
+    Later(Source, Once<Vec<u8>>),
     /// A named style of a variable face that is part of the program: the
     /// face, the setting of each axis, and the face with that setting
     /// written into it, made on the first ask.
-    Pinned(
-        &'static [u8],
-        Vec<(cutlass_font::Tag, f32)>,
-        OnceLock<Option<Vec<u8>>>,
-    ),
+    Pinned(&'static [u8], Vec<(cutlass_font::Tag, f32)>, Once<Vec<u8>>),
+}
+
+impl Bytes {
+    /// Whether `other` is of the same face, as far as can be told without
+    /// reading it.
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Later(own, _), Self::Later(other, _)) => own == other,
+            (Self::Pinned(own, set, _), Self::Pinned(other, other_set, _)) => {
+                std::ptr::eq(*own, *other) && set == other_set
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Where a face found by a scan is read from: its file, which face of a
 /// collection it is, and for a named instance of a variable face, the
 /// setting of each axis it is pinned to.
+#[derive(PartialEq)]
 struct Source {
     path: PathBuf,
+    /// The file's length and when it was written, as the scan found it.
+    stamp: (u64, Option<SystemTime>),
     index: Option<u32>,
     pinned: Option<Vec<(cutlass_font::Tag, f32)>>,
 }
@@ -187,7 +206,7 @@ struct Face {
     /// Which characters the face has, read alone from its file the first
     /// time a character no fallback face draws is looked for. `None` once
     /// it failed to read.
-    map: OnceLock<Option<cutlass_font::CharacterMap>>,
+    map: Once<cutlass_font::CharacterMap>,
     /// One of [`GENERAL_FACES`], or another face of such a file: its
     /// light and its bold hold as much.
     general: bool,
@@ -439,7 +458,7 @@ impl FaceTable {
                     continue;
                 }
                 let bytes = match listed.pinned {
-                    Some(pinned) => Bytes::Pinned(bytes, pinned, OnceLock::new()),
+                    Some(pinned) => Bytes::Pinned(bytes, pinned, Once::default()),
                     None => Bytes::Fixed(bytes),
                 };
                 let before = self.faces.len();
@@ -524,7 +543,7 @@ impl FaceTable {
             if table.faces.len() >= MAX_FACES && !is_fallback_file(&face.name) {
                 continue;
             }
-            let bytes = Bytes::Later(face.source, OnceLock::new());
+            let bytes = Bytes::Later(face.source, Once::default());
             table.push(face.name, face.label, bytes, face.style);
         }
         table.rank_fallbacks();
@@ -553,6 +572,37 @@ impl FaceTable {
         }
         if let Ok(mut found) = self.found.lock() {
             found.clear();
+        }
+        self
+    }
+
+    /// This table with what `earlier` has read, or will read, of the faces
+    /// both have. A table made anew because a font was added is then not a
+    /// second copy of faces that are tens of megabytes each. A file that
+    /// was written since is read again, and so is one that did not read.
+    #[must_use]
+    pub fn sharing(mut self, earlier: &Self) -> Self {
+        let known: HashMap<&str, &Face> = (earlier.faces.iter())
+            .map(|face| (face.name.as_str(), face))
+            .collect();
+        for face in &mut self.faces {
+            let Some(had) = known.get(face.name.as_str()) else {
+                continue;
+            };
+            if !face.bytes.same(&had.bytes) {
+                continue;
+            }
+            if let (
+                Bytes::Later(_, own) | Bytes::Pinned(_, _, own),
+                Bytes::Later(_, read) | Bytes::Pinned(_, _, read),
+            ) = (&mut face.bytes, &had.bytes)
+                && !matches!(read.get(), Some(None))
+            {
+                *own = Arc::clone(read);
+            }
+            if !matches!(had.map.get(), Some(None)) {
+                face.map = Arc::clone(&had.map);
+            }
         }
         self
     }
@@ -887,7 +937,7 @@ impl FaceTable {
             label,
             bytes,
             style,
-            map: OnceLock::new(),
+            map: Once::default(),
         });
     }
 }
@@ -1114,12 +1164,13 @@ fn faces_in(path: &Path, found: &mut Vec<Found>) {
     let Ok(mut file) = File::open(path) else {
         return;
     };
-    if file
-        .metadata()
-        .map_or(true, |meta| meta.len() > MAX_FILE_BYTES)
-    {
+    let Ok(meta) = file.metadata() else {
+        return;
+    };
+    if meta.len() > MAX_FILE_BYTES {
         return;
     }
+    let stamp = (meta.len(), meta.modified().ok());
     let Ok(faces) = cutlass_font::list_faces(|offset, len| {
         file.seek(SeekFrom::Start(offset)).ok()?;
         let mut bytes = vec![0; len];
@@ -1149,6 +1200,7 @@ fn faces_in(path: &Path, found: &mut Vec<Found>) {
                 label: listed.label,
                 source: Source {
                     path: path.to_owned(),
+                    stamp,
                     index: face.index,
                     pinned: listed.pinned,
                 },
@@ -2023,6 +2075,58 @@ mod tests {
         let table = FaceTable::scan(&[&folder.0]);
         std::fs::write(&path, &SAMPLE_TTC[..64]).unwrap();
         assert!(table.face("Both.ttc#1").is_none());
+    }
+
+    #[test]
+    fn a_table_made_anew_has_what_the_one_before_it_read() {
+        let folder = Folder::new("sharing");
+        let write = |name: &str, bytes: &[u8]| std::fs::write(folder.0.join(name), bytes).unwrap();
+        write("Both.ttc", SAMPLE_TTC);
+        write("Changed.ttf", SAMPLE);
+        write("Late.ttf", SAMPLE);
+        let table = || FaceTable::scan(&[&folder.0]).with_bundled(&[("Vary.ttf", VARIABLE)]);
+        let at = |table: &FaceTable, name: &str| table.face(name).expect("a face").as_ptr();
+        let first = table();
+        let read = ["Both.ttc#1", "Vary.ttf@Bold", "Changed.ttf"];
+        let before = read.map(|name| at(&first, name));
+        // The maps are read alone, and are shared as well.
+        assert!(first.faces.iter().all(|face| face.map().is_some()));
+
+        write("Added.ttf", SAMPLE);
+        write("Changed.ttf", SHAPING);
+        let second = table().sharing(&first);
+        assert_eq!(at(&second, read[0]), before[0]);
+        assert_eq!(at(&second, read[1]), before[1]);
+        // One that nobody asked for yet is read once for both, whichever
+        // table is asked.
+        assert_eq!(at(&second, "Late.ttf"), at(&first, "Late.ttf"));
+        // A file written since is read again, and a new one is there.
+        assert!(second.face("Changed.ttf") == table().face("Changed.ttf"));
+        assert!(second.face("Changed.ttf") != first.face("Changed.ttf"));
+        assert!(second.face("Added.ttf") == Some(SAMPLE));
+        for face in &second.faces {
+            let fresh = matches!(face.name.as_str(), "Added.ttf" | "Changed.ttf");
+            assert_eq!(face.map.get().is_none(), fresh, "{}", face.name);
+        }
+        // It holds them when the first table is gone.
+        drop(first);
+        assert_eq!(at(&second, read[0]), before[0]);
+    }
+
+    #[test]
+    fn a_face_that_did_not_read_is_tried_again_by_the_next_table() {
+        let folder = Folder::new("sharing-failed");
+        let (path, away) = (folder.0.join("Drive.ttf"), folder.0.join("away"));
+        std::fs::write(&path, SAMPLE).unwrap();
+        let first = FaceTable::scan(&[&folder.0]);
+        // As on a drive that is unplugged and plugged in again.
+        std::fs::rename(&path, &away).unwrap();
+        assert!(first.face("Drive.ttf").is_none());
+        assert!(first.faces[0].map().is_none());
+        std::fs::rename(&away, &path).unwrap();
+        let second = FaceTable::scan(&[&folder.0]).sharing(&first);
+        assert_eq!(second.face("Drive.ttf"), Some(SAMPLE));
+        assert!(second.faces[0].has('A'));
     }
 
     #[test]

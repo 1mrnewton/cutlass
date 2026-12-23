@@ -132,11 +132,18 @@ fun ProjectsScreen(onOpen: (ProjectSummary) -> Unit) {
         templates = readTemplates
     }
 
-    /** Run a project change in Rust, showing its refusal. The list is read again when it ends. */
+    /**
+     * Run a project change in Rust, showing its refusal, then read the list
+     * again. Read here and not left to the effect below: a quick job (a
+     * delete, a rename) ends before the next frame, so no frame sees it
+     * running and the effect, which hears only a change between frames,
+     * never starts again.
+     */
     fun change(label: String, body: () -> Unit) {
         scope.launch {
             val result = jobs.run(label, body) ?: return@launch
             failure = result.exceptionOrNull()?.let { it.message ?: it.toString() }
+            reload()
         }
     }
 
@@ -151,8 +158,8 @@ fun ProjectsScreen(onOpen: (ProjectSummary) -> Unit) {
         }
     }
 
-    // At the start, and after each job ends: also one a screen before this
-    // one started and left running.
+    // At the start, and when a job a screen before this one started and
+    // left running ends. This screen's own jobs read the list themselves.
     val doing = jobs.doing
     LaunchedEffect(doing) { if (doing == null) reload() }
 

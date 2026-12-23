@@ -230,7 +230,10 @@ private fun NormalPage(model: EditorModel, clip: Clip, speed: ClipSpeed) {
 
 /**
  * The scale: minor ticks, a major one at each mark with its label under
- * it, and a ringed thumb. A press anywhere moves the thumb there.
+ * it, and a ringed thumb. A tap anywhere moves the thumb there, and a drag
+ * along the scale moves it with the finger. A drag up or down is left to
+ * the panel, which scrolls where the screen is short: taken here from the
+ * first touch, a swipe to reach the rows below set a speed instead.
  */
 @Composable
 private fun SpeedScale(position: Double, move: (Double) -> Unit, commit: () -> Unit) {
@@ -261,20 +264,30 @@ private fun SpeedScale(position: Double, move: (Double) -> Unit, commit: () -> U
                     val inset = speedInset.toPx()
                     val width = size.width - 2 * inset
                     val snap = 8.dp.toPx()
+                    val slop = viewConfiguration.touchSlop
                     fun follow(x: Float) {
                         if (width <= 0f) return
                         val fraction = ((x - inset) / width).coerceIn(0f, 1f).toDouble()
                         latestMove(speedSnapped(fraction, width, snap))
                     }
-                    follow(down.position.x)
-                    down.consume()
+                    // Whose the touch is: not known until it has moved or lifted.
+                    var ours = false
                     while (true) {
                         val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                        if (!ours) {
+                            // Something else took it, as the panel's scroll does.
+                            if (change.isConsumed) break
+                            when (touchGoes(change.position - down.position, slop, change.pressed)) {
+                                TouchGoes.UNDECIDED -> continue
+                                TouchGoes.AWAY -> break
+                                TouchGoes.HERE -> ours = true
+                            }
+                        }
                         change.consume()
-                        if (!change.pressed) break
                         follow(change.position.x)
+                        if (!change.pressed) break
                     }
-                    latestCommit()
+                    if (ours) latestCommit()
                 }
             },
     ) {
@@ -307,6 +320,32 @@ private fun SpeedScale(position: Double, move: (Double) -> Unit, commit: () -> U
             center = thumb,
             style = Stroke(width = 3.dp.toPx()),
         )
+    }
+}
+
+/** Whose a touch on a control inside a panel that scrolls up and down is. */
+internal enum class TouchGoes {
+    /** It has neither moved far enough nor lifted. */
+    UNDECIDED,
+
+    /** The control's: a tap, or a drag along it. */
+    HERE,
+
+    /** The panel's: a drag up or down. */
+    AWAY,
+}
+
+/**
+ * Whose a touch that has moved by `moved` since it landed is, on a control
+ * dragged sideways: `slop` is how far a finger may move and still be a tap.
+ */
+internal fun touchGoes(moved: Offset, slop: Float, pressed: Boolean): TouchGoes {
+    val along = abs(moved.x)
+    val across = abs(moved.y)
+    return when {
+        along <= slop && across <= slop -> if (pressed) TouchGoes.UNDECIDED else TouchGoes.HERE
+        along >= across -> TouchGoes.HERE
+        else -> TouchGoes.AWAY
     }
 }
 
@@ -487,8 +526,12 @@ private fun curvePath(points: List<CurvePoint>, rect: Rect): Path = Path().apply
 }
 
 /**
- * The curve on guides at 10×, 1× and 0.1×. A finger landing within reach
- * of a point takes it and drags it; a tap off the points adds one.
+ * The curve on guides at 10×, 1× and 0.1×. A finger landing on a point,
+ * within reach of it both ways, takes it and drags it; a tap above or
+ * below a point chooses it, and a tap off the points adds one. Any other
+ * drag is left to the panel, which scrolls where the screen is short: the
+ * graph is as wide as the panel, and when it took every touch a swipe over
+ * it scrolled nothing and dragged whichever point was above or below.
  */
 @Composable
 private fun CurveGraph(
@@ -518,24 +561,37 @@ private fun CurveGraph(
                     val rect = Rect(pad, pad, size.width - pad, size.height - pad)
                     fun share(x: Float) = ((x - rect.left) / rect.width).coerceIn(0f, 1f).toDouble()
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    down.consume()
                     val start = down.position
-                    val reach = 22.dp.toPx() / rect.width
+                    val reach = 22.dp.toPx()
                     var holding: Int? = null
                     var shaped: List<CurvePoint>? = null
-                    val near = curvePointNear(latestCurve, share(start.x), reach.toDouble())?.toInt()
+                    // The point above, below or under the finger.
+                    val column = curvePointNear(latestCurve, share(start.x), (reach / rect.width).toDouble())?.toInt()
+                    val near = column?.takeIf { index ->
+                        latestCurve.getOrNull(index)?.let { abs(curvePlace(it, rect).y - start.y) <= reach } == true
+                    }
                     if (near != null) {
+                        down.consume()
                         holding = near
                         shaped = latestCurve
                         latestTake(near, latestCurve)
                     }
                     var last = start
+                    // The touch went on to something else, as the panel's scroll.
+                    var taken = false
                     while (true) {
                         val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                        val index = holding
+                        if (index == null) {
+                            // Off the points nothing is taken, so a drag scrolls the panel.
+                            if (change.isConsumed) taken = true
+                            last = change.position
+                            if (!change.pressed) break
+                            continue
+                        }
                         change.consume()
                         if (!change.pressed) break
                         last = change.position
-                        val index = holding ?: continue
                         val now = shaped ?: continue
                         val up = (rect.bottom - last.y) / rect.height
                         dragCurvePoint(now, index.toUInt(), share(last.x), curveSpeedOfHeight(up.toDouble()))?.let {
@@ -545,9 +601,16 @@ private fun CurveGraph(
                     }
                     if (holding != null) {
                         latestEnd()
-                    } else {
+                    } else if (!taken) {
                         val moved = abs(last.x - start.x) + abs(last.y - start.y)
-                        if (moved < 6.dp.toPx()) latestTap(share(last.x))
+                        if (moved < 6.dp.toPx()) {
+                            if (column != null) {
+                                latestTake(column, latestCurve)
+                                latestEnd()
+                            } else {
+                                latestTap(share(last.x))
+                            }
+                        }
                     }
                 }
             },

@@ -1530,7 +1530,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     private val readings = mutableStateMapOf<String, Read>()
     private val readStamps = HashMap<String, ReadStamp>()
     private val readsOut = HashSet<String>()
-    private val readsAgain = HashSet<String>()
+
+    /** What to read next for a key whose read is out: the last one asked for, which has its own time in it. */
+    private val readsNext = HashMap<String, () -> Unit>()
 
     /**
      * A value a panel shows, for its composition: the last one read for
@@ -1556,7 +1558,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     private fun <T> fetch(key: String, stamp: ReadStamp, fallback: T, read: (EditorInterface) -> T) {
         if (key in readsOut) {
-            readsAgain += key
+            readsNext[key] = { if (readStamps[key] != stamp) fetch(key, stamp, fallback, read) }
             return
         }
         val rust = rust ?: return
@@ -1571,10 +1573,8 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
                 if (readings.size > 400) readings.clear()
                 readings[key] = Read(value)
             }
-            if (readsAgain.remove(key)) {
-                val now = ReadStamp(edits, if (stamp.playhead == null) null else playheadUs, stamp.also)
-                if (now != stamp) fetch(key, now, fallback, read)
-            }
+            // Moved on since: the panel asks once more when it next draws.
+            readsNext.remove(key)?.invoke()
         }
     }
 

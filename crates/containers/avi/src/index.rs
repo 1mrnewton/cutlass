@@ -463,12 +463,7 @@ fn standard_entries(
         let data = base
             .checked_add(u64::from(offset))
             .ok_or_else(|| broken("standard index offset overflows"))?;
-        if size > 0
-            && !layout
-                .movi
-                .iter()
-                .any(|movi| movi.holds(data, u64::from(size)))
-        {
+        if size > 0 && !layout.holds(data, u64::from(size)) {
             return Err(broken("standard index entry points outside movi"));
         }
         track.push(data, size, raw & 0x8000_0000 == 0, budget)?;

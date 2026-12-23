@@ -57,7 +57,8 @@ fn now() -> u64 {
 }
 
 /// Download `offer` into `folder` and install it over `installed`, reporting
-/// to `progress`. The command to run once this process quits comes back.
+/// to `progress`. The command to run once this process quits comes back. A
+/// place that cannot be written to is refused before anything is fetched.
 pub(crate) fn fetch_and_install<T: Transport>(
     transport: T,
     offer: &Offer,
@@ -65,6 +66,7 @@ pub(crate) fn fetch_and_install<T: Transport>(
     folder: &Path,
     progress: &Progress,
 ) -> Result<Relaunch, UpdateError> {
+    installed.check_place()?;
     progress.stage(&format!("Downloading Cutlass {}", offer.version));
     let package = cutlass_update::download(
         transport,
@@ -542,6 +544,49 @@ mod tests {
         assert_eq!(std::fs::read(&image).unwrap(), b"package");
         assert_eq!(shell.notice(), "");
         assert!(shell.take_restart().is_some(), "the restart was dropped");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_app_that_cannot_be_replaced_is_told_so_before_the_download() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use cutlass_update::Installed;
+
+        let temp = crate::shell::tests::Temp::new();
+        let place = temp.path.join("place");
+        std::fs::create_dir(&place).unwrap();
+        let image = place.join("Cutlass.AppImage");
+        std::fs::write(&image, b"old").unwrap();
+        let mut shell = new_shell(Settings::default());
+        let (base, count) = serve(|base| release(base, "v99.0.0", b"package"));
+        shell.updates.feed = format!("{base}/feed");
+        shell.check_for_updates();
+        wait(&mut shell);
+        let offer = shell.update_offer().unwrap().clone();
+        let asked = count.load(Ordering::SeqCst);
+        let mode = |mode| std::fs::set_permissions(&place, PermissionsExt::from_mode(mode));
+        mode(0o555).unwrap();
+        // The superuser may write anywhere, so there is nothing to refuse.
+        let refused = std::fs::write(place.join("trial"), b"x").is_err();
+        if refused {
+            shell
+                .start_install(
+                    offer,
+                    Installed::AppImage(image.clone()),
+                    temp.path.join("Updates"),
+                )
+                .unwrap();
+            crate::shell::tests::land_job(&mut shell);
+        }
+        mode(0o755).unwrap();
+        if refused {
+            let said = format!("{:?}", shell.failed_job());
+            assert!(said.contains("Move it to a folder of your own"), "{said}");
+            assert_eq!(count.load(Ordering::SeqCst), asked, "something was fetched");
+            assert!(!temp.path.join("Updates").exists());
+            assert_eq!(std::fs::read(&image).unwrap(), b"old");
+        }
     }
 
     #[cfg(unix)]

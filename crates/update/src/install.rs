@@ -7,6 +7,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -85,6 +86,44 @@ impl Installed {
                 .ok_or_else(|| {
                     UpdateError::NotInstalled("updates need the Cutlass AppImage".to_owned())
                 }),
+        }
+    }
+
+    /// Whether a new version can be put beside this one, asked before a
+    /// package is downloaded: an app opened from its disk image, or in a
+    /// folder this account may not change, is refused with what to do. It
+    /// makes a folder there and takes it away, as only that tells. The
+    /// Windows installer writes only once the app has quit, and is not asked.
+    pub fn check_place(&self) -> Result<(), UpdateError> {
+        let (app, home) = match self {
+            Self::Bundle(bundle) if bundle.parent() == Some(Path::new("/Applications")) => {
+                (bundle, "the Applications folder in your home folder")
+            }
+            Self::Bundle(bundle) => (bundle, "Applications"),
+            Self::AppImage(appimage) => (appimage, "a folder of your own"),
+            Self::Folder(_) => return Ok(()),
+        };
+        let trial = beside(app, "check")?;
+        // One a crash left would be in the way.
+        let _ = fs::remove_dir(&trial);
+        match fs::create_dir(&trial) {
+            Ok(()) => {
+                let _ = fs::remove_dir(&trial);
+                Ok(())
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::ReadOnlyFilesystem | ErrorKind::PermissionDenied
+                ) =>
+            {
+                let folder = app.parent().unwrap_or(app).display();
+                Err(UpdateError::NotInstalled(format!(
+                    "this copy of Cutlass is in {folder}, which cannot be changed. Move it to \
+                     {home}, open it from there and check for updates again"
+                )))
+            }
+            Err(error) => Err(io(&trial, &error)),
         }
     }
 }
@@ -483,6 +522,38 @@ mod tests {
             Installed::detect(linux, exe, Some(image.as_os_str())).unwrap(),
             Installed::AppImage(image.clone())
         );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_changed_is_refused_with_what_to_do() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = scratch("place");
+        let image = dir.join("Cutlass.AppImage");
+        let app = dir.join("Cutlass.app");
+        touch(&image);
+        touch(&app.join("Contents/Info.plist"));
+        let places = [Installed::AppImage(image), Installed::Bundle(app)];
+        for place in &places {
+            assert_eq!(place.check_place(), Ok(()));
+        }
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2, "nothing is left");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        // The superuser may write anywhere, and is let through.
+        if fs::write(dir.join("trial"), b"x").is_err() {
+            for (place, home) in places.iter().zip(["a folder of your own", "Applications"]) {
+                let error = place.check_place().unwrap_err();
+                assert!(matches!(error, UpdateError::NotInstalled(_)), "{error}");
+                let said = error.to_string();
+                assert!(said.contains(&dir.display().to_string()), "{said}");
+                assert!(said.contains(&format!("Move it to {home}")), "{said}");
+            }
+        }
+        // The installer runs after the app quits, and is left to say so itself.
+        assert_eq!(Installed::Folder(dir.clone()).check_place(), Ok(()));
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
         fs::remove_dir_all(&dir).unwrap();
     }
 

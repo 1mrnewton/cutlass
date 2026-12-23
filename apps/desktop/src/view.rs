@@ -254,7 +254,11 @@ pub struct ViewState {
     export_format: cutlass_export::MovieFormat,
     /// A typed bitrate in Mbps, used instead of the quality step.
     export_mbps: Option<String>,
-    replace_prompt: bool,
+    /// The file the dialog asks to replace, and the place it was headed
+    /// for when it asked: the agreement holds for that place only.
+    replace_prompt: Option<ReplaceAsk>,
+    /// Where the export in the making goes; empty until the save panel
+    /// names it, and empty again once that export starts or is given up.
     export_path: String,
     /// The camera button was pressed; ask where to save the still.
     ask_still: bool,
@@ -398,7 +402,7 @@ impl Default for ViewState {
             export: ExportRequest::default(),
             export_format: cutlass_export::MovieFormat::Mp4,
             export_mbps: None,
-            replace_prompt: false,
+            replace_prompt: None,
             export_path: String::new(),
             ask_still: false,
             preview_zoom: None,
@@ -1089,6 +1093,7 @@ fn return_to_projects(shell: &mut Shell, view: &mut ViewState) {
     }
     view.preview = None;
     view.export_open = false;
+    forget_export_place(view);
     view.library_query.clear();
 }
 
@@ -11403,8 +11408,8 @@ fn export_dialog(
                     shell.notice_error(&error);
                 }
                 ui.add_space(8.0);
-                if view.replace_prompt {
-                    ui.label("Replace the existing file?");
+                if let Some(taken) = replace_asked(view) {
+                    ui.label(format!("Replace {}?", taken.display()));
                 }
                 let busy = shell.job().is_some();
                 if ui
@@ -11418,11 +11423,7 @@ fn export_dialog(
                         view.dialogs
                             .save_export(parent, &name, export_extension(view));
                     } else {
-                        match write_export(shell, view) {
-                            Ok(()) => view.export_open = false,
-                            Err(ShellError::Overwrite(_)) => view.replace_prompt = true,
-                            Err(error) => shell.notice_error(&error),
-                        }
+                        start_export(shell, view);
                     }
                 }
             });
@@ -11430,7 +11431,56 @@ fn export_dialog(
     });
     if closed {
         view.export_open = false;
-        view.replace_prompt = false;
+        forget_export_place(view);
+    }
+}
+
+/// A file in the way of an export, as the dialog asks about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ReplaceAsk {
+    /// Where the export was headed when the file was found.
+    target: std::path::PathBuf,
+    /// The file that would be written over.
+    taken: std::path::PathBuf,
+}
+
+/// Where the dialog's choices send the export.
+fn export_target(view: &ViewState) -> std::path::PathBuf {
+    std::path::PathBuf::from(&view.export_path).with_extension(export_extension(view))
+}
+
+/// The file the dialog asks to replace, while the export still heads
+/// where it did when the file was found. A change of format or place
+/// drops the question, so a yes never covers a file that was not named.
+fn replace_asked(view: &ViewState) -> Option<&std::path::Path> {
+    view.replace_prompt
+        .as_ref()
+        .filter(|ask| ask.target == export_target(view))
+        .map(|ask| ask.taken.as_path())
+}
+
+/// Forget where the last export went and any yes to replacing a file, so
+/// the next export, of this project or another, asks for its own place.
+fn forget_export_place(view: &mut ViewState) {
+    view.export_path.clear();
+    view.replace_prompt = None;
+}
+
+/// Start the export to the chosen place. Once it runs the place is
+/// forgotten; a file in the way is asked about by name first.
+fn start_export(shell: &mut Shell, view: &mut ViewState) {
+    match write_export(shell, view) {
+        Ok(()) => {
+            view.export_open = false;
+            forget_export_place(view);
+        }
+        Err(ShellError::Overwrite(taken)) => {
+            view.replace_prompt = Some(ReplaceAsk {
+                target: export_target(view),
+                taken,
+            });
+        }
+        Err(error) => shell.notice_error(&error),
     }
 }
 
@@ -12076,7 +12126,8 @@ fn apply_dialog(shell: &mut Shell, view: &mut ViewState, finished: Finished) {
         Picker::Sticker => shell.import_own_stickers(&[path]),
         Picker::SaveExport => {
             view.export_path = path.display().to_string();
-            write_export(shell, view)
+            start_export(shell, view);
+            Ok(())
         }
         Picker::SaveStill => shell.export_still(&path),
         Picker::SkillFolder => {
@@ -12125,11 +12176,7 @@ fn apply_dialog(shell: &mut Shell, view: &mut ViewState, finished: Finished) {
         }),
     };
     match result {
-        Ok(()) if finished.picker == Picker::SaveExport => view.export_open = false,
         Ok(()) => {}
-        Err(ShellError::Overwrite(_)) if finished.picker == Picker::SaveExport => {
-            view.replace_prompt = true;
-        }
         Err(error) => shell.notice_error(&error),
     }
 }
@@ -12154,8 +12201,8 @@ fn write_export(shell: &mut Shell, view: &ViewState) -> Result<(), ShellError> {
         None => None,
     };
     shell.export(ExportRequest {
-        path: std::path::PathBuf::from(&view.export_path).with_extension(export_extension(view)),
-        replace: view.replace_prompt,
+        path: export_target(view),
+        replace: replace_asked(view).is_some(),
         bitrate,
         ..view.export.clone()
     })
@@ -22650,6 +22697,85 @@ mod tests {
         frame(&mut shell, &mut view, Vec::new());
         assert_eq!(shell.draft().unwrap().mastering.loudness, None);
         assert_eq!(view.export.audio.loudness, None);
+    }
+
+    /// A file in the way is asked about by name, the yes covers that file
+    /// only, and an export that starts forgets its place: the next export,
+    /// of this project or another, asks where to go and never writes over
+    /// the last one unasked.
+    #[test]
+    fn an_export_names_the_file_it_would_replace_and_forgets_its_place_once_started() {
+        let (mut shell, temp) = open_span("replace-ask", 200_000);
+        let destination = temp.join("cut.mp4");
+        std::fs::write(&destination, b"an earlier export").unwrap();
+        let mut view = ViewState::new();
+        view.export_open = true;
+        view.export.short_side = 480;
+        let picked = |path: &std::path::Path| Finished {
+            picker: Picker::SaveExport,
+            path: Some(path.to_path_buf()),
+        };
+        apply_dialog(&mut shell, &mut view, picked(&destination));
+        assert!(shell.job().is_none(), "the file was written over unasked");
+        assert_eq!(replace_asked(&view), Some(destination.as_path()));
+        assert!(view.export_open);
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 2400.0)));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: screen,
+                ..Default::default()
+            },
+            |ui| show(&mut shell, ui, &mut view, None),
+        );
+        output.textures_delta.clear();
+        let text = painted_text(&output);
+        assert!(
+            text.contains(&format!("Replace {}?", destination.display())),
+            "the question does not name the file: {text}"
+        );
+        // Another format is another file: the question, and any yes to
+        // it, does not carry over.
+        view.export_format = cutlass_export::MovieFormat::Mov;
+        assert_eq!(replace_asked(&view), None);
+        std::fs::write(temp.join("cut.mov"), b"another earlier export").unwrap();
+        start_export(&mut shell, &mut view);
+        assert!(shell.job().is_none(), "cut.mov was written over unasked");
+        assert_eq!(
+            replace_asked(&view),
+            Some(temp.join("cut.mov").as_path()),
+            "{}",
+            shell.notice()
+        );
+        view.export_format = cutlass_export::MovieFormat::Mp4;
+        assert_eq!(replace_asked(&view), None);
+        start_export(&mut shell, &mut view);
+        assert_eq!(replace_asked(&view), Some(destination.as_path()));
+        // Export pressed again is the yes.
+        start_export(&mut shell, &mut view);
+        assert_eq!(
+            shell.job().map(|job| job.label),
+            Some("Export".to_owned()),
+            "{}",
+            shell.notice()
+        );
+        assert!(!view.export_open);
+        assert!(view.export_path.is_empty(), "the place outlives its export");
+        assert_eq!(view.replace_prompt, None, "the yes outlives its export");
+        shell.cancel_job();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(300);
+        while shell.poll_job() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // Leaving the project or closing the dialog gives the place up too.
+        apply_dialog(&mut shell, &mut view, picked(&temp.join("cut.mov")));
+        assert!(replace_asked(&view).is_some());
+        assert!(!view.export_path.is_empty());
+        return_to_projects(&mut shell, &mut view);
+        assert!(shell.draft().is_none(), "{}", shell.notice());
+        assert!(view.export_path.is_empty());
+        assert_eq!(view.replace_prompt, None);
+        let _ = std::fs::remove_dir_all(&temp);
     }
 
     #[test]

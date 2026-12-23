@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use cutlass_engine::{EngineError, segment_plan_in};
 use cutlass_model::{Draft, MaterialRef, SegmentId, TimeRange};
 
-use crate::nested::nested_clips;
+use crate::nested::{NestedClip, played_clips};
 
 /// A file a clip plays its picture or its sound from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,21 +34,67 @@ impl MediaFile {
 /// The file of every clip `draft` draws or sounds in `range`, or without a
 /// range anywhere, compound clips gone into all the way down. A clip that is
 /// hidden and silent is left out, and so is one that plays from no file: a
-/// text, a shape, an effect. A clip played twice is listed once.
+/// text, a shape, an effect. So are the clips in the part of a compound
+/// clip that is trimmed off it. A clip played twice is listed once.
 #[must_use]
 pub fn media_files(
     draft: &Draft,
     root: Option<&Path>,
     range: Option<&TimeRange>,
 ) -> Vec<MediaFile> {
-    let mut files: Vec<MediaFile> = Vec::new();
-    for clip in nested_clips(draft, range) {
-        // A sound has nothing to draw: on a muted row it plays nothing.
-        let sound_only = matches!(
+    files(draft, root, range, |clip| drawn(clip) || heard(clip))
+}
+
+/// [`media_files`] for a picture of `range` alone: the files of the clips
+/// it draws. A sound that is heard there is not one of them, so a picture
+/// written without sound says nothing of a song.
+#[must_use]
+pub fn drawn_files(
+    draft: &Draft,
+    root: Option<&Path>,
+    range: Option<&TimeRange>,
+) -> Vec<MediaFile> {
+    files(draft, root, range, drawn)
+}
+
+/// [`media_files`] for the sound of `range` alone: the files of the clips
+/// heard there. A video on a muted row and a photo are not among them.
+#[must_use]
+pub fn heard_files(
+    draft: &Draft,
+    root: Option<&Path>,
+    range: Option<&TimeRange>,
+) -> Vec<MediaFile> {
+    files(draft, root, range, heard)
+}
+
+/// Whether `clip` puts a picture on screen. A sound has nothing to draw.
+fn drawn(clip: &NestedClip<'_>) -> bool {
+    clip.drawn
+        && !matches!(
             clip.draft.materials.get(clip.segment.material_id.as_str()),
             Some(MaterialRef::Audio(_))
-        );
-        if !clip.heard && (sound_only || !clip.drawn) {
+        )
+}
+
+/// Whether `clip` puts sound in the mix. A photo has none to give.
+fn heard(clip: &NestedClip<'_>) -> bool {
+    clip.heard
+        && !matches!(
+            clip.draft.materials.get(clip.segment.material_id.as_str()),
+            Some(MaterialRef::Video(video)) if video.is_still()
+        )
+}
+
+fn files(
+    draft: &Draft,
+    root: Option<&Path>,
+    range: Option<&TimeRange>,
+    plays: impl Fn(&NestedClip<'_>) -> bool,
+) -> Vec<MediaFile> {
+    let mut files: Vec<MediaFile> = Vec::new();
+    for clip in played_clips(draft, range) {
+        if !plays(&clip) {
             continue;
         }
         let path = match segment_plan_in(clip.draft, &clip.segment.id, root) {
@@ -195,6 +241,98 @@ mod tests {
         let files = media_files(&draft, None, None);
         assert_eq!(ids(&files), ["inside"]);
         assert!(files[0].is_missing());
+    }
+
+    /// A row of sound under the draft's rows, holding `id` for a second.
+    fn add_sound(draft: &mut Draft, id: &str, path: &str) {
+        let mut row = Track::main(id);
+        row.kind = TrackType::Audio;
+        draft.tracks.push(row);
+        draft.materials.audios.push(MaterialAudio {
+            id: id.into(),
+            path: path.into(),
+            ..MaterialAudio::default()
+        });
+        let mut sound = Segment::new(id, id, TimeRange::new(0, 1_000_000));
+        sound.source_range = Some(TimeRange::new(0, 1_000_000));
+        let last = draft.tracks.len() - 1;
+        draft.tracks[last].segments.push(sound);
+    }
+
+    #[test]
+    fn a_picture_lists_what_is_drawn_and_the_sound_what_is_heard() {
+        let mut draft = one_clip("film", "/nowhere/film.mp4");
+        add_sound(&mut draft, "song", "/nowhere/song.wav");
+        // A video on a muted row: seen, not heard.
+        let mut muted = Track::main("muted");
+        muted.attribute = TrackAttribute(TrackAttribute::MUTE);
+        draft.tracks.push(muted);
+        add_video(&mut draft, 2, "quiet", "/nowhere/quiet.mp4", 0);
+        // A photo has no sound to give.
+        draft.materials.videos.push(MaterialVideo {
+            id: "photo".into(),
+            kind: cutlass_model::MetaType::Photo.as_str().into(),
+            path: "/nowhere/photo.jpg".into(),
+            ..MaterialVideo::default()
+        });
+        let mut photo = Segment::new("photo", "photo", TimeRange::new(0, 1_000_000));
+        photo.source_range = Some(TimeRange::new(0, 1_000_000));
+        draft.tracks[0].segments.push(photo);
+        // A hidden row whose sound still plays.
+        let mut hidden = Track::main("hidden");
+        hidden.attribute = TrackAttribute(TrackAttribute::HIDE);
+        draft.tracks.push(hidden);
+        add_video(&mut draft, 3, "voice", "/nowhere/voice.mp4", 0);
+
+        let range = TimeRange::new(0, 500_000);
+        assert_eq!(
+            ids(&drawn_files(&draft, None, Some(&range))),
+            ["film", "photo", "quiet"]
+        );
+        assert_eq!(
+            ids(&heard_files(&draft, None, Some(&range))),
+            ["film", "song", "voice"]
+        );
+        assert_eq!(
+            ids(&media_files(&draft, None, Some(&range))),
+            ["film", "photo", "song", "quiet", "voice"]
+        );
+        // Without a range the same holds: nothing hidden is drawn.
+        assert_eq!(
+            ids(&drawn_files(&draft, None, None)),
+            ["film", "photo", "quiet"]
+        );
+        assert_eq!(
+            ids(&heard_files(&draft, None, None)),
+            ["film", "song", "voice"]
+        );
+    }
+
+    #[test]
+    fn a_clip_in_the_part_trimmed_off_a_compound_clip_is_left_out() {
+        let mut inner = one_clip("kept", "/nowhere/kept.mp4");
+        add_video(&mut inner, 0, "cut", "/nowhere/cut.mp4", 1_000_000);
+        let mut draft = Draft::empty("outer");
+        draft.materials.drafts.push(MaterialDraft {
+            id: "compound".into(),
+            draft: Some(Box::new(inner)),
+            ..MaterialDraft::default()
+        });
+        // The compound plays the first 0.8 s of what is in it.
+        let mut segment = Segment::new("a", "compound", TimeRange::new(0, 800_000));
+        segment.source_range = Some(TimeRange::new(0, 800_000));
+        draft.tracks[0].segments.push(segment);
+        assert_eq!(ids(&media_files(&draft, None, None)), ["kept"]);
+        assert_eq!(
+            ids(&drawn_files(&draft, None, Some(&TimeRange::new(0, 1)))),
+            ["kept"]
+        );
+        // Trimmed on to the second clip, both play.
+        draft.tracks[0].segments[0].source_range = Some(TimeRange::new(500_000, 800_000));
+        assert_eq!(ids(&media_files(&draft, None, None)), ["kept", "cut"]);
+        // With no stretch named, all of it plays.
+        draft.tracks[0].segments[0].source_range = None;
+        assert_eq!(ids(&media_files(&draft, None, None)), ["kept", "cut"]);
     }
 
     #[test]

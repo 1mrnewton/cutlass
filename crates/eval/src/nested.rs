@@ -35,13 +35,23 @@ pub struct NestedClip<'a> {
 #[must_use]
 pub fn nested_clips<'a>(draft: &'a Draft, range: Option<&TimeRange>) -> Vec<NestedClip<'a>> {
     let mut clips = Vec::new();
-    walk(draft, range, (true, true), &[], &mut clips);
+    walk(draft, range, false, (true, true), &[], &mut clips);
+    clips
+}
+
+/// [`nested_clips`] without the clips in the part of a compound clip that
+/// is trimmed off it: of a compound clip played in `range`, the clips in
+/// the stretch of it the compound plays anywhere.
+pub(crate) fn played_clips<'a>(draft: &'a Draft, range: Option<&TimeRange>) -> Vec<NestedClip<'a>> {
+    let mut clips = Vec::new();
+    walk(draft, range, true, (true, true), &[], &mut clips);
     clips
 }
 
 fn walk<'a>(
     draft: &'a Draft,
     range: Option<&TimeRange>,
+    trimmed: bool,
     (drawn, heard): (bool, bool),
     ancestors: &[DraftId],
     clips: &mut Vec<NestedClip<'a>>,
@@ -71,7 +81,8 @@ fn walk<'a>(
                 && !skips_child(draft, child, ancestors)
             {
                 let chain = descend(ancestors, &draft.id);
-                walk(child, None, (drawn, heard), &chain, clips);
+                let played = segment.source_range.as_ref().filter(|_| trimmed);
+                walk(child, played, trimmed, (drawn, heard), &chain, clips);
             }
         }
     }

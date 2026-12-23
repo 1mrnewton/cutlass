@@ -87,7 +87,7 @@ pub use matte::{
     subject_matting,
 };
 pub use media::{FailedOpen, OpenClips};
-pub use media_files::{MediaFile, media_files};
+pub use media_files::{MediaFile, drawn_files, heard_files, media_files};
 pub use nested::{Missing, NestedClip, nested_clips};
 pub use reframe::{
     CutDraft, REFRAME_MODEL, REFRAME_RATE, ReframeAsk, missing_subjects, reframe_ask,

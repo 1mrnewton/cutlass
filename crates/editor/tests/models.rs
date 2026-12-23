@@ -1,5 +1,7 @@
 //! A 3D model clip where the editor treats other clips as footage.
 
+#![cfg(test)]
+
 use cutlass_editor::{
     Panel, Pointer, SyncMiss, TimelineScale, TrimGesture, panel_of, skin_sliders, slip_window,
     stable_level, sync_plan, trim_gesture,

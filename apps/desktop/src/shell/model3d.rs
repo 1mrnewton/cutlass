@@ -1,0 +1,360 @@
+//! 3D models the shell cannot draw: only a GPU draws one, so an export that
+//! would show one on a machine without is refused before it starts, and the
+//! preview says why a model is not in its picture.
+
+use cutlass_model::{Draft, SegmentId, TimeRange};
+
+use super::{Shell, ShellError};
+
+/// How many models a message names before it counts the rest.
+const NAMED: usize = 3;
+
+/// The models `clips` of `draft` by their files' names, each once: the
+/// first few and a count of the rest.
+fn names(draft: &Draft, clips: &[SegmentId]) -> (usize, String) {
+    let mut names: Vec<String> = Vec::new();
+    for clip in clips {
+        let name = cutlass_eval::model_name(draft, clip);
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let count = names.len();
+    if count > NAMED {
+        names.truncate(NAMED);
+        names.push(format!("{} more", count - NAMED));
+    }
+    let text = match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.concat(),
+    };
+    (count, text)
+}
+
+/// "the 3D model car.glb is" or "the 3D models car.glb and van.glb are".
+fn are(draft: &Draft, clips: &[SegmentId]) -> String {
+    match names(draft, clips) {
+        (1, name) => format!("the 3D model {name} is"),
+        (_, names) => format!("the 3D models {names} are"),
+    }
+}
+
+impl Shell {
+    /// Refuse to draw `ranges` of `draft` when they show a 3D model and
+    /// there is no GPU to draw it on. Models outside them do not matter.
+    pub(super) fn refuse_undrawn_models(
+        &self,
+        draft: &Draft,
+        ranges: &[&TimeRange],
+    ) -> Result<(), ShellError> {
+        if self.export_renderer().is_some() {
+            return Ok(());
+        }
+        let mut clips: Vec<SegmentId> = Vec::new();
+        for range in ranges {
+            for clip in cutlass_eval::model_clips(draft, range) {
+                if !clips.contains(&clip) {
+                    clips.push(clip);
+                }
+            }
+        }
+        if clips.is_empty() {
+            return Ok(());
+        }
+        Err(ShellError::Unavailable(format!(
+            "{} drawn on a graphics processor (GPU), and none could be used on this machine: {}",
+            are(draft, &clips),
+            self.no_gpu_reason()
+        )))
+    }
+
+    /// Why a 3D model at the playhead is not in the preview, when one is
+    /// not: there is no GPU to draw it, or its file is missing or was
+    /// refused. A file still being read says nothing.
+    #[must_use]
+    pub fn model_notice(&self) -> Option<String> {
+        let draft = self.draft()?;
+        let at = TimeRange::new(self.sample_time().0, 1);
+        let clips = cutlass_eval::model_clips(draft, &at);
+        if clips.is_empty() {
+            return None;
+        }
+        if self.gpu.is_none() {
+            // A model faded out stops nothing.
+            self.preview_error.as_ref()?;
+            return Some(format!(
+                "The preview cannot be drawn: {} drawn on a graphics processor (GPU), and this \
+                 window has none.",
+                are(draft, &clips)
+            ));
+        }
+        clips.iter().find_map(|clip| {
+            let stored = cutlass_eval::model_path(draft, clip)?;
+            let problem = match self.media_file(Some(&stored)) {
+                Some(file) => cutlass_eval::model_problem(&file)?,
+                None => "the file is missing".to_owned(),
+            };
+            let name = cutlass_eval::model_name(draft, clip);
+            Some(format!("{name} is not shown: {problem}"))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use cutlass_decode::CodecId;
+    use cutlass_glb::testing::triangle;
+    use cutlass_model::{Draft, MaterialRef, MaterialVideo, Micros, Segment, SegmentId, TimeRange};
+    use cutlass_store::Folder;
+
+    use crate::shell::offscreen::tests::{absent, vignette_draft};
+    use crate::shell::tests::{Temp, land_job, shell};
+    use crate::shell::{ExportRequest, ExportSpan, Shell};
+
+    /// A fifth of a second of grey, with the model `car.glb` in its second
+    /// half on a row of its own.
+    fn draft() -> Draft {
+        let mut draft = vignette_draft();
+        draft.tracks.remove(0);
+        draft.config.maintrack_adsorb = false;
+        draft.materials.videos.push(MaterialVideo {
+            id: "car".into(),
+            kind: MaterialVideo::MODEL.to_owned(),
+            path: "car.glb".to_owned(),
+            width: 16,
+            height: 16,
+            duration: Micros(1_000_000),
+            ..MaterialVideo::default()
+        });
+        let mut car = Segment::new("car", "car", TimeRange::new(100_000, 100_000));
+        car.source_range = Some(TimeRange::new(0, 100_000));
+        car.clip.space.on = true;
+        let mut row = cutlass_model::Track::main("models");
+        row.flag = cutlass_model::TrackFlag::default();
+        row.segments.push(car);
+        draft.tracks.push(row);
+        draft
+    }
+
+    fn open(temp: &Temp) -> Shell {
+        Folder::new(draft()).save(&temp.path).unwrap();
+        std::fs::write(temp.path.join("car.glb"), triangle().bytes()).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.draw_exports_offscreen(absent);
+        desktop
+    }
+
+    fn film(path: &Path, codec: CodecId, span: ExportSpan) -> ExportRequest {
+        ExportRequest {
+            path: path.to_path_buf(),
+            short_side: 480,
+            codec,
+            span,
+            ..ExportRequest::default()
+        }
+    }
+
+    #[test]
+    fn with_no_gpu_a_film_of_a_model_is_refused_before_it_starts() {
+        let temp = Temp::new();
+        let mut desktop = open(&temp);
+        desktop.seek(Micros(150_000));
+        let movie = temp.path.join("out.mp4");
+        let still = temp.path.join("out.png");
+        let saved = temp.path.join("saved.png");
+        let refusals = [
+            desktop.export(film(&movie, CodecId::H264, ExportSpan::Whole)),
+            desktop.export(film(&still, CodecId::Png, ExportSpan::Whole)),
+            desktop.export_still(&saved),
+            desktop.look(None, None).map(|_| ()),
+        ];
+        for refused in refusals {
+            let why = refused.unwrap_err().to_string();
+            assert!(
+                why.contains("the 3D model car.glb") && why.contains("none here"),
+                "{why}"
+            );
+        }
+        for path in [&movie, &still, &saved] {
+            assert!(!path.exists());
+        }
+
+        // The part before it, and the sound alone, show no model.
+        desktop.select(Some(SegmentId::new("grey")));
+        desktop.seek(Micros(0));
+        desktop
+            .export(film(&still, CodecId::Png, ExportSpan::Whole))
+            .unwrap();
+        assert!(still.is_file());
+        desktop.look(None, None).unwrap();
+        let sound = ExportRequest {
+            picture: false,
+            ..film(&temp.path.join("out.m4a"), CodecId::H264, ExportSpan::Whole)
+        };
+        desktop.export(sound).unwrap();
+        land_job(&mut desktop);
+    }
+
+    #[test]
+    fn a_film_of_the_part_with_no_model_is_written_with_no_gpu() {
+        let temp = Temp::new();
+        let mut desktop = open(&temp);
+        desktop.seek(Micros(100_000));
+        desktop.mark_out();
+        let movie = temp.path.join("early.mp4");
+        desktop
+            .export(film(&movie, CodecId::H264, ExportSpan::Marked))
+            .unwrap();
+        land_job(&mut desktop);
+        assert!(movie.is_file(), "{}", desktop.notice());
+    }
+
+    #[test]
+    fn a_window_with_no_gpu_says_why_the_preview_is_empty() {
+        let temp = Temp::new();
+        let mut desktop = open(&temp);
+        desktop.seek(Micros(0));
+        desktop.preview_bytes().unwrap();
+        assert_eq!(desktop.model_notice(), None);
+        desktop.seek(Micros(150_000));
+        let error = desktop.preview_bytes().unwrap_err();
+        desktop.note_preview(Some(&error));
+        let notice = desktop.model_notice().unwrap();
+        assert!(
+            notice.contains("car.glb") && notice.contains("GPU"),
+            "{notice}"
+        );
+    }
+
+    #[test]
+    fn freezing_a_model_holds_its_moment_and_writes_no_picture() {
+        let temp = Temp::new();
+        let mut desktop = open(&temp);
+        desktop.select(Some(SegmentId::new("car")));
+        assert!(desktop.freeze_enabled());
+        desktop.seek(Micros(150_000));
+        desktop.freeze_frame().unwrap();
+        let draft = desktop.draft().unwrap();
+        let id = desktop.selected().unwrap();
+        let still = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| &segment.id == id)
+            .unwrap();
+        let Some(MaterialRef::Video(held)) = draft.materials.get(still.material_id.as_str()) else {
+            panic!("the still is no picture");
+        };
+        assert!(held.is_model() && held.path == "car.glb");
+        assert_eq!(held.freeze.as_ref().unwrap().timestamp, Micros(50_000));
+        let written =
+            std::fs::read_dir(temp.path.join("Resources")).map_or(0, |files| files.count());
+        assert_eq!(written, 0);
+        // The still is a model already held.
+        assert!(!desktop.freeze_enabled());
+        desktop.undo().unwrap();
+        assert!(!desktop.can_undo());
+    }
+
+    #[test]
+    fn footage_tools_leave_a_model_alone() {
+        let temp = Temp::new();
+        let mut desktop = open(&temp);
+        desktop.select(Some(SegmentId::new("car")));
+        assert!(desktop.skin().is_none() && desktop.card_edge().is_none());
+        assert!(desktop.poster("car").is_none());
+        assert!(!desktop.selection_mix().sound);
+        assert!(desktop.matting_segment().is_err());
+        assert!(!desktop.link_media_enabled());
+        std::fs::remove_file(temp.path.join("car.glb")).unwrap();
+        // Gone, it is found again as any other missing file is.
+        assert!(desktop.link_media_enabled());
+    }
+
+    #[test]
+    fn the_models_of_a_message_are_named_once_and_then_counted() {
+        let mut draft = draft();
+        let mut clips = Vec::new();
+        for n in 0..5 {
+            let id = format!("m{n}");
+            draft.materials.videos.push(MaterialVideo {
+                path: format!("{id}.glb"),
+                ..MaterialVideo::new(id.clone())
+            });
+            for copy in ["a", "b"] {
+                let clip = SegmentId::new(format!("{id}{copy}"));
+                draft.tracks[0].segments.push(Segment::new(
+                    clip.clone(),
+                    id.as_str(),
+                    TimeRange::new(0, 1),
+                ));
+                clips.push(clip);
+            }
+        }
+        assert_eq!(super::are(&draft, &clips[..2]), "the 3D model m0.glb is");
+        assert_eq!(
+            super::are(&draft, &clips[..4]),
+            "the 3D models m0.glb and m1.glb are"
+        );
+        assert_eq!(
+            super::are(&draft, &clips),
+            "the 3D models m0.glb, m1.glb, m2.glb and 2 more are"
+        );
+    }
+
+    #[test]
+    fn a_model_whose_file_cannot_be_read_is_named_and_the_rest_is_drawn() {
+        let instance = eframe::wgpu::Instance::new(
+            eframe::wgpu::InstanceDescriptor::new_without_display_handle(),
+        );
+        let Ok(state) = pollster::block_on(eframe::egui_wgpu::RenderState::create(
+            &eframe::egui_wgpu::WgpuConfiguration::default(),
+            &instance,
+            None,
+            eframe::egui_wgpu::RendererOptions::default(),
+        )) else {
+            eprintln!("skipped: no GPU");
+            return;
+        };
+        let temp = Temp::new();
+        let mut desktop = open(&temp);
+        desktop.seek(Micros(150_000));
+        // Its file reads, so it is drawn and nothing is said.
+        desktop.attach_gpu(&state);
+        let settle = |desktop: &mut Shell| {
+            for _ in 0..400 {
+                desktop.preview_texture().unwrap().expect("a frame");
+                if !desktop.preview_pending() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("the preview never settled");
+        };
+        settle(&mut desktop);
+        assert_eq!(desktop.model_notice(), None);
+        drop(desktop);
+
+        // A file that is no model is named with what is wrong with it.
+        let file = temp.path.join("car.glb");
+        std::fs::write(&file, b"not a model at all").unwrap();
+        let mut broken = shell();
+        broken.open_folder(&temp.path).unwrap();
+        broken.attach_gpu(&state);
+        broken.seek(Micros(150_000));
+        settle(&mut broken);
+        let notice = broken.model_notice().unwrap();
+        assert!(notice.starts_with("car.glb is not shown: "), "{notice}");
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(
+            broken.model_notice().unwrap(),
+            "car.glb is not shown: the file is missing"
+        );
+        // The rest of the frame is still drawn.
+        broken.seek(Micros(160_000));
+        settle(&mut broken);
+    }
+}

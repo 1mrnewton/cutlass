@@ -587,6 +587,7 @@ dependencies = [
  "cutlass-font",
  "cutlass-fonts",
  "cutlass-gif",
+ "cutlass-glb",
  "cutlass-h264",
  "cutlass-heic",
  "cutlass-hevc",
@@ -949,6 +950,7 @@ dependencies = [
  "cutlass-storage",
  "cutlass-store",
  "cutlass-text",
+ "serde_json",
 ]
 
 [[package]]

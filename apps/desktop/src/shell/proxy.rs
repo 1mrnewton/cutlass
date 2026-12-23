@@ -167,7 +167,7 @@ fn movie_materials(draft: &Draft) -> Vec<&cutlass_model::MaterialVideo> {
                 .materials
                 .videos
                 .iter()
-                .filter(|video| video.kind == "video"),
+                .filter(|video| video.kind == "video" && !video.is_model()),
         );
         drafts.extend(
             draft

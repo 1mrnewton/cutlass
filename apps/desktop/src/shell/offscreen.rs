@@ -152,13 +152,18 @@ impl Shell {
         if clips.is_empty() {
             return None;
         }
-        let reason = match &self.offscreen {
+        let reason = self.no_gpu_reason();
+        Some(LeftOut { clips, reason })
+    }
+
+    /// Why there is no compositor to draw on.
+    pub(super) fn no_gpu_reason(&self) -> String {
+        match &self.offscreen {
             Offscreen::Absent(reason) => reason.clone(),
             Offscreen::Off | Offscreen::Unopened(_) | Offscreen::Open(_) => {
                 "no GPU device was opened to draw them on".to_owned()
             }
-        };
-        Some(LeftOut { clips, reason })
+        }
     }
 
     /// What the last finished export, which wrote `path`, answers the

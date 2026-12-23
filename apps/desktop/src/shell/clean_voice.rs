@@ -77,7 +77,7 @@ impl Shell {
             .ok_or_else(|| ShellError::Unavailable("the clip is not on the timeline".to_owned()))?;
         let sound = match draft.materials.get(segment.material_id.as_str()) {
             Some(MaterialRef::Audio(_)) => true,
-            Some(MaterialRef::Video(video)) => !video.is_still() && !video.has_sound_separated,
+            Some(MaterialRef::Video(video)) => !video.is_endless() && !video.has_sound_separated,
             _ => false,
         };
         if !sound {

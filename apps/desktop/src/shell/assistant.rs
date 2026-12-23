@@ -458,6 +458,7 @@ impl Shell {
         self.open_offscreen();
         let draft = self.session_draft()?;
         let at = TimeRange::new(time.0, 1);
+        self.refuse_undrawn_models(draft, &[&at])?;
         let mut missing = self
             .left_out(draft, &[&at])
             .map(|left_out| {

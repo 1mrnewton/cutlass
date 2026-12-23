@@ -8,6 +8,10 @@
 //! The still is a photo: the held frame saved as a picture file, which the
 //! caller writes first. Its material keeps the freeze as a record of which
 //! frame of which file it came from.
+//!
+//! A 3D model is not made flat: its still is the model again, held at that
+//! moment of its animation, so the camera still moves round it. No picture
+//! is written for one.
 
 use cutlass_model::{
     Draft, FreezeInfo, MaterialRef, MaterialVideo, MetaType, Micros, SegmentId, TimeRange,
@@ -32,14 +36,16 @@ pub struct FreezeImage {
 /// keeps the clip's look (position, scale, crop, filters) but plays at
 /// normal speed with no transition, animation, fade or keyframes. It shows
 /// `image`, a new photo in the library that keeps the clip's crop and
-/// `freeze` as the record of its frame. `fresh` makes an unused id from a
+/// `freeze` as the record of its frame. A 3D model needs no `image`: its
+/// still is a new model of the same file held at `freeze`'s moment. `None`
+/// too for other footage with no `image`. `fresh` makes an unused id from a
 /// prefix.
 pub fn freeze_requests(
     draft: &Draft,
     segment_id: &SegmentId,
     at: Micros,
     freeze: FreezeInfo,
-    image: FreezeImage,
+    image: Option<FreezeImage>,
     duration: Micros,
     fresh: &mut dyn FnMut(&str) -> String,
 ) -> Option<Vec<Request>> {
@@ -101,21 +107,33 @@ pub fn freeze_requests(
         return None;
     };
     let still_id = SegmentId::new(fresh("freeze"));
-    let mut photo = MaterialVideo::new(fresh("mat"));
-    photo.kind = MetaType::Photo.as_str().to_owned();
-    photo.path = image.path;
-    photo.width = image.width;
-    photo.height = image.height;
-    photo.duration = MaterialVideo::MAPPING_DURATION.max(duration);
-    photo.crop = source.crop;
-    photo.crop_ratio.clone_from(&source.crop_ratio);
-    photo.crop_scale = source.crop_scale;
-    photo.freeze = Some(freeze);
+    let (from, held) = if source.is_model() {
+        let mut model = source.clone();
+        model.id = fresh("mat").into();
+        // The clip plays the moment it holds, so a later hold can move.
+        (freeze.timestamp, model)
+    } else {
+        let image = image?;
+        let mut photo = MaterialVideo::new(fresh("mat"));
+        photo.kind = MetaType::Photo.as_str().to_owned();
+        photo.path = image.path;
+        photo.width = image.width;
+        photo.height = image.height;
+        photo.duration = MaterialVideo::MAPPING_DURATION.max(duration);
+        photo.crop = source.crop;
+        photo.crop_ratio.clone_from(&source.crop_ratio);
+        photo.crop_scale = source.crop_scale;
+        (Micros(0), photo)
+    };
+    let held = MaterialVideo {
+        freeze: Some(freeze),
+        ..held
+    };
     let mut still = segment.clone();
     still.id = still_id;
-    still.material_id = photo.id.clone();
+    still.material_id = held.id.clone();
     still.target = TimeRange::new(at.0, duration.0);
-    still.source_range = Some(TimeRange::new(0, duration.0));
+    still.source_range = Some(TimeRange::new(from.0, duration.0));
     still.speed = 1.0;
     still.reverse = false;
     still.group_id.clear();
@@ -133,7 +151,7 @@ pub fn freeze_requests(
         )
     });
     requests.push(Request::Import {
-        medium: ImportedMedium::Video(Box::new(photo)),
+        medium: ImportedMedium::Video(Box::new(held)),
     });
     requests.push(Request::Place {
         track_id: track.id.clone(),
@@ -229,7 +247,7 @@ mod tests {
                 &"a".into(),
                 Micros(500_000),
                 held(500_000),
-                image(),
+                Some(image()),
                 Micros(3_000_000),
                 &mut ids(),
             )
@@ -275,7 +293,7 @@ mod tests {
             &"a".into(),
             Micros(2_000_000),
             held(1_999_999),
-            image(),
+            Some(image()),
             Micros(3_000_000),
             &mut ids(),
         )
@@ -296,7 +314,7 @@ mod tests {
             &"a".into(),
             Micros(0),
             held(0),
-            image(),
+            Some(image()),
             Micros(1_000_000),
             &mut ids(),
         )
@@ -323,7 +341,7 @@ mod tests {
                     &"a".into(),
                     Micros(at),
                     held(0),
-                    image(),
+                    Some(image()),
                     Micros(duration),
                     &mut ids()
                 )
@@ -336,11 +354,93 @@ mod tests {
                 &"z".into(),
                 Micros(0),
                 held(0),
-                image(),
+                Some(image()),
                 Micros(1),
                 &mut ids()
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn a_model_s_still_is_the_model_held_at_that_moment() {
+        let mut draft = Draft::empty("D");
+        draft.tracks[0].id = TrackId::new("main");
+        let mut car = MaterialVideo::new("car");
+        car.kind = MaterialVideo::MODEL.to_owned();
+        car.path = "/car.glb".to_owned();
+        car.width = 640;
+        car.height = 480;
+        draft.materials.videos.push(car);
+        let mut clip = Segment::new("a", "car", TimeRange::new(0, 4_000_000));
+        clip.source_range = Some(TimeRange::new(1_000_000, 4_000_000));
+        clip.reverse = true;
+        clip.clip.space.on = true;
+        clip.clip.space.rotation_y = 30.0;
+        clip.model = Some(cutlass_model::ModelLook {
+            light: "hard".to_owned(),
+            ..cutlass_model::ModelLook::default()
+        });
+        draft.tracks[0].segments.push(clip);
+        let mut session = Session::open(draft);
+        let before = session.draft().clone();
+        let freeze = FreezeInfo {
+            source_material_id: "car".to_owned(),
+            source_material_path: "/car.glb".to_owned(),
+            timestamp: Micros(3_500_000),
+            ..FreezeInfo::default()
+        };
+        let requests = freeze_requests(
+            session.draft(),
+            &"a".into(),
+            Micros(1_500_000),
+            freeze.clone(),
+            None,
+            Micros(3_000_000),
+            &mut ids(),
+        )
+        .unwrap();
+        session.apply(session.revision(), &requests).unwrap();
+        let still = &session.draft().tracks[0].segments[1];
+        let Some(MaterialRef::Video(held)) =
+            session.draft().materials.get(still.material_id.as_str())
+        else {
+            panic!("the still has no material");
+        };
+        assert!(held.is_model() && held.id.as_str() != "car");
+        assert_eq!((held.path.as_str(), held.width), ("/car.glb", 640));
+        assert_eq!(held.freeze.as_ref(), Some(&freeze));
+        assert_eq!(still.target, TimeRange::new(1_500_000, 3_000_000));
+        assert_eq!(
+            still.source_range,
+            Some(TimeRange::new(3_500_000, 3_000_000))
+        );
+        // It stands and is lit as the clip it came from.
+        assert!(!still.reverse && still.clip.space.on);
+        assert_eq!(still.clip.space.rotation_y, 30.0);
+        assert_eq!(still.model.as_ref().unwrap().light, "hard");
+        // The two pieces beside it play on.
+        assert_eq!(session.draft().tracks[0].segments.len(), 3);
+        assert_eq!(
+            session.draft().tracks[0].segments[0].material_id,
+            "car".into()
+        );
+        session.undo().unwrap();
+        assert_eq!(session.draft(), &before);
+    }
+
+    #[test]
+    fn footage_with_no_picture_of_its_frame_has_no_still() {
+        let session = session(false);
+        let made = freeze_requests(
+            session.draft(),
+            &"a".into(),
+            Micros(500_000),
+            held(500_000),
+            None,
+            Micros(1_000_000),
+            &mut ids(),
+        );
+        assert!(made.is_none());
     }
 }

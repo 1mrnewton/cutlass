@@ -33,6 +33,7 @@ mod grade;
 mod inspector;
 mod markdown;
 mod mask;
+mod model3d;
 mod motion_blur;
 mod reframe;
 mod relight;
@@ -5044,16 +5045,20 @@ fn preview_panel(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
             }
         }
         Some(Err(error)) if shell.draft().is_some() => {
-            ui.painter().text(
-                frame.center(),
-                Align2::CENTER_CENTER,
-                error.to_string(),
-                FontId::proportional(tokens::TYPE_SIZE),
-                tokens::MUTED,
-            );
+            // A model's notice says all the error does, by the file's name.
+            if shell.model_notice().is_none() {
+                ui.painter().text(
+                    frame.center(),
+                    Align2::CENTER_CENTER,
+                    error.to_string(),
+                    FontId::proportional(tokens::TYPE_SIZE),
+                    tokens::MUTED,
+                );
+            }
         }
         Some(Err(_)) => {}
     }
+    model3d::notice(shell, ui, frame);
     if view.preview_guides
         && let Some(canvas) = view.preview_canvas
     {
@@ -12328,7 +12333,9 @@ mod tests {
     /// software and takes about 24 seconds; the ones after take a few
     /// milliseconds. A wait that times out leaves its frame running, so
     /// paint again until a frame lands, for up to a minute.
-    fn window_image<State>(harness: &mut egui_kittest::Harness<'_, State>) -> image::RgbaImage {
+    pub(super) fn window_image<State>(
+        harness: &mut egui_kittest::Harness<'_, State>,
+    ) -> image::RgbaImage {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         loop {
             match harness.render() {

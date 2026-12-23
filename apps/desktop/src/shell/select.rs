@@ -184,7 +184,7 @@ impl Shell {
         };
         if !matches!(
             draft.materials.get(segment.material_id.as_str()),
-            Some(MaterialRef::Video(_))
+            Some(MaterialRef::Video(video)) if !video.is_model()
         ) {
             return Err(ShellError::Unavailable(
                 "a selection belongs on a video clip".to_owned(),
@@ -277,6 +277,9 @@ impl Shell {
         else {
             return Err(refused("faces are looked for in a video or a photo"));
         };
+        if video.is_model() {
+            return Err(refused("faces are looked for in a video or a photo"));
+        }
         let size = |(width, height): (i64, i64)| {
             Some((
                 f64::from(u32::try_from(width).ok()?),

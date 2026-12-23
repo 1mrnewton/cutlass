@@ -64,6 +64,7 @@ mod hear;
 mod inspector;
 mod listen;
 mod masks;
+mod model3d;
 mod offscreen;
 
 #[cfg(test)]
@@ -1412,6 +1413,10 @@ impl Shell {
         let Some(MaterialRef::Video(video)) = draft.materials.get(id) else {
             return None;
         };
+        // A 3D model's file has no frame to read.
+        if video.is_model() {
+            return None;
+        }
         let path = self.media_file(Some(&video.path))?;
         let key = ThumbKey {
             path,
@@ -5854,14 +5859,16 @@ impl Shell {
     /// can put a still of one of its frames into the timeline.
     #[must_use]
     pub fn freeze_enabled(&self) -> bool {
-        self.selected_video()
-            .is_some_and(|video| video.freeze.is_none() && video.kind != "photo")
+        self.selected_video().is_some_and(|video| {
+            video.freeze.is_none() && (video.kind != "photo" || video.is_model())
+        })
     }
 
     /// Put a still of the frame under the playhead into the timeline at the
     /// playhead, for [`cutlass_eval::FREEZE_DURATION`]. The clip is split
     /// around it and later clips on its row move right; near the clip's
-    /// edge the still goes beside it instead. The still is selected. One
+    /// edge the still goes beside it instead. A 3D model's still is the
+    /// model held at that moment, not a picture. The still is selected. One
     /// undo takes it out and puts the clip back together.
     pub fn freeze_frame(&mut self) -> Result<(), ShellError> {
         let Some(segment_id) = self.selected().cloned() else {
@@ -5885,7 +5892,13 @@ impl Shell {
             )
         })?;
         self.refuse_locked(&segment_id)?;
-        let (stored, written) = self.save_freeze_image(&segment_id, &point.freeze)?;
+        let model = self.selected_video().is_some_and(MaterialVideo::is_model);
+        let (stored, written) = if model {
+            (None, None)
+        } else {
+            let (stored, written) = self.save_freeze_image(&segment_id, &point.freeze)?;
+            (Some(stored), Some(written))
+        };
         let mut ids = FreshIds::new(self.session_draft()?, self.next_id);
         let mut fresh = |prefix: &str| ids.make(prefix);
         let requests = cutlass_editor::freeze_requests(
@@ -5899,7 +5912,7 @@ impl Shell {
         );
         let next_id = ids.next;
         self.next_id = next_id;
-        let mut written = CopyGuard(Some(written));
+        let mut written = CopyGuard(written);
         let requests = requests
             .ok_or_else(|| ShellError::Unavailable("the clip is not on the timeline".to_owned()))?;
         let still = requests.iter().rev().find_map(|request| match request {
@@ -6250,7 +6263,7 @@ impl Shell {
                 matches!(
                     draft.materials.get(segment.material_id.as_str()),
                     Some(MaterialRef::Video(_) | MaterialRef::Draft(_))
-                )
+                ) && !cutlass_eval::shows_model(draft, segment)
             })
             .map(|segment| segment.id.clone())
             .collect();
@@ -6853,6 +6866,9 @@ impl Shell {
     }
 
     fn video_has_sound(&self, video: &MaterialVideo) -> Option<bool> {
+        if video.is_model() {
+            return Some(false);
+        }
         let file = self.sound_file(&video.path).ok()?;
         if let Some(known) = self.sound_known.borrow().get(&file) {
             return Some(*known);
@@ -7041,6 +7057,11 @@ impl Shell {
                 "a scene split belongs on video".to_owned(),
             ));
         };
+        if video.is_model() {
+            return Err(ShellError::Unavailable(
+                "a scene split belongs on video".to_owned(),
+            ));
+        }
         if video.freeze.is_some() {
             return Err(ShellError::Unavailable(
                 "a held frame has one scene".to_owned(),
@@ -9015,7 +9036,8 @@ impl Shell {
     /// job: a movie, or the sound alone when the pictures are off, then a
     /// GIF and a caption file beside it when asked. The window shows the
     /// job's progress; Cancel leaves no file. A codec this machine cannot
-    /// encode is refused before anything is written.
+    /// encode is refused before anything is written, and so is a film that
+    /// shows a 3D model on a machine with no GPU.
     pub fn export(&mut self, request: ExportRequest) -> Result<(), ShellError> {
         cutlass_logger::info!("export asked: {request:?}");
         self.export_left_out = None;
@@ -9108,6 +9130,7 @@ impl Shell {
         cutlass_png::register_encoders(&mut encoders);
         let mut mux = cutlass_still::StillMux::new();
         let mut device = SoftwareDevice::new();
+        self.refuse_undrawn_models(draft, &[&export_request.range])?;
         let left_out = self.left_out(draft, &[&export_request.range]);
         // Written at once, so it cannot wait for a job as a movie does.
         let (waiting, unmade) = self.wanted(draft, &[&export_request.range], &[]);
@@ -9365,6 +9388,7 @@ impl Shell {
                 ExportOutput::Gif { .. } => None,
             })
             .collect();
+        self.refuse_undrawn_models(&plan.draft, &pictures)?;
         let left_out = self.left_out(&plan.draft, &pictures);
         let makes = self.export_makes(&plan.draft, &pictures, &sounds);
         let first = plan.paths().into_iter().next().unwrap_or_default();
@@ -9659,6 +9683,7 @@ impl Shell {
         self.open_offscreen();
         let gpu = self.export_gpu();
         let at = TimeRange::new(time.0, 1);
+        self.refuse_undrawn_models(&draft, &[&at])?;
         let left_out = self.left_out(&draft, &[&at]);
         let makes = self.export_makes(&draft, &[&at], &[]);
         let destination = path.to_path_buf();

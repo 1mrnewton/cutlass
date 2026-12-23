@@ -119,12 +119,8 @@ impl Step {
         };
         let patch = match self.worked_from(above) {
             Some(patch) => patch,
-            None => {
-                let from = serde_json::to_value(&**above).ok()?;
-                let to = serde_json::to_value(&**draft).ok()?;
-                // Two drafts the same are a step that changes nothing.
-                Arc::new(diff(&from, &to).unwrap_or_default())
-            }
+            // Two drafts the same are a step that changes nothing.
+            None => Arc::new(diff_drafts(above, draft).ok()?.unwrap_or_default()),
         };
         Some(Self {
             bytes: json_bytes(&*patch),

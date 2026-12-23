@@ -1,7 +1,10 @@
 //! An export that plays a clip whose file is gone, or went or changed while
 //! it was read, says so: the file is still written, and never unsaid.
 
-use cutlass_model::TimeRange;
+use cutlass_model::{
+    Draft, MaterialAudio, MaterialVideo, Micros, Segment, TimeRange, Track, TrackAttribute,
+    TrackType,
+};
 
 use super::*;
 use crate::shell::matting::tests::open_grouped_with;
@@ -122,5 +125,207 @@ fn a_file_that_goes_or_changes_while_the_export_reads_it_is_named() {
     let unmade = makes.land(&mut shell).to_string();
     assert!(unmade.starts_with("nothing plays in p ("), "{unmade}");
     assert!(!unmade.contains("may be broken"), "{unmade}");
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+/// A second photo `q` beside `p` in the compound, playing `other.png`.
+fn second_photo(inner: &mut Draft) {
+    inner.materials.videos.push(MaterialVideo {
+        id: "other".into(),
+        kind: "photo".into(),
+        width: 16,
+        height: 16,
+        duration: Micros(300_000),
+        path: "other.png".into(),
+        ..MaterialVideo::default()
+    });
+    let mut row = Track::main("over");
+    let mut photo = Segment::new("q", "other", whole());
+    photo.source_range = Some(whole());
+    row.segments.push(photo);
+    inner.tracks.push(row);
+}
+
+#[test]
+fn two_clips_with_two_lost_files_are_each_named_with_their_own_file() {
+    let (mut shell, temp) = open_grouped_with("media-two", second_photo);
+    // Neither file is there: `other.png` never was.
+    std::fs::remove_file(temp.join("pattern.png")).unwrap();
+    let request = gif(&temp, "out.gif");
+    shell.export(request.clone()).unwrap();
+    land_job(&mut shell);
+    let wrote = shell.export_wrote(&request.path);
+    let p = wrote.find("nothing plays in p (its file is missing: ");
+    let q = wrote.find("nothing plays in q (its file is missing: ");
+    assert!(p.is_some() && q.is_some(), "{wrote}");
+    // Each path follows its own clip.
+    let (p, q) = (p.unwrap(), q.unwrap());
+    let (of_p, of_q) = if p < q {
+        (&wrote[p..q], &wrote[q..])
+    } else {
+        (&wrote[p..], &wrote[q..p])
+    };
+    assert!(
+        of_p.contains("pattern.png") && !of_p.contains("other.png"),
+        "{wrote}"
+    );
+    assert!(
+        of_q.contains("other.png") && !of_q.contains("pattern.png"),
+        "{wrote}"
+    );
+    assert_eq!(
+        shell.notice(),
+        format!("Exported out.gif, but {}", shell.export_unmade())
+    );
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[test]
+fn a_file_deleted_and_another_changed_during_an_export_are_each_told_as_they_are() {
+    let (mut shell, temp) = open_grouped_with("media-both", second_photo);
+    let (first, second) = (temp.join("pattern.png"), temp.join("other.png"));
+    let bytes = std::fs::read(&first).unwrap();
+    std::fs::write(&second, &bytes).unwrap();
+    let draft = shell.draft().unwrap().clone();
+    let makes = shell.export_makes(&draft, &[&whole()], &[]);
+    std::fs::remove_file(&first).unwrap();
+    std::fs::write(&second, &bytes[..bytes.len() / 2]).unwrap();
+    let unmade = makes.land(&mut shell).to_string();
+    let deleted = "may be broken in p (its file was moved or deleted during the export: ";
+    let changed = "may be broken in q (its file changed during the export: ";
+    assert!(
+        unmade.contains(deleted) && unmade.contains(changed),
+        "{unmade}"
+    );
+    let q = unmade.find(changed).unwrap();
+    assert!(unmade[q..].contains("other.png"), "{unmade}");
+    assert!(!unmade[q..].contains("pattern.png"), "{unmade}");
+    // Two clips that play one lost file are told together, once.
+    std::fs::write(&first, &bytes).unwrap();
+    let mut draft = draft;
+    let inner = draft.materials.drafts[0].draft.as_deref_mut().unwrap();
+    inner.materials.videos[1].path = "pattern.png".into();
+    let makes = shell.export_makes(&draft, &[&whole()], &[]);
+    std::fs::remove_file(&first).unwrap();
+    let unmade = makes.land(&mut shell).to_string();
+    assert!(
+        unmade.starts_with(
+            "the picture or the sound may be broken in p, q (its file was moved or deleted"
+        ),
+        "{unmade}"
+    );
+    assert_eq!(unmade.matches("pattern.png").count(), 1, "{unmade}");
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+/// A song `song` under the photo, playing `song.wav`, which is not there.
+fn lost_song(inner: &mut Draft) {
+    let mut row = Track::main("music");
+    row.kind = TrackType::Audio;
+    inner.materials.audios.push(MaterialAudio {
+        id: "music".into(),
+        path: "song.wav".into(),
+        duration: Micros(300_000),
+        ..MaterialAudio::default()
+    });
+    let mut song = Segment::new("song", "music", whole());
+    song.source_range = Some(whole());
+    row.segments.push(song);
+    inner.tracks.push(row);
+}
+
+#[test]
+fn a_picture_written_without_sound_says_nothing_of_a_lost_song() {
+    let (mut shell, temp) = open_grouped_with("media-song", lost_song);
+    // A GIF holds no sound, and neither does a look at a frame.
+    let request = gif(&temp, "out.gif");
+    shell.export(request.clone()).unwrap();
+    land_job(&mut shell);
+    assert_eq!(shell.notice(), "Exported out.gif");
+    assert!(shell.export_unmade().is_empty());
+    assert_eq!(shell.look(None, None).unwrap().missing, "");
+    // What is written with its sound names the song, and only the song.
+    let draft = shell.draft().unwrap();
+    let (_, unmade) = shell.wanted(draft, &[&whole()], &[&whole()]);
+    let unmade = unmade.to_string();
+    assert!(
+        unmade.starts_with("nothing plays in song (its file is missing: "),
+        "{unmade}"
+    );
+    assert!(unmade.ends_with("song.wav)"), "{unmade}");
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[test]
+fn a_sound_written_alone_says_nothing_of_a_lost_video_on_a_muted_row() {
+    let (shell, temp) = open_grouped_with("media-muted", |inner| {
+        inner.materials.videos.push(MaterialVideo {
+            id: "film".into(),
+            kind: "video".into(),
+            width: 16,
+            height: 16,
+            duration: Micros(300_000),
+            path: "film.mp4".into(),
+            ..MaterialVideo::default()
+        });
+        let mut row = Track::main("quiet");
+        row.attribute = TrackAttribute(TrackAttribute::MUTE);
+        let mut film = Segment::new("v", "film", whole());
+        film.source_range = Some(whole());
+        row.segments.push(film);
+        inner.tracks.push(row);
+    });
+    let draft = shell.draft().unwrap();
+    // The sound alone: the film is not in it, and the photo has none.
+    let (_, unmade) = shell.wanted(draft, &[], &[&whole()]);
+    assert!(unmade.is_empty(), "{unmade}");
+    // Its picture is.
+    let (_, unmade) = shell.wanted(draft, &[&whole()], &[]);
+    let unmade = unmade.to_string();
+    assert!(
+        unmade.starts_with("nothing plays in v (its file is missing: "),
+        "{unmade}"
+    );
+    assert!(unmade.ends_with("film.mp4)"), "{unmade}");
+    // Heard again, the sound names it.
+    let mut draft = draft.clone();
+    let inner = draft.materials.drafts[0].draft.as_deref_mut().unwrap();
+    inner.tracks[1].attribute = TrackAttribute(0);
+    let (_, unmade) = shell.wanted(&draft, &[], &[&whole()]);
+    assert!(
+        unmade.to_string().starts_with("nothing plays in v ("),
+        "{unmade}"
+    );
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[test]
+fn many_lost_files_name_the_first_few_and_count_the_rest() {
+    let (shell, temp) = open_grouped_with("media-many", |inner| {
+        for index in 0..6 {
+            inner.materials.videos.push(MaterialVideo {
+                id: format!("m{index}").into(),
+                kind: "photo".into(),
+                path: format!("lost{index}.png"),
+                ..MaterialVideo::default()
+            });
+            let mut row = Track::main(format!("row{index}"));
+            let id = format!("c{index}");
+            let mut photo = Segment::new(id, format!("m{index}"), whole());
+            photo.source_range = Some(whole());
+            row.segments.push(photo);
+            inner.tracks.push(row);
+        }
+    });
+    let (_, unmade) = shell.wanted(shell.draft().unwrap(), &[&whole()], &[]);
+    let unmade = unmade.to_string();
+    for index in 0..4 {
+        assert!(unmade.contains(&format!("lost{index}.png")), "{unmade}");
+    }
+    assert!(!unmade.contains("lost4.png"), "{unmade}");
+    assert!(
+        unmade.ends_with(" and 2 more files are gone or changed"),
+        "{unmade}"
+    );
     let _ = std::fs::remove_dir_all(&temp);
 }

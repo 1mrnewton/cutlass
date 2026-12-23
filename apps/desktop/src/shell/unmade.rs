@@ -14,8 +14,8 @@ use cutlass_ai::clean_voice::fits;
 use cutlass_encode::EncodeFactory;
 use cutlass_eval::{
     EnhanceAsk, FacesAsk, MediaFile, MissingMatte, ReaderFactory, ReframeAsk, RelightAsk,
-    RemoveAsk, StableAsk, VoiceAsk, camera_measured, kept_faces, made_matte, media_files,
-    missing_cameras, missing_copies, missing_depths, missing_faces, missing_mattes,
+    RemoveAsk, StableAsk, VoiceAsk, camera_measured, drawn_files, heard_files, kept_faces,
+    made_matte, missing_cameras, missing_copies, missing_depths, missing_faces, missing_mattes,
     missing_removed, missing_subjects, missing_voices,
 };
 use cutlass_model::{Draft, SegmentId, TimeRange};
@@ -48,24 +48,33 @@ fn stamp(path: &Path) -> Option<Stamp> {
     Some((meta.len(), meta.modified().ok()))
 }
 
-/// The files `draft` plays in the pictures of `pictures` and the sound of
-/// `sounds`, each clip once.
+/// The files `draft` draws in the pictures of `pictures` and plays in the
+/// sound of `sounds`, each clip once. What is only heard is no part of a
+/// picture, and what is only seen no part of the sound.
 fn played_files(
     draft: &Draft,
     root: Option<&Path>,
     pictures: &[&TimeRange],
     sounds: &[&TimeRange],
 ) -> Vec<MediaFile> {
+    let drawn = pictures
+        .iter()
+        .flat_map(|range| drawn_files(draft, root, Some(range)));
+    let heard = sounds
+        .iter()
+        .flat_map(|range| heard_files(draft, root, Some(range)));
     let mut files: Vec<MediaFile> = Vec::new();
-    for range in pictures.iter().chain(sounds) {
-        for file in media_files(draft, root, Some(range)) {
-            if !files.contains(&file) {
-                files.push(file);
-            }
+    for file in drawn.chain(heard) {
+        if !files.contains(&file) {
+            files.push(file);
         }
     }
     files
 }
+
+/// How many files an answer names before it counts the rest: a project
+/// moved without its footage lacks every one.
+const FILES_NAMED: usize = 4;
 
 /// One thing a clip lacks, by the clip's id.
 #[derive(Clone, Debug, PartialEq)]
@@ -283,6 +292,10 @@ impl Shell {
         sounds: &[&TimeRange],
     ) -> ExportMakes {
         let (wanted, unmade) = self.wanted(draft, pictures, sounds);
+        // An answer names the first few; the log has every one.
+        for fault in &unmade.files {
+            cutlass_logger::warn!("export: {fault}");
+        }
         let watched = played_files(draft, self.path.as_deref(), pictures, sounds)
             .into_iter()
             .filter_map(|file| Some((stamp(&file.path)?, file)))
@@ -397,12 +410,9 @@ impl ExportMakes {
                 Some(after) if after != *before => "its file changed during the export",
                 Some(_) => continue,
             };
-            cutlass_logger::warn!(
-                "export: clip {}: {reason}: {}",
-                file.segment_id.as_str(),
-                file.path.display()
-            );
-            self.unmade.add_file(file, MAY_BE_BROKEN, reason);
+            if let Some(fault) = self.unmade.add_file(file, MAY_BE_BROKEN, reason) {
+                cutlass_logger::warn!("export: {fault}");
+            }
         }
         self.unmade
     }
@@ -413,8 +423,34 @@ impl ExportMakes {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Unmade {
     parts: Vec<Without>,
-    /// The clips whose file is gone or changed, read after the rest.
-    files: Vec<Without>,
+    /// The files that are gone or changed, each with the clips that play
+    /// it, read after the rest.
+    files: Vec<FileFault>,
+}
+
+/// One file that is gone or changed, and the clips that play it. Each file
+/// is its own entry: two clips with two lost files are two faults, and a
+/// file that went is not said to have changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileFault {
+    /// What is wrong with the clips, to read before their names.
+    what: &'static str,
+    clips: Vec<SegmentId>,
+    /// What happened to the file.
+    reason: &'static str,
+    path: PathBuf,
+}
+
+impl std::fmt::Display for FileFault {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let clips = super::offscreen::named(&self.clips);
+        let (what, reason) = (self.what, self.reason);
+        write!(
+            formatter,
+            "{what} {clips} ({reason}: {})",
+            self.path.display()
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -438,10 +474,34 @@ impl Unmade {
     }
 
     /// Name the clip that plays `file`: `what` is wrong with it, because of
-    /// `reason`, which the file's place follows.
-    fn add_file(&mut self, file: &MediaFile, what: &str, reason: &str) {
-        let reason = format!("{reason}: {}", file.path.display());
-        name(&mut self.files, what.to_owned(), &file.segment_id, &reason);
+    /// `reason`, which the file's place follows. The fault it is now part
+    /// of, or `None` when the clip was already named for it.
+    fn add_file(
+        &mut self,
+        file: &MediaFile,
+        what: &'static str,
+        reason: &'static str,
+    ) -> Option<&FileFault> {
+        let same = |fault: &FileFault| {
+            fault.what == what && fault.reason == reason && fault.path == file.path
+        };
+        let at = match self.files.iter().position(same) {
+            Some(at) if self.files[at].clips.contains(&file.segment_id) => return None,
+            Some(at) => {
+                self.files[at].clips.push(file.segment_id.clone());
+                at
+            }
+            None => {
+                self.files.push(FileFault {
+                    what,
+                    clips: vec![file.segment_id.clone()],
+                    reason,
+                    path: file.path.clone(),
+                });
+                self.files.len() - 1
+            }
+        };
+        self.files.get(at)
     }
 
     #[must_use]
@@ -466,15 +526,20 @@ fn name(parts: &mut Vec<Without>, without: String, clip: &SegmentId, reason: &st
 
 impl std::fmt::Display for Unmade {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let parts: Vec<String> = self
+        let mut parts: Vec<String> = self
             .parts
             .iter()
-            .chain(&self.files)
             .map(|part| {
                 let clips = super::offscreen::named(&part.clips);
                 format!("{} {clips} ({})", part.what, part.reason)
             })
             .collect();
+        parts.extend(self.files.iter().take(FILES_NAMED).map(ToString::to_string));
+        match self.files.len().saturating_sub(FILES_NAMED) {
+            0 => {}
+            1 => parts.push("1 more file is gone or changed".to_owned()),
+            more => parts.push(format!("{more} more files are gone or changed")),
+        }
         formatter.write_str(&parts.join(" and "))
     }
 }

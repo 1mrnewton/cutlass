@@ -1054,6 +1054,14 @@ impl Probe {
             project: project.map(Path::to_path_buf),
         }
     }
+
+    /// The file `path` names. A project stores one of its own by where it is
+    /// in its folder.
+    fn file(&self, path: &str) -> PathBuf {
+        self.project
+            .as_ref()
+            .map_or_else(|| PathBuf::from(path), |project| project.join(path))
+    }
 }
 
 impl Media for Probe {
@@ -1063,12 +1071,7 @@ impl Media for Probe {
                 "{path}: give the file's full path, from the root, not one starting with ~"
             ));
         }
-        // A project stores a file of its own by where it is in its folder.
-        let file = self
-            .project
-            .as_ref()
-            .map_or_else(|| PathBuf::from(path), |project| project.join(path));
-        match cutlass_probe::probe(&file).map_err(|error| error.to_string())? {
+        match cutlass_probe::probe(&self.file(path)).map_err(|error| error.to_string())? {
             cutlass_probe::Probed::Video {
                 meta,
                 width,
@@ -1120,6 +1123,17 @@ impl Media for Probe {
         let project = self.project.as_deref().ok_or("no project is open")?;
         crate::shell::keep_model(project, Path::new(path), dry_run)
             .map_err(|error| error.to_string())
+    }
+
+    /// From the list kept of each model read, so that a file the preview has
+    /// is not read again on the thread that draws the window.
+    fn animations(&mut self, path: &str) -> Result<Vec<(String, i64)>, String> {
+        let motions = cutlass_eval::read_model_motions(&self.file(path))?;
+        let listed = |motion: &cutlass_eval::ModelMotion| {
+            let length = (motion.seconds * 1_000_000.0).round() as i64;
+            (motion.name.clone(), length)
+        };
+        Ok(motions.iter().map(listed).collect())
     }
 
     fn let_go(&mut self, stored: &str) {

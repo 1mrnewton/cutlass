@@ -150,6 +150,13 @@ pub trait Media {
         ))
     }
 
+    /// What [`MediaInfo::animations`] has for the 3D model at `path`, one
+    /// `.glb` file. Asked for each request that names an animation, so a
+    /// host that remembers a file it has read answers from that.
+    fn animations(&mut self, path: &str) -> Result<Vec<(String, i64)>, String> {
+        self.probe(path).map(|info| info.animations)
+    }
+
     /// Removes a file [`Media::keep_model`] wrote at `stored`.
     fn let_go(&mut self, _stored: &str) {}
 }
@@ -2511,23 +2518,23 @@ fn check_motions(
             continue;
         };
         let known = packed.iter().find(|model| model.path == path);
-        let info = match known {
-            Some(model) => model.info.clone(),
-            None => match media.probe(path) {
-                Ok(info) => info,
+        let animations = match known {
+            Some(model) => model.info.animations.clone(),
+            None => match media.animations(path) {
+                Ok(animations) => animations,
                 Err(_) => continue,
             },
         };
-        if (number as usize) < info.animations.len() {
+        if (number as usize) < animations.len() {
             continue;
         }
         let name = Path::new(path)
             .file_name()
             .map_or(path.into(), std::ffi::OsStr::to_string_lossy);
-        let has = if info.animations.is_empty() {
+        let has = if animations.is_empty() {
             "it has none, so leave animation out".to_owned()
         } else {
-            format!("it has {}", format_animations(&info.animations))
+            format!("it has {}", format_animations(&animations))
         };
         return Err(ToolError::BadArguments(format!(
             "request {index} set_model: {name} has no animation {number}; {has}"

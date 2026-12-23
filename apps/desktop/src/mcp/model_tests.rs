@@ -302,3 +302,34 @@ fn a_model_goes_from_the_probe_to_a_picture_and_a_movie() {
     assert!(!red(picture.get_pixel(2, 2).0));
     assert!(movie.metadata().unwrap().len() > 1_000);
 }
+
+/// Each request read and decoded the whole file, on the window's thread for
+/// the assistant in the app.
+#[test]
+fn the_animations_of_a_model_are_asked_for_without_reading_its_file_again() {
+    let mut host = Hosted::new("motions");
+    let path = host.folder.join("robot.glb");
+    std::fs::write(&path, robot("Slide").bytes()).unwrap();
+    host.apply(false, &json!([import("m", &path), place("a", "m")]))
+        .unwrap();
+    let play = |animation: u32| {
+        json!([{"op": "set_model", "segment_id": "a", "animation": animation},
+            {"op": "set_model", "segment_id": "a", "animation": animation, "light_angle": 20}])
+    };
+    host.apply(false, &play(0)).unwrap();
+    // Another reading would find no model here, and a file that does not
+    // read is let through.
+    let about = std::fs::metadata(&path).unwrap();
+    std::fs::write(&path, vec![0; about.len() as usize]).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|file| file.set_modified(about.modified().unwrap()))
+        .unwrap();
+    let why = host.apply(false, &play(1)).unwrap_err();
+    assert!(
+        why.contains("robot.glb has no animation 1; it has 1 animation: 0 \"Slide\" 2000000"),
+        "{why}"
+    );
+    host.apply(false, &play(0)).unwrap();
+}

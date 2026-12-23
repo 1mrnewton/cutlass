@@ -616,10 +616,11 @@ fn a_pasted_look_or_a_tilt_that_is_not_a_number_is_refused() {
 /// Two clips on one row that share a blend, as the copies of a clip do.
 fn sharing_a_blend() -> Session {
     let mut session = session();
-    let blend = cutlass_model::MaterialTransition {
-        id: "blend".into(),
-        duration: Micros(200_000),
-        ..Default::default()
+    let blend = |id: &str, duration| {
+        let mut blend = cutlass_model::MaterialTransition::default();
+        blend.id = id.into();
+        blend.duration = Micros(duration);
+        blend
     };
     apply(
         &mut session,
@@ -627,7 +628,7 @@ fn sharing_a_blend() -> Session {
             place("over", "a", "film", 0, 1_000_000),
             Request::SetTransition {
                 segment_id: "a".into(),
-                transition: Box::new(blend),
+                transition: Box::new(blend("blend", 200_000)),
             },
         ],
     )
@@ -731,4 +732,33 @@ fn a_split_clips_other_half_keeps_its_camera_tracking() {
             .contains(&"lock".into())
     );
     assert!(draft.materials.get("lock").is_some());
+}
+
+#[test]
+fn a_still_that_starts_at_the_end_of_time_takes_other_media() {
+    let mut session = session();
+    let mut photo = MaterialVideo::new("photo");
+    photo.kind = "photo".to_owned();
+    photo.path = "/nowhere/photo.png".to_owned();
+    let mut still = Segment::new("a", "photo", TimeRange::new(0, 1_000_000));
+    still.source_range = Some(TimeRange::new(i64::MAX, 1_000_000));
+    apply(
+        &mut session,
+        &[
+            Request::Import {
+                medium: cutlass_session::ImportedMedium::Video(Box::new(photo)),
+            },
+            Request::Place {
+                track_id: "over".into(),
+                segment: Box::new(still),
+            },
+            Request::ReplaceMedia {
+                segment_id: "a".into(),
+                material_id: "film".into(),
+            },
+        ],
+    )
+    .unwrap();
+    let source = clip(session.draft(), "a").source_range.clone();
+    assert_eq!(source, Some(TimeRange::new(0, 1_000_000)));
 }

@@ -87,6 +87,10 @@ pub fn after_request(
     for (id, old) in before_segments {
         match after_segments.get(id) {
             None => removed.push(id.clone()),
+            // Nothing follows a clip that lies where it lay. The rest are
+            // each looked for from the start, so a whole project of them
+            // would cost the square of its clips.
+            Some(new) if new.target == old.target => {}
             Some(new) => edits.push((old.clone(), new.clone())),
         }
     }
@@ -653,6 +657,52 @@ mod tests {
             owner: owner.into(),
             dependent: dependent.into(),
         }
+    }
+
+    /// An edit holds every clip against where it lay. Its cost may grow
+    /// with the project and not with its square: with a search for each
+    /// clip that did not move, or for each blend, this takes many times
+    /// the bound in a debug build.
+    #[test]
+    fn an_edit_in_a_very_long_project_looks_for_no_clip_that_did_not_move() {
+        let mut draft = crate::edit::test_draft("D");
+        draft.config.maintrack_adsorb = true;
+        for index in 0..12_000_i64 {
+            let blend = MaterialId::new(format!("blend{index}"));
+            draft
+                .materials
+                .transitions
+                .push(cutlass_model::MaterialTransition {
+                    id: blend.clone(),
+                    duration: Micros(500_000),
+                    ..Default::default()
+                });
+            let mut clip = Segment::new(
+                format!("clip{index}"),
+                "media",
+                TimeRange::new(index * 2_000_000, 2_000_000),
+            );
+            clip.extra_material_refs.push(blend);
+            draft.tracks[0].segments.push(clip);
+        }
+        let request = [Request::SetVolume {
+            segment_id: "clip6000".into(),
+            volume: 0.5,
+        }];
+        let settings = cutlass_model::LinkageSettings::default();
+        let quickest = (0..3)
+            .map(|_| {
+                let mut draft = draft.clone();
+                let started = std::time::Instant::now();
+                crate::edit::apply_all(&mut draft, &request, &settings).unwrap();
+                let took = started.elapsed();
+                assert_eq!(draft.tracks[0].segments[6_000].volume, 0.5);
+                assert_eq!(draft.materials.transitions.len(), 12_000);
+                took
+            })
+            .min()
+            .unwrap();
+        assert!(quickest < std::time::Duration::from_secs(2), "{quickest:?}");
     }
 
     #[test]

@@ -33,6 +33,9 @@ const MAX_CONTOURS: usize = 1_024;
 const MAX_POINTS: usize = 16_384;
 const MAX_COMPONENTS: usize = 64;
 const MAX_DEPTH: usize = 16;
+/// The most glyphs read for one: a glyph's own record and those of its
+/// parts, a part placed twice counted twice.
+const MAX_PARTS: usize = 1_024;
 
 #[derive(Clone)]
 pub(crate) struct Source<'a> {
@@ -81,6 +84,35 @@ struct Point {
     on_curve: bool,
 }
 
+/// The way down from a glyph through its parts.
+#[derive(Default)]
+struct Walk {
+    /// The glyphs being put together, outermost first.
+    stack: Vec<u16>,
+    /// How many glyphs have been read, for [`MAX_PARTS`]: a part with no
+    /// points counts toward nothing else.
+    parts: usize,
+}
+
+impl Walk {
+    /// Go into `glyph_id`, a glyph or a part of the last one entered.
+    fn enter(&mut self, glyph_id: u16) -> Result<(), FontError> {
+        self.parts += 1;
+        if self.parts > MAX_PARTS
+            || self.stack.len() >= MAX_DEPTH
+            || self.stack.contains(&glyph_id)
+        {
+            return Err(FontError::BadTable);
+        }
+        self.stack.push(glyph_id);
+        Ok(())
+    }
+
+    fn leave(&mut self) {
+        self.stack.pop();
+    }
+}
+
 struct Component {
     glyph: u16,
     dx: f32,
@@ -124,10 +156,10 @@ pub(crate) fn outline(
     glyph_id: u16,
     reading: &Reading<'_, '_>,
 ) -> Result<Outline, FontError> {
-    let mut stack = Vec::new();
+    let mut walk = Walk::default();
     let Loaded {
         mut contours, left, ..
-    } = flatten(source, glyph_id, reading, &mut stack)?;
+    } = flatten(source, glyph_id, reading, &mut walk)?;
     if left != 0.0 {
         for point in contours.iter_mut().flatten() {
             point.x -= left;
@@ -154,8 +186,8 @@ pub(crate) fn point(
     number: u16,
     reading: &Reading<'_, '_>,
 ) -> Result<Option<(f32, f32)>, FontError> {
-    let mut stack = Vec::new();
-    let Loaded { contours, left, .. } = flatten(source, glyph_id, reading, &mut stack)?;
+    let mut walk = Walk::default();
+    let Loaded { contours, left, .. } = flatten(source, glyph_id, reading, &mut walk)?;
     Ok(point_at(&contours, number).map(|point| (point.x - left, point.y)))
 }
 
@@ -167,8 +199,8 @@ pub(crate) fn advance(
     glyph_id: u16,
     reading: &Reading<'_, '_>,
 ) -> Result<f32, FontError> {
-    let mut stack = Vec::new();
-    let (left, right) = edges(source, glyph_id, reading, &mut stack)?;
+    let mut walk = Walk::default();
+    let (left, right) = edges(source, glyph_id, reading, &mut walk)?;
     Ok(crate::vary::nearest(right - left).max(0.0))
 }
 
@@ -213,14 +245,23 @@ fn edges(
     source: &Source<'_>,
     glyph_id: u16,
     reading: &Reading<'_, '_>,
-    stack: &mut Vec<u16>,
+    walk: &mut Walk,
 ) -> Result<(f32, f32), FontError> {
     if glyph_id >= reading.num_glyphs {
         return Err(FontError::BadTable);
     }
-    if stack.len() >= MAX_DEPTH || stack.contains(&glyph_id) {
-        return Err(FontError::BadTable);
-    }
+    walk.enter(glyph_id)?;
+    let found = read_edges(source, glyph_id, reading, walk);
+    walk.leave();
+    found
+}
+
+fn read_edges(
+    source: &Source<'_>,
+    glyph_id: u16,
+    reading: &Reading<'_, '_>,
+    walk: &mut Walk,
+) -> Result<(f32, f32), FontError> {
     let (start, end) = source.loca.span(glyph_id)?;
     let data = bytes_at(source.glyf, start, end - start)?;
     if data.is_empty() {
@@ -242,17 +283,9 @@ fn edges(
     let components = parse_composite(data)?;
     let mut found = moved_edges(reading, glyph_id, components.len(), stored)?;
     // A part may lend the glyph its edges.
-    stack.push(glyph_id);
     for component in components.iter().filter(|component| component.metrics) {
-        match edges(source, component.glyph, reading, stack) {
-            Ok(lent) => found = lent,
-            Err(error) => {
-                stack.pop();
-                return Err(error);
-            }
-        }
+        found = edges(source, component.glyph, reading, walk)?;
     }
-    stack.pop();
     Ok(found)
 }
 
@@ -260,17 +293,14 @@ fn flatten(
     source: &Source<'_>,
     glyph_id: u16,
     reading: &Reading<'_, '_>,
-    stack: &mut Vec<u16>,
+    walk: &mut Walk,
 ) -> Result<Loaded, FontError> {
     if glyph_id >= reading.num_glyphs {
         return Err(FontError::BadTable);
     }
-    if stack.len() >= MAX_DEPTH || stack.contains(&glyph_id) {
-        return Err(FontError::BadTable);
-    }
-    stack.push(glyph_id);
-    let loaded = load_glyph(source, glyph_id, reading, stack);
-    stack.pop();
+    walk.enter(glyph_id)?;
+    let loaded = load_glyph(source, glyph_id, reading, walk);
+    walk.leave();
     loaded
 }
 
@@ -278,7 +308,7 @@ fn load_glyph(
     source: &Source<'_>,
     glyph_id: u16,
     reading: &Reading<'_, '_>,
-    stack: &mut Vec<u16>,
+    walk: &mut Walk,
 ) -> Result<Loaded, FontError> {
     let (start, end) = source.loca.span(glyph_id)?;
     // A glyph with no points still has edges, and they may move.
@@ -324,7 +354,7 @@ fn load_glyph(
                 (left, right) = (moved[own].0, moved[own + 1].0);
             }
         }
-        let placed = place_components(source, &components, reading, stack)?;
+        let placed = place_components(source, &components, reading, walk)?;
         // A part may lend the glyph its edges, in a face that moves them.
         if let (Some(lent), true) = (placed.lent, reading.moves.is_some()) {
             (left, right) = lent;
@@ -376,13 +406,13 @@ fn place_components(
     source: &Source<'_>,
     components: &[Component],
     reading: &Reading<'_, '_>,
-    stack: &mut Vec<u16>,
+    walk: &mut Walk,
 ) -> Result<Placed, FontError> {
     let mut placed = Vec::new();
     let mut total = 0usize;
     let mut lent = None;
     for component in components {
-        let child = flatten(source, component.glyph, reading, stack)?;
+        let child = flatten(source, component.glyph, reading, walk)?;
         if component.metrics {
             lent = Some((child.left, child.right));
         }
@@ -940,6 +970,64 @@ mod tests {
             &[('A', 1), ('B', 2)],
             &[(b"glyf", glyf), (b"loca", loca)],
         )
+    }
+
+    /// A face of `levels` glyphs, each made of 64 of the next, and then
+    /// an empty one: glyph 0 is the first. `metrics` has each part lend
+    /// its edges.
+    fn towers(levels: u16, metrics: bool) -> [(&'static [u8; 4], Vec<u8>); 2] {
+        let mut glyf = Vec::new();
+        let mut loca = vec![0; 4];
+        for level in 0..levels {
+            glyf.extend(be(&[signed(-1), 0, 0, 0, 0]));
+            for part in 0..64 {
+                // Two bytes of place, and more parts but for the last.
+                let more = if part < 63 { 0x0020 } else { 0 };
+                let lent = if metrics { 0x0200 } else { 0 };
+                glyf.extend(be(&[0x0002 | more | lent, level + 1, 0]));
+            }
+            loca.extend(u32::try_from(glyf.len()).expect("loca").to_be_bytes());
+        }
+        // The rest are empty.
+        while loca.len() < 4 * 9 {
+            loca.extend(u32::try_from(glyf.len()).expect("loca").to_be_bytes());
+        }
+        [(b"glyf", glyf), (b"loca", loca)]
+    }
+
+    #[test]
+    fn parts_with_no_points_are_counted_too() {
+        let glyphs: Vec<_> = (0..8).map(|_| boxed(500)).collect();
+        let face = |levels| font(&glyphs, &[('A', 1)], &towers(levels, false));
+        // One level is a glyph of 64 empty parts, as odd as that is.
+        let bytes = face(1);
+        let outline = read(&bytes).expect("face").outline(0).expect("outline");
+        assert!(outline.contours.is_empty());
+        // Three are 266,305 glyphs, and each level more 64 times that.
+        let bytes = face(3);
+        let face = read(&bytes).expect("face");
+        assert_eq!(face.outline(0), Err(FontError::BadTable));
+        assert!(face.outline(3).is_ok());
+    }
+
+    #[test]
+    fn parts_that_lend_their_edges_are_counted_too() {
+        let tables = |levels| {
+            let mut tables = towers(levels, true).to_vec();
+            tables.push((b"HVAR", Vec::new()));
+            tables
+        };
+        let set = |bytes: &[u8]| {
+            read(bytes)
+                .expect("face")
+                .varied(&[(*b"wght", 900.0)])
+                .expect("set")
+                .advance(0)
+        };
+        let bytes = crate::fixture_var::variable_with_tables(tables(1));
+        assert!(set(&bytes).is_ok());
+        let bytes = crate::fixture_var::variable_with_tables(tables(3));
+        assert_eq!(set(&bytes), Err(FontError::BadTable));
     }
 
     /// The corners of a glyph's outline: left, bottom, right, top.

@@ -113,8 +113,12 @@ impl Sink<'_> {
     ) {
         if self.cols == 1 && end.is_none() && r0 == self.next {
             // Nothing to wait for: reconstruction starts on the row
-            // while its tile is still parsing it.
-            for log in logs.drain(..) {
+            // while its tile is still parsing it. The logs the row held
+            // while the one above was not done go first, as another
+            // thread parses the tile of that one.
+            let held = self.held.get_mut(&r0).and_then(|row| row.first_mut());
+            let before = held.map(|h| std::mem::take(&mut h.logs));
+            for log in before.into_iter().flatten().chain(logs.drain(..)) {
                 let _ = self.tx.send((None, log));
             }
             return;

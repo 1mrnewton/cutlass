@@ -114,6 +114,19 @@ fn many_tiles_on_few_threads_match_one_thread() {
 }
 
 #[test]
+fn rows_of_tiles_in_one_column_reconstruct_in_order() {
+    // Four rows of tiles, each more than one log of blocks wide.
+    let packets = ivf("tile-rows.ivf");
+    let one = samples(&decode(&mut core(1), &packets).expect("one thread"));
+    for threads in [2, 4, 8] {
+        for _ in 0..10 {
+            let got = samples(&decode(&mut core(threads), &packets).expect("threads"));
+            assert!(got == one, "{threads} threads");
+        }
+    }
+}
+
+#[test]
 fn a_frame_taken_alone_shows_what_frames_at_once_show() {
     for name in ["level.ivf", "sb128-tiles.ivf"] {
         let packets = ivf(name);

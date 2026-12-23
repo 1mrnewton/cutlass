@@ -3,8 +3,10 @@
 //!
 //! The model loop runs on its own thread, off the frame path. Each tool
 //! call comes back to the window's thread, which runs it on the open
-//! project between frames and sends the result back. Stop lets the turn go
-//! at once: the thread finds out at its next call and ends.
+//! project between frames and sends the result back. A call that waits on
+//! another program, an MCP server or a script, runs on a thread of its own
+//! meanwhile. Stop lets the turn go at once: the thread finds out at its
+//! next call and ends.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -53,6 +55,14 @@ struct Pending {
     /// one allow, and asks for each in turn.
     allowed: Vec<ApprovalAction>,
     refused: ToolOutcome,
+    answer: Sender<ToolOutcome>,
+}
+
+/// A tool call running on a thread of its own.
+struct Away {
+    outcome: Receiver<ToolOutcome>,
+    /// Set to give the call up.
+    halt: Arc<AtomicBool>,
     answer: Sender<ToolOutcome>,
 }
 
@@ -119,6 +129,8 @@ pub struct Assistant {
     turn: Vec<Message>,
     running: Option<Running>,
     pending: Option<Pending>,
+    /// The turn's call that runs away from the window now.
+    away: Option<Away>,
     /// Where this conversation is kept; `None` keeps it nowhere.
     chat_file: Option<PathBuf>,
     /// What the project this conversation is about calls itself, kept
@@ -472,6 +484,9 @@ impl Assistant {
     /// [`Self::stop`], saying `notice` in the panel.
     fn halt(&mut self, notice: &str) {
         self.pending = None;
+        if let Some(away) = self.away.take() {
+            away.halt.store(true, Ordering::Relaxed);
+        }
         for entry in &mut self.entries {
             if let Entry::Ask {
                 allowed: allowed @ None,
@@ -655,6 +670,33 @@ impl Assistant {
         }
     }
 
+    /// Take the answer of the call that runs away from the window, if one
+    /// does. True while it still runs.
+    fn wait_away(&mut self) -> bool {
+        let Some(away) = &self.away else {
+            return false;
+        };
+        let outcome = match away.outcome.try_recv() {
+            Ok(outcome) => outcome,
+            Err(mpsc::TryRecvError::Empty) => return true,
+            Err(mpsc::TryRecvError::Disconnected) => ToolOutcome {
+                content: "the call ended without an answer".to_owned(),
+                is_error: true,
+                picture: None,
+            },
+        };
+        // Nothing joins the conversation while the call runs, so its step
+        // is the last.
+        if let Some(Entry::Step { result, failed, .. }) = self.entries.last_mut() {
+            *result = Some(outcome.content.clone());
+            *failed = outcome.is_error;
+        }
+        if let Some(away) = self.away.take() {
+            let _ = away.answer.send(outcome);
+        }
+        false
+    }
+
     /// Take what the model's thread sent: run its tool calls on `shell`
     /// and show what it said. True while a turn is still running.
     pub fn poll(&mut self, shell: &mut Shell) -> bool {
@@ -676,6 +718,9 @@ impl Assistant {
             return false;
         }
         loop {
+            if self.wait_away() {
+                return true;
+            }
             let Some(running) = self.running.as_ref() else {
                 return false;
             };
@@ -721,6 +766,28 @@ impl Assistant {
                 }
                 Event::Tool { call, answer } => {
                     self.note_others(shell);
+                    if shell.runs_outside(&call) {
+                        // The call edits nothing, so an edit the user makes
+                        // while it runs is seen as theirs at the next call.
+                        self.edited(shell);
+                        self.entries.push(Entry::Step {
+                            tool: call.name.clone(),
+                            input: call.arguments.clone(),
+                            result: None,
+                            failed: false,
+                        });
+                        let (done, outcome) = mpsc::channel();
+                        let halt = Arc::new(AtomicBool::new(false));
+                        shell.run_outside_tool(call, Arc::clone(&halt), move |outcome| {
+                            let _ = done.send(outcome);
+                        });
+                        self.away = Some(Away {
+                            outcome,
+                            halt,
+                            answer,
+                        });
+                        return true;
+                    }
                     let run = shell.run_agent_tool(&call, &[]);
                     self.edited(shell);
                     if let Some(action) = run.wants {
@@ -1353,6 +1420,64 @@ mod tests {
             assistant.entries.last(),
             Some(&Entry::Said("Still here.".to_owned()))
         );
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_server_leaves_the_window_free_and_stop_ends_the_call() {
+        use crate::shell::outside_tests::{mcp, window};
+
+        let path =
+            std::env::temp_dir().join(format!("cutlass-assistant-slow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let mut shell = window(&path);
+        let mut assistant = Assistant::default();
+        let model = LocalModel::scripted(vec![
+            completion("", vec![mcp("echo")]),
+            completion("", vec![mcp("slow")]),
+            completion("Done.", Vec::new()),
+        ]);
+        assistant.start(model, 8, "ask the server");
+        let began = Instant::now();
+        let mut longest = Duration::ZERO;
+        let waits = |entry: &Entry| matches!(entry, Entry::Step { input, result: None, .. } if input.contains("slow"));
+        while !assistant.entries.last().is_some_and(waits) {
+            let frame = Instant::now();
+            assert!(assistant.poll(&mut shell));
+            longest = longest.max(frame.elapsed());
+            assert!(began.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // The first call came back to the model and to its step.
+        assert!(assistant.entries.iter().any(|entry| matches!(
+            entry,
+            Entry::Step { result: Some(said), failed: false, .. } if said == "echo: ok"
+        )));
+        for _ in 0..20 {
+            let frame = Instant::now();
+            assert!(assistant.poll(&mut shell), "the call still runs");
+            longest = longest.max(frame.elapsed());
+        }
+        assert!(longest < Duration::from_secs(5), "a frame took {longest:?}");
+        assistant.stop();
+        assert!(!assistant.busy());
+        assert!(assistant.entries.iter().any(|entry| matches!(
+            entry,
+            Entry::Step { result: Some(said), .. } if said == "stopped"
+        )));
+        // The server is free again for the next turn.
+        let model = LocalModel::scripted(vec![
+            completion("", vec![mcp("echo")]),
+            completion("Done.", Vec::new()),
+        ]);
+        assistant.start(model, 8, "again");
+        finish(&mut assistant, &mut shell);
+        assert_eq!(
+            assistant.entries.last(),
+            Some(&Entry::Said("Done.".to_owned()))
+        );
+        drop(shell);
         let _ = std::fs::remove_dir_all(&path);
     }
 

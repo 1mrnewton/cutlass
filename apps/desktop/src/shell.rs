@@ -65,6 +65,7 @@ mod inspector;
 mod listen;
 mod masks;
 mod offscreen;
+mod outside;
 
 #[cfg(test)]
 pub(crate) use offscreen::tests::{
@@ -108,6 +109,9 @@ pub use voiceover::{FASTEST as SPEECH_FASTEST, SLOWEST as SPEECH_SLOWEST, Speech
 
 pub use assistant::AgentRun;
 pub(crate) use assistant::log_tool_call;
+#[cfg(test)]
+#[cfg(unix)]
+pub(crate) use outside::tests as outside_tests;
 pub use update::RUNNING_VERSION;
 
 pub use camera::CameraSettings;

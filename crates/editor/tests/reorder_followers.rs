@@ -554,7 +554,8 @@ fn a_delete_of_two_clips_keeps_a_title_of_the_second() {
         group_id: "g".into(),
     };
     session.apply(session.revision(), &[group]).unwrap();
-    let both = cutlass_editor::ripple_delete(session.draft(), &["a".into(), "b".into()]);
+    let both = cutlass_editor::ripple_delete(session.draft(), &["a".into(), "b".into()],
+    );
     session.apply(session.revision(), &both).unwrap();
     assert_eq!(
         rows(&session),
@@ -609,6 +610,159 @@ fn riders_that_touch_go_to_a_new_row_together() {
                 &[("b1", SECOND), ("b2", 2 * SECOND), ("c1", 3 * SECOND)]
             ),
             shown("text", &[("free", 2 * SECOND), ("c2", 5 * SECOND)]),
+        ]
+    );
+}
+
+#[test]
+fn a_clip_put_on_an_opened_row_by_hand_stays_there() {
+    let clips = [
+        ("over", "free", 2_500_000, 2_500_000),
+        ("over", "b1", 5 * SECOND, SECOND),
+        ("over", "mine", 20 * SECOND, SECOND),
+    ];
+    let put_by_hand = |session: &mut Session, id: &str, start: i64| {
+        let drag = Request::Move {
+            segment_id: id.into(),
+            track_id: "over+row2".into(),
+            start: Micros(start),
+        };
+        session.apply(session.revision(), &[drag]).unwrap();
+    };
+    let saved = |session: &Session| -> Session {
+        let text = serde_json::to_string(session.draft()).unwrap();
+        Session::open(serde_json::from_str(&text).unwrap())
+    };
+    let mut session = three(&clips, &[("b", "b1")]);
+    reorder(&mut session, "a", 2).unwrap();
+    put_by_hand(&mut session, "mine", 20 * SECOND);
+    let mut session = saved(&session);
+    reorder(&mut session, "c", 1).unwrap();
+    session.undo().unwrap();
+    // `b1` was lifted there, so it goes back where it was; `mine` was not.
+    reorder(&mut session, "a", 0).unwrap();
+    let over = shown("over", &[("free", 2_500_000), ("b1", 5 * SECOND)]);
+    let main = shown("main", &[("a", 0), ("b", STILL), ("c", 2 * STILL)]);
+    assert_eq!(
+        rows(&session),
+        [
+            shown("over+row2", &[("mine", 20 * SECOND)]),
+            over,
+            main.clone()
+        ]
+    );
+    // The one that was lifted stays too once it is put there by hand, and
+    // still goes with its clip.
+    reorder(&mut session, "a", 2).unwrap();
+    put_by_hand(&mut session, "b1", 2 * SECOND);
+    let mut session = saved(&session);
+    reorder(&mut session, "a", 0).unwrap();
+    assert_eq!(
+        rows(&session),
+        [
+            shown("over+row2", &[("b1", 5 * SECOND), ("mine", 20 * SECOND)]),
+            shown("over", &[("free", 2_500_000)]),
+            main
+        ]
+    );
+}
+
+#[test]
+fn a_clip_put_on_an_opened_row_by_hand_comes_back_to_that_row() {
+    // `c1` is put over `b1` by hand. A drop takes it onto `far`, which was
+    // put on that row too, and the drop back leaves room again.
+    let clips = [
+        ("over", "free", 2_500_000, 2_500_000),
+        ("over", "b1", 5 * SECOND, SECOND),
+        ("over", "far", 12 * SECOND, 2 * SECOND),
+        ("over", "c1", 7 * SECOND, SECOND),
+    ];
+    let mut session = three(&clips, &[("b", "b1"), ("c", "c1")]);
+    reorder(&mut session, "a", 2).unwrap();
+    let drag = |id: &str, start: i64| Request::Move {
+        segment_id: id.into(),
+        track_id: "over+row2".into(),
+        start: Micros(start),
+    };
+    let both = [drag("c1", 4 * SECOND), drag("far", 7 * SECOND)];
+    session.apply(session.revision(), &both).unwrap();
+    let before = rows(&session);
+    reorder(&mut session, "c", 2).unwrap();
+    let row = |session: &Session, id: &str| -> String {
+        let has = |clips: &[(String, i64)]| clips.iter().any(|(clip, _)| clip == id);
+        let rows = rows(session);
+        rows.into_iter().find(|(_, clips)| has(clips)).unwrap().0
+    };
+    assert_eq!(row(&session, "c1"), "over+row3");
+    assert_eq!(row(&session, "far"), "over+row2");
+    reorder(&mut session, "c", 1).unwrap();
+    assert_eq!(rows(&session), before);
+}
+
+#[test]
+fn a_clip_that_stops_at_zero_stays_under_what_was_over_it() {
+    // `g` goes six seconds left with `c` and stops at zero, where `lifted`
+    // still is, over it as before.
+    let clips = [("over", "g", SECOND, SECOND), ("text", "lifted", 0, SECOND)];
+    let mut draft = three(&clips, &[]).draft().clone();
+    let mut opened = draft.tracks[1].clone();
+    opened.id = "over+row2".into();
+    opened.segments.clear();
+    let mut lifted = draft.tracks[0].segments.remove(0);
+    lifted.material_id = MaterialId::new("film");
+    lifted.target = TimeRange::new(SECOND / 2, SECOND);
+    lifted.lifted_from = Some("over".into());
+    opened.segments.push(lifted);
+    draft.tracks.insert(1, opened);
+    let mut session = Session::open(draft);
+    let group = Request::SetGroup {
+        segment_ids: ["c", "g"].map(Into::into).to_vec(),
+        group_id: "g".into(),
+    };
+    session.apply(session.revision(), &[group]).unwrap();
+    reorder(&mut session, "c", 0).unwrap();
+    assert_eq!(
+        rows(&session)[..2],
+        [
+            shown("over+row2", &[("lifted", SECOND / 2)]),
+            shown("over", &[("g", 0)]),
+        ]
+    );
+}
+
+#[test]
+fn a_clip_that_stops_at_zero_stays_over_what_it_was_over() {
+    // `g` is over `mine` and goes six seconds left with `c`. Its own row has
+    // room at zero, but there it would be under `mine`.
+    let clips = [("over", "far", 20 * SECOND, SECOND)];
+    let mut draft = three(&clips, &[]).draft().clone();
+    let own = |row: &Track| row.id.as_str() == "over";
+    let at = draft.tracks.iter().position(own).unwrap();
+    let opened = |id: &str, clip: &str, start: i64, from: Option<cutlass_model::TrackId>| {
+        let mut row = draft.tracks[at].clone();
+        row.id = id.into();
+        row.segments[0].id = clip.into();
+        row.segments[0].target = TimeRange::new(start, SECOND);
+        row.segments[0].lifted_from = from;
+        row
+    };
+    let rows_over = [
+        opened("over+row3", "g", 0, Some("over".into())),
+        opened("over+row2", "mine", SECOND / 2, None),
+    ];
+    draft.tracks.splice(at..at, rows_over);
+    let mut session = Session::open(draft);
+    let group = Request::SetGroup {
+        segment_ids: ["c", "g"].map(Into::into).to_vec(),
+        group_id: "g".into(),
+    };
+    session.apply(session.revision(), &[group]).unwrap();
+    reorder(&mut session, "c", 0).unwrap();
+    assert_eq!(
+        rows(&session)[..2],
+        [
+            shown("over+row3", &[("g", 0)]),
+            shown("over+row2", &[("mine", SECOND / 2)]),
         ]
     );
 }

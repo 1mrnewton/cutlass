@@ -80,8 +80,9 @@ pub(super) fn start_at_zero(
 }
 
 /// Stop the clips of each row in `ahead` at zero, those behind the first as
-/// far from it as they were. A drop or a delete on the packed main row is
-/// what was asked for, so one with no room there goes to a row that has it.
+/// far from it as they were, on the rows opened over it too. A drop or a
+/// delete on the packed main row is what was asked for, so one with no room
+/// there goes to a row that has it.
 fn stop_whole(
     draft: &mut Draft,
     ahead: &BTreeMap<TrackId, Vec<(SegmentId, i64)>>,
@@ -89,22 +90,34 @@ fn stop_whole(
     if ahead.is_empty() {
         return Ok(());
     }
-    let was = linkage::segments_of(draft);
     let mut moved: HashMap<SegmentId, (u8, i64)> = HashMap::new();
-    for track in &mut draft.tracks {
-        let Some(clips) = ahead.get(&track.id) else {
+    let mut at = 0;
+    while at < draft.tracks.len() {
+        let rows = at..at + carry::stack(&draft.tracks[at..]);
+        at = rows.end;
+        let rows = &mut draft.tracks[rows];
+        let clips: BTreeMap<SegmentId, i64> = (rows.iter())
+            .filter_map(|track| ahead.get(&track.id))
+            .flatten()
+            .cloned()
+            .collect();
+        let Some(first) = clips.values().min() else {
             continue;
         };
-        let first = clips.iter().map(|(_, start)| *start).min().unwrap_or(0);
         let by = first.checked_neg().ok_or(EditError::BeforeZero)?;
-        for segment in &mut track.segments {
-            if clips.iter().any(|(id, _)| id == &segment.id) {
-                let start = segment.target.start.0.checked_add(by);
-                segment.target.start.0 = start.ok_or(EditError::BeforeZero)?;
-                moved.insert(segment.id.clone(), (2, by));
+        for track in rows {
+            for segment in &mut track.segments {
+                if clips.contains_key(&segment.id) {
+                    let start = segment.target.start.0.checked_add(by);
+                    segment.target.start.0 = start.ok_or(EditError::BeforeZero)?;
+                    moved.insert(segment.id.clone(), (2, by));
+                }
             }
+            track.segments.sort_by_key(|segment| segment.target.start.0);
         }
-        track.segments.sort_by_key(|segment| segment.target.start.0);
     }
+    // The rows were laid out for these places, so what lies over what here is
+    // as it was before the edit.
+    let was = linkage::segments_of(draft);
     carry::settle(draft, &was, &moved)
 }

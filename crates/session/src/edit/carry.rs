@@ -13,7 +13,9 @@
 //! keeps its time over its main clip. It never goes to a row that was there
 //! for something else, as what is drawn over what would then change, now or
 //! at a later edit. It comes back to its own row, and the opened one goes,
-//! once an edit leaves room for it there.
+//! once an edit leaves room for it there: [`Segment::lifted_from`] keeps
+//! which row that is. A clip a person puts on an opened row has no such
+//! mark, so that row is its own and it stays.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -359,6 +361,8 @@ struct Run {
     end: i64,
     /// The row it is on, counted up from the lowest of its stack.
     from: usize,
+    /// Its own row, counted so: lower than `from` when it was lifted.
+    own: usize,
     /// 0 for clips that stayed, 1 for those the magnet pushed, 2 for those
     /// of the clip the request moved.
     rank: u8,
@@ -368,11 +372,17 @@ struct Run {
 /// clip was before the edit.
 type Level = BTreeMap<i64, (i64, Option<TimeRange>)>;
 
-fn over(level: &Level, start: i64, end: i64) -> impl Iterator<Item = &Option<TimeRange>> {
+/// The clips of `level` on screen at some time from `start` to `end`: when
+/// each is, and where it was before the edit.
+fn over(
+    level: &Level,
+    start: i64,
+    end: i64,
+) -> impl Iterator<Item = (i64, i64, Option<&TimeRange>)> {
     let clips = level.range(..end).rev();
     clips
         .take_while(move |(_, (until, _))| *until > start)
-        .map(|(_, (_, was))| was)
+        .map(|(from, (until, was))| (*from, *until, was.as_ref()))
 }
 
 /// Hold the clips the edit `changed` against their rows: it holds their
@@ -380,9 +390,11 @@ fn over(level: &Level, start: i64, end: i64) -> impl Iterator<Item = &Option<Tim
 /// were before the edit.
 ///
 /// A row and the rows opened from it are one stack. Each of its clips goes
-/// to the lowest row of the stack with room, or to a new one on top, over
-/// each clip it was drawn over before. So one that comes to lie over
-/// another goes up, and comes back down when an edit makes the room.
+/// to the lowest row of the stack with room, from its own row up, or to a
+/// new one on top, over each clip it was drawn over before. So one that
+/// comes to lie over another goes up, and comes back down when an edit makes
+/// the room. One that stayed on its own row keeps it, unless a clip it was
+/// drawn over needs that place.
 pub(super) fn settle(
     draft: &mut Draft,
     was: &Segments,
@@ -403,7 +415,7 @@ pub(super) fn settle(
             }
         }
         at += rows;
-        if any && (rows > 1 || overlaps(&stacked[0])) {
+        if any && (rows > 1 || overlaps(&stacked[0], changed)) {
             at += restack(draft, at - rows..at, was, changed);
         }
     }
@@ -430,7 +442,7 @@ pub(super) fn tidy(draft: &mut Draft, rows: &BTreeSet<TrackId>) {
 
 /// How many of `tracks`, from the first, are one stack: opened from one row
 /// and with the same settings.
-fn stack(tracks: &[Track]) -> usize {
+pub(super) fn stack(tracks: &[Track]) -> usize {
     let Some(first) = tracks.first().filter(|track| !track.is_main()) else {
         return 1;
     };
@@ -445,11 +457,54 @@ fn stack(tracks: &[Track]) -> usize {
     tracks.iter().take_while(same).count()
 }
 
-fn overlaps(track: &Track) -> bool {
-    let mut end = i64::MIN;
-    track.segments.iter().any(|segment| {
-        let over = segment.target.start.0 < end;
-        end = end.max(segment.target.end().0);
+/// How far before zero the clips of one stack start that the edit `changed`
+/// and left wholly before it. They stop at zero at the end of the edit, as
+/// in [`super::early`], so their places are held there now.
+fn ahead(stack: &[Track], changed: &HashMap<SegmentId, (u8, i64)>) -> i64 {
+    let clips = stack.iter().flat_map(|track| &track.segments);
+    let clips = clips.filter(|segment| wholly_ahead(segment, changed));
+    clips
+        .map(|segment| segment.target.start.0)
+        .min()
+        .unwrap_or(0)
+}
+
+fn wholly_ahead(segment: &Segment, changed: &HashMap<SegmentId, (u8, i64)>) -> bool {
+    segment.target.end().0 <= 0 && changed.contains_key(&segment.id)
+}
+
+/// When each clip of `track` is on screen, in that order, with `ahead` of its
+/// stack.
+fn shown<'a>(
+    track: &'a Track,
+    changed: &HashMap<SegmentId, (u8, i64)>,
+    ahead: i64,
+) -> Vec<(i64, i64, &'a SegmentId)> {
+    let clips = track.segments.iter().map(|segment| {
+        let by = if wholly_ahead(segment, changed) {
+            ahead
+        } else {
+            0
+        };
+        let (start, end) = (segment.target.start.0, segment.target.end().0);
+        (
+            start.saturating_sub(by),
+            end.saturating_sub(by),
+            &segment.id,
+        )
+    });
+    let mut shown: Vec<_> = clips.collect();
+    shown.sort_by_key(|(start, _, _)| *start);
+    shown
+}
+
+fn overlaps(track: &Track, changed: &HashMap<SegmentId, (u8, i64)>) -> bool {
+    let mut last = i64::MIN;
+    let ahead = ahead(std::slice::from_ref(track), changed);
+    let mut clips = shown(track, changed, ahead).into_iter();
+    clips.any(|(start, end, _)| {
+        let over = start < last;
+        last = last.max(end);
         over
     })
 }
@@ -463,49 +518,84 @@ fn restack(
     changed: &HashMap<SegmentId, (u8, i64)>,
 ) -> usize {
     let (top, bottom) = (rows.start, rows.end);
+    let ids: Vec<TrackId> = (draft.tracks[rows].iter().rev())
+        .map(|track| track.id.clone())
+        .collect();
+    // The row each lifted clip came from. Without that row, or on a clip
+    // that was not lifted, the one it is on.
+    let own = |segment: &Segment, from: usize| {
+        let row = segment.lifted_from.as_ref();
+        let row = row.and_then(|row| ids[..from].iter().position(|id| id == row));
+        row.unwrap_or(from)
+    };
+    let ahead = ahead(&draft.tracks[top..bottom], changed);
     let mut runs: Vec<Run> = Vec::new();
-    for (from, track) in draft.tracks[rows].iter().rev().enumerate() {
-        runs.extend(runs_of(track, from, changed));
+    let mut owns: HashMap<SegmentId, usize> = HashMap::new();
+    for (from, track) in draft.tracks[top..bottom].iter().rev().enumerate() {
+        for segment in &track.segments {
+            owns.insert(segment.id.clone(), own(segment, from));
+        }
+        runs.extend(runs_of(track, from, changed, &owns, ahead));
     }
     // From the lowest row up, so what a clip was drawn over has its place
     // before it. On one row the clips that stayed come first.
     runs.sort_by_key(|run| (run.from, run.rank));
+    let ends: HashMap<&SegmentId, (i64, i64)> = (draft.tracks[top..bottom].iter())
+        .flat_map(|track| shown(track, changed, ahead))
+        .map(|(start, end, id)| (id, (start, end)))
+        .collect();
+    let spot = |id: &SegmentId| {
+        let (start, end) = *ends.get(id)?;
+        let old = was.get(id).map(|segment| segment.target.clone());
+        Some((start, (end, old)))
+    };
+    // The clips that stayed on a row of their own, whose place is kept until
+    // they have it.
+    let mut kept: Vec<Level> = vec![Level::new(); bottom - top];
+    for run in runs
+        .iter()
+        .filter(|run| run.rank == 0 && run.own == run.from)
+    {
+        kept[run.from].extend(run.ids.iter().filter_map(spot));
+    }
     let mut levels: Vec<Level> = Vec::new();
     let mut to: HashMap<SegmentId, usize> = HashMap::new();
-    let ends: HashMap<&SegmentId, &TimeRange> = (draft.tracks[top..bottom].iter())
-        .flat_map(|track| &track.segments)
-        .map(|segment| (&segment.id, &segment.target))
-        .collect();
     for run in &runs {
         let level = if run.from == 0 && run.rank == 0 {
             0
         } else {
-            let was_over = |level: &Level| {
-                run.ids.iter().any(|id| {
-                    let (Some(now), Some(old)) = (ends.get(id), was.get(id)) else {
-                        return false;
-                    };
-                    over(level, now.start.0, now.end().0)
-                        .flatten()
-                        .any(|under| meet(under, &old.target))
+            // Whether a clip of the run is on screen with this one, as it was
+            // before the edit.
+            let met = |(from, until, other): (i64, i64, Option<&TimeRange>)| {
+                other.is_some_and(|other| {
+                    run.ids.iter().any(|id| {
+                        let (Some((start, end)), Some(old)) = (ends.get(id), was.get(id)) else {
+                            return false;
+                        };
+                        *start < until && from < *end && meet(other, &old.target)
+                    })
                 })
             };
+            let was_over = |level: &Level| over(level, run.start, run.end).any(met);
             let floor = levels.iter().rposition(was_over).map_or(0, |at| at + 1);
-            let free = |level: &Level| over(level, run.start, run.end).next().is_none();
-            let room = levels[floor..].iter().position(free);
-            room.map_or(levels.len(), |at| floor + at)
+            let free = |at: usize| {
+                let placed = levels.get(at).into_iter();
+                let mut placed = placed.flat_map(|level| over(level, run.start, run.end));
+                // One it was drawn under goes up instead.
+                let later = kept.get(at).filter(|_| at > run.from).into_iter();
+                let mut later = later.flat_map(|level| over(level, run.start, run.end));
+                placed.next().is_none() && later.all(met)
+            };
+            (floor.max(run.own)..)
+                .find(|at| free(*at))
+                .unwrap_or(levels.len())
         };
         if level >= levels.len() {
             levels.resize_with(level + 1, Level::new);
         }
-        for id in &run.ids {
-            if let Some(now) = ends.get(id) {
-                let old = was.get(id).map(|segment| segment.target.clone());
-                levels[level].insert(now.start.0, (now.end().0, old));
-            }
-            if level != run.from {
-                to.insert(id.clone(), level);
-            }
+        levels[level].extend(run.ids.iter().filter_map(spot));
+        if level != run.from {
+            to.extend(run.ids.iter().map(|id| (id.clone(), level)));
         }
     }
     if to.is_empty() {
@@ -520,9 +610,13 @@ fn restack(
     let bottom = bottom + opened;
     let mut lifted: Vec<(usize, Segment)> = Vec::new();
     for track in &mut draft.tracks[top..bottom] {
-        for segment in std::mem::take(&mut track.segments) {
+        for mut segment in std::mem::take(&mut track.segments) {
             match to.get(&segment.id) {
-                Some(&level) => lifted.push((level, segment)),
+                Some(&level) => {
+                    let own = owns.get(&segment.id).filter(|own| **own != level);
+                    segment.lifted_from = own.and_then(|own| ids.get(*own).cloned());
+                    lifted.push((level, segment));
+                }
                 None => track.segments.push(segment),
             }
         }
@@ -542,29 +636,38 @@ fn meet(one: &TimeRange, other: &TimeRange) -> bool {
 }
 
 /// The clips of `track` in runs.
-fn runs_of(track: &Track, from: usize, changed: &HashMap<SegmentId, (u8, i64)>) -> Vec<Run> {
+fn runs_of(
+    track: &Track,
+    from: usize,
+    changed: &HashMap<SegmentId, (u8, i64)>,
+    owns: &HashMap<SegmentId, usize>,
+    ahead: i64,
+) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
     // The run each distance is in now, as two can lie over each other.
     let mut open: HashMap<Option<i64>, usize> = HashMap::new();
-    for segment in &track.segments {
-        let (rank, by) = match changed.get(&segment.id) {
+    for (start, end, id) in shown(track, changed, ahead) {
+        let (rank, by) = match changed.get(id) {
             Some(&(rank, by)) => (rank, Some(by)),
             None => (0, None),
         };
-        let (start, end) = (segment.target.start.0, segment.target.end().0);
+        let own = owns.get(id).copied().unwrap_or(from);
         match open.get(&by).map(|&at| &mut runs[at]) {
             Some(run) if run.end == start => {
-                run.ids.push(segment.id.clone());
+                run.ids.push(id.clone());
                 run.end = end;
                 run.rank = run.rank.max(rank);
+                // One put here holds what touches it here too.
+                run.own = run.own.max(own);
             }
             _ => {
                 open.insert(by, runs.len());
                 runs.push(Run {
-                    ids: vec![segment.id.clone()],
+                    ids: vec![id.clone()],
                     start,
                     end,
                     from,
+                    own,
                     rank,
                 });
             }

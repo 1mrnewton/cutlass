@@ -866,7 +866,9 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             if draft.materials.get(segment.material_id.as_str()).is_none() {
                 return Err(EditError::MissingMaterial);
             }
-            let segment = extract::sound_alone(draft, track_id, (**segment).clone())?;
+            let mut segment = extract::sound_alone(draft, track_id, (**segment).clone())?;
+            // A copy of a lifted clip is where it is put.
+            segment.lifted_from = None;
             let segment = place::with_source(draft, segment)?;
             place(draft, track_id, segment)
         }

@@ -29,6 +29,8 @@ pub fn move_segment(
 
     let mut moved = segment;
     moved.target.start = start;
+    // Asked for by name, so this is its row, though the magnet opened it.
+    moved.lifted_from = None;
     let packed = super::magnet::packs(draft.config.maintrack_adsorb, &draft.tracks[to_index]);
     if !packed {
         // Clips grouped with it move along by as much once this one is in

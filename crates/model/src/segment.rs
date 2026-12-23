@@ -258,6 +258,15 @@ pub struct Segment {
         skip_serializing_if = "Option::is_none"
     )]
     pub clean_voice: Option<crate::CleanVoice>,
+    /// The track the clip was put on, when the magnet lifted it to one it
+    /// opened over that, as the clip had no room there. `None` on a clip
+    /// that is where it was put. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_lifted_from",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lifted_from: Option<crate::TrackId>,
     /// Keys this model does not name yet. Video-only fields land here.
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
@@ -346,6 +355,7 @@ impl Segment {
             fill_channel: None,
             voice: None,
             clean_voice: None,
+            lifted_from: None,
             rest: Map::new(),
         }
     }

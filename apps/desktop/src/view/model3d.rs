@@ -8,9 +8,7 @@
 use egui::{Align2, Color32, FontId, Rect, Sense, Ui, Vec2};
 
 use cutlass_eval::{ModelRig, ModelRoom};
-use cutlass_model::{
-    MAX_MODEL_LIGHT_ANGLE, MAX_MODEL_LIGHT_HEIGHT, MODEL_LIGHTS, ModelAnimation, ModelLook,
-};
+use cutlass_model::{MODEL_LIGHTS, ModelAnimation, ModelLook};
 
 use crate::shell::Shell;
 use crate::ui::{Dial, DialFace};
@@ -189,12 +187,10 @@ fn dial_row(
     (name, face, rest): (&str, DialFace, f64),
     stored: f64,
 ) -> Option<f64> {
-    let most = match face {
-        DialFace::Round => MAX_MODEL_LIGHT_ANGLE,
-        DialFace::Rise => MAX_MODEL_LIGHT_HEIGHT,
-    };
+    let (least, most) = face.reach(rest);
     let number = format!("{name} in degrees");
-    let mut value = stored;
+    // One that another light left past this one's reach shows where it is.
+    let mut value = stored.clamp(least, most);
     let mut next = None;
     ui.horizontal(|ui| {
         ui.set_min_height(Dial::SIZE);
@@ -207,7 +203,7 @@ fn dial_row(
         }
         ui.add_space(6.0);
         if let Some(typed) = number_box(ui, state, &number, ("°", value), 72.0) {
-            next = Some(typed.clamp(-most, most));
+            next = Some(typed.clamp(least, most));
         }
         let moved = stored != 0.0;
         let reset = ui

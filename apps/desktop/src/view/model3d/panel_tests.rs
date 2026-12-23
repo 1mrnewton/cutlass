@@ -325,6 +325,75 @@ fn a_typed_number_stays_and_an_escaped_one_is_left_out() {
 }
 
 #[test]
+fn a_lights_height_stops_where_the_light_is_straight_above() {
+    let folder = project("height", &[], false);
+    for (light, above) in [("studio", 52.0), ("soft", 32.0), ("hard", 52.0)] {
+        let mut shell = open(&folder);
+        shell.select(Some(SegmentId::new("robot")));
+        shell
+            .set_model_look(&ModelLook {
+                light: light.to_owned(),
+                light_angle: 10.0,
+                ..ModelLook::default()
+            })
+            .unwrap();
+        let mut harness = window(shell, "robot", TALL);
+        type_in(&mut harness, "Light height in degrees", "80");
+        assert_eq!(look(&harness).light_height, above, "{light}, typed");
+        // A press sets the keyboard on the dial, and the arrows go no farther.
+        let dial = harness.get_by_label("Light height").rect();
+        let top = dial.center() - Vec2::new(0.0, 20.0);
+        harness.hover_at(top);
+        harness.run_steps(1);
+        harness.drag_at(top);
+        harness.run_steps(1);
+        harness.drop_at(top);
+        harness.run_steps(2);
+        harness.key_press(egui::Key::ArrowUp);
+        harness.run_steps(2);
+        assert_eq!(look(&harness).light_height, above, "{light}, by arrow");
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run_steps(2);
+        assert_eq!(look(&harness).light_height, above - 1.0, "{light}, down");
+        type_in(&mut harness, "Light height in degrees", "-200");
+        assert_eq!(look(&harness).light_height, -90.0, "{light}, below");
+    }
+
+    // One stored past it, as another light left it, shows where it is and
+    // is not changed by being looked at.
+    let mut shell = open(&folder);
+    shell.select(Some(SegmentId::new("robot")));
+    let high = ModelLook {
+        light: "soft".to_owned(),
+        light_height: 52.0,
+        ..ModelLook::default()
+    };
+    shell.set_model_look(&high).unwrap();
+    let harness = window(shell, "robot", TALL);
+    assert_eq!(look(&harness), high);
+    let number = number_field(&harness, "Light height in degrees");
+    assert_eq!(number.value().as_deref(), Some("32"));
+}
+
+/// The assistant is told where each light is straight above.
+#[test]
+fn the_assistant_knows_how_high_each_light_goes() {
+    let words = include_str!("../../../../../crates/agent/src/ops.txt");
+    let above = |light: &str| {
+        let rest = f64::from(ModelRoom::named(light).key.up);
+        DialFace::Rise.reach(rest).1
+    };
+    assert_eq!(above("studio"), above("hard"));
+    let said = format!(
+        "at {} for studio and hard, {} for soft and {} for flat",
+        above("studio"),
+        above("soft"),
+        above("flat")
+    );
+    assert!(words.contains(&said), "{said}");
+}
+
+#[test]
 fn the_sections_own_reset_puts_everything_back_in_one_step() {
     let folder = project("reset", &["Walk"], false);
     let mut harness = window(open(&folder), "robot", TALL);

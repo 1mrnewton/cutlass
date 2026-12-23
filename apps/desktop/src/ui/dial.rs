@@ -44,6 +44,20 @@ impl DialFace {
         }
     }
 
+    /// The least and the most a value goes with its needle resting at
+    /// `rest`: all the way round, or to straight down and straight up. Past
+    /// those the number would change and the needle stand still.
+    pub fn reach(self, rest: f64) -> (f64, f64) {
+        let most = self.most();
+        match self {
+            Self::Round => (-most, most),
+            Self::Rise => (
+                (-most - rest).clamp(-most, 0.0),
+                (most - rest).clamp(0.0, most),
+            ),
+        }
+    }
+
     /// Which way on the screen the needle points at `degrees`.
     fn points(self, degrees: f64) -> Vec2 {
         let (sin, cos) = degrees.to_radians().sin_cos();
@@ -76,7 +90,8 @@ impl DialFace {
             Self::Round => wrapped(value),
             Self::Rise => value,
         };
-        Some(value.round().clamp(-self.most(), self.most()) + 0.0)
+        let (least, most) = self.reach(rest);
+        Some(value.round().clamp(least, most) + 0.0)
     }
 
     /// Where the needle points with `value` degrees off its `rest`.
@@ -128,7 +143,7 @@ impl Widget for Dial<'_> {
         let (rect, mut response) =
             ui.allocate_exact_size(Vec2::splat(Self::SIZE), Sense::click_and_drag());
         let middle = rect.center();
-        let most = self.face.most();
+        let (least, most) = self.face.reach(self.rest);
         let mut next = *self.value;
         if response.is_pointer_button_down_on()
             && let Some(pointer) = response.interact_pointer_pos()
@@ -167,7 +182,7 @@ impl Widget for Dial<'_> {
                 by
             });
         }
-        let next = next.clamp(-most, most);
+        let next = next.clamp(least, most);
         if next != *self.value {
             *self.value = next;
             response.mark_changed();
@@ -256,6 +271,23 @@ mod tests {
         // Behind the upright it stays up, or down.
         assert_eq!(rise(-20.0, -5.0), Some(90.0));
         assert_eq!(rise(-20.0, 5.0), Some(-90.0));
+    }
+
+    #[test]
+    fn every_value_within_reach_moves_the_needle() {
+        for (face, rest, reach) in [
+            (DialFace::Round, -36.0, (-180.0, 180.0)),
+            (DialFace::Rise, 0.0, (-90.0, 90.0)),
+            (DialFace::Rise, 58.0, (-90.0, 32.0)),
+            (DialFace::Rise, -60.0, (-30.0, 90.0)),
+            (DialFace::Rise, 90.0, (-90.0, 0.0)),
+        ] {
+            assert_eq!(face.reach(rest), reach);
+        }
+        let (least, most) = DialFace::Rise.reach(58.0);
+        assert_eq!(DialFace::Rise.shown(most, 58.0), 90.0);
+        assert_eq!(DialFace::Rise.shown(most - 1.0, 58.0), 89.0);
+        assert_eq!(DialFace::Rise.shown(least, 58.0), -32.0);
     }
 
     #[test]

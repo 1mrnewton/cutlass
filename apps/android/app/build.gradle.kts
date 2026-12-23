@@ -129,6 +129,16 @@ android {
     sourceSets.getByName("androidTest").assets.srcDir("../../../crates/engine/fixtures")
 }
 
+// The debug build keeps the names in the Rust library: the app's own log
+// (Logs/cutlass.log) names the calls that led to a Rust panic from them. A
+// release has them taken out; its log gives addresses, which
+// panic-names.sh turns into names with the symbols kept in the bundle.
+androidComponents {
+    onVariants(selector().withBuildType("debug")) { variant ->
+        variant.packaging.jniLibs.keepDebugSymbols.add("**/libcutlass_ffi_bindings.so")
+    }
+}
+
 dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)

@@ -7,8 +7,9 @@
 //! ```
 //!
 //! After the two files, in any order: the size of one picture; the moment of
-//! the model's first animation in seconds; the turns, each a tilt and a turn
-//! in degrees; `light=` with presets, or `all`, a row for each; `dial=` with
+//! the model's animation in seconds, or `times=` with several, a row for
+//! each; `play=` with the animation's number or `none`; the turns, each a
+//! tilt and a turn in degrees; `size=` with the clip's scale; `light=` with presets, or `all`, a row for each; `dial=` with
 //! the light's angle and height; and `ground=` with `grey`, `white`, `black`
 //! or a file of raw RGBA bytes the size of one picture.
 
@@ -34,10 +35,11 @@ fn main() -> Result<(), Failure> {
     let mut file = || {
         args.next()
             .map(PathBuf::from)
-            .ok_or("usage: model_sheet <in.glb> <out.png> [WxH] [seconds] [tilt,turn ...] [light=] [dial=] [ground=]")
+            .ok_or("usage: model_sheet <in.glb> <out.png> [WxH] [seconds] [times=] [play=] [tilt,turn ...] [size=] [light=] [dial=] [ground=]")
     };
     let (from, to) = (file()?, file()?);
-    let (mut size, mut seconds, mut turns) = ((640_u32, 480_u32), 0.0, Vec::new());
+    let (mut size, mut times, mut turns) = ((640_u32, 480_u32), vec![0.0], Vec::new());
+    let (mut play, mut scale) = (Play::First, 1.0);
     let mut lights = vec![MODEL_LIGHTS[0].id.to_owned()];
     let (mut dial, mut ground) = ((0.0, 0.0), "grey".to_owned());
     for arg in args {
@@ -45,6 +47,15 @@ fn main() -> Result<(), Failure> {
             lights = match names {
                 "all" => MODEL_LIGHTS.map(|light| light.id.to_owned()).to_vec(),
                 names => names.split(',').map(str::to_owned).collect(),
+            };
+        } else if let Some(list) = arg.strip_prefix("times=") {
+            times = list.split(',').map(str::parse).collect::<Result<_, _>>()?;
+        } else if let Some(by) = arg.strip_prefix("size=") {
+            scale = by.parse()?;
+        } else if let Some(name) = arg.strip_prefix("play=") {
+            play = match name {
+                "none" => Play::Still,
+                number => Play::Number(number.parse()?),
             };
         } else if let Some(to) = arg.strip_prefix("dial=") {
             let (angle, height) = to.split_once(',').ok_or("dial=angle,height")?;
@@ -56,7 +67,7 @@ fn main() -> Result<(), Failure> {
         } else if let Some((tilt, turn)) = arg.split_once(',') {
             turns.push((tilt.parse::<f64>()?, turn.parse::<f64>()?));
         } else {
-            seconds = arg.parse()?;
+            times = vec![arg.parse()?];
         }
     }
     if turns.is_empty() {
@@ -82,13 +93,16 @@ fn main() -> Result<(), Failure> {
         file => std::fs::read(file)?,
     };
     let mut pictures = Vec::new();
-    let all = lights
+    let rows = lights
         .iter()
-        .flat_map(|light| turns.iter().map(move |turn| (light, turn)));
-    for (light, (tilt, turn)) in all {
+        .flat_map(|light| times.iter().map(move |seconds| (light, *seconds)));
+    let all = rows.flat_map(|row| turns.iter().map(move |turn| (row, turn)));
+    for ((light, seconds), (tilt, turn)) in all {
         let draft = Draft::empty("sheet");
         let mut segment = Segment::new("clip", "model", TimeRange::new(0, 1_000_000));
         segment.clip.space.on = true;
+        segment.uniform_scale.on = true;
+        segment.uniform_scale.value = scale;
         segment.clip.space.rotation_x = *tilt;
         segment.clip.space.rotation_y = *turn;
         segment.model = Some(ModelLook {
@@ -97,7 +111,7 @@ fn main() -> Result<(), Failure> {
             light_height: dial.1,
             ..ModelLook::default()
         });
-        let pose = model.pose(seconds, Play::First, true);
+        let pose = model.pose(seconds, play, true);
         let ground = CpuBytes::new(width, height, ground.clone())?;
         let mut layers = vec![GpuLayer {
             source: GpuSource::Rgba(ground),
@@ -123,11 +137,11 @@ fn main() -> Result<(), Failure> {
         renderer.draw_frame(&canvas, &frame)?;
         pictures.push(renderer.read(&canvas)?);
         println!(
-            "{light} {tilt},{turn}: {:.1?} drawn and read",
+            "{light} {seconds} s {tilt},{turn}: {:.1?} drawn and read",
             start.elapsed()
         );
     }
-    // The turns side by side, a row for each light.
+    // The turns side by side, a row for each light and moment.
     let line = width as usize * 4;
     let sheet: Vec<u8> = pictures
         .chunks(turns.len())
@@ -139,7 +153,10 @@ fn main() -> Result<(), Failure> {
         })
         .copied()
         .collect();
-    let size = (width * turns.len() as u32, height * lights.len() as u32);
+    let size = (
+        width * turns.len() as u32,
+        height * (lights.len() * times.len()) as u32,
+    );
     std::fs::write(&to, png(size.0, size.1, sheet)?)?;
     println!(
         "{} triangles, {} MB on the GPU, written to {}",

@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use cutlass_ffi::{AiDevice, AiModel, PhoneAiJob, SegmentId};
+use cutlass_ffi::{AiDevice, AiModel, Home, PhoneAiJob, SegmentId};
 
 use crate::{Editor, EditorError, open_home};
 
@@ -94,11 +94,12 @@ pub fn set_ai_device(device: String) {
     cutlass_ffi::set_ai_device(&device);
 }
 
-/// The model `model` is in the Cutlass folder at `root`.
+/// The model `model` is in the Cutlass folder at `root`. It looks at the
+/// model's files only and waits for nothing, so the main thread may ask.
 #[uniffi::export]
 #[must_use]
 pub fn ai_model_ready(root: String, model: AiModelKind) -> bool {
-    open_home(&root).is_ok_and(|home| cutlass_ffi::ai_model_ready(&home, model.into()))
+    Home::at(root).is_ok_and(|home| cutlass_ffi::ai_model_ready(&home, model.into()))
 }
 
 /// What to ask before `model` downloads.

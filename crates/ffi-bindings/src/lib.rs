@@ -4393,6 +4393,44 @@ mod tests {
         }
     }
 
+    /// The iPhone asks after every edit, on its main thread, just after the
+    /// edit's save was handed over.
+    #[cfg(unix)]
+    #[test]
+    fn a_model_is_looked_for_while_a_save_is_still_writing() {
+        use std::time::Duration;
+
+        let temp = Temp::new();
+        let editor = temp.open();
+        // A pipe where the save puts its first file: the write waits in the
+        // open until something reads it.
+        let timelines = PathBuf::from(temp.project()).join("Timelines");
+        let timeline = std::fs::read_dir(&timelines)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.join("draft_info.json").is_file())
+            .unwrap();
+        let pipe = timeline.join(".draft_info.json.saving");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        editor.save().unwrap();
+
+        let (send, answer) = std::sync::mpsc::channel();
+        let root = temp.root();
+        std::thread::spawn(move || {
+            send.send(crate::ai::ai_model_ready(
+                root,
+                crate::ai::AiModelKind::Voice,
+            ))
+        });
+        let ready = answer.recv_timeout(Duration::from_secs(5));
+        // Let the save go on before anything can fail.
+        let written = std::fs::read(&pipe).unwrap();
+        assert!(!written.is_empty(), "the save was not waiting");
+        drop(editor);
+        assert_eq!(ready, Ok(false));
+    }
+
     #[test]
     fn dropping_the_editor_waits_for_its_host_to_close() {
         // The host thread owns the GPU device. A drop that returned before

@@ -9,7 +9,7 @@
 //! models than fit in memory, one after another, so past [`MOST`] those no
 //! frame has asked for lately go before that, and are read again when they
 //! are next shown. A file that did not read is remembered with why, until it
-//! changes on disk. The one exception is a model just imported, which
+//! changes on disk, which a preview notices without an edit. The one exception is a model just imported, which
 //! [`lent`] holds until it is asked for.
 
 use std::collections::{HashMap, HashSet};
@@ -384,6 +384,14 @@ struct Kept {
 }
 
 impl Kept {
+    /// Whether the file was read and refused.
+    fn failed(&self) -> bool {
+        match &self.held {
+            Held::Made(made) => made.is_err(),
+            Held::Reading(job) => matches!(job.made(), Some(Err(_))),
+        }
+    }
+
     /// About what it holds in memory.
     fn bytes(&self) -> usize {
         match &self.held {
@@ -585,7 +593,10 @@ impl State {
         let frame = self.frame;
         if let Some(kept) = self.kept.get_mut(path) {
             kept.used = frame;
-            let same = kept.checked == self.revision || {
+            // One that did not read may be put right with no edit made. An
+            // export keeps to what it found, as it does for a model.
+            let settled = wait || !kept.failed();
+            let same = settled && kept.checked == self.revision || {
                 kept.checked = self.revision;
                 Stamp::of(path) == Some(kept.stamp)
             };

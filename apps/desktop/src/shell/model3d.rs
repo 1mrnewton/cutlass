@@ -619,4 +619,30 @@ pub(super) mod tests {
         broken.seek(Micros(160_000));
         settle(&mut broken);
     }
+
+    /// The person is told what is wrong with the file, and exports it again
+    /// over the bad one.
+    #[test]
+    fn a_models_file_put_right_is_drawn_with_no_edit_and_no_seek() {
+        let Some(state) = window_gpu() else { return };
+        let temp = Temp::new();
+        let file = temp.path.join("car.glb");
+        let mut desktop = open(&temp);
+        std::fs::write(&file, b"not a model at all").unwrap();
+        desktop.attach_gpu(&state);
+        desktop.seek(Micros(150_000));
+        settle(&mut desktop);
+        assert!(desktop.model_notice().is_some());
+        let without = desktop.gpu.as_ref().unwrap().read().unwrap();
+        // Nothing changed, so nothing is drawn again.
+        desktop.preview_texture().unwrap().expect("a frame");
+        assert!(!desktop.preview_pending());
+
+        std::fs::write(&file, triangle().bytes()).unwrap();
+        settle(&mut desktop);
+        assert_eq!(desktop.model_notice(), None);
+        assert_eq!(desktop.model_loading(), None);
+        let with = desktop.gpu.as_ref().unwrap().read().unwrap();
+        assert!(without != with, "the model is drawn");
+    }
 }

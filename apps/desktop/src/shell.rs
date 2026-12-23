@@ -1149,6 +1149,8 @@ pub struct Shell {
     /// The revision of the open draft the picture on the canvas was drawn
     /// from. `None` while a render plays in its place.
     shown_revision: std::cell::Cell<Option<u64>>,
+    /// Why a 3D model is not in the picture on the canvas, when one is not.
+    shown_without: Option<String>,
     /// The playhead is being dragged, so the preview shows a clip's picture
     /// on its way to the asked one.
     scrubbing: bool,
@@ -1294,6 +1296,7 @@ impl Shell {
             export_unmade: Unmade::default(),
             preview_stale: false,
             shown_revision: std::cell::Cell::new(None),
+            shown_without: None,
             scrubbing: false,
             preview_error: None,
             chrome: Chrome::default(),
@@ -3114,6 +3117,9 @@ impl Shell {
     /// [`Self::attach_gpu`]. A frame already on the canvas is not drawn again.
     pub fn preview_texture(&mut self) -> Result<Option<(egui::TextureId, [u32; 2])>, ShellError> {
         let time = self.sample_time().0;
+        // The file of a model left out was changed: with no edit made, what
+        // is on the canvas is still the picture asked for by its key.
+        let mended = self.shown_without.is_some() && self.shown_without != self.model_notice();
         let main = self.session.as_ref().ok_or(ShellError::NoProject)?;
         // A render standing for this stretch plays in its place; else
         // pre-processed clips play their files.
@@ -3147,6 +3153,9 @@ impl Shell {
             time,
             quality: self.settings.playback.preview_quality,
         };
+        if mended {
+            gpu.forget();
+        }
         if let Some(shown) = gpu.shown(&key) {
             self.shown_revision.set(revision);
             return Ok(Some(shown));
@@ -3187,6 +3196,7 @@ impl Shell {
             gpu.forget();
         }
         self.preview_stale = stale;
+        self.shown_without = self.model_notice();
         Ok(Some(shown))
     }
 

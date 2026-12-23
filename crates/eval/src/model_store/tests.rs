@@ -138,6 +138,27 @@ fn a_file_that_does_not_read_is_remembered_until_it_changes() {
     assert_eq!(reads(&path), 2);
 }
 
+/// The preview says what is wrong with it, and a person puts it right in
+/// another app, not with an edit here.
+#[test]
+fn a_file_put_right_is_read_again_for_a_preview_with_no_edit_made() {
+    let folder = Folder::new();
+    let path = folder.file("mended.glb", b"not a model");
+    let models = Models::default();
+    assert!(models.get(&path, true).is_none());
+    assert!(models.get(&path, false).is_none());
+    assert!(!models.take_waiting(), "known to be broken");
+    folder.file("mended.glb", &triangle().bytes());
+    // An export goes on as it began.
+    assert!(models.get(&path, true).is_none());
+    assert_eq!(reads(&path), 1);
+    assert!(models.get(&path, false).is_none());
+    assert!(models.take_waiting(), "it is on its way");
+    assert!(models.get(&path, true).is_some());
+    assert!(models.get(&path, false).is_some());
+    assert_eq!(reads(&path), 2);
+}
+
 #[test]
 fn a_missing_file_is_looked_for_each_time_and_a_folder_is_none() {
     let folder = Folder::new();

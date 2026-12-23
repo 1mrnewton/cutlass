@@ -126,6 +126,7 @@ struct EditorScreen: View {
                 if StepBench.project != nil { await StepBench.run(model) }
                 if EditBench.project != nil { await EditBench.run(model) }
                 if DownloadBench.project != nil { await DownloadBench.run(model) }
+                if VoiceBench.on { VoiceBench.run(model, panel: { panel = $0 ? .textToSpeech : nil }, home: home) }
                 if Bench.project != nil { await Bench.run(model) }
                 if AIBench.steps != nil { await AIBench.run(model) }
                 if GapsBench.steps != nil { await GapsBench.run(model) }

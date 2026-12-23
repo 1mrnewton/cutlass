@@ -143,6 +143,9 @@ final class EditorModel {
     var voicePicked = ""
     /// The speed picked last; 1 is the voice's own pace.
     var voiceSpeed: Double = 1
+    /// The Text to speech panels on screen: one, or two for a moment while
+    /// one takes the place of another.
+    var voicePanels = 0
     /// Plays a voice's sample.
     var voicePlayer: AVAudioPlayer?
     /// A clip being measured for Stabilize: its id and how far it is.

@@ -148,6 +148,8 @@ extension EditorModel {
                 self.voiceWork = nil
                 self.voiceListener = nil
                 switch result {
+                // The panel closed meanwhile: nobody waits to hear a sample.
+                case .success where ask.job == .sample && self.voicePanels == 0: break
                 case .success: self.run(ask.job)
                 case let .failure(error):
                     if listener.wasStopped {
@@ -166,15 +168,36 @@ extension EditorModel {
         voiceListener?.stop()
     }
 
-    /// The panel closed: stop a sample that plays and give the model's
-    /// memory back. A job under way keeps the model until it is done.
-    func closeVoice() {
-        voicePlayer?.stop()
-        voicePlayer = nil
-        if voiceWork == nil { releaseVoice() }
+    /// The panel came on screen. While one is there the model stays loaded
+    /// between samples.
+    func openVoice() {
+        voicePanels += 1
     }
 
-    private func run(_ job: VoiceJob) {
+    /// The panel left the screen, whichever way: its button, the selection
+    /// cleared, or Home. Stop a sample that plays or is being made, and give
+    /// back the model's memory, over a gigabyte. Speech for the timeline
+    /// goes on, and Rust lets the model go after it.
+    func closeVoice() {
+        voicePanels -= 1
+        guard voicePanels == 0 else { return }
+        voicePlayer?.stop()
+        voicePlayer = nil
+        if voiceWork == nil {
+            Self.letVoiceGo()
+        } else if voiceWork?.sample == true, voiceWork?.stage != .downloading {
+            stopVoice()
+        }
+    }
+
+    private static func letVoiceGo() {
+        #if DEBUG
+        VoiceBench.loaded = false
+        #endif
+        releaseVoice()
+    }
+
+    func run(_ job: VoiceJob) {
         guard let editor else { return }
         voiceWork = VoiceWork(stage: .loading, sample: job == .sample)
         let listener = makeVoiceListener()
@@ -194,6 +217,9 @@ extension EditorModel {
                     try editor.save()
                     return .placed(lines)
                 case .sample:
+                    #if DEBUG
+                    if VoiceBench.on { return .sample(try VoiceBench.sample(listener)) }
+                    #endif
                     return .sample(try voiceSample(
                         root: root, memory: memory, voice: voice, speed: speed,
                         progress: listener))
@@ -203,6 +229,10 @@ extension EditorModel {
                 StayAwake.keep("speech", false)
                 self.voiceWork = nil
                 self.voiceListener = nil
+                // A sample leaves the model loaded for the next one, but the
+                // panel that would ask is gone.
+                let left = job == .sample && self.voicePanels == 0
+                if left { Self.letVoiceGo() }
                 switch result {
                 case let .success(.placed(lines)):
                     self.reload()
@@ -210,7 +240,7 @@ extension EditorModel {
                         ? "The speech is on the timeline"
                         : "\(lines) lines of speech are on the timeline")
                 case let .success(.sample(file)):
-                    self.play(sample: file)
+                    if !left { self.play(sample: file) }
                 case let .failure(error):
                     if case let EditorError.Failed(message) = error, message == "stopped" { return }
                     self.show(error)
@@ -294,7 +324,7 @@ struct TextToSpeechPanel: View {
     var body: some View {
         let _ = model.edits
         let lines = model.speechLineCount(clip)
-        PanelFrame(title: "Text to speech", close: { model.closeVoice(); close() }) {
+        PanelFrame(title: "Text to speech", close: close) {
             VStack(alignment: .leading, spacing: 12) {
                 if !refusal.isEmpty {
                     Text(refusal)
@@ -321,7 +351,9 @@ struct TextToSpeechPanel: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .onDisappear { model.closeVoice() }
         .onAppear {
+            model.openVoice()
             voiceList = voices()
             refusal = model.voiceRefusal()
             if model.voiceWork == nil { model.loadVoiceChoice() }

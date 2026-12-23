@@ -59,8 +59,9 @@ pub(crate) const MAX_RECORDS: usize = 400_000;
 
 /// The most objects a file may hold in all: two million.
 ///
-/// Each takes hundreds of bytes in memory. A keyframe is one, so this is
-/// one on every frame of over nine hours at 60 frames a second.
+/// Each takes hundreds of bytes in memory. A keyframe is three, itself and
+/// its two handles, so this is one on every frame of three hours at 60
+/// frames a second.
 pub(crate) const MAX_OBJECTS: usize = 2_000_000;
 
 /// The most values of any kind a file may hold in all: sixteen million.
@@ -68,6 +69,13 @@ pub(crate) const MAX_OBJECTS: usize = 2_000_000;
 /// A number the model keeps as it found it takes 32 bytes in memory for the
 /// two it has in the file.
 pub(crate) const MAX_VALUES: usize = 16_000_000;
+
+/// The most materials one clip may name beside its own: four thousand.
+///
+/// Each is looked for among all the file's materials every time the clip is
+/// drawn, so a clip that named a million of them took hours a frame. A
+/// clip names about ten: its speed, its animation, its masks and effects.
+pub(crate) const MAX_CLIP_REFS: usize = 4_000;
 
 /// Which bound a project file went past.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +88,8 @@ pub enum JsonLimit {
     Items,
     /// The file holds more than `MAX_RECORDS` materials, rows and clips.
     Records,
+    /// One clip names more than `MAX_CLIP_REFS` materials, four thousand.
+    ClipRefs,
     /// The file holds more than `MAX_OBJECTS` objects, two million, or more
     /// than `MAX_VALUES` values, sixteen million.
     Total,
@@ -100,6 +110,10 @@ impl fmt::Display for JsonLimit {
             Self::Records => write!(
                 formatter,
                 "the file holds more than {MAX_RECORDS} materials, rows and clips"
+            ),
+            Self::ClipRefs => write!(
+                formatter,
+                "a clip names more than {MAX_CLIP_REFS} materials"
             ),
             Self::Total => write!(
                 formatter,
@@ -190,6 +204,8 @@ enum At {
     /// A list of records: a pool of materials, `tracks` or `segments`.
     Records,
     Record,
+    /// The materials a clip names beside its own.
+    Refs,
 }
 
 impl At {
@@ -198,6 +214,7 @@ impl At {
         match (self, key) {
             (Self::Pools, _) | (_, "tracks" | "segments") => Self::Records,
             (_, "materials") => Self::Pools,
+            (Self::Record, "extra_material_refs") => Self::Refs,
             _ => Self::Any,
         }
     }
@@ -319,6 +336,9 @@ impl<'de> de::Visitor<'de> for Walk<'_> {
         while seq.next_element_seed(item)?.is_some() {
             items += 1;
             self.count(items)?;
+            if self.at == At::Refs && items > MAX_CLIP_REFS {
+                return Err(self.refuse(JsonLimit::ClipRefs));
+            }
         }
         Ok(())
     }
@@ -375,8 +395,8 @@ mod tests {
     use serde_json::Value;
 
     use super::{
-        JsonLimit, MAX_ITEMS, MAX_OBJECTS, MAX_RECORDS, MAX_STRING_BYTES, MAX_VALUES, check_limits,
-        parse_draft, parse_value, write_draft,
+        JsonLimit, MAX_CLIP_REFS, MAX_ITEMS, MAX_OBJECTS, MAX_RECORDS, MAX_STRING_BYTES,
+        MAX_VALUES, check_limits, parse_draft, parse_value, write_draft,
     };
 
     #[test]
@@ -394,6 +414,29 @@ mod tests {
         );
         assert_eq!(value["tracks"][0]["segments"][0]["clip"]["future_clip"], 2);
         assert_eq!(value["tracks"][0]["segments"][0]["id"], "s");
+    }
+
+    #[test]
+    fn a_clip_that_names_too_many_materials_is_refused() {
+        let path = Path::new("draft_info.json");
+        let file = |refs: usize| {
+            let names = vec!["\"x\""; refs].join(",");
+            format!(
+                r#"{{"id":"D","version":1,"tracks":[{{"id":"t","type":"video","segments":[{{"id":"s","material_id":"m","target_timerange":{{"start":0,"duration":1}},"extra_material_refs":[{names}]}}]}}]}}"#
+            )
+        };
+        let draft = parse_draft(file(MAX_CLIP_REFS).as_bytes(), path).unwrap();
+        assert_eq!(
+            draft.tracks[0].segments[0].extra_material_refs.len(),
+            MAX_CLIP_REFS
+        );
+        assert!(matches!(
+            parse_draft(file(MAX_CLIP_REFS + 1).as_bytes(), path),
+            Err(crate::StoreError::TooLarge {
+                limit: JsonLimit::ClipRefs,
+                ..
+            })
+        ));
     }
 
     #[test]

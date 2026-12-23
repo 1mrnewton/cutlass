@@ -2070,6 +2070,10 @@ impl Shell {
         self.open_socket();
         self.waiting_imports.clear();
         let recent = crate::plain_path::full_path(path).unwrap_or_else(|_| path.to_path_buf());
+        // One noted by an earlier build, with the prefix it kept on Windows.
+        self.settings
+            .recent_projects
+            .retain(|noted| crate::plain_path::plain(noted.clone()) != recent);
         self.settings.note_recent(&recent);
         self.save_settings();
         self.playhead = Micros(0);
@@ -12896,7 +12900,7 @@ mod tests {
         desktop.open_folder(&elsewhere).unwrap();
         assert!(desktop.notice().is_empty(), "{}", desktop.notice());
         let saved = cutlass_settings::load(&settings_file).unwrap();
-        let canonical = elsewhere.canonicalize().unwrap();
+        let canonical = crate::plain_path::full_path(&elsewhere).unwrap();
         assert_eq!(saved.settings.recent_projects, vec![canonical.clone()]);
         let projects_root = temp.path.join("projects");
         let recent = desktop.recent_projects(&projects_root);
@@ -14123,7 +14127,7 @@ mod tests {
         let stored = desktop.draft().unwrap().materials.videos[0].path.clone();
         assert_eq!(
             PathBuf::from(&stored),
-            picture.canonicalize().unwrap(),
+            crate::plain_path::full_path(&picture).unwrap(),
             "the project keeps the file's own path"
         );
         let copies = |path: &Path| {

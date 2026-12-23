@@ -17,14 +17,6 @@ fn time(value: &Value) -> Micros {
     Micros(value.as_i64().unwrap())
 }
 
-/// As near as the phones had to be to each other to count as one answer.
-fn close(ours: f64, theirs: &Value, what: &str) {
-    assert!(
-        (ours - number(theirs)).abs() < 0.01,
-        "{what}: {ours}, not {theirs}"
-    );
-}
-
 /// A time within 0.01 point at `zoom`, or the microsecond a cut may lose.
 fn close_time(ours: Micros, theirs: &Value, zoom: f64, what: &str) {
     let apart = (ours.0 - time(theirs).0).abs();
@@ -125,6 +117,7 @@ fn a_held_clip_shows_where_the_phones_showed_it() {
                 close_time(edge, &answer["edge_us"], zoom, name);
                 (cut, width, shown, 0.0, push, lead)
             }
+            HeldPlace::Reorder { .. } => panic!("{name}"),
         };
         close(points(clip.start) + left, &answer["left"], name);
         close(left, &answer["cut_left"], name);
@@ -146,7 +139,7 @@ fn a_held_clip_shows_where_the_phones_showed_it() {
         let edge = match strip.drop_held(dx, dy, playhead) {
             Dropped::Move { start, .. } => start,
             Dropped::Trim { time, .. } => time,
-            Dropped::Nothing => panic!("{name}"),
+            Dropped::Nothing | Dropped::Reorder { .. } => panic!("{name}"),
         };
         assert_eq!(edge, time(&answer["drop_us"]), "{name}");
     }
@@ -275,7 +268,7 @@ fn begin(strip: &mut StripTouch, id: &str, grab: Grab) -> u64 {
 fn moved(look: &HeldLook) -> (f64, f64, Option<f64>) {
     match look.place {
         HeldPlace::Move { x, y, opens_y } => (x, y, opens_y),
-        HeldPlace::Trim { .. } => panic!("{look:?}"),
+        HeldPlace::Trim { .. } | HeldPlace::Reorder { .. } => panic!("{look:?}"),
     }
 }
 
@@ -664,6 +657,7 @@ fn places_and_times_off_the_scale_do_not_move_the_clip_wrong() {
                 match look.place {
                     HeldPlace::Move { x, .. } => assert!(x.is_finite()),
                     HeldPlace::Trim { width, .. } => assert!(width >= LEAST_WIDTH),
+                    HeldPlace::Reorder { .. } => panic!("{look:?}"),
                 }
                 strip.drop_held(dx, dx, Micros(playhead));
             }

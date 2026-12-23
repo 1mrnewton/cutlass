@@ -142,13 +142,16 @@ fn move_and_land(snap: &DragSnap, step: usize, spot: Spot) {
 
 /// A strip on `draft` with the overlays open and a clip held by `grab`, its
 /// snapping come. An overlay is moved; a main clip is trimmed, as everything
-/// behind it is pushed.
+/// behind it is pushed, or reordered, which snaps to nothing.
 fn holding(draft: &Draft, grab: Grab) -> StripTouch {
     let id = SegmentId::new(if grab == Grab::Move { "1-125" } else { "2-125" });
     let mut strip = StripTouch::new();
     strip.set_view(390.0, 300.0, PIXEL_SIZE);
     strip.set_lanes(phone_lanes(draft), Some(RowGroup::Overlays));
     let begun = strip.begin(&id, grab, Micros(9_000_000)).unwrap();
+    if grab == Grab::Reorder {
+        return strip;
+    }
     let snap = DragSnap::new(draft, &id, grab.edge(), begun.snap).unwrap();
     let given = strip.give_snap(begun.look.drag, Arc::new(snap), Micros(9_000_000));
     assert!(given.is_some());
@@ -223,7 +226,7 @@ fn a_finger_move_does_not_search_the_whole_project_again() {
 #[test]
 fn a_whole_drag_call_does_not_search_the_project_again() {
     let draft = with_effects(large(3));
-    for grab in [Grab::Move, Grab::TrimStart, Grab::TrimEnd] {
+    for grab in [Grab::Move, Grab::TrimStart, Grab::TrimEnd, Grab::Reorder] {
         let mut strip = holding(&draft, grab);
         for (dy, what) in DOWN {
             let (_, fastest) = timed(9, |step| drag(&mut strip, step, dy));
@@ -347,6 +350,7 @@ fn the_time_a_finger_move_takes_on_a_large_project() {
         for (grab, what) in [
             (Grab::TrimStart, "drag, a start trim"),
             (Grab::TrimEnd, "drag, an end trim"),
+            (Grab::Reorder, "drag, a reorder"),
         ] {
             let mut strip = holding(&draft, grab);
             line(refs, what, timed(201, |step| drag(&mut strip, step, 0.0)));

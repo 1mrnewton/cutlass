@@ -23,6 +23,7 @@ use cutlass_session::{Micros, SegmentId};
 use crate::timeline::{PhoneClip, PhoneLane};
 
 mod held;
+mod reorder;
 
 pub use held::{Dropped, Grab, HeldLook, HeldPlace, HeldStart, Tick};
 
@@ -214,6 +215,7 @@ impl StripTouch {
         if pixel_size.is_finite() && pixel_size > 0.0 {
             self.view.pixel_size = pixel_size;
         }
+        self.keep_squares();
         self.scroll_to(self.scroll)
     }
 

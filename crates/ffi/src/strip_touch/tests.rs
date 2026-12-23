@@ -5,6 +5,7 @@ use super::*;
 
 mod held;
 mod held_host;
+mod reorder;
 
 const ROWS: &str = include_str!("../../tests/data/strip/rows.json");
 
@@ -172,6 +173,14 @@ fn strip(case: &Value) -> (StripTouch, StripRows) {
 fn near(ours: f64, theirs: &Value, what: &str) {
     assert!(
         (ours - number(theirs)).abs() < 1e-6,
+        "{what}: {ours}, not {theirs}"
+    );
+}
+
+/// As near as the phones had to be to each other to count as one answer.
+fn close(ours: f64, theirs: &Value, what: &str) {
+    assert!(
+        (ours - number(theirs)).abs() < 0.01,
         "{what}: {ours}, not {theirs}"
     );
 }

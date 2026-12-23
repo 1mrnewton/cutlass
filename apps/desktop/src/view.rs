@@ -258,9 +258,12 @@ pub struct ViewState {
     export_format: cutlass_export::MovieFormat,
     /// A typed bitrate in Mbps, used instead of the quality step.
     export_mbps: Option<String>,
-    /// The file the dialog asks to replace, and the place it was headed
-    /// for when it asked: the agreement holds for that place only.
+    /// The files the dialog asks to replace, and the place it was headed
+    /// for when it asked: the agreement holds for that place and those
+    /// files only.
     replace_prompt: Option<ReplaceAsk>,
+    /// The project the place in `export_path` was picked for.
+    export_project: Option<std::path::PathBuf>,
     /// Where the export in the making goes; empty until the save panel
     /// names it, and empty again once that export starts or is given up.
     export_path: String,
@@ -413,6 +416,7 @@ impl Default for ViewState {
             export_format: cutlass_export::MovieFormat::Mp4,
             export_mbps: None,
             replace_prompt: None,
+            export_project: None,
             export_path: String::new(),
             ask_still: false,
             preview_zoom: None,
@@ -11683,7 +11687,8 @@ fn export_dialog(
         view.export.audio.ceiling = draft.mastering.ceiling;
         view.export.audio.loudness = draft.mastering.loudness;
     }
-    let question = replace_asked(view).map(|taken| format!("Replace {}?", taken.display()));
+    keep_export_place_of(shell, view);
+    let question = replace_asked(view).map(replace_question);
     let foot = widgets::SheetFoot {
         confirm: "Export",
         ready: shell.job().is_none(),
@@ -11713,13 +11718,14 @@ fn export_dialog(
     }
 }
 
-/// A file in the way of an export, as the dialog asks about it.
+/// The files in the way of an export, as the dialog asks about them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ReplaceAsk {
-    /// Where the export was headed when the file was found.
+    /// Where the export was headed when the files were found.
     target: std::path::PathBuf,
-    /// The file that would be written over.
-    taken: std::path::PathBuf,
+    /// Every file that would be written over: the main file, and the GIF
+    /// and the caption file beside it when they are asked for and there.
+    taken: Vec<std::path::PathBuf>,
 }
 
 /// Where the dialog's choices send the export.
@@ -11727,27 +11733,77 @@ fn export_target(view: &ViewState) -> std::path::PathBuf {
     std::path::PathBuf::from(&view.export_path).with_extension(export_extension(view))
 }
 
-/// The file the dialog asks to replace, while the export still heads
-/// where it did when the file was found. A change of format or place
-/// drops the question, so a yes never covers a file that was not named.
-fn replace_asked(view: &ViewState) -> Option<&std::path::Path> {
+/// The files the dialog asks to replace, while the export still heads
+/// where it did when they were found. A change of format or place drops
+/// the question, so a yes never covers a file that was not named.
+fn replace_asked(view: &ViewState) -> Option<&[std::path::PathBuf]> {
     view.replace_prompt
         .as_ref()
         .filter(|ask| ask.target == export_target(view))
-        .map(|ask| ask.taken.as_path())
+        .map(|ask| ask.taken.as_slice())
+}
+
+/// The question that names every file in `taken`: the first by its whole
+/// path, the ones beside it by name.
+fn replace_question(taken: &[std::path::PathBuf]) -> String {
+    let mut names: Vec<String> = Vec::with_capacity(taken.len());
+    for (place, path) in taken.iter().enumerate() {
+        let beside = place > 0 && path.parent() == taken[0].parent();
+        names.push(match path.file_name() {
+            Some(name) if beside => name.to_string_lossy().into_owned(),
+            _ => path.display().to_string(),
+        });
+    }
+    let last = names.pop().unwrap_or_default();
+    if names.is_empty() {
+        format!("Replace {last}?")
+    } else {
+        format!("Replace {} and {last}?", names.join(", "))
+    }
 }
 
 /// Forget where the last export went and any yes to replacing a file, so
 /// the next export, of this project or another, asks for its own place.
 fn forget_export_place(view: &mut ViewState) {
     view.export_path.clear();
+    view.export_project = None;
     view.replace_prompt = None;
 }
 
+/// Send the export in the making to `path`, for the project now open.
+fn set_export_place(shell: &Shell, view: &mut ViewState, path: &std::path::Path) {
+    view.export_path = path.display().to_string();
+    view.export_project = shell.project_folder().map(std::path::Path::to_path_buf);
+}
+
+/// Forget the place and the yes when they were given for another project
+/// than the one now open: one opened from the Finder or dropped on the
+/// window takes the place of the last without going by the projects.
+fn keep_export_place_of(shell: &Shell, view: &mut ViewState) {
+    if (!view.export_path.is_empty() || view.replace_prompt.is_some())
+        && view.export_project.as_deref() != shell.project_folder()
+    {
+        forget_export_place(view);
+    }
+}
+
 /// Start the export to the chosen place. Once it runs the place is
-/// forgotten; a file in the way is asked about by name first.
+/// forgotten. Files in the way are asked about by name first, every one
+/// of them, and Export pressed again is a yes to those files only: if the
+/// files in the way are no longer the ones named, it asks again.
 fn start_export(shell: &mut Shell, view: &mut ViewState) {
-    match write_export(shell, view) {
+    keep_export_place_of(shell, view);
+    if view.export_path.is_empty() {
+        return;
+    }
+    // Without leave to replace first: this finds what is in the way now.
+    let mut started = write_export(shell, view, false);
+    if let Err(ShellError::Overwrite(taken)) = &started
+        && replace_asked(view) == Some(taken.as_slice())
+    {
+        started = write_export(shell, view, true);
+    }
+    match started {
         Ok(()) => {
             view.export_open = false;
             forget_export_place(view);
@@ -12410,7 +12466,7 @@ fn apply_dialog(shell: &mut Shell, view: &mut ViewState, finished: Finished) {
         Picker::Captions => shell.import_captions(&path),
         Picker::Sticker => shell.import_own_stickers(&[path]),
         Picker::SaveExport => {
-            view.export_path = path.display().to_string();
+            set_export_place(shell, view, &path);
             start_export(shell, view);
             Ok(())
         }
@@ -12478,7 +12534,9 @@ fn show_imported(shell: &mut Shell, view: &mut ViewState) {
     view.library_query.clear();
 }
 
-fn write_export(shell: &mut Shell, view: &ViewState) -> Result<(), ShellError> {
+/// Start the export the dialog describes; `replace` lets it write over
+/// the files in its way.
+fn write_export(shell: &mut Shell, view: &ViewState, replace: bool) -> Result<(), ShellError> {
     let bitrate = match &view.export_mbps {
         Some(text) => Some(parse_mbps(text).ok_or_else(|| {
             ShellError::Unavailable("type the bitrate in Mbps, like 16".to_owned())
@@ -12487,7 +12545,7 @@ fn write_export(shell: &mut Shell, view: &ViewState) -> Result<(), ShellError> {
     };
     shell.export(ExportRequest {
         path: export_target(view),
-        replace: replace_asked(view).is_some(),
+        replace,
         bitrate,
         ..view.export.clone()
     })
@@ -23568,7 +23626,7 @@ mod tests {
         let (mut shell, temp) = open_span("mastering", 1_000_000);
         let mut view = ViewState::new();
         view.export_open = true;
-        view.export_path = temp.join("cut.mp4").display().to_string();
+        set_export_place(&shell, &mut view, &temp.join("cut.mp4"));
         assert_eq!(view.export.audio.ceiling, Some(-1.0));
         assert_eq!(view.export.audio.loudness, None);
         let ctx = egui::Context::default();
@@ -23640,7 +23698,7 @@ mod tests {
         };
         apply_dialog(&mut shell, &mut view, picked(&destination));
         assert!(shell.job().is_none(), "the file was written over unasked");
-        assert_eq!(replace_asked(&view), Some(destination.as_path()));
+        assert_eq!(replace_asked(&view), Some(&[destination.clone()][..]));
         assert!(view.export_open);
         let ctx = egui::Context::default();
         let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 2400.0)));
@@ -23666,14 +23724,14 @@ mod tests {
         assert!(shell.job().is_none(), "cut.mov was written over unasked");
         assert_eq!(
             replace_asked(&view),
-            Some(temp.join("cut.mov").as_path()),
+            Some(&[temp.join("cut.mov")][..]),
             "{}",
             shell.notice()
         );
         view.export_format = cutlass_export::MovieFormat::Mp4;
         assert_eq!(replace_asked(&view), None);
         start_export(&mut shell, &mut view);
-        assert_eq!(replace_asked(&view), Some(destination.as_path()));
+        assert_eq!(replace_asked(&view), Some(&[destination.clone()][..]));
         // Export pressed again is the yes.
         start_export(&mut shell, &mut view);
         assert_eq!(
@@ -23699,6 +23757,133 @@ mod tests {
         assert!(view.export_path.is_empty());
         assert_eq!(view.replace_prompt, None);
         let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn a_yes_to_replacing_covers_only_the_files_the_question_named() {
+        let (mut shell, temp) = open_span("replace-all", 200_000);
+        let movie = temp.join("cut.mp4");
+        let captions = temp.join("cut.srt");
+        let gif = temp.join("cut.gif");
+        std::fs::write(&movie, b"an earlier export").unwrap();
+        std::fs::write(&captions, b"captions corrected by hand").unwrap();
+        std::fs::write(&gif, b"an earlier animation").unwrap();
+        let mut view = ViewState::new();
+        view.export_open = true;
+        view.export.short_side = 480;
+        // The movie with its caption file: both are in the way, and both
+        // are named before either is written.
+        view.export.captions = Some(cutlass_export::SidecarKind::Srt);
+        apply_dialog(
+            &mut shell,
+            &mut view,
+            Finished {
+                picker: Picker::SaveExport,
+                path: Some(movie.clone()),
+            },
+        );
+        assert!(shell.job().is_none(), "{}", shell.notice());
+        assert_eq!(
+            replace_asked(&view),
+            Some(&[movie.clone(), captions.clone()][..])
+        );
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 2400.0)));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: screen,
+                ..Default::default()
+            },
+            |ui| show(&mut shell, ui, &mut view, None),
+        );
+        output.textures_delta.clear();
+        let text: String = painted_text(&output).split_whitespace().collect();
+        let asked: String = format!("Replace {} and cut.srt?", movie.display())
+            .split_whitespace()
+            .collect();
+        assert!(text.contains(&asked), "the question names both: {text}");
+        // The GIF ticked after the question: the yes was not for it. The
+        // next press asks again, with it, and writes nothing.
+        view.export.gif = Some(crate::shell::GifExport::default());
+        start_export(&mut shell, &mut view);
+        assert!(shell.job().is_none(), "cut.gif was written over unasked");
+        assert_eq!(
+            replace_asked(&view),
+            Some(&[movie.clone(), gif.clone(), captions.clone()][..])
+        );
+        assert_eq!(std::fs::read(&gif).unwrap(), b"an earlier animation");
+        assert_eq!(
+            std::fs::read(&captions).unwrap(),
+            b"captions corrected by hand"
+        );
+        assert_eq!(
+            replace_question(&[movie.clone(), gif.clone(), captions.clone()]),
+            format!("Replace {}, cut.gif and cut.srt?", movie.display())
+        );
+        // A file that comes to be in the way after the question is asked
+        // about too: without the caption file the question is for two.
+        view.export.captions = None;
+        std::fs::remove_file(&gif).unwrap();
+        start_export(&mut shell, &mut view);
+        assert_eq!(replace_asked(&view), Some(&[movie.clone()][..]));
+        std::fs::write(&gif, b"an earlier animation").unwrap();
+        start_export(&mut shell, &mut view);
+        assert!(shell.job().is_none(), "cut.gif was written over unasked");
+        assert_eq!(
+            replace_asked(&view),
+            Some(&[movie.clone(), gif.clone()][..])
+        );
+        // The same files as the question named: this press is the yes.
+        start_export(&mut shell, &mut view);
+        assert_eq!(
+            shell.job().map(|job| job.label),
+            Some("Export".to_owned()),
+            "{}",
+            shell.notice()
+        );
+        assert!(view.export_path.is_empty());
+        assert_eq!(view.replace_prompt, None);
+        shell.cancel_job();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(300);
+        while shell.poll_job() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn another_project_opened_under_the_dialog_does_not_take_the_last_ones_place() {
+        let (mut shell, temp) = open_span("replace-project", 200_000);
+        let (_, other) = open_span("replace-project-other", 200_000);
+        let movie = temp.join("cut.mp4");
+        std::fs::write(&movie, b"the first project's export").unwrap();
+        let mut view = ViewState::new();
+        view.export_open = true;
+        view.export.short_side = 480;
+        apply_dialog(
+            &mut shell,
+            &mut view,
+            Finished {
+                picker: Picker::SaveExport,
+                path: Some(movie.clone()),
+            },
+        );
+        assert_eq!(replace_asked(&view), Some(&[movie.clone()][..]));
+        // As a project dropped on the window opens: not by the projects.
+        shell.open_folder(&other).unwrap();
+        start_export(&mut shell, &mut view);
+        assert!(shell.job().is_none(), "the other project went to cut.mp4");
+        assert!(
+            view.export_path.is_empty(),
+            "the place outlives its project"
+        );
+        assert_eq!(view.replace_prompt, None, "the yes outlives its project");
+        assert_eq!(
+            std::fs::read(&movie).unwrap(),
+            b"the first project's export"
+        );
+        let _ = std::fs::remove_dir_all(&temp);
+        let _ = std::fs::remove_dir_all(&other);
     }
 
     /// The Export sheet in a window of each size, drawn until it settles.
@@ -23771,7 +23956,10 @@ mod tests {
                 pressed: true,
                 modifiers: egui::Modifiers::NONE,
             });
-            harness.state_mut().1.export_path = temp.join("cut.mp4").display().to_string();
+            {
+                let (shell, view) = harness.state_mut();
+                set_export_place(shell, view, &temp.join("cut.mp4"));
+            }
             harness.event(egui::Event::PointerButton {
                 pos: button.center(),
                 button: egui::PointerButton::Primary,
@@ -23797,7 +23985,7 @@ mod tests {
         std::fs::write(&taken, b"an earlier export").unwrap();
         {
             let (shell, view) = harness.state_mut();
-            view.export_path = taken.display().to_string();
+            set_export_place(shell, view, &taken);
             start_export(shell, view);
         }
         harness.run_steps(4);
@@ -23874,7 +24062,7 @@ mod tests {
         let mut view = ViewState::new();
         view.export_open = true;
         view.export.short_side = 480;
-        view.export_path = destination.display().to_string();
+        set_export_place(&shell, &mut view, &destination);
         let ctx = egui::Context::default();
         let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0)));
         let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {

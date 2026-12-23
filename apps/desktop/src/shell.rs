@@ -171,7 +171,8 @@ pub enum ShellError {
     Edit(EditError),
     Probe(String),
     MissingFolder(PathBuf),
-    Overwrite(PathBuf),
+    /// Every file the export would write over, the main file first.
+    Overwrite(Vec<PathBuf>),
     CodecDeclined(String),
     ExportUnavailable,
     Unavailable(String),
@@ -344,8 +345,12 @@ impl std::fmt::Display for ShellError {
             Self::MissingFolder(path) => {
                 write!(formatter, "the folder {} is missing", path.display())
             }
-            Self::Overwrite(path) => {
-                write!(formatter, "replace {} before writing", path.display())
+            Self::Overwrite(taken) => {
+                let names: Vec<String> = taken
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect();
+                write!(formatter, "replace {} before writing", names.join(", "))
             }
             Self::CodecDeclined(message) => write!(formatter, "the encoder declined: {message}"),
             Self::ExportUnavailable => formatter.write_str("export is not available"),
@@ -9270,9 +9275,14 @@ impl Shell {
             return self.export_png(request);
         }
         let plan = self.export_plan(&request)?;
-        if !request.replace
-            && let Some(taken) = plan.paths().into_iter().find(|path| path.exists())
-        {
+        // Every file in the way is named, the GIF and the caption file
+        // beside the movie too: a yes covers what was asked about.
+        let taken: Vec<PathBuf> = plan
+            .paths()
+            .into_iter()
+            .filter(|path| path.exists())
+            .collect();
+        if !request.replace && !taken.is_empty() {
             return Err(ShellError::Overwrite(taken));
         }
         self.run_export(plan)
@@ -9320,7 +9330,7 @@ impl Shell {
             ));
         }
         if request.path.exists() && !request.replace {
-            return Err(ShellError::Overwrite(request.path));
+            return Err(ShellError::Overwrite(vec![request.path]));
         }
         let root = self.path.clone();
         let draft = self.session_draft()?;
@@ -22741,7 +22751,9 @@ mod tests {
             gif: Some(gif),
             ..ExportRequest::default()
         });
-        assert!(matches!(taken, Err(ShellError::Overwrite(path)) if path.ends_with("loop.gif")));
+        assert!(
+            matches!(taken, Err(ShellError::Overwrite(taken)) if taken == [temp.path.join("loop.gif")])
+        );
 
         // The same animation as a WebP.
         run(

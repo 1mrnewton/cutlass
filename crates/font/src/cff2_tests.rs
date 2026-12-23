@@ -398,3 +398,98 @@ fn a_table_that_does_not_read_leaves_the_face_open_with_nothing_to_draw() {
         "M50,0L450,0L450,700L50,700L50,0ZM200,950L400,950L400,1100L200,1100L200,950Z"
     );
 }
+
+/// A `CFF2` table of `groups` font dictionaries. Each names a private
+/// dictionary that says its subroutines are at one index of `routines`
+/// empty items: the same dictionary, or with `apart` one of its own.
+fn crowded(groups: usize, routines: usize, apart: bool) -> Vec<u8> {
+    let offset = |value: usize| {
+        let mut bytes = vec![29];
+        bytes.extend(i32::try_from(value).expect("offset").to_be_bytes());
+        bytes
+    };
+    let wide = |count: usize, sizes: &mut dyn Iterator<Item = usize>| {
+        let mut bytes = u32::try_from(count).expect("count").to_be_bytes().to_vec();
+        bytes.push(4);
+        let mut at = 1_u32;
+        bytes.extend(at.to_be_bytes());
+        for size in sizes {
+            at += u32::try_from(size).expect("size");
+            bytes.extend(at.to_be_bytes());
+        }
+        bytes
+    };
+    let top_length = 5 + 1 + 5 + 2;
+    let glyphs_at = 5 + top_length + 4;
+    // One glyph with no program, and it needs an item to be a table.
+    let glyphs = wide(1, &mut std::iter::once(0));
+    let dictionaries_at = glyphs_at + glyphs.len();
+    let dictionary = 5 + 5 + 1;
+    let privates_at = dictionaries_at + 4 + 1 + 4 * (groups + 1) + dictionary * groups;
+    // Where the subroutines are, and the operator that says so.
+    let private = 5 + 1;
+    let kept = if apart { groups } else { 1 };
+    let routines_at = privates_at + private * kept;
+    let mut table = vec![2, 0, 5];
+    table.extend(u16::try_from(top_length).expect("length").to_be_bytes());
+    table.extend(offset(glyphs_at));
+    table.push(17);
+    table.extend(offset(dictionaries_at));
+    table.extend([12, 36]);
+    table.extend([0; 4]);
+    table.extend(glyphs);
+    table.extend(wide(groups, &mut std::iter::repeat_n(dictionary, groups)));
+    for group in 0..groups {
+        table.extend(offset(private));
+        table.extend(offset(privates_at + private * (group % kept)));
+        table.push(18);
+    }
+    for at in 0..kept {
+        table.extend(offset(routines_at - privates_at - private * at));
+        table.push(19);
+    }
+    assert_eq!(table.len(), routines_at);
+    table.extend(wide(routines, &mut std::iter::repeat_n(0, routines)));
+    table
+}
+
+#[test]
+fn one_private_dictionary_is_read_once_however_many_name_it() {
+    // Reading the index again for each group is 6.5 billion offsets.
+    for apart in [false, true] {
+        let bytes = face(crowded(65_535, 100_000, apart));
+        let started = std::time::Instant::now();
+        let font = read(&bytes).expect("face");
+        assert!(font.has_outlines());
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    }
+}
+
+#[test]
+fn private_dictionaries_laid_over_one_another_are_refused() {
+    // Each group's dictionary is most of one long run of operators this
+    // reader steps over, starting a byte after the last group's.
+    const RUN: usize = 100_000;
+    let mut table = crowded(500, 1, false);
+    let run_at = table.len();
+    table.extend([10; RUN + 500]);
+    let entries = 5 + 13 + 4 + 13 + 4 + 1 + 4 * 501;
+    let name = |table: &mut Vec<u8>, group: usize| {
+        let entry = entries + 11 * group;
+        for (from, value) in [(1, RUN), (6, run_at + group)] {
+            let value = i32::try_from(value).expect("value").to_be_bytes();
+            table[entry + from..entry + from + 4].copy_from_slice(&value);
+        }
+    };
+    // Two such dictionaries are read, and not five hundred.
+    name(&mut table, 0);
+    name(&mut table, 499);
+    let bytes = face(table.clone());
+    assert!(read(&bytes).expect("face").has_outlines());
+    for group in 0..500 {
+        name(&mut table, group);
+    }
+    let bytes = face(table);
+    let font = read(&bytes).expect("face");
+    assert!(!font.has_outlines());
+}

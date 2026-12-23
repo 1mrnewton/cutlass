@@ -38,8 +38,13 @@ pub const UNDO_LIMIT: usize = 100;
 /// step's draft or patch written as JSON. Past it the oldest drafts become
 /// patches, so a big project keeps its [`UNDO_LIMIT`] steps; if the patches
 /// alone are more than this the oldest go. The newest step always stays a
-/// draft.
-pub const UNDO_BYTES: usize = 256 * 1024 * 1024;
+/// draft. A phone holds less, beside its decoders and pictures: a captioned
+/// project of forty minutes took 315 MB here after a hundred edits.
+pub const UNDO_BYTES: usize = if cfg!(any(target_os = "android", target_os = "ios")) {
+    64 * 1024 * 1024
+} else {
+    256 * 1024 * 1024
+};
 
 /// Bytes of patches a saved history holds, newest first; the older steps
 /// past it are left out of the file. A step that replaced a whole draft is

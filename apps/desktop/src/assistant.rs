@@ -58,8 +58,16 @@ struct Pending {
     answer: Sender<ToolOutcome>,
 }
 
+/// What the model is told of a call that Stop found running: its request
+/// had gone out, and giving up the wait does not undo what it asked for.
+const STOPPED_RUNNING: &str = "stopped while it was running: the request had already been sent, \
+    so it may have taken effect. Find out whether it did before doing it again.";
+
 /// A tool call running on a thread of its own.
 struct Away {
+    /// The call, to answer in the kept conversation when it is given up.
+    call_id: String,
+    name: String,
     outcome: Receiver<ToolOutcome>,
     /// Set to give the call up.
     halt: Arc<AtomicBool>,
@@ -484,9 +492,18 @@ impl Assistant {
     /// [`Self::stop`], saying `notice` in the panel.
     fn halt(&mut self, notice: &str) {
         self.pending = None;
-        if let Some(away) = self.away.take() {
+        // A call that runs away from the window was sent: it is answered
+        // with what it gave, if that came, and never as one that did not
+        // run, or the next turn would do it a second time.
+        let given_up = self.away.take().map(|away| {
             away.halt.store(true, Ordering::Relaxed);
-        }
+            let outcome = away.outcome.try_recv().unwrap_or_else(|_| ToolOutcome {
+                content: STOPPED_RUNNING.to_owned(),
+                is_error: true,
+                picture: None,
+            });
+            (away.call_id, away.name, outcome)
+        });
         for entry in &mut self.entries {
             if let Entry::Ask {
                 allowed: allowed @ None,
@@ -503,6 +520,26 @@ impl Assistant {
                 if let Event::Heard(message) = event {
                     self.turn.push(message);
                 }
+            }
+            if let Some((call_id, name, outcome)) = given_up {
+                // Nothing joins the conversation while the call runs, so
+                // its step is the last.
+                if let Some(Entry::Step {
+                    result: result @ None,
+                    failed,
+                    ..
+                }) = self.entries.last_mut()
+                {
+                    *result = Some(outcome.content.clone());
+                    *failed = outcome.is_error;
+                }
+                self.turn.push(Message::Tool {
+                    call_id,
+                    name,
+                    content: outcome.content,
+                    is_error: outcome.is_error,
+                    picture: outcome.picture,
+                });
             }
             self.keep_turn();
             for entry in &mut self.entries {
@@ -778,10 +815,13 @@ impl Assistant {
                         });
                         let (done, outcome) = mpsc::channel();
                         let halt = Arc::new(AtomicBool::new(false));
+                        let (call_id, name) = (call.id.clone(), call.name.clone());
                         shell.run_outside_tool(call, Arc::clone(&halt), move |outcome| {
                             let _ = done.send(outcome);
                         });
                         self.away = Some(Away {
+                            call_id,
+                            name,
                             outcome,
                             halt,
                             answer,
@@ -1462,10 +1502,33 @@ mod tests {
         assert!(longest < Duration::from_secs(5), "a frame took {longest:?}");
         assistant.stop();
         assert!(!assistant.busy());
+        // The request had gone to the server, so neither the panel nor the
+        // model is told that it did not run.
         assert!(assistant.entries.iter().any(|entry| matches!(
             entry,
-            Entry::Step { result: Some(said), .. } if said == "stopped"
+            Entry::Step { input, result: Some(said), failed: true, .. }
+                if input.contains("slow") && said == super::STOPPED_RUNNING
         )));
+        let answers = |assistant: &Assistant| -> Vec<(String, bool)> {
+            assistant
+                .history
+                .iter()
+                .filter_map(|message| match message {
+                    Message::Tool {
+                        content, is_error, ..
+                    } => Some((content.clone(), *is_error)),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            answers(&assistant),
+            [
+                ("echo: ok".to_owned(), false),
+                (super::STOPPED_RUNNING.to_owned(), true)
+            ]
+        );
+        assert!(super::STOPPED_RUNNING.contains("may have taken effect"));
         // The server is free again for the next turn.
         let model = LocalModel::scripted(vec![
             completion("", vec![mcp("echo")]),
@@ -1477,6 +1540,58 @@ mod tests {
             assistant.entries.last(),
             Some(&Entry::Said("Done.".to_owned()))
         );
+        drop(shell);
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_keeps_the_answer_of_a_call_that_was_done_and_not_yet_taken() {
+        use crate::shell::outside_tests::{mcp, window};
+
+        let path =
+            std::env::temp_dir().join(format!("cutlass-assistant-done-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let mut shell = window(&path);
+        let mut assistant = Assistant::default();
+        let model = LocalModel::scripted(vec![
+            completion("", vec![mcp("echo")]),
+            completion("Done.", Vec::new()),
+        ]);
+        assistant.start(model, 8, "ask the server");
+        let began = Instant::now();
+        while assistant.away.is_none() {
+            assert!(assistant.poll(&mut shell));
+            assert!(began.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // The server answers between two frames, and Stop comes first.
+        let outcome = loop {
+            let away = assistant.away.as_mut().unwrap();
+            match away.outcome.try_recv() {
+                Ok(outcome) => break outcome,
+                Err(_) => std::thread::sleep(Duration::from_millis(2)),
+            }
+            assert!(began.elapsed() < Duration::from_secs(20));
+        };
+        assert_eq!(outcome.content, "echo: ok");
+        let (again, taken) = std::sync::mpsc::channel();
+        again.send(outcome).unwrap();
+        assistant.away.as_mut().unwrap().outcome = taken;
+        assistant.stop();
+        let kept: Vec<&Message> = assistant
+            .history
+            .iter()
+            .filter(|message| matches!(message, Message::Tool { .. }))
+            .collect();
+        assert!(
+            matches!(kept[..], [Message::Tool { content, is_error: false, .. }] if content == "echo: ok"),
+            "{kept:?}"
+        );
+        assert!(assistant.entries.iter().any(|entry| matches!(
+            entry,
+            Entry::Step { result: Some(said), failed: false, .. } if said == "echo: ok"
+        )));
         drop(shell);
         let _ = std::fs::remove_dir_all(&path);
     }

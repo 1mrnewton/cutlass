@@ -14,6 +14,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -60,8 +61,9 @@ pub fn export_template(template: &Path, file: &Path) -> Result<(), StoreError> {
         path: template.to_path_buf(),
         message: "the template has no folder above it".to_owned(),
     })?;
+    sweep_left_behind(root, SystemTime::now());
     let (_, shared) = claim_folder(root, |index| {
-        format!(".sharing-{}-{index}", std::process::id())
+        format!("{SHARING}{}-{index}", std::process::id())
     })?;
     let aside = file.with_extension(format!("{BUNDLE_EXTENSION}.part"));
     let written = (|| {
@@ -103,6 +105,35 @@ pub fn export_template(template: &Path, file: &Path) -> Result<(), StoreError> {
         let _ = fs::remove_file(&aside);
     }
     written
+}
+
+/// How the copy a template is shared from is named, beside the templates.
+const SHARING: &str = ".sharing-";
+
+/// How old a sharing copy is before it is taken for one left behind.
+const LEFT_BEHIND: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Remove the sharing copies under `root` that an export stopped part way
+/// left behind: the app was closed or the computer went off before the
+/// copy was removed. One changed within the last day at `now` may belong
+/// to an export still running, here or in another window, and stays.
+fn sweep_left_behind(root: &Path, now: SystemTime) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let ours = entry.file_name().to_string_lossy().starts_with(SHARING)
+            && entry.file_type().is_ok_and(|kind| kind.is_dir());
+        let old = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|changed| now.duration_since(changed).ok())
+            .is_some_and(|age| age > LEFT_BEHIND);
+        if ours && old {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// Unpack the bundle at `file` into `root` as a new template folder, and
@@ -415,6 +446,7 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, SystemTime};
 
     use cutlass_model::{
         Draft, MaterialVideo, MetaType, Segment, SlotTakes, TemplateMark, TimeRange,
@@ -497,6 +529,35 @@ mod tests {
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert!(names.iter().all(|name| !name.starts_with('.')), "{names:?}");
+    }
+
+    #[test]
+    fn a_sharing_copy_left_behind_is_removed_once_it_is_a_day_old() {
+        let temp = Temp::new();
+        let made = template(&temp);
+        let root = made.parent().unwrap();
+        // As an export stopped part way leaves it, and a folder of the
+        // user's that only looks alike.
+        let left = root.join(".sharing-4242-0");
+        fs::create_dir_all(left.join("Resources")).unwrap();
+        fs::write(left.join("Resources/beach.mp4"), b"sample").unwrap();
+        fs::write(root.join(".sharing-notes.txt"), b"mine").unwrap();
+        let now = SystemTime::now();
+        super::sweep_left_behind(root, now + Duration::from_secs(60 * 60));
+        assert!(left.is_dir(), "an export may still be running");
+        super::sweep_left_behind(root, now + Duration::from_secs(25 * 60 * 60));
+        assert!(!left.exists());
+        assert!(root.join(".sharing-notes.txt").is_file());
+        assert!(made.is_dir());
+        // An export clears what it finds and leaves none of its own.
+        fs::create_dir_all(&left).unwrap();
+        export_template(&made, &temp.path.join("Beach day.cutlassb")).unwrap();
+        let hidden: Vec<String> = fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".sharing-") && name != ".sharing-notes.txt")
+            .collect();
+        assert_eq!(hidden, [".sharing-4242-0"], "a fresh copy is not swept");
     }
 
     #[test]

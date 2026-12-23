@@ -13,6 +13,14 @@ pub fn import(draft: &mut Draft, medium: ImportedMedium) -> Result<(), EditError
     if draft.materials.get(material_id.as_str()).is_some() {
         return Err(EditError::duplicate_material(material_id.as_str()));
     }
+    let length = match &medium {
+        ImportedMedium::Video(video) => video.duration.0,
+        ImportedMedium::Audio(audio) => audio.duration.0,
+        ImportedMedium::Template(_) => 0,
+    };
+    if length < 0 {
+        return Err(EditError::SourceBounds);
+    }
     match medium {
         ImportedMedium::Video(video) => draft.materials.videos.push(*video),
         ImportedMedium::Audio(audio) => draft.materials.audios.push(*audio),

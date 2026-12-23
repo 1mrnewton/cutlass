@@ -182,9 +182,7 @@ pub fn add_caption(
     }) {
         return Err(EditError::duplicate_segment(segment_id.as_str()));
     }
-    if draft.materials.get(material_id.as_str()).is_some() {
-        return Err(EditError::duplicate_material(material_id.as_str()));
-    }
+    super::ensure_new_material(draft, material_id)?;
     if let Some(index) = draft.tracks.iter().position(|track| &track.id == track_id) {
         let track = &draft.tracks[index];
         if !matches!(track.kind, TrackType::Text | TrackType::TextToVideoText) {
@@ -328,9 +326,7 @@ pub fn insert_caption(
     let Some(MaterialRef::Text(look)) = draft.materials.get(model.material_id.as_str()) else {
         return Err(EditError::TrackKind);
     };
-    if draft.materials.get(cue.material_id.as_str()).is_some() {
-        return Err(EditError::duplicate_material(cue.material_id.as_str()));
-    }
+    super::ensure_new_material(draft, &cue.material_id)?;
     let mut text = look.clone();
     text.id = cue.material_id.clone();
     text.caption_keywords.clear();
@@ -440,9 +436,7 @@ pub fn translate_captions(
         if !caption {
             return Err(EditError::TrackKind);
         }
-        if draft.materials.get(line.material_id.as_str()).is_some() {
-            return Err(EditError::duplicate_material(line.material_id.as_str()));
-        }
+        super::ensure_new_material(draft, &line.material_id)?;
         let mut text = look.clone();
         text.id = line.material_id.clone();
         text.caption_keywords.clear();
@@ -483,9 +477,7 @@ pub fn translate_captions(
         let material_id = text.id.clone();
         let segment_id = segment.id.clone();
         // Two lines with one material id: the second finds the first.
-        if draft.materials.get(material_id.as_str()).is_some() {
-            return Err(EditError::duplicate_material(material_id.as_str()));
-        }
+        super::ensure_new_material(draft, &material_id)?;
         draft.materials.texts.push(text);
         super::place::place(draft, track_id, segment)?;
         set_words(draft, &material_id, words_over(&line.text, length_ms))?;
@@ -538,9 +530,7 @@ pub fn recaption_clip(
         super::linkage::remove(draft, id)?;
     }
     for line in lines {
-        if draft.materials.get(line.material_id.as_str()).is_some() {
-            return Err(EditError::duplicate_material(line.material_id.as_str()));
-        }
+        super::ensure_new_material(draft, &line.material_id)?;
         let mut text = look.clone();
         text.id = line.material_id.clone();
         text.caption_keywords.clear();

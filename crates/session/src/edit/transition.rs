@@ -14,6 +14,9 @@ pub fn set_transition(
     if transition.id.is_empty() {
         return Err(EditError::MissingMaterial);
     }
+    if transition.duration.0 > super::MAX_TIMELINE {
+        return Err(EditError::TooLong);
+    }
     let (track_index, segment_index) = locate(draft, segment_id)?;
     ensure_unlocked(draft.tracks[track_index].attribute)?;
     let existing = transition_on_segment(draft, track_index, segment_index);

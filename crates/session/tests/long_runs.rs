@@ -1118,3 +1118,38 @@ fn ungrouping_many_clips_takes_no_longer_than_making_them_one() {
         "{ungrouped:?} to ungroup, {made:?} to group"
     );
 }
+
+#[test]
+fn a_material_with_no_id_a_length_below_zero_or_a_blend_of_days_is_refused() {
+    let mut session = session();
+    let film = || place("main", "a", "film", 0, 1_000_000);
+    apply(&mut session, &[film()]).unwrap();
+    let before = session.draft().clone();
+    let ask = |json: &str| serde_json::from_str::<Request>(json).unwrap();
+    for (request, refused) in [
+        (
+            ask(
+                r#"{"op":"add_text","track_id":"text","segment_id":"t","material_id":"","start":0,"duration":1000000,"content":"hi","face":"Inter[opsz,wght].ttf"}"#,
+            ),
+            EditError::MissingMaterial,
+        ),
+        (
+            ask(
+                r#"{"op":"import","medium":{"video":{"id":"n","type":"video","path":"/n","duration":-1}}}"#,
+            ),
+            EditError::SourceBounds,
+        ),
+        (
+            ask(
+                r#"{"op":"set_transition","segment_id":"a","transition":{"id":"b","duration":9000000000000000}}"#,
+            ),
+            EditError::TooLong,
+        ),
+    ] {
+        assert_eq!(
+            apply(&mut session, std::slice::from_ref(&request)),
+            Err(refused)
+        );
+        assert_eq!(session.draft(), &before);
+    }
+}

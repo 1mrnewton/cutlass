@@ -2160,6 +2160,17 @@ fn early_clips(draft: &Draft) -> BTreeSet<SegmentId> {
         .collect()
 }
 
+/// Refuse `id` for a new material when it is empty or taken.
+fn ensure_new_material(draft: &Draft, id: &MaterialId) -> Result<(), EditError> {
+    if id.is_empty() {
+        return Err(EditError::MissingMaterial);
+    }
+    if draft.materials.get(id.as_str()).is_some() {
+        return Err(EditError::duplicate_material(id.as_str()));
+    }
+    Ok(())
+}
+
 /// Refuse a draft with a clip, at any depth, that ends past
 /// [`MAX_TIMELINE`] or whose end would overflow.
 fn check_lengths(draft: &Draft) -> Result<(), EditError> {

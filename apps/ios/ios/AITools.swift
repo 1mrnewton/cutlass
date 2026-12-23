@@ -75,13 +75,18 @@ final class AIListener: AiProgress, @unchecked Sendable {
         guard !stop else { return false }
         guard let began else { return true }
         let front = Front.shared
-        guard front.pass(stopped: { self.state.withLock { $0.stop } }) else { return false }
         // The app went to the background while a frame was being drawn.
-        if front.spoils != began {
-            state.withLock { $0.left = true }
-            return false
+        // Looked at before waiting as well as after: the app may be closed
+        // while it waits, and Rust must have heard the no by then, so that
+        // nothing of the frame is in the project when it opens again.
+        let spoiled = {
+            guard front.spoils != began else { return false }
+            self.state.withLock { $0.left = true }
+            return true
         }
-        return true
+        if spoiled() { return false }
+        guard front.pass(stopped: { self.state.withLock { $0.stop } }) else { return false }
+        return !spoiled()
     }
 }
 
@@ -233,9 +238,14 @@ extension EditorModel {
 
     /// Cut the clip to `ratio` around its subject, or stop with "".
     func reframe(_ clip: String, _ ratio: String, stability: Int64 = 2, speed: Int64 = 2) {
+        Front.shared.watch()
         runAI("Auto reframe", clip: clip, needs: ratio.isEmpty ? [] : [.depth]) { editor, listener in
-            try editor.reframe(
-                clipId: clip, ratio: ratio, stability: stability, speed: speed, progress: listener)
+            // Where the subject is found is kept in the project and used
+            // from then on: it is not looked for while the app is away.
+            try listener.drawing {
+                try editor.reframe(
+                    clipId: clip, ratio: ratio, stability: stability, speed: speed, progress: listener)
+            }
             return 0
         }
     }
@@ -246,8 +256,10 @@ extension EditorModel {
             say("Select a sound first")
             return
         }
+        Front.shared.watch()
         runAI("Auto beats", clip: clip, needs: [.beats]) { editor, listener in
-            try editor.autoBeats(clipId: clip, progress: listener)
+            // The beats heard are marked on the clip: not while away.
+            try listener.drawing { try editor.autoBeats(clipId: clip, progress: listener) }
         } done: { [weak self] marked in
             self?.say(
                 marked == 0 ? "No new beats were found"

@@ -7,15 +7,15 @@ import Foundation
 /// Launched with `-cutlassBenchFront`, the app runs stand-in jobs through
 /// an `AIListener` on a `Front` it moves by hand, as the app's coming and
 /// going would: one begun while away, one that goes away between two
-/// frames, one still drawing a frame when the background comes, and one
-/// stopped while it waits. It prints a line each, then `BENCH front PASS`
-/// or `FAIL`, and quits.
+/// frames, one still drawing a frame when the background comes, one that
+/// is and stays away after, and one stopped while it waits. It prints a
+/// line each, then `BENCH front PASS` or `FAIL`, and quits.
 enum FrontBench {
     nonisolated static let on = ProcessInfo.processInfo.arguments.contains("-cutlassBenchFront")
 
     static func run() async {
         guard on else { return }
-        let jobs = (0..<4).map { _ in AIListener { _, _ in } }
+        let jobs = (0..<5).map { _ in AIListener { _, _ in } }
         let export = ExportListener { _ in }
         let failed = await Task.detached { checks(jobs, export) }.value
         for line in failed { print("BENCH front: \(line)") }
@@ -110,6 +110,23 @@ enum FrontBench {
         front.set(away: false)
         wait(1)
         if outcome.said != "left" { wrong.append("a frame drawn into the background was \(outcome.said ?? "still running")") }
+
+        // The same, and the app stays away, as it does when iOS closes it
+        // there: the job hears at once that its frame is no good, and does
+        // not wait for the app to come back with its work still kept.
+        listener = jobs[4]
+        outcome = job(listener) { [listener] in
+            wait(0.5)
+            guard listener.fraction(done: 1) else { throw CancellationError() }
+        }
+        wait(0.1)
+        front.enteredBackground(wait: 0.2)
+        wait(0.8)
+        if outcome.said != "left" {
+            wrong.append("a frame drawn into the background waited while away: \(outcome.said ?? "still waiting")")
+        }
+        front.set(away: false)
+        wait(0.2)
 
         // Stopped while it waits: it ends, and is not called left.
         listener = jobs[3]

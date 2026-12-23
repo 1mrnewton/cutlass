@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -326,6 +328,32 @@ impl Materials {
             }
         }
         None
+    }
+
+    /// What [`Self::get`] finds for every id there is, for a reader that
+    /// asks for many: a lookup at a time goes through every material.
+    #[must_use]
+    pub fn by_id(&self) -> HashMap<&str, MaterialRef<'_>> {
+        let mut found = HashMap::new();
+        macro_rules! take {
+            ($($field:ident, $wrap:path);* $(;)?) => {
+                $(
+                    for item in &self.$field {
+                        found.entry(item.id.as_str()).or_insert($wrap(item));
+                    }
+                )*
+            };
+        }
+        each_pool!(take);
+        for pool in self.extra_pools.values() {
+            for item in pool.as_array().into_iter().flatten() {
+                if let Some(id) = item.get("id").and_then(Value::as_str) {
+                    found.entry(id).or_insert(MaterialRef::Extra(item));
+                }
+            }
+        }
+        found.remove("");
+        found
     }
 
     /// Whether the videos `a` and `b` show the same file: the same id, or

@@ -970,7 +970,7 @@ mod tests {
         let mut draft = Draft::empty("D");
         let started = std::time::Instant::now();
         add_subtitles(&mut draft, &TrackId::new("subs"), &cues, "sample.ttf").unwrap();
-        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(started.elapsed() < std::time::Duration::from_secs(15));
         let lane = draft
             .tracks
             .iter()

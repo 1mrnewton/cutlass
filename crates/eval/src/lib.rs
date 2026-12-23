@@ -39,6 +39,7 @@ mod removal;
 mod retouch;
 mod sample;
 mod scenes;
+mod silent;
 mod sources;
 mod stable;
 mod steady;
@@ -97,6 +98,7 @@ pub use retouch::{
     faces_ask, faces_found, faces_rate, kept_faces, missing_faces, wants_faces,
 };
 pub use scenes::{blend_blocks, kept_cuts, scene_split_times};
+pub use silent::sounds_same;
 pub use stable::{
     StableAsk, StableError, camera_measured, measure_camera, stable_ask, stable_key, steady_clip,
 };

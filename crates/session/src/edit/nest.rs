@@ -506,7 +506,12 @@ pub(crate) fn settle_protocol(inside: &mut Draft, project: &str) -> Result<(), E
 /// Store `inside` as the draft the compound material `material_id` plays.
 /// A compound clip that showed the whole inside follows its new length
 /// where its row has room; one cut shorter keeps its cut, ending no later
-/// than the inside does.
+/// than the inside does. A clip the new inside does not reach at all, as
+/// when the inside is emptied to be built again or now ends before the
+/// clip's cut starts, keeps its place and length and plays nothing there:
+/// an inside is never refused for being short, since the window stores it
+/// on every save and on the way back out, and a refusal there loses the
+/// work.
 pub fn set_inside(
     draft: &mut Draft,
     material_id: &MaterialId,
@@ -543,10 +548,7 @@ pub fn set_inside(
             } else {
                 window.duration.0.min(new - window.start.0)
             };
-            if length <= 0 {
-                return Err(EditError::SourceBounds);
-            }
-            if length == window.duration.0 {
+            if length <= 0 || length == window.duration.0 {
                 continue;
             }
             #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
@@ -942,6 +944,68 @@ mod tests {
             );
         }
         assert_eq!(session.draft(), &before);
+    }
+
+    /// The window stores the inside on every save and on the way back
+    /// out, so one that no longer reaches a clip's cut is stored all the
+    /// same: it used to be refused, which failed every save.
+    #[test]
+    fn an_inside_that_no_longer_reaches_a_clip_is_stored_and_the_clip_keeps_its_place() {
+        let stored = |session: &Session| {
+            let Some(MaterialRef::Draft(material)) = session.draft().materials.get("inside") else {
+                panic!("no compound material");
+            };
+            material.draft.as_deref().unwrap().clone()
+        };
+        let set = |inside: &Draft| Request::SetInside {
+            material_id: "inside".into(),
+            inside: Box::new(inside.clone()),
+        };
+        // A whole clip whose inside is emptied.
+        let mut session = session();
+        session.apply(0, &[create()]).unwrap();
+        let whole = session.draft().tracks[0].segments[0].clone();
+        let mut empty = stored(&session);
+        for track in &mut empty.tracks {
+            track.segments.clear();
+        }
+        session.apply(session.revision(), &[set(&empty)]).unwrap();
+        assert_eq!(stored(&session).duration, Micros(0));
+        assert_eq!(session.draft().tracks[0].segments[0], whole);
+        session.undo().unwrap();
+        assert_eq!(stored(&session).tracks[0].segments.len(), 2);
+
+        // A clip cut to start 3 s in, and an inside cut to 2 s.
+        let mut session = Session::open(session.draft().clone());
+        session
+            .apply(
+                0,
+                &[Request::Trim {
+                    segment_id: "nest".into(),
+                    edge: crate::TrimEdge::Start,
+                    time: Micros(3_000_000),
+                }],
+            )
+            .unwrap();
+        let cut = session.draft().tracks[0].segments[0].clone();
+        assert_eq!(cut.source_range, Some(TimeRange::new(3_000_000, 2_000_000)));
+        let mut shorter = stored(&session);
+        shorter.tracks[0].segments.truncate(1);
+        shorter.tracks[1].segments.clear();
+        session.apply(session.revision(), &[set(&shorter)]).unwrap();
+        assert_eq!(stored(&session).duration, Micros(2_000_000));
+        assert_eq!(session.draft().tracks[0].segments[0], cut);
+        // One that still reaches part of the cut ends where the inside does.
+        let mut reaching = stored(&session);
+        reaching.tracks[0].segments[0].target.duration = Micros(4_000_000);
+        session
+            .apply(session.revision(), &[set(&reaching)])
+            .unwrap();
+        let clip = &session.draft().tracks[0].segments[0];
+        assert_eq!(
+            clip.source_range,
+            Some(TimeRange::new(3_000_000, 1_000_000))
+        );
     }
 
     #[test]

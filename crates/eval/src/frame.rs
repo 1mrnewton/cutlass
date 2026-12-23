@@ -2493,6 +2493,65 @@ mod tests {
         assert_eq!(back, before);
     }
 
+    /// A compound clip keeps its place when its inside is emptied, or cut
+    /// to end before the clip's cut starts: it draws nothing there, and
+    /// the frame is still made.
+    #[test]
+    fn a_compound_its_inside_does_not_reach_draws_nothing() {
+        let mut draft = color_clip("0xFFFF0000", false);
+        draft.tracks[0].segments.push(Segment::new(
+            "second",
+            "color",
+            TimeRange::new(1_000_000, 1_000_000),
+        ));
+        let mut session = cutlass_session::Session::open(draft);
+        session
+            .apply(
+                0,
+                &[
+                    cutlass_session::Request::CreateCompound {
+                        segment_ids: vec!["segment".into(), "second".into()],
+                        segment_id: "nest".into(),
+                        material_id: "inside".into(),
+                    },
+                    cutlass_session::Request::Trim {
+                        segment_id: "nest".into(),
+                        edge: cutlass_session::TrimEdge::Start,
+                        time: Micros(1_500_000),
+                    },
+                ],
+            )
+            .unwrap();
+        let shown = session.draft().tracks[0].segments[0].target.start.0 + 100_000;
+        let mut bare = session.draft().clone();
+        bare.tracks[0].segments.clear();
+        let nothing = pixels(&bare, shown);
+        assert_ne!(pixels(session.draft(), shown), nothing);
+        let Some(cutlass_model::MaterialRef::Draft(material)) =
+            session.draft().materials.get("inside")
+        else {
+            panic!("no compound material");
+        };
+        let mut shorter = material.draft.as_deref().unwrap().clone();
+        shorter.tracks[0].segments.truncate(1);
+        let mut empty = shorter.clone();
+        empty.tracks[0].segments.clear();
+        for inside in [shorter, empty] {
+            session
+                .apply(
+                    session.revision(),
+                    &[cutlass_session::Request::SetInside {
+                        material_id: "inside".into(),
+                        inside: Box::new(inside),
+                    }],
+                )
+                .unwrap();
+            let nest = &session.draft().tracks[0].segments[0];
+            assert_eq!(nest.source_range, Some(TimeRange::new(1_500_000, 500_000)));
+            assert_eq!(pixels(session.draft(), shown), nothing);
+        }
+    }
+
     #[test]
     fn a_freeze_the_session_takes_always_draws_its_frame() {
         let media = stills();

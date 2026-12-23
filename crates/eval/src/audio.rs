@@ -893,6 +893,30 @@ mod tests {
         assert_eq!(asks, [(Micros(2_000), 8)]);
     }
 
+    /// A compound clip keeps its place when its inside is emptied or cut
+    /// to end before the clip's cut starts: it mixes as silence there.
+    #[test]
+    fn a_compound_its_inside_does_not_reach_is_silent() {
+        let mut child = child_tone("child", 1.0, 0, 2_000_000);
+        child.duration = Micros(2_000_000);
+        let past = compound_audio(
+            "parent",
+            child,
+            1.0,
+            span(3_000_000, 1_000_000),
+            span(0, 1_000_000),
+        );
+        let (heard, asks) = timed(&past, 0);
+        assert!(asks.is_empty(), "{asks:?}");
+        assert!(heard.iter().all(|sample| *sample == 0.0), "{heard:?}");
+        let mut empty = Draft::empty("child");
+        empty.duration = Micros(0);
+        let emptied = compound_audio("parent", empty, 1.0, span(0, 1_000_000), span(0, 1_000_000));
+        let (heard, asks) = timed(&emptied, 500_000);
+        assert!(asks.is_empty(), "{asks:?}");
+        assert!(heard.iter().all(|sample| *sample == 0.0), "{heard:?}");
+    }
+
     #[test]
     fn a_reversed_compound_plays_its_child_backward_over_the_whole_window() {
         let mut backward = compound_audio(

@@ -213,6 +213,9 @@ pub fn create_compound(
     // shapes over it. Ungrouping finds the host row by its id.
     inside.materials.retain(|id| keep.contains(id));
 
+    // A matte needs both its clips on one timeline, so one that would reach
+    // into the compound or out of it goes, as it does with its source.
+    drop_lost_mattes(&mut inside);
     drop_pairs_where(draft, |pair| {
         segment_ids.contains(&pair.owner) || segment_ids.contains(&pair.dependent)
     });
@@ -221,6 +224,7 @@ pub fn create_compound(
             .segments
             .retain(|segment| !segment_ids.contains(&segment.id));
     }
+    drop_lost_mattes(draft);
     let mut compound = Segment::new(
         segment_id.clone(),
         material_id.clone(),
@@ -258,6 +262,21 @@ pub fn create_compound(
         inside,
     ));
     Ok(())
+}
+
+/// Take the matte off each clip whose matte source `draft` does not hold.
+fn drop_lost_mattes(draft: &mut Draft) {
+    let lost: Vec<SegmentId> = draft
+        .tracks
+        .iter()
+        .flat_map(|track| &track.segments)
+        .filter_map(|segment| segment.matte.as_ref())
+        .filter(|matte| locate(draft, &matte.source).is_err())
+        .map(|matte| matte.source.clone())
+        .collect();
+    for source in &lost {
+        cutlass_model::drop_mattes_from(draft, source);
+    }
 }
 
 /// The draft a compound clip plays.

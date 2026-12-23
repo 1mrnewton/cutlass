@@ -274,3 +274,33 @@ fn a_sound_taken_off_its_picture_stays_in_sync_when_the_picture_is_trimmed() {
         }
     }
 }
+
+#[test]
+fn a_matte_does_not_reach_across_the_edge_of_a_compound() {
+    for (grouped, left) in [("a", "b"), ("b", "a")] {
+        let mut session = session();
+        apply(
+            &mut session,
+            &[
+                place("over", "a", "film", 0, 1_000_000),
+                place("main", "b", "film", 0, 1_000_000),
+                Request::SetMatte {
+                    segment_id: "a".into(),
+                    source_id: Some("b".into()),
+                    mode: cutlass_model::MatteMode::Alpha,
+                    invert: false,
+                },
+                Request::CreateCompound {
+                    segment_ids: vec![grouped.into()],
+                    segment_id: "nest".into(),
+                    material_id: "inside".into(),
+                },
+            ],
+        )
+        .unwrap();
+        let draft = session.draft();
+        let inside = draft.materials.drafts[0].draft.as_deref().unwrap();
+        assert_eq!(clip(draft, left).matte, None);
+        assert_eq!(clip(inside, grouped).matte, None);
+    }
+}

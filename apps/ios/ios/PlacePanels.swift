@@ -115,10 +115,10 @@ struct BasicPanel: View {
     }
 
     private func row(_ label: String, shown: String, @ViewBuilder slider: () -> some View) -> some View {
-        HStack(spacing: 12) {
-            Text(label).font(.footnote).frame(width: 64, alignment: .leading)
+        SliderRow(label, width: 64) {
             slider().tint(Palette.accent)
-            Text(shown).font(.footnote.monospacedDigit()).frame(width: 48, alignment: .trailing)
+        } end: {
+            Text(shown).font(.footnote.monospacedDigit()).frame(minWidth: 48, alignment: .trailing)
         }
     }
 }

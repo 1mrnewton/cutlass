@@ -195,7 +195,7 @@ struct TemplatePanel: View {
             .accessibilityLabel("Music volume")
             Text("\(Int((volume * 100).rounded()))")
                 .font(.footnote.monospacedDigit())
-                .frame(width: 36, alignment: .trailing)
+                .frame(minWidth: 36, alignment: .trailing)
         }
     }
 

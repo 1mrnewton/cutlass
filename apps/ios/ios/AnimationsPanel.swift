@@ -88,7 +88,7 @@ struct AnimationsPanel: View {
             HStack(spacing: 12) {
                 Text(String(format: "%.1fs", shown))
                     .font(.footnote.monospacedDigit())
-                    .frame(width: 40, alignment: .leading)
+                    .frame(minWidth: 40, alignment: .leading)
                 Slider(
                     value: Binding(get: { shown }, set: { dragging = $0 }),
                     in: 0.1...longest,

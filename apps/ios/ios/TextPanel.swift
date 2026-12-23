@@ -663,13 +663,7 @@ struct StyleSlider: View {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
-            Text(label)
-                .font(.footnote)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .foregroundStyle(.white.opacity(0.75))
-                .frame(width: 72, alignment: .leading)
+        SliderRow(label, width: 72, color: .white.opacity(0.75)) {
             Slider(
                 value: Binding(
                     get: { value },
@@ -682,10 +676,11 @@ struct StyleSlider: View {
             .tint(Palette.accent)
             .accessibilityLabel(label)
             .accessibilityValue(shown(value))
+        } end: {
             Text(shown(value))
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.white.opacity(0.6))
-                .frame(width: 36, alignment: .trailing)
+                .frame(minWidth: 36, alignment: .trailing)
         }
         .onChange(of: current) { _, current in
             if !dragging { value = min(max(current, range.lowerBound), range.upperBound) }

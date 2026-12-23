@@ -158,7 +158,7 @@ struct RetouchPanel: View {
                 .accessibilityValue("\(Int((value * 100).rounded()))")
                 Text("\(Int((value * 100).rounded()))")
                     .font(.footnote.monospacedDigit())
-                    .frame(width: 32, alignment: .trailing)
+                    .frame(minWidth: 32, alignment: .trailing)
                 Button("Reset") { model.resetSkin(clip) }
                     .font(.footnote.weight(.semibold))
                     .disabled(!retouch.sliders.contains { $0.value > 0 || $0.keyed })

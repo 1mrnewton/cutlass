@@ -424,7 +424,7 @@ struct TextToSpeechPanel: View {
             .accessibilityValue(String(format: "%.1fx", model.voiceSpeed))
             Text(String(format: "%.1fx", model.voiceSpeed))
                 .font(.footnote.monospacedDigit())
-                .frame(width: 40, alignment: .trailing)
+                .frame(minWidth: 40, alignment: .trailing)
         }
     }
 

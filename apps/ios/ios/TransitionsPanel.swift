@@ -62,7 +62,7 @@ struct TransitionsPanel: View {
                     .accessibilityValue(String(format: "%.1f seconds", seconds))
                     Text(String(format: "%.1fs", seconds))
                         .font(.footnote.monospacedDigit())
-                        .frame(width: 40, alignment: .trailing)
+                        .frame(minWidth: 40, alignment: .trailing)
                     Button("Apply to all") { model.transitionEverywhere() }
                         .font(.footnote.weight(.semibold))
                         .padding(.horizontal, 10)

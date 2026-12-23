@@ -63,19 +63,17 @@ struct ChromaPanel: View {
     }
 
     private func row(_ index: Int, on: Bool) -> some View {
-        HStack(spacing: 12) {
-            Text(Self.names[index])
-                .font(.footnote)
-                .frame(width: 68, alignment: .leading)
+        SliderRow(Self.names[index], width: 68) {
             Slider(value: $parts[index], in: 0...1) { editing in
                 if !editing, let chroma = model.chroma(clip) { put(chroma.color) }
             }
             .tint(Palette.accent)
             .accessibilityLabel(Self.names[index])
             .accessibilityValue("\(Int((parts[index] * 100).rounded())) percent")
+        } end: {
             Text("\(Int((parts[index] * 100).rounded()))")
                 .font(.footnote.monospacedDigit())
-                .frame(width: 32, alignment: .trailing)
+                .frame(minWidth: 32, alignment: .trailing)
         }
         .disabled(!on)
         .opacity(on ? 1 : 0.4)

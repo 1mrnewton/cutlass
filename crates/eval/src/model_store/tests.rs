@@ -7,7 +7,8 @@ use cutlass_model::{Draft, MaterialVideo, Micros};
 use serde_json::json;
 
 use super::{
-    Models, PLACES, Place, READERS, locked, model_motions, model_problem, read_model_motions, store,
+    Models, PLACES, Place, READERS, locked, model_motions, model_problem, read_model,
+    read_model_motions, store,
 };
 use crate::ModelMotion;
 
@@ -222,6 +223,22 @@ fn a_models_animations_are_listed_by_number_name_and_length() {
     folder.file("fox.glb", &triangle().bytes());
     assert!(read_model_motions(&path).unwrap().is_empty());
     assert_eq!(reads(&path), 2);
+}
+
+#[test]
+fn a_model_read_for_one_picture_is_shared_while_held_and_let_go_after() {
+    let folder = Folder::new();
+    let path = folder.file("car.glb", &triangle().bytes());
+    let model = read_model(&path).unwrap();
+    assert!(Arc::ptr_eq(&model, &read_model(&path).unwrap()));
+    assert_eq!((Arc::strong_count(&model), reads(&path)), (1, 1));
+    drop(model);
+    read_model(&path).unwrap();
+    assert_eq!(reads(&path), 2);
+    let broken = folder.file("broken.glb", b"no");
+    assert_eq!(read_model(&broken).unwrap_err(), "this is not a GLB file");
+    let gone = read_model(&folder.0.join("gone.glb")).unwrap_err();
+    assert_eq!(gone, "the file is missing");
 }
 
 #[test]

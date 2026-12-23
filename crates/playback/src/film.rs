@@ -2,7 +2,8 @@
 //!
 //! The editor places the tiles. This maps each tile's timeline time through
 //! the clip's speed to a source frame, and keys it by the clip's file. A
-//! still shows its one picture in every tile. The pictures come from a
+//! still shows its one picture in every tile, and so does a 3D model whose
+//! picture the worker can draw. The pictures come from a
 //! [`Thumbnails`] worker; a tile whose picture is not stored yet borrows
 //! the stored one of its file nearest in time, and the caller asks for its
 //! key.
@@ -58,7 +59,8 @@ fn film_time(source: Micros, span: i64) -> Micros {
 /// meet `visible`, pixels from the clip's left edge. `pixel_size` is pixels
 /// per microsecond. A tile is as wide as the file's upright picture at that
 /// height. `project` resolves a file stored relative to the project. A clip
-/// with no picture file, a 3D model, or an unknown id, has no filmstrip.
+/// with no picture file, a 3D model nothing here draws, or an unknown id, has
+/// no filmstrip.
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn film_cells(
@@ -82,17 +84,17 @@ pub fn film_cells(
     let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str()) else {
         return Vec::new();
     };
-    // A 3D model's file has no frames to read.
-    if video.is_model() {
-        return Vec::new();
-    }
     let Some(path) = media_file(project, cutlass_engine::media_path(draft, segment)) else {
         return Vec::new();
     };
+    // A 3D model's file has no frames to read, only a picture drawn of it.
+    if video.is_model() && !thumbnails.draws(&path) {
+        return Vec::new();
+    }
     let Ok(map) = cutlass_engine::placement_of(draft, segment) else {
         return Vec::new();
     };
-    let still = video.kind == MetaType::Photo.as_str();
+    let still = video.kind == MetaType::Photo.as_str() || video.is_model();
     // The file's upright shape once the worker has opened it; the stored
     // material size until then.
     let (shape_w, shape_h) = thumbnails.shape(&path).unwrap_or((
@@ -164,11 +166,24 @@ pub fn media_file(project: Option<&Path>, stored: Option<&str>) -> Option<PathBu
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
 
-    use cutlass_engine::{ReaderFactory, Thumbnails};
+    use cutlass_engine::{ReaderFactory, Thumb, ThumbDrawer, ThumbKey, Thumbnails};
     use cutlass_model::{MaterialVideo, MetaType, Micros, Segment, SegmentId, TimeRange};
 
     use super::{FILM_STEP, film_cells, film_time, media_file};
+
+    struct Models;
+
+    impl ThumbDrawer for Models {
+        fn draws(&self, path: &Path) -> bool {
+            path == Path::new("/car.glb")
+        }
+
+        fn draw(&self, _: &ThumbKey) -> Option<Thumb> {
+            None
+        }
+    }
 
     fn pattern() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine/fixtures/pattern.png")
@@ -204,22 +219,28 @@ mod tests {
         assert!(cells.iter().all(|cell| cell.key.time == Micros(0)));
         assert!(cells.iter().all(|cell| cell.key.path == pattern()));
         assert_eq!(cells[1].tile.left, 80.0);
-        // A 3D model's file is never asked for a frame.
+        // A 3D model's file is never asked for a frame. Where its picture is
+        // drawn, every tile has that one.
         for video in &mut draft.materials.videos {
             video.path = "/car.glb".to_owned();
+            video.kind = MaterialVideo::MODEL.to_owned();
         }
         let id = SegmentId::new("photo");
-        let model = film_cells(
-            &draft,
+        let model = |thumbnails: &Thumbnails| {
+            let all = 0.0..400.0;
+            film_cells(&draft, None, thumbnails, &id, 400.0, 40.0, all, 0.0001)
+        };
+        assert!(model(&thumbnails).is_empty());
+        let drawing = Thumbnails::start_drawing(
+            ReaderFactory::default(),
             None,
-            &thumbnails,
-            &id,
-            400.0,
-            40.0,
-            0.0..400.0,
-            0.0001,
+            Some(Arc::new(Models)),
+            || {},
         );
-        assert!(model.is_empty());
+        let cells = model(&drawing);
+        assert_eq!(cells.len(), 5);
+        assert!(cells.iter().all(|cell| cell.key.time == Micros(0)));
+        assert!(cells.iter().all(|cell| cell.waiting));
     }
 
     #[test]

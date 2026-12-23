@@ -306,11 +306,21 @@ pub fn read_model_motions(path: &Path) -> Result<Arc<[ModelMotion]>, String> {
     if let Some(known) = known_motions(path, stamp) {
         return Ok(known);
     }
-    let made = match ask(path, stamp, true) {
+    read_model(path).map(|model| ModelMotion::all(&model))
+}
+
+/// The 3D model at `path`, read here if nobody has it, for a caller that can
+/// wait and that lets it go again.
+///
+/// # Errors
+///
+/// As [`read_model_motions`].
+pub fn read_model(path: &Path) -> Result<Arc<Model>, String> {
+    let stamp = Stamp::of(path).ok_or(MISSING)?;
+    match ask(path, stamp, true) {
         Asked::Made(made) => made,
         Asked::Reading(job) => job.wait(),
-    };
-    made.map(|model| ModelMotion::all(&model))
+    }
 }
 
 fn known_motions(path: &Path, stamp: Stamp) -> Option<Arc<[ModelMotion]>> {

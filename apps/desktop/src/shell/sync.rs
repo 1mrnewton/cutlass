@@ -4,70 +4,16 @@
 //! moves so the same sound plays at the same time in both. The files are
 //! read as a job, and the clips move in one undo step when it lands.
 
-use cutlass_audio::{Envelope, align};
-use cutlass_model::{SegmentId, TimeRange, TrackId};
-use cutlass_transcription::{HeardClip, PcmSource};
+use cutlass_audio::{NoMatch, SoundMatch, match_sound};
+use cutlass_model::{SegmentId, TrackId};
+use cutlass_speech::{MediaSource, hear_recording};
+use cutlass_transcription::HeardClip;
 
 use super::{Shell, ShellError};
-use crate::jobs::Progress;
-use cutlass_speech::MediaSource;
 
-/// The sound read at a time: half a minute, so a long file is never held
-/// whole.
-const PIECE: i64 = 30_000_000;
-
-/// How a clip's sound rises and falls over the stretch of its file it
-/// plays. `None` when none of it could be read, or the job was cancelled.
-fn clip_envelope(
-    source: &mut dyn PcmSource,
-    clip: &HeardClip,
-    progress: &Progress,
-) -> Option<Vec<f32>> {
-    let end = clip.range.start.0.saturating_add(clip.range.duration.0);
-    let mut envelope: Option<Envelope> = None;
-    // Sound that could not be read before any could: its length is owed
-    // as silence once the rate is known.
-    let mut owed = 0_i64;
-    let mut at = clip.range.start.0;
-    while at < end {
-        if progress.cancelled() {
-            return None;
-        }
-        let length = PIECE.min(end - at);
-        match source.read(&TimeRange::new(at, length)) {
-            Ok(pcm) => {
-                let rate = pcm.sample_rate;
-                if envelope.is_none() {
-                    let mut made = Envelope::new(rate)?;
-                    made.skip(samples_in(owed, rate));
-                    envelope = Some(made);
-                }
-                if let Some(envelope) = envelope.as_mut() {
-                    envelope.push(&pcm.samples);
-                    // A piece that came back short still took its time.
-                    let wanted = samples_in(length, rate);
-                    envelope.skip(wanted.saturating_sub(pcm.samples.len() as u64));
-                }
-            }
-            Err(_) => match envelope.as_mut() {
-                Some(envelope) => envelope.skip(samples_in(length, envelope_rate(envelope))),
-                None => owed = owed.saturating_add(length),
-            },
-        }
-        at = at.saturating_add(length);
-    }
-    envelope.map(Envelope::finish)
-}
-
-/// The samples `micros` of sound take at `rate`.
-fn samples_in(micros: i64, rate: u32) -> u64 {
-    let micros = u64::try_from(micros).unwrap_or(0);
-    micros.saturating_mul(u64::from(rate)) / 1_000_000
-}
-
-fn envelope_rate(envelope: &Envelope) -> u32 {
-    envelope.rate()
-}
+/// Two clocks that end up further apart than this over a clip are named
+/// when it lands: about half a frame.
+const WORTH_NAMING: i64 = 20_000;
 
 impl Shell {
     /// Whether the picked clips can be synced: a video clip and at least
@@ -109,23 +55,25 @@ impl Shell {
         self.start_job("Sync", move |progress| {
             progress.stage("Listening to the video");
             let total = others.len() as f32 + 1.0;
-            let lead = clip_envelope(
+            let stop = || progress.cancelled();
+            let lead = hear_recording(
                 &mut MediaSource::new(&readers, &reference.1),
-                &reference.0,
-                progress,
+                &reference.0.range,
+                &stop,
             );
-            let mut shifts: Vec<(SegmentId, i64)> = Vec::new();
-            let mut unmatched = 0_usize;
+            let mut found: Vec<(SegmentId, SoundMatch)> = Vec::new();
+            let mut missed: Vec<NoMatch> = Vec::new();
             if let Some(lead) = &lead {
                 for (index, (clip, file)) in others.iter().enumerate() {
-                    progress.fraction((index as f32 + 1.0) / total);
                     progress.stage("Matching the sound");
-                    let found =
-                        clip_envelope(&mut MediaSource::new(&readers, file), clip, progress)
-                            .and_then(|envelope| align(lead, &envelope));
-                    match found {
-                        Some(found) => shifts.push((clip.source_id.clone(), found.micros())),
-                        None => unmatched += 1,
+                    progress.fraction((index as f32 + 1.0) / total);
+                    let mut source = MediaSource::new(&readers, file);
+                    match hear_recording(&mut source, &clip.range, &stop)
+                        .ok_or(NoMatch::NoSound)
+                        .and_then(|heard| match_sound(lead, &heard, &stop))
+                    {
+                        Ok(at) => found.push((clip.source_id.clone(), at)),
+                        Err(why) => missed.push(why),
                     }
                 }
             }
@@ -140,7 +88,7 @@ impl Shell {
                         "the video's sound could not be read".to_owned(),
                     ));
                 }
-                shell.land_sync(&anchor, &shifts, unmatched)
+                shell.land_sync(&anchor, &found, &missed)
             })
         })
     }
@@ -150,14 +98,14 @@ impl Shell {
     fn land_sync(
         &mut self,
         reference: &SegmentId,
-        shifts: &[(SegmentId, i64)],
-        unmatched: usize,
+        found: &[(SegmentId, SoundMatch)],
+        missed: &[NoMatch],
     ) -> Result<(), ShellError> {
-        if shifts.is_empty() {
-            return Err(ShellError::Unavailable(
-                "the clips' sound does not match the video's".to_owned(),
-            ));
+        if found.is_empty() {
+            return Err(ShellError::Unavailable(why_none(missed).to_owned()));
         }
+        let shifts: Vec<(SegmentId, i64)> =
+            found.iter().map(|(id, at)| (id.clone(), at.lag)).collect();
         // The lane names are taken before the draft is borrowed; one that
         // is not needed is simply not used.
         let mut lanes: Vec<TrackId> = (0..shifts.len())
@@ -175,7 +123,7 @@ impl Shell {
                     .map(|segment| segment.target.start.0)
             })
             .collect();
-        let (requests, left) = cutlass_editor::sync_requests(draft, reference, shifts, || {
+        let (requests, left) = cutlass_editor::sync_requests(draft, reference, &shifts, || {
             lanes.pop().unwrap_or_else(|| TrackId::new("track-sync"))
         });
         let moved = requests
@@ -185,7 +133,7 @@ impl Shell {
         if !requests.is_empty() {
             self.apply_requests(&requests)?;
         }
-        let stayed = unmatched + left.len();
+        let stayed = missed.len() + left.len();
         let in_place = before.len().saturating_sub(moved + left.len());
         let mut said = match (moved, in_place) {
             (0, 0) => String::new(),
@@ -207,8 +155,37 @@ impl Shell {
                 "the clips' sound does not match the video's".to_owned(),
             ));
         }
+        // One place lines two clocks up; name how far they part from it.
+        let apart = found
+            .iter()
+            .filter(|(id, _)| !left.contains(id))
+            .map(|(_, at)| at.apart_at_ends())
+            .max()
+            .unwrap_or(0);
+        if apart >= WORTH_NAMING {
+            said.push_str(&format!(
+                "; the recorders' clocks differ, by {} ms at the clip's ends",
+                (apart + 500) / 1_000
+            ));
+        }
         self.set_notice(said);
         Ok(())
+    }
+}
+
+/// Why no clip was lined up, when all of them say the same.
+fn why_none(missed: &[NoMatch]) -> &'static str {
+    let all = |why: NoMatch| !missed.is_empty() && missed.iter().all(|miss| *miss == why);
+    if all(NoMatch::NotSure) {
+        "the clips' sound repeats, so it fits the video's in more than one place"
+    } else if all(NoMatch::NoSound) {
+        "there is no sound to match"
+    } else if all(NoMatch::TooShort) {
+        "there is too little sound to match"
+    } else if all(NoMatch::TooLong) {
+        "recordings over 12 hours long cannot be matched"
+    } else {
+        "the clips' sound does not match the video's"
     }
 }
 
@@ -222,6 +199,7 @@ mod tests {
     };
     use cutlass_store::Folder;
 
+    use super::SoundMatch;
     use crate::shell::tests::{Temp, land_job, shell};
 
     const RATE: u32 = 8_000;
@@ -420,5 +398,52 @@ mod tests {
         desktop.cancel_job();
         land_job(&mut desktop);
         assert_eq!(desktop.draft().unwrap(), &before);
+    }
+
+    #[test]
+    fn a_loop_is_not_guessed_at_and_moves_nothing() {
+        let temp = Temp::new();
+        project(&temp.path);
+        let bar = room(3, 4);
+        write_wav(&temp.path.join("camera.wav"), &bar.repeat(6));
+        write_wav(&temp.path.join("take.wav"), &bar.repeat(2));
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let before = desktop.draft().unwrap().clone();
+        desktop.select(Some(SegmentId::new("video")));
+        desktop.toggle_selected(SegmentId::new("take"));
+        desktop.start_sync().unwrap();
+        land_job(&mut desktop);
+        assert_eq!(
+            desktop.notice(),
+            "the clips' sound repeats, so it fits the video's in more than one place"
+        );
+        assert_eq!(desktop.draft().unwrap(), &before);
+    }
+
+    #[test]
+    fn clocks_that_part_are_named() {
+        let temp = Temp::new();
+        project(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let at = |drift_ppm: f32| SoundMatch {
+            lag: 2_000_000,
+            drift_ppm,
+            overlap: 1_000_000_000,
+            confidence: 1.0,
+        };
+        let video = SegmentId::new("video");
+        let take = SegmentId::new("take");
+        desktop
+            .land_sync(&video, &[(take.clone(), at(-90.0))], &[])
+            .unwrap();
+        assert_eq!(start_of(&desktop, "take"), 3_000_000);
+        assert_eq!(
+            desktop.notice(),
+            "Synced 1 clip to the video; the recorders' clocks differ, by 45 ms at the clip's ends"
+        );
+        desktop.land_sync(&video, &[(take, at(20.0))], &[]).unwrap();
+        assert_eq!(desktop.notice(), "The clips were already in sync");
     }
 }

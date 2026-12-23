@@ -3,7 +3,7 @@
 //!
 //! One picture clip stays where it is. Every other picked clip with sound
 //! moves so its sound falls on the same sound in that clip. Matching the
-//! sound itself is `cutlass_audio::align`; a screen reads the files and
+//! sound itself is `cutlass_audio::match_sound`; a screen reads the files and
 //! hands the shifts it found to [`sync_requests`].
 
 use cutlass_model::{Draft, MaterialRef, Micros, Segment, SegmentId, Track, TrackId, TrackType};

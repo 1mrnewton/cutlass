@@ -22,7 +22,6 @@
 
 #![forbid(unsafe_code)]
 
-mod align;
 mod buffer;
 pub mod clean;
 mod downmix;
@@ -35,7 +34,6 @@ mod stretch;
 mod sync;
 mod voice;
 
-pub use align::{Alignment, ENVELOPE_RATE, Envelope, align};
 pub use downmix::{downmix, downmix_into};
 pub use fade::{FadeCurve, FadeSpan, fade, fade_window};
 pub use fill::{Ear, fill_channel};

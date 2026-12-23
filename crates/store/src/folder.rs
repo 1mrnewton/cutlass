@@ -44,6 +44,7 @@ const DESKTOP_OS: &[&str] = &["windows", "mac", "macOS"];
 pub(crate) mod damaged;
 
 use damaged::{Damage, read_side};
+pub use damaged::{DamagedPart, damaged_part};
 
 fn default_next_index() -> i64 {
     1000

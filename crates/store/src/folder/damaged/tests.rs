@@ -325,3 +325,35 @@ fn a_backup_that_is_a_link_out_of_the_folder_is_not_read() {
     cut_in_half(&root.join(TIMELINE));
     assert!(open(&root).is_err());
 }
+
+#[test]
+fn each_damaged_file_is_told_as_what_became_of_it() {
+    use super::{DamagedPart, damaged_part};
+    for (file, part) in [
+        ("draft_info.json", DamagedPart::FromCopy),
+        ("project.json", DamagedPart::FromCopy),
+        (TIMELINE, DamagedPart::FromCopy),
+        ("Timelines/B/draft_info.json", DamagedPart::LeftOut),
+        ("timeline_layout.json", DamagedPart::Lost),
+        ("draft_meta_info.json", DamagedPart::Lost),
+        ("draft_biz_config.json", DamagedPart::Lost),
+        ("draft_virtual_store.json", DamagedPart::Lost),
+        (
+            "common_attachment/attachment_id_mapping.json",
+            DamagedPart::Lost,
+        ),
+        ("common_attachment/notes.json", DamagedPart::LeftOut),
+    ] {
+        assert_eq!(damaged_part(file, "D"), part, "{file}");
+        // What is told as lost is what an opening started empty and kept.
+        let temp = Temp::new();
+        let root = saved(&temp);
+        let mut folder = Folder::read(&root).unwrap();
+        folder.timelines.insert("B".to_owned(), Draft::empty("B"));
+        folder.save(&root).unwrap();
+        let left = cut_in_half(&root.join(file));
+        open(&root).unwrap().folder.save(&root).unwrap();
+        let after = fs::read(root.join(file)).unwrap();
+        assert_eq!(after == left, part == DamagedPart::LeftOut, "{file}");
+    }
+}

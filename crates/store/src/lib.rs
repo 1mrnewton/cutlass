@@ -47,8 +47,8 @@ pub use cutlass_model::Protocol;
 pub use enhance::{EnhanceKey, enhanced_file, find_enhanced};
 pub use faces::{ClipFaces, FacesKey, load_faces, save_faces};
 pub use folder::{
-    DockItem, DraftMeta, Folder, IdMap, IdPair, MaterialBin, Opened, ProjectIndex, TimelineEntry,
-    TimelineLayout, open,
+    DamagedPart, DockItem, DraftMeta, Folder, IdMap, IdPair, MaterialBin, Opened, ProjectIndex,
+    TimelineEntry, TimelineLayout, damaged_part, open,
 };
 pub use history::{HISTORY_FILE, NoHistory, read_history};
 pub use hold::{Hold, Holder, held_address, hold, holder, name_holder};

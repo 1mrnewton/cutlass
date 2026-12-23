@@ -115,6 +115,45 @@ impl Damage {
     }
 }
 
+/// What became of a damaged file a folder was opened past.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DamagedPart {
+    /// The cut or the project's index: read from a copy that was whole, or
+    /// the index made again from the timelines.
+    FromCopy,
+    /// A file with no copy (the layout, the bins, the id map, the settings,
+    /// the library's folders): that part of the project started empty.
+    /// What was left of the file is beside it, ending in `.damaged`.
+    Lost,
+    /// A timeline that is not the main one, or another attachment file:
+    /// left out of the project, and left as it is on disk.
+    LeftOut,
+}
+
+/// What became of `file`, a damaged file as [`crate::RepairNote::DamagedFile`]
+/// names it, in a project whose main timeline is `main_timeline`.
+#[must_use]
+pub fn damaged_part(file: &str, main_timeline: &str) -> DamagedPart {
+    let name = file.rsplit('/').next().unwrap_or(file);
+    if file == DRAFT_FILE || file == PROJECT_FILE {
+        DamagedPart::FromCopy
+    } else if let Some(timeline) = file
+        .strip_prefix(TIMELINES_DIR)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .and_then(|rest| rest.strip_suffix(DRAFT_FILE))
+    {
+        if timeline.trim_end_matches('/') == main_timeline {
+            DamagedPart::FromCopy
+        } else {
+            DamagedPart::LeftOut
+        }
+    } else if is_kept(&format!("{name}{KEPT}")) {
+        DamagedPart::Lost
+    } else {
+        DamagedPart::LeftOut
+    }
+}
+
 /// Whether `error` says a file's bytes are not what was saved. A file past
 /// one of the loader's bounds is whole, and refused.
 fn is_damage(error: &StoreError) -> bool {

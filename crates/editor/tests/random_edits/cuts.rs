@@ -769,11 +769,11 @@ fn media(world: &mut World<'_>) -> Vec<Request> {
                 &clip.id,
                 at,
                 FreezeInfo::default(),
-                FreezeImage {
+                Some(FreezeImage {
                     path: "/nowhere/still.png".to_owned(),
                     width: 1920,
                     height: 1080,
-                },
+                }),
                 length,
                 &mut |prefix| {
                     *made += 1;
@@ -850,7 +850,8 @@ pub fn keys(world: &mut World<'_>) -> Request {
                 world
                     .rng
                     .one(&[AnimType::In, AnimType::Out, AnimType::Loop, AnimType::Group]);
-            let choices = cutlass_editor::animation_choices(kind, world.rng.flip());
+            let (title, spaced) = (world.rng.flip(), world.rng.flip());
+            let choices = cutlass_editor::animation_choices(kind, title, spaced);
             let animation = world
                 .rng
                 .pick(&choices)

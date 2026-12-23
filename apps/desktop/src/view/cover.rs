@@ -279,7 +279,7 @@ fn strip(shell: &mut Shell, ui: &mut Ui, dialog: &mut CoverDialog, aspect: f32) 
     let cell_width = (STRIP_HEIGHT * aspect).max(8.0);
     let cells = ((width / cell_width).ceil() as usize).clamp(1, STRIP_CELLS);
     let rows = (STRIP_HEIGHT * ui.ctx().pixels_per_point()).round() as u32;
-    let (pictures, version) = shell.cover_strip(cells, rows);
+    let (pictures, version, drawing) = shell.cover_strip(cells, rows);
     if version != dialog.strip_version || dialog.strip.len() != pictures.len() {
         dialog.strip = pictures
             .iter()
@@ -291,7 +291,7 @@ fn strip(shell: &mut Shell, ui: &mut Ui, dialog: &mut CoverDialog, aspect: f32) 
             .collect();
         dialog.strip_version = version;
     }
-    if dialog.strip.iter().any(Option::is_none) {
+    if drawing {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(50));
     }

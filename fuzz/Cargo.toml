@@ -45,6 +45,7 @@ cutlass-prores = { path = "../crates/codecs/prores" }
 cutlass-vorbis = { path = "../crates/codecs/vorbis" }
 cutlass-vp8 = { path = "../crates/codecs/vp8" }
 cutlass-vp9 = { path = "../crates/codecs/vp9" }
+cutlass-glb = { path = "../crates/glb", features = ["test-support"] }
 cutlass-webp = { path = "../crates/codecs/webp" }
 cutlass-adts = { path = "../crates/containers/adts" }
 cutlass-aiff = { path = "../crates/containers/aiff" }
@@ -100,6 +101,13 @@ bench = false
 [[bin]]
 name = "gif"
 path = "fuzz_targets/gif.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "glb"
+path = "fuzz_targets/glb.rs"
 test = false
 doc = false
 bench = false

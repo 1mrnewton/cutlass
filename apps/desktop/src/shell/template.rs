@@ -668,6 +668,12 @@ impl Shell {
         path: &Path,
         copied: &mut Vec<PathBuf>,
     ) -> Result<Read, ShellError> {
+        // Said before a large one is read and copied for nothing.
+        if probe::model_file(path).is_some() {
+            return Err(ShellError::Unavailable(
+                "a 3D model cannot fill a template's slot; pick a photo or a video".to_owned(),
+            ));
+        }
         let link = self.settings.import.link;
         let probed = probe::probe(path).map_err(|error| ShellError::Probe(error.to_string()))?;
         let (stored, copy) = place_in_project(project, path, None, link)?;

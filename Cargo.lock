@@ -588,6 +588,7 @@ dependencies = [
  "cutlass-font",
  "cutlass-fonts",
  "cutlass-gif",
+ "cutlass-glb",
  "cutlass-h264",
  "cutlass-heic",
  "cutlass-hevc",
@@ -936,6 +937,7 @@ dependencies = [
  "cutlass-encode",
  "cutlass-engine",
  "cutlass-generated",
+ "cutlass-glb",
  "cutlass-gpu",
  "cutlass-jpeg",
  "cutlass-logger",
@@ -952,6 +954,7 @@ dependencies = [
  "cutlass-storage",
  "cutlass-store",
  "cutlass-text",
+ "serde_json",
 ]
 
 [[package]]
@@ -974,6 +977,7 @@ dependencies = [
  "cutlass-flac",
  "cutlass-flac-container",
  "cutlass-gif",
+ "cutlass-glb",
  "cutlass-gpu",
  "cutlass-h264",
  "cutlass-isobmff",
@@ -1033,6 +1037,7 @@ dependencies = [
  "cutlass-flac-container",
  "cutlass-fonts",
  "cutlass-gif",
+ "cutlass-glb",
  "cutlass-h264",
  "cutlass-heic",
  "cutlass-hevc",
@@ -1138,6 +1143,19 @@ version = "0.9.1"
 dependencies = [
  "cutlass-decode",
  "cutlass-encode",
+]
+
+[[package]]
+name = "cutlass-glb"
+version = "0.9.1"
+dependencies = [
+ "cutlass-decode",
+ "cutlass-encode",
+ "cutlass-glb",
+ "cutlass-jpeg",
+ "cutlass-png",
+ "cutlass-webp",
+ "serde_json",
 ]
 
 [[package]]
@@ -1486,6 +1504,7 @@ dependencies = [
  "cutlass-container",
  "cutlass-flac",
  "cutlass-flac-container",
+ "cutlass-glb",
  "cutlass-isobmff",
  "cutlass-jpeg",
  "cutlass-matroska",
@@ -1495,6 +1514,7 @@ dependencies = [
  "cutlass-ogg",
  "cutlass-riff",
  "cutlass-still",
+ "serde_json",
 ]
 
 [[package]]
@@ -1521,6 +1541,7 @@ dependencies = [
  "cutlass-effects",
  "cutlass-encode",
  "cutlass-eval",
+ "cutlass-glb",
  "cutlass-gpu",
  "cutlass-lottie",
  "cutlass-model",
@@ -1533,6 +1554,7 @@ dependencies = [
  "cutlass-store",
  "naga",
  "pollster",
+ "serde_json",
  "wgpu",
 ]
 

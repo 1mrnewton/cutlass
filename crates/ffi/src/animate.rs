@@ -59,7 +59,9 @@ impl AnimationSide {
 /// the animations that move its letters, and alone takes a loop.
 #[must_use]
 pub fn animation_choices(side: AnimationSide, title: bool) -> Vec<PhoneAnimationPreset> {
-    cutlass_editor::animation_choices(side.kind(), title)
+    // Nothing here says whether the clip is in 3D, so the phone is not offered
+    // what only such a clip shows.
+    cutlass_editor::animation_choices(side.kind(), title, false)
         .into_iter()
         .map(|preset| PhoneAnimationPreset {
             name: preset.name.to_owned(),

@@ -72,8 +72,8 @@ fn in_order(draft: &Draft) -> Vec<&Segment> {
     found.into_iter().map(|(_, segment)| segment).collect()
 }
 
-/// The photo and video clips a template can ask for. A sticker is part of
-/// the design, unless it was marked already.
+/// The photo and video clips a template can ask for. A sticker or a 3D
+/// model is part of the design, unless it was marked already.
 fn pictures(draft: &Draft) -> Vec<(&Segment, &MaterialVideo)> {
     in_order(draft)
         .into_iter()
@@ -83,7 +83,8 @@ fn pictures(draft: &Draft) -> Vec<(&Segment, &MaterialVideo)> {
                 return None;
             };
             let marked = matches!(segment.template_mark, Some(TemplateMark::Slot { .. }));
-            (marked || Medium::of(video) != Medium::Sticker).then_some((segment, video))
+            let made = matches!(Medium::of(video), Medium::Sticker | Medium::Model);
+            (marked || !made).then_some((segment, video))
         })
         .collect()
 }

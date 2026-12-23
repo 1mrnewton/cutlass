@@ -458,6 +458,7 @@ impl Shell {
         self.open_offscreen();
         let draft = self.session_draft()?;
         let at = TimeRange::new(time.0, 1);
+        self.refuse_undrawn_models(draft, &[&at])?;
         let mut missing = self
             .left_out(draft, &[&at])
             .map(|left_out| {
@@ -473,12 +474,6 @@ impl Shell {
         for lacked in &waiting {
             unmade.add(lacked, "it is still being made; look again in a while");
         }
-        if !unmade.is_empty() {
-            if !missing.is_empty() {
-                missing.push(' ');
-            }
-            missing.push_str(&format!("In it {unmade}."));
-        }
         let (width, height, bytes) = cutlass_export::look_picture(
             &cutlass_export::MovieSources {
                 draft,
@@ -492,6 +487,14 @@ impl Shell {
             short_side,
         )
         .map_err(super::export_failure)?;
+        // Known once the picture has asked for their files.
+        self.name_undrawn_models(draft, &[&at], &mut unmade);
+        if !unmade.is_empty() {
+            if !missing.is_empty() {
+                missing.push(' ');
+            }
+            missing.push_str(&format!("In it {unmade}."));
+        }
         Ok(Frame {
             time_us: time.0,
             width,
@@ -563,6 +566,7 @@ impl Shell {
             .with_fonts(super::find_font(self.faces()));
         draft.set_remembered(std::mem::take(&mut self.agent_request_ids));
         let next_export = self.agent_export_next();
+        let project = self.project_folder().map(std::path::Path::to_path_buf);
         let window = RefCell::new(&mut *self);
         let exports = Exports {
             next: next_export,
@@ -578,7 +582,7 @@ impl Shell {
                 seek: None,
                 play: None,
             },
-            Probe,
+            Probe::of(project.as_deref()),
             Hearing { window: &window },
             Bundled,
             (

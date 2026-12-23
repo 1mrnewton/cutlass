@@ -43,7 +43,7 @@ impl std::error::Error for SyncMiss {}
 /// sound at another pace, and its shift would not be one number.
 fn matchable(draft: &Draft, track: &Track, segment: &Segment) -> bool {
     let media = match draft.materials.get(segment.material_id.as_str()) {
-        Some(MaterialRef::Video(video)) => !video.path.is_empty(),
+        Some(MaterialRef::Video(video)) => !video.path.is_empty() && !video.is_model(),
         Some(MaterialRef::Audio(audio)) => !audio.path.is_empty(),
         _ => false,
     };

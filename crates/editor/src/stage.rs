@@ -19,7 +19,7 @@ use cutlass_model::{
 use cutlass_session::{Micros, Request, SegmentId};
 
 use crate::DragKeys;
-use crate::stage_space::Seen;
+use crate::stage_space::{Seen, Stand};
 
 /// A centre or an edge snaps within this share of the canvas's short side.
 pub const SNAP_REACH: f64 = 0.02;
@@ -131,7 +131,8 @@ impl StageBox {
     pub fn twist(&self, from: (f64, f64), to: (f64, f64)) -> f64 {
         let (middle, from, to) = self.in_plane(from, to);
         let angle = |point: (f64, f64)| (point.1 - middle.1).atan2(point.0 - middle.0);
-        let turned = (angle(to) - angle(from)).to_degrees();
+        let spin = self.seen.as_ref().map_or(1.0, Seen::spin);
+        let turned = (angle(to) - angle(from)).to_degrees() * spin;
         // The short way round.
         (turned + 180.0).rem_euclid(360.0) - 180.0
     }
@@ -204,6 +205,60 @@ pub struct StageGesture {
     /// The offset from the clip's start to key the pose at, when the clip
     /// has keys.
     keyed: Option<Micros>,
+    /// For a 3D model, what its drawn edges are found from.
+    solid: Option<Solid>,
+}
+
+/// The box a 3D model fills about the middle of its clip's card, as it
+/// stands: its low corner, then its high one. Across, and toward the
+/// viewer, are in widths of the card, up in heights of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModelBody {
+    pub low: [f64; 3],
+    pub high: [f64; 3],
+}
+
+impl ModelBody {
+    /// The most a model at rest takes of its card, which a model is boxed
+    /// as while its file is not read: eight tenths of it, and as deep as it
+    /// may be wide.
+    pub const FITTED: Self = Self {
+        low: [-0.4; 3],
+        high: [0.4; 3],
+    };
+
+    /// The body as a clip flipped as `flip` shows it.
+    fn flipped(self, flip: &cutlass_model::Flip) -> Self {
+        let Self { mut low, mut high } = self;
+        for (axis, on) in [(0, flip.horizontal), (1, flip.vertical)] {
+            if on {
+                (low[axis], high[axis]) = (-high[axis], -low[axis]);
+            }
+        }
+        Self { low, high }
+    }
+
+    /// Its eight corners, a corner's place in bits: 1 for its high x, 2 its
+    /// high y, 4 its high z.
+    fn corners(&self) -> [[f64; 3]; 8] {
+        [0, 1, 2, 3, 4, 5, 6, 7].map(|at: usize| {
+            [0, 1, 2].map(|axis| {
+                if at & (1 << axis) == 0 {
+                    self.low[axis]
+                } else {
+                    self.high[axis]
+                }
+            })
+        })
+    }
+}
+
+/// What a 3D model's gesture finds its drawn edges from.
+#[derive(Clone, Debug, PartialEq)]
+struct Solid {
+    body: ModelBody,
+    space: cutlass_model::Space,
+    camera: CameraAt,
 }
 
 /// The size a title's or caption's text picture is drawn at `time`, before
@@ -211,6 +266,14 @@ pub struct StageGesture {
 /// so its size depends on the time.
 pub trait TextSizes {
     fn text_size(&self, segment: &Segment, time: Micros) -> Option<(f64, f64)>;
+
+    /// How much of its card the 3D model of `segment` fills at `time`, from
+    /// a host that has its file read. `None` boxes it as
+    /// [`ModelBody::FITTED`].
+    fn model_body(&self, segment: &Segment, time: Micros) -> Option<ModelBody> {
+        let _ = (segment, time);
+        None
+    }
 }
 
 /// No faces: titles have no box.
@@ -282,13 +345,136 @@ struct Placed {
     pivot: (f64, f64),
     space: cutlass_model::Space,
     canvas: (f64, f64),
+    /// What a 3D model fills of the box.
+    body: Option<ModelBody>,
+    /// The height's scale over the width's.
+    stretch: f64,
+}
+
+/// A 3D model on the scene's map.
+pub(crate) struct Footprint {
+    /// The corners of its box in space, in half canvas widths from the
+    /// canvas middle, y up and z toward the viewer.
+    pub(crate) corners: [[f64; 3]; 8],
+    /// The middle of its box, and of its front.
+    pub(crate) front: [[f64; 3]; 2],
+}
+
+/// What a 3D model takes up in space at `time`; `None` for any other clip.
+pub(crate) fn footprint(
+    draft: &Draft,
+    segment_id: &SegmentId,
+    time: Micros,
+    sizes: &dyn TextSizes,
+) -> Option<Footprint> {
+    let placed = placed(draft, segment_id, time, sizes)?;
+    let body = placed.body?;
+    let stand = Stand::of(placed.pivot, &placed.space, placed.canvas);
+    let half = placed.canvas.0 / 2.0;
+    let place = |point: [f64; 3]| {
+        let (flat, front) = placed.on_card(point);
+        stand.place(flat, front).map(|part| part / half)
+    };
+    let mut middle = [0, 1, 2].map(|axis| (body.low[axis] + body.high[axis]) / 2.0);
+    let centre = place(middle);
+    middle[2] = body.high[2];
+    let found = Footprint {
+        corners: body.corners().map(place),
+        front: [centre, place(middle)],
+    };
+    let mut parts = found.corners.iter().chain(&found.front).flatten();
+    parts.all(|part| part.is_finite()).then_some(found)
 }
 
 impl Placed {
+    /// A point of the model's body: the flat canvas point it stands before,
+    /// and how far before it, in canvas pixels.
+    fn on_card(&self, [x, y, z]: [f64; 3]) -> ((f64, f64), f64) {
+        let stage = &self.stage;
+        let (sin, cos) = stage.turn.to_radians().sin_cos();
+        let (x, y) = (x * stage.width, -y * stage.height);
+        let flat = (
+            stage.center_x + x * cos - y * sin,
+            stage.center_y + x * sin + y * cos,
+        );
+        // A model's depth takes the mean of its two scales.
+        (flat, z * stage.width * self.stretch.sqrt())
+    }
+
+    /// The upright box round the clip `(x, y)` flat canvas pixels from
+    /// here, as `camera` draws it.
+    fn extent_at(&self, (x, y): (f64, f64), camera: CameraAt) -> Option<[(f64, f64); 2]> {
+        let mut moved = Self {
+            stage: self.stage.clone(),
+            space: self.space.clone(),
+            ..*self
+        };
+        moved.stage.center_x += x;
+        moved.stage.center_y += y;
+        moved.pivot.0 += x;
+        moved.pivot.1 += y;
+        Some(moved.seen(1.0, camera)?.extent())
+    }
+
+    /// How far the clip moves flat along `axis` (0 across, 1 down) for the
+    /// edge `camera` draws on its `high` side to come to `target`. Its
+    /// depth and the camera make that no plain sum, so it is closed in on.
+    /// `None` when the edge does not come there.
+    fn meets(&self, camera: CameraAt, axis: usize, high: bool, target: f64) -> Option<f64> {
+        let edge = |by: f64| {
+            let by = if axis == 0 { (by, 0.0) } else { (0.0, by) };
+            let corner = self.extent_at(by, camera)?[usize::from(high)];
+            Some(if axis == 0 { corner.0 } else { corner.1 })
+        };
+        let mut by = 0.0;
+        for _ in 0..12 {
+            let off = edge(by)? - target;
+            if off.abs() < 1e-6 {
+                break;
+            }
+            let slope = edge(by + 1.0)? - edge(by)?;
+            if slope.abs() < 1e-3 {
+                return None;
+            }
+            by -= off / slope;
+        }
+        (by.is_finite() && (edge(by)? - target).abs() < 0.01).then_some(by)
+    }
+
+    /// The flat move along `axis` that puts an edge the camera draws within
+    /// `reach` of the canvas's on it, the nearer of the two.
+    fn edge_snap(&self, camera: CameraAt, axis: usize, reach: f64) -> Option<f64> {
+        let [low, high] = self.extent_at((0.0, 0.0), camera)?;
+        let (low, high, length) = if axis == 0 {
+            (low.0, high.0, self.canvas.0)
+        } else {
+            (low.1, high.1, self.canvas.1)
+        };
+        let (high_side, target, _) = [
+            (false, 0.0, low.abs()),
+            (true, length, (high - length).abs()),
+        ]
+        .into_iter()
+        .filter(|(_, _, off)| *off <= reach)
+        .min_by(|a, b| a.2.total_cmp(&b.2))?;
+        self.meets(camera, axis, high_side, target)
+    }
+
     /// The clip drawn `grow` times larger about its pivot, as `camera`
     /// sees it.
     fn seen(&self, grow: f64, camera: CameraAt) -> Option<Seen> {
         let pivot = self.pivot;
+        if let Some(body) = &self.body {
+            return Seen::solid(
+                &body.corners().map(|corner| self.on_card(corner)),
+                (self.stage.center_x, self.stage.center_y),
+                self.stage.turn,
+                pivot,
+                &self.space,
+                camera,
+                self.canvas,
+            );
+        }
         let grown = |(x, y): (f64, f64)| {
             (
                 pivot.0 + (x - pivot.0) * grow,
@@ -329,20 +515,50 @@ fn placed(
         pose_of(segment, graphs, time),
         pivot_of(segment, graphs, time),
     );
-    let space = clip_at(segment, graphs, time)
-        .map_or_else(|| segment.clip.space.clone(), |(clip, _)| clip.space);
+    let clip =
+        clip_at(segment, graphs, time).map_or_else(|| segment.clip.clone(), |(clip, _)| clip);
+    let body = body_of(draft, segment, time, sizes).map(|body| body.flipped(&clip.flip));
+    let space = clip.space;
     let finite = |value: f64| if value.is_finite() { value } else { 0.0 };
     Some(Placed {
         stage: box_at(segment_id, canvas, fitted, pose, pivot),
         pivot: pivot_point(canvas, fitted, pose, pivot),
         space: cutlass_model::Space {
+            // A 3D model stands in the scene whatever its clip says, and
+            // has no back to hide.
+            on: space.on || body.is_some(),
+            hide_back: space.hide_back && body.is_none(),
             z: finite(space.z),
             rotation_x: finite(space.rotation_x),
             rotation_y: finite(space.rotation_y),
             ..space
         },
         canvas,
+        body,
+        stretch: pivot.stretch,
     })
+}
+
+/// What the 3D model of `segment` fills of its card at `time`; `None` for a
+/// clip that shows none.
+fn body_of(
+    draft: &Draft,
+    segment: &Segment,
+    time: Micros,
+    sizes: &dyn TextSizes,
+) -> Option<ModelBody> {
+    match draft.materials.get(segment.material_id.as_str()) {
+        Some(MaterialRef::Video(video)) if video.is_model() => {}
+        _ => return None,
+    }
+    let read = sizes.model_body(segment, time).filter(|body| {
+        body.low
+            .iter()
+            .chain(&body.high)
+            .all(|part| part.is_finite())
+            && (0..3).all(|axis| body.low[axis] <= body.high[axis])
+    });
+    Some(read.unwrap_or(ModelBody::FITTED))
 }
 
 /// How far in from each canvas edge, in canvas pixels, a picture must
@@ -383,7 +599,8 @@ pub(crate) fn cover_growth(
         let Some(placed) = placed(draft, segment_id, time, sizes) else {
             continue;
         };
-        if !placed.space.on {
+        // A 3D model stands in the scene and is nobody's backdrop.
+        if !placed.space.on || placed.body.is_some() {
             return None;
         }
         if !backdrop {
@@ -431,7 +648,7 @@ pub enum StageAlign {
 
 /// The stored position, fractions of half the canvas with y up, that puts
 /// clip `segment_id` where `align` says at `time`. A turned clip's outer
-/// bounds are what meet the edge. The other axis keeps its place.
+/// bounds are what meet the edge, and a 3D model's as its camera draws them. The other axis keeps its place.
 #[must_use]
 pub fn stage_align(
     draft: &Draft,
@@ -442,6 +659,27 @@ pub fn stage_align(
 ) -> Option<(f64, f64)> {
     let stage = stage_box(draft, segment_id, time, sizes)?;
     let (width, height) = canvas_size(draft);
+    let stored = |x: f64, y: f64| {
+        (
+            (x - width / 2.0) / (width / 2.0),
+            -(y - height / 2.0) / (height / 2.0),
+        )
+    };
+    let side = match align {
+        StageAlign::Left => Some((0, false, 0.0)),
+        StageAlign::Right => Some((0, true, width)),
+        StageAlign::Top => Some((1, false, 0.0)),
+        StageAlign::Bottom => Some((1, true, height)),
+        StageAlign::Center | StageAlign::Middle => None,
+    };
+    if let Some((axis, high, target)) = side
+        && let Some(solid) = placed(draft, segment_id, time, sizes).filter(|it| it.body.is_some())
+    {
+        let camera = cutlass_model::camera_at(draft, time).unwrap_or(CameraAt::DEFAULT);
+        let by = solid.meets(camera, axis, high, target)?;
+        let (x, y) = if axis == 0 { (by, 0.0) } else { (0.0, by) };
+        return Some(stored(stage.center_x + x, stage.center_y + y));
+    }
     let corners = stage.corners();
     let reach = |pick: fn(&(f64, f64)) -> f64, low: bool| {
         corners.iter().map(pick).fold(
@@ -464,10 +702,7 @@ pub fn stage_align(
         StageAlign::Middle => center_y = height / 2.0,
         StageAlign::Bottom => center_y += height - reach(|c| c.1, false),
     }
-    Some((
-        (center_x - width / 2.0) / (width / 2.0),
-        -(center_y - height / 2.0) / (height / 2.0),
-    ))
+    Some(stored(center_x, center_y))
 }
 
 /// The topmost picture or title clip under the canvas point `(x, y)` at
@@ -543,6 +778,13 @@ pub fn stage_gesture(
         start: pose_of(segment, &draft.keyframe_graph_list, time),
         pivot: pivot_of(segment, &draft.keyframe_graph_list, time),
         keyed: key_at(segment, time),
+        solid: placed(draft, segment_id, time, sizes).and_then(|placed| {
+            Some(Solid {
+                body: placed.body?,
+                space: placed.space,
+                camera: cutlass_model::camera_at(draft, time).unwrap_or(CameraAt::DEFAULT),
+            })
+        }),
     })
 }
 
@@ -562,7 +804,8 @@ impl StageGesture {
     /// pixels, pinched by `pinch` (1 is no change), and turned `turn`
     /// degrees clockwise, all since the start. The centre snaps to the
     /// canvas centre lines, a quarter turn edge to the canvas edges, the
-    /// turn to quarters, and the scale to 1.
+    /// turn to quarters, and the scale to 1. A 3D model's edges are where
+    /// its camera draws them, and snap however it is turned.
     #[must_use]
     pub fn step(&self, shift_x: f64, shift_y: f64, pinch: f64, turn: f64) -> StageStep {
         self.step_held(shift_x, shift_y, pinch, turn, DragKeys::default())
@@ -609,6 +852,8 @@ impl StageGesture {
             (half_w, half_h) = (half_h, half_w);
         }
         let mut guides = StageGuides::default();
+        // A body's edges are not its card's.
+        let square = square && self.solid.is_none();
         let reach = if snaps { reach } else { -1.0 };
         if let Some(snapped) = snap_axis(center_x, width, half_w, square, reach) {
             guides.vertical = snapped == width / 2.0;
@@ -618,16 +863,48 @@ impl StageGesture {
             guides.horizontal = snapped == height / 2.0;
             center_y = snapped;
         }
-        let pose = Pose {
+        let mut pose = Pose {
             x: (center_x - width / 2.0) / (width / 2.0),
             y: (height / 2.0 - center_y) / (height / 2.0),
             scale,
             rotation,
         };
+        let mut stage = box_at(&self.segment_id, self.canvas, self.fitted, pose, self.pivot);
+        if let Some(solid) = &self.solid {
+            for (axis, free) in [(0, !guides.vertical), (1, !guides.horizontal)] {
+                let by = if free {
+                    self.placed(solid, pose)
+                        .edge_snap(solid.camera, axis, reach)
+                } else {
+                    None
+                };
+                match (axis, by) {
+                    (0, Some(by)) => pose.x += by / (width / 2.0),
+                    (_, Some(by)) => pose.y -= by / (height / 2.0),
+                    _ => {}
+                }
+            }
+            let placed = self.placed(solid, pose);
+            let seen = placed.seen(1.0, solid.camera);
+            stage = placed.stage;
+            stage.seen = seen;
+        }
         StageStep {
-            stage: box_at(&self.segment_id, self.canvas, self.fitted, pose, self.pivot),
+            stage,
             pose,
             guides,
+        }
+    }
+
+    /// The 3D model held as it lies in `pose`.
+    fn placed(&self, solid: &Solid, pose: Pose) -> Placed {
+        Placed {
+            stage: box_at(&self.segment_id, self.canvas, self.fitted, pose, self.pivot),
+            pivot: pivot_point(self.canvas, self.fitted, pose, self.pivot),
+            space: solid.space.clone(),
+            canvas: self.canvas,
+            body: Some(solid.body),
+            stretch: self.pivot.stretch,
         }
     }
 

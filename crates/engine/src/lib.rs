@@ -43,7 +43,7 @@ pub use source::{
 };
 pub use thumbs::{
     MAX_FRAME_ROWS, MAX_FRAMES, MAX_THUMB_BYTES, MAX_THUMBS, THUMB_HEIGHT, Thumb, ThumbCache,
-    ThumbKey, Thumbnails, frames_of,
+    ThumbDrawer, ThumbKey, Thumbnails, frames_of,
 };
 pub use waves::{BUCKETS_PER_SECOND, Peaks, Waveforms};
 

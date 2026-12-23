@@ -120,6 +120,18 @@ fn layers_of(frame: &FrameLayers) -> Result<Vec<Layer<'_>>, RenderError> {
                 scene,
                 placement: layer.placement,
             },
+            GpuSource::Model(model) => {
+                if model.view.canvas != (frame.width, frame.height) {
+                    return Err(RenderError::Size {
+                        width: model.view.canvas.0,
+                        height: model.view.canvas.1,
+                    });
+                }
+                Layer::Model {
+                    frame: model,
+                    opacity: layer.placement.opacity,
+                }
+            }
             GpuSource::Blend { mode, layers } => {
                 if (layers.width, layers.height) != (frame.width, frame.height) {
                     return Err(RenderError::Size {

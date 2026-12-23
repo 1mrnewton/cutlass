@@ -31,6 +31,9 @@ mod lottie;
 mod mask_art;
 mod matte;
 mod media;
+mod model3d;
+mod model_rig;
+mod model_store;
 mod nest;
 mod nested;
 mod reframe;
@@ -76,7 +79,7 @@ pub use freeze::{
 pub use glass::{GlassField, GlassPass, MAX_FIELD_EDGE, glass_field};
 pub use gpu::{
     DefocusField, FrameLayers, GpuBackdrop, GpuLayer, GpuSource, IRIS_ONE, Iris, MOVE_BLUR_STEPS,
-    MOVE_BLUR_TAPS, MoveBlurField, SelectionCut, YuvSamples,
+    MOVE_BLUR_TAPS, ModelFrame, ModelView, MoveBlurField, SelectionCut, YuvSamples,
 };
 pub use heard::{ClipAsk, Heard};
 pub use mask_art::text_mask_art;
@@ -86,6 +89,15 @@ pub use matte::{
     subject_matting,
 };
 pub use media::OpenClips;
+pub use model_rig::{ModelPanel, ModelRig, ModelRoom};
+pub use model_store::{
+    ModelGate, has_model, held_model, lend_model, model_motions, model_problem, model_reading,
+    read_model, read_model_motions, recall_models,
+};
+pub use model3d::{
+    ModelClip, ModelMotion, model_clips, model_fills, model_layer, model_name, model_path,
+    shows_model,
+};
 pub use nested::{Missing, NestedClip, nested_clips};
 pub use reframe::{REFRAME_MODEL, REFRAME_RATE, ReframeAsk, reframe_ask};
 pub use relight::{RELIGHT_MODEL, RelightAsk, missing_depths, relight_ask};

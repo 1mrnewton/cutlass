@@ -560,9 +560,7 @@ impl PhoneHost {
     /// Returns the new material id. A refused probe or a failed request
     /// leaves the draft unchanged and removes the copy.
     pub fn import(&mut self, source: &Path) -> Result<String, FfiError> {
-        let probed = cutlass_probe::probe(source).map_err(|error| FfiError::Refused {
-            reason: error.to_string(),
-        })?;
+        let probed = media::probe(source)?;
         self.import_probed(source, probed)
     }
 
@@ -574,9 +572,7 @@ impl PhoneHost {
         source: &Path,
         library_id: &str,
     ) -> Result<String, FfiError> {
-        let probed = cutlass_probe::probe(source).map_err(|error| FfiError::Refused {
-            reason: error.to_string(),
-        })?;
+        let probed = media::probe(source)?;
         self.import_probed_from(source, probed, library_id)
     }
 
@@ -610,9 +606,7 @@ impl PhoneHost {
         stored: String,
         library_id: &str,
     ) -> Result<String, FfiError> {
-        let probed = cutlass_probe::probe(file).map_err(|error| FfiError::Refused {
-            reason: error.to_string(),
-        })?;
+        let probed = media::probe(file)?;
         media::check(&probed)?;
         let id = media::fresh(&media::ids(self.draft()), "mat");
         let request = Request::Import {
@@ -668,9 +662,7 @@ impl PhoneHost {
                 reason: "only a photo, video or sound clip can be replaced".to_owned(),
             });
         }
-        let probed = cutlass_probe::probe(source).map_err(|error| FfiError::Refused {
-            reason: error.to_string(),
-        })?;
+        let probed = media::probe(source)?;
         media::check(&probed)?;
         if matches!(probed, Probed::Video { .. }) != wants_picture {
             return Err(FfiError::Refused {
@@ -703,9 +695,7 @@ impl PhoneHost {
     /// library, without its picture. Returns the new material id, for
     /// [`Self::append`]. A photo or a video with no sound is refused.
     pub fn import_sound_of(&mut self, source: &Path) -> Result<String, FfiError> {
-        let probed = cutlass_probe::probe(source).map_err(|error| FfiError::Refused {
-            reason: error.to_string(),
-        })?;
+        let probed = media::probe(source)?;
         let duration = match probed {
             Probed::Video { meta, duration, .. } if meta != cutlass_model::MetaType::Photo => {
                 duration
@@ -2107,7 +2097,8 @@ impl PhoneHost {
 
     /// Hold the frame of the video under `at` as a still for three seconds
     /// there, splitting the clip around it, as one undo step. The still is
-    /// saved as a picture in the project and its clip returned.
+    /// saved as a picture in the project and its clip returned. A 3D
+    /// model's still is the model held at that moment, with no picture.
     pub fn freeze(&mut self, segment_id: &SegmentId, at: Micros) -> Result<SegmentId, FfiError> {
         let refused = |reason: &str| FfiError::Refused {
             reason: reason.to_owned(),
@@ -2122,21 +2113,19 @@ impl PhoneHost {
                 cutlass_eval::FreezeMiss::AlreadyHeld => "the clip is already a still",
             })
         })?;
-        let source = self.media_file(&point.freeze.source_material_path)?;
-        let image = cutlass_eval::freeze_image(
-            self.preview.readers(),
-            &encoders(),
-            &source,
-            point.freeze.timestamp,
-        )
-        .ok_or_else(|| refused("the clip's frame could not be read"))?;
-        let name = format!(
-            "freeze-{}-{}.png",
-            segment_id.as_str(),
-            point.freeze.timestamp.0 / 1000
-        );
-        let (stored, written) = media::write_in(self.root(), &name, &image.png)?;
-        let size = |side: u32| i32::try_from(side).unwrap_or(i32::MAX);
+        let model = clip::locate(self.draft(), segment_id)
+            .is_some_and(|(segment, _)| cutlass_eval::shows_model(self.draft(), segment));
+        let (stored, written) = if model {
+            (None, None)
+        } else {
+            let (stored, written) = self.freeze_picture(segment_id, &point.freeze)?;
+            (Some(stored), Some(written))
+        };
+        let remove = || {
+            if let Some(written) = &written {
+                let _ = std::fs::remove_file(written);
+            }
+        };
         let mut ids = cutlass_editor::FreshIds::new(self.draft(), 0);
         let mut fresh = |prefix: &str| ids.make(prefix);
         let requests = cutlass_editor::freeze_requests(
@@ -2144,16 +2133,12 @@ impl PhoneHost {
             segment_id,
             point.at,
             point.freeze,
-            cutlass_editor::FreezeImage {
-                path: stored,
-                width: size(image.width),
-                height: size(image.height),
-            },
+            stored,
             cutlass_eval::FREEZE_DURATION,
             &mut fresh,
         );
         let Some(requests) = requests else {
-            let _ = std::fs::remove_file(&written);
+            remove();
             return Err(refused("the clip is not on the timeline"));
         };
         let still = requests.iter().rev().find_map(|request| match request {
@@ -2161,10 +2146,42 @@ impl PhoneHost {
             _ => None,
         });
         if let Err(error) = self.apply(self.revision(), &requests) {
-            let _ = std::fs::remove_file(&written);
+            remove();
             return Err(error);
         }
         still.ok_or_else(|| refused("the still was not placed"))
+    }
+
+    /// Save the frame `freeze` holds of clip `segment_id` in the project:
+    /// the picture as the draft stores it, and the file written.
+    fn freeze_picture(
+        &self,
+        segment_id: &SegmentId,
+        freeze: &cutlass_model::FreezeInfo,
+    ) -> Result<(cutlass_editor::FreezeImage, PathBuf), FfiError> {
+        let source = self.media_file(&freeze.source_material_path)?;
+        let image = cutlass_eval::freeze_image(
+            self.preview.readers(),
+            &encoders(),
+            &source,
+            freeze.timestamp,
+        )
+        .ok_or_else(|| FfiError::Refused {
+            reason: "the clip's frame could not be read".to_owned(),
+        })?;
+        let name = format!(
+            "freeze-{}-{}.png",
+            segment_id.as_str(),
+            freeze.timestamp.0 / 1000
+        );
+        let (path, written) = media::write_in(self.root(), &name, &image.png)?;
+        let size = |side: u32| i32::try_from(side).unwrap_or(i32::MAX);
+        let image = cutlass_editor::FreezeImage {
+            path,
+            width: size(image.width),
+            height: size(image.height),
+        };
+        Ok((image, written))
     }
 
     /// The file a stored media path names: inside the project when it is
@@ -5684,6 +5701,29 @@ mod tests {
 
         let (picture, _) = two_stills(&mut host);
         assert!(host.toggle_beat(&picture, Micros(0)).is_err());
+    }
+
+    #[test]
+    fn a_synced_model_freezes_as_a_model_held_at_that_moment() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        // What the file holds is not read by a freeze.
+        let source = temp.path.join("car.glb");
+        fs::write(&source, b"glTF").unwrap();
+        let id = host.import_probed(&source, movie(4_000_000)).unwrap();
+        let clip = host.append(&id).unwrap();
+        assert!(host.draft().tracks[0].segments[0].clip.space.on);
+        let still = host.freeze(&clip, Micros(1_000_000)).unwrap();
+        let draft = host.draft();
+        assert_eq!(draft.tracks[0].segments[1].id, still);
+        let material = &draft.tracks[0].segments[1].material_id;
+        let held = draft.materials.videos.iter().find(|v| v.id == *material);
+        let held = held.unwrap();
+        assert!(held.is_model());
+        assert_eq!(held.freeze.as_ref().unwrap().timestamp, Micros(1_000_000));
+        let state = host.clip_state(&still, Micros(1_000_000)).unwrap();
+        assert!(!state.can_freeze);
     }
 
     #[test]

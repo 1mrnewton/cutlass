@@ -191,7 +191,7 @@ impl Shell {
         let picture = super::placed(draft, &segment_id).is_some_and(|(segment, _)| {
             matches!(
                 draft.materials.get(segment.material_id.as_str()),
-                Some(MaterialRef::Video(_))
+                Some(MaterialRef::Video(video)) if !video.is_model()
             )
         });
         if !picture {

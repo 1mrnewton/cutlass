@@ -267,6 +267,14 @@ pub struct Segment {
         skip_serializing_if = "Option::is_none"
     )]
     pub lifted_from: Option<crate::TrackId>,
+    /// How a 3D model clip is lit and played. `None` is the plain look,
+    /// which is never written. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_model",
+        skip_serializing_if = "crate::model_look::is_plain"
+    )]
+    pub model: Option<crate::ModelLook>,
     /// Keys this model does not name yet. Video-only fields land here.
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
@@ -356,6 +364,7 @@ impl Segment {
             voice: None,
             clean_voice: None,
             lifted_from: None,
+            model: None,
             rest: Map::new(),
         }
     }

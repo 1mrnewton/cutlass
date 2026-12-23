@@ -110,7 +110,7 @@ impl Renderer {
         };
         let drawn = draw(&mut batch);
         self.submit(batch.encoder.finish());
-        self.pool.recycle();
+        self.end_frame();
         drawn
     }
 }

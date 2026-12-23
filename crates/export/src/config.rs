@@ -222,6 +222,9 @@ pub enum ExportError {
     /// The file was finished and could not be put at its place, for the
     /// reason `why`. It was kept at `path`.
     Kept { path: PathBuf, why: String },
+    /// The picture has a 3D model, which only a graphics processor draws,
+    /// and there is none: the model's file name and why there is none.
+    Model { name: String, reason: String },
 }
 
 impl ExportError {
@@ -282,6 +285,10 @@ impl fmt::Display for ExportError {
                 formatter,
                 "{why}. The finished file was kept as {}",
                 path.display()
+            ),
+            Self::Model { name, reason } => write!(
+                formatter,
+                "the 3D model {name} is drawn on a graphics processor (GPU), and {reason}"
             ),
         }
     }

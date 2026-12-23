@@ -6,11 +6,11 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
 use cutlass_engine::Thumb;
 use cutlass_export::{on_black, shrink};
-use cutlass_model::{COVER_FILE, Cover, Draft, Micros};
+use cutlass_model::{COVER_FILE, Cover, Micros, TimeRange};
 use cutlass_playback::FrameCache;
 use cutlass_renderer_software::SoftwareDevice;
 use cutlass_session::{Request, Session};
@@ -28,6 +28,8 @@ pub(crate) struct CoverStrip {
     rows: u32,
     landed: Receiver<(usize, Thumb)>,
     pictures: Vec<Option<Thumb>>,
+    /// Pictures may still land.
+    drawing: bool,
     /// Bumped each time a picture lands, so the window uploads it.
     version: u64,
 }
@@ -198,9 +200,10 @@ impl Shell {
     /// `cells` pictures of the whole timeline, `rows` rows tall, for the
     /// cover dialog's strip: one from the middle of each equal stretch.
     /// They are drawn on their own thread, started on the first ask and
-    /// again when the draft changes; a cell not drawn yet is `None`. The
-    /// number changes each time a picture lands.
-    pub fn cover_strip(&mut self, cells: usize, rows: u32) -> (&[Option<Thumb>], u64) {
+    /// again when the draft changes; a cell not drawn yet, or that could not
+    /// be, is `None`. The number changes each time a picture lands, and the
+    /// last answer says whether more may.
+    pub fn cover_strip(&mut self, cells: usize, rows: u32) -> (&[Option<Thumb>], u64, bool) {
         let revision = self.session.as_ref().map_or(0, Session::revision);
         let current = self.cover_strip.as_ref().is_some_and(|strip| {
             strip.revision == revision && strip.cells == cells && strip.rows == rows
@@ -209,15 +212,22 @@ impl Shell {
             self.cover_strip = self.start_cover_strip(revision, cells, rows);
         }
         let Some(strip) = self.cover_strip.as_mut() else {
-            return (&[], 0);
+            return (&[], 0, false);
         };
-        while let Ok((index, picture)) = strip.landed.try_recv() {
-            if let Some(slot) = strip.pictures.get_mut(index) {
-                *slot = Some(picture);
-                strip.version = strip.version.wrapping_add(1);
+        while strip.drawing {
+            match strip.landed.try_recv() {
+                Ok((index, picture)) => {
+                    if let Some(slot) = strip.pictures.get_mut(index) {
+                        *slot = Some(picture);
+                        strip.version = strip.version.wrapping_add(1);
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                // The thread is done, with every cell it could draw.
+                Err(TryRecvError::Disconnected) => strip.drawing = false,
             }
         }
-        (&strip.pictures, strip.version)
+        (&strip.pictures, strip.version, strip.drawing)
     }
 
     /// Stop drawing the cover dialog's strip and frame.
@@ -337,20 +347,32 @@ impl Shell {
             .collect();
         let readers = self.readers.clone();
         let root = self.path.clone();
+        let encoders = self.encoders.clone();
         let fonts = Arc::clone(&self.face);
+        // Only a GPU draws a 3D model.
+        let gpu = self
+            .gpu
+            .as_ref()
+            .filter(|_| cutlass_eval::has_model(&draft))
+            .map(|preview| {
+                let renderer = preview.renderer();
+                (renderer.device().clone(), renderer.queue().clone())
+            });
         let (send, landed) = mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("cover strip".to_owned())
             .spawn(move || {
-                draw_strip(
-                    draft,
-                    &times,
-                    rows,
-                    &readers,
-                    root.as_deref(),
-                    &*fonts,
-                    &send,
-                )
+                let renderer =
+                    gpu.map(|(device, queue)| cutlass_render::Renderer::new(device, queue));
+                let sources = cutlass_export::MovieSources {
+                    draft: &draft,
+                    root: root.as_deref(),
+                    readers: &readers,
+                    fonts: &*fonts,
+                    renderer: renderer.as_ref(),
+                    encoders: &encoders,
+                };
+                draw_strip(&sources, &times, rows, &send);
             });
         if let Err(error) = spawned {
             cutlass_logger::warn!("cover strip did not start: {error}");
@@ -362,36 +384,51 @@ impl Shell {
             rows,
             landed,
             pictures: vec![None; cells],
+            drawing: true,
             version: 0,
         })
     }
 }
 
 /// Draw each of `times` and send it shrunk to `rows` rows, until the
-/// dialog stops listening.
+/// dialog stops listening. A cell that shows a 3D model is drawn as the
+/// dialog's frame is, on the GPU.
 fn draw_strip(
-    draft: Draft,
+    sources: &cutlass_export::MovieSources<'_>,
     times: &[Micros],
     rows: u32,
-    readers: &cutlass_eval::ReaderFactory,
-    root: Option<&Path>,
-    fonts: &dyn cutlass_eval::Fonts,
     send: &Sender<(usize, Thumb)>,
 ) {
-    let session = Session::open(draft);
+    let session = Session::open(sources.draft.clone());
     let mut cache = FrameCache::new();
     cache.set_patient(true);
     let mut device = SoftwareDevice::new();
     for (index, time) in times.iter().enumerate() {
-        let picture = match cache.frame(&session, &mut device, *time, readers, root, fonts) {
-            Ok(picture) => picture,
+        let models = cutlass_eval::model_clips(sources.draft, &TimeRange::new(time.0, 1));
+        let small = if models.is_empty() {
+            cache
+                .frame(
+                    &session,
+                    &mut device,
+                    *time,
+                    sources.readers,
+                    sources.root,
+                    sources.fonts,
+                )
+                .map(|picture| shrink(picture.width, picture.height, &picture.rgba, rows))
+                .map_err(|error| error.to_string())
+        } else {
+            cutlass_export::still_picture(sources, *time)
+                .map(|(width, height, rgba)| on_black(width, height, rgba, rows))
+                .map_err(|error| error.to_string())
+        };
+        let small = match small {
+            Ok(Some(small)) => small,
+            Ok(None) => continue,
             Err(error) => {
                 cutlass_logger::warn!("cover strip at {} us: {error}", time.0);
                 continue;
             }
-        };
-        let Some(small) = shrink(picture.width, picture.height, &picture.rgba, rows) else {
-            continue;
         };
         if send.send((index, small)).is_err() {
             return;

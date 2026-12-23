@@ -15,6 +15,7 @@ cutlass-audio = { path = "../audio", version = "0.9.1" }
 cutlass-text = { path = "../text", version = "0.9.1" }
 cutlass-generated = { path = "../generated", version = "0.9.1" }
 cutlass-lottie = { path = "../lottie", version = "0.9.1" }
+cutlass-glb = { path = "../glb", version = "0.9.1" }
 cutlass-captions = { path = "../captions", version = "0.9.1" }
 cutlass-effects = { path = "../effects", version = "0.9.1" }
 cutlass-motion = { path = "../motion", version = "0.9.1" }
@@ -28,6 +29,7 @@ cutlass-encode = { path = "../encode", version = "0.9.1" }
 cutlass-logger = { path = "../logger", version = "0.9.1" }
 
 [dev-dependencies]
+cutlass-glb = { path = "../glb", version = "0.9.1", features = ["test-support"] }
 cutlass-editor = { path = "../editor", version = "0.9.1" }
 cutlass-session = { path = "../session", version = "0.9.1" }
 cutlass-container = { path = "../container", version = "0.9.1" }
@@ -38,6 +40,7 @@ cutlass-riff = { path = "../containers/riff", version = "0.9.1" }
 cutlass-renderer-software = { path = "../renderer-software", version = "0.9.1" }
 cutlass-still = { path = "../containers/still", version = "0.9.1" }
 cutlass-storage = { path = "../storage", version = "0.9.1" }
+serde_json = "1.0.154"
 
 [lints]
 workspace = true

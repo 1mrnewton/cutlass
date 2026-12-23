@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 use cutlass_model::{COVER_FILE, Cover, Micros};
 
+use crate::shell::model3d::tests::{open, window_gpu};
 use crate::shell::tests::{Temp, land_job, movie_project, shell};
 
 /// The movie project's colour, 0x336699, give or take what JPEG and
@@ -123,7 +124,7 @@ fn the_dialog_strip_draws_the_whole_timeline_on_its_own_thread() {
     desktop.open_folder(&temp.path).unwrap();
     let until = Instant::now() + Duration::from_secs(60);
     loop {
-        let (cells, _) = desktop.cover_strip(4, 8);
+        let (cells, _, _) = desktop.cover_strip(4, 8);
         assert_eq!(cells.len(), 4);
         if cells.iter().all(Option::is_some) {
             for cell in cells.iter().flatten() {
@@ -141,7 +142,7 @@ fn the_dialog_strip_draws_the_whole_timeline_on_its_own_thread() {
         assert!(Instant::now() < until, "the strip was not drawn");
         std::thread::sleep(Duration::from_millis(10));
     }
-    let (_, version) = desktop.cover_strip(4, 8);
+    let (_, version, _) = desktop.cover_strip(4, 8);
     assert_eq!(version, 4);
     desktop.forget_cover_strip();
 }
@@ -189,4 +190,50 @@ fn the_dialog_frame_is_drawn_on_its_own_thread_and_the_playhead_stays() {
     assert!(desktop.cover_frame(Micros(60_000_000)).0.is_some());
     desktop.forget_cover_strip();
     assert_eq!(desktop.playhead(), Micros(250_000));
+}
+
+/// Ask for the strip until no more of it comes.
+fn whole_strip(desktop: &mut crate::shell::Shell) -> Vec<Option<cutlass_engine::Thumb>> {
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        let (cells, _, drawing) = desktop.cover_strip(8, 16);
+        if !drawing {
+            return cells.to_vec();
+        }
+        assert!(Instant::now() < until, "the strip never ended");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn the_dialog_strip_ends_where_a_cell_cannot_be_drawn() {
+    let temp = Temp::new();
+    // No GPU, and a 3D model over the second half.
+    let mut desktop = open(&temp);
+    let cells = whole_strip(&mut desktop);
+    let drawn: Vec<bool> = cells.iter().map(Option::is_some).collect();
+    assert_eq!(drawn, [true, true, true, true, false, false, false, false]);
+}
+
+#[test]
+fn the_dialog_strip_shows_a_3d_model() {
+    let Some(state) = window_gpu() else { return };
+    let temp = Temp::new();
+    let mut desktop = open(&temp);
+    desktop.attach_gpu(&state);
+    let cells: Vec<_> = whole_strip(&mut desktop)
+        .into_iter()
+        .map(|cell| cell.expect("drawn").rgba)
+        .collect();
+    assert_eq!(cells.len(), 8);
+    assert!(cells[4..].iter().all(|cell| *cell == cells[4]));
+    assert_ne!(cells[3], cells[4]);
+    // As the dialog's frame of the same moment.
+    let until = Instant::now() + Duration::from_secs(60);
+    let time = Micros(150_000);
+    while desktop.cover_frame(time).2 {
+        assert!(Instant::now() < until, "the frame was not drawn");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(desktop.cover_frame(time).0.unwrap().rgba, cells[5]);
 }

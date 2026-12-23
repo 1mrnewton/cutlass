@@ -314,6 +314,11 @@ impl Shell {
         Ok(())
     }
 
+    pub(super) fn forget_lent(&self) {
+        *self.lent.made.borrow_mut() = None;
+        self.lent.cache.borrow_mut().clear();
+    }
+
     /// The window shows another session now: what it drew and played for
     /// the last one goes.
     fn swapped(&mut self, playhead: Micros) {
@@ -321,8 +326,7 @@ impl Shell {
         self.lanes_cache.replace(None);
         self.bars_cache.replace(None);
         self.preview_cache.borrow_mut().clear();
-        *self.lent.made.borrow_mut() = None;
-        self.lent.cache.borrow_mut().clear();
+        self.forget_lent();
         self.transport.forget_mixer();
         self.transport.forget_files();
         self.selection.clear();

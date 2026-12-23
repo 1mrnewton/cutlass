@@ -179,8 +179,13 @@ fn all_finite(segment: &Segment) -> Result<(), EditError> {
 
 pub fn place(draft: &mut Draft, track_id: &TrackId, segment: Segment) -> Result<(), EditError> {
     all_finite(&segment)?;
+    // A 3D model's clip may start before 0, and a file has nothing there.
+    let model = matches!(
+        draft.materials.get(segment.material_id.as_str()),
+        Some(MaterialRef::Video(video)) if video.is_model()
+    );
     if let Some(source) = &segment.source_range
-        && (source.start.0 < 0 || source.duration.0 < 0)
+        && ((source.start.0 < 0 && !model) || source.duration.0 < 0)
     {
         return Err(EditError::SourceBounds);
     }

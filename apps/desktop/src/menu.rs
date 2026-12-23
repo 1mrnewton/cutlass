@@ -232,6 +232,51 @@ const VIDEO_SILENT: &[Entry<'static>] = video_menu!(
     compound: []
 );
 
+/// The menu of a 3D model's clip: the video rows without those that need
+/// sound, filmed frames or a flat picture's edges.
+pub const MODEL: &[Entry<'static>] = &[
+    COPY,
+    CUT,
+    COPY_ATTRIBUTES,
+    PASTE_ATTRIBUTES,
+    DELETE,
+    SEP,
+    sub(
+        "edit",
+        "Edit",
+        &[
+            done("edit-freeze", "Freeze", ""),
+            done("edit-reverse", "Reverse", ""),
+            done("edit-mirror", "Mirror", ""),
+            done("edit-rotate", "Rotate", ""),
+        ],
+    ),
+    SEP,
+    COMPOUND,
+    SAVE_PRESET,
+    GROUP,
+    UNGROUP,
+    SEP,
+    done("export", "Export selected clips", ""),
+    DEACTIVATE,
+    done("replace", "Replace clip", ""),
+    LINK_MEDIA,
+    done("open-file", "Open file location", ""),
+    ARRANGE,
+    SEP,
+    done("edit-effects", "Edit effects", ""),
+    VARIABLE_SPEED,
+    RANGE,
+    sub(
+        "render",
+        "Render",
+        &[
+            done("render-preview", "Preview", ""),
+            done("render-full", "Full", ""),
+        ],
+    ),
+];
+
 /// The menu of a compound clip, which the reference editor also shows for
 /// a template: the video rows, and after Create compound clip its own Edit
 /// more and Pre-process rows and this build's Open compound clip.

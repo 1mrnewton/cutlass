@@ -99,6 +99,17 @@ fn started(media: &ReaderFactory, mut source: VideoSource, patient: bool) -> Vid
     patient_as(source, patient)
 }
 
+/// Where the file `stored` in a draft is: a relative path stays inside the
+/// project folder `root`, and with none is read from the process directory.
+/// `None` for one that would leave the folder.
+pub(crate) fn stored_file(root: Option<&Path>, stored: &str) -> Option<std::path::PathBuf> {
+    let path = Path::new(stored);
+    match root {
+        Some(root) if !path.is_absolute() => cutlass_engine::media_in_project(root, stored),
+        _ => Some(path.to_path_buf()),
+    }
+}
+
 fn patient_as(source: VideoSource, patient: bool) -> VideoSource {
     source.set_patient(patient);
     source
@@ -200,6 +211,8 @@ pub struct OpenClips {
     /// Compounds this frame may still place, shared with the compounds'
     /// clips.
     compounds_left: Arc<AtomicU32>,
+    /// The 3D models the project draws, shared with the compounds' clips.
+    models: Arc<crate::model_store::Models>,
     /// These are a compound's clips: its parent's revisions are the ones
     /// `worked` follows.
     nested: bool,
@@ -234,6 +247,7 @@ impl OpenClips {
             faces: HashMap::new(),
             worked: Arc::default(),
             compounds_left: Arc::new(AtomicU32::new(crate::nest::MAX_PLACED_COMPOUNDS)),
+            models: Arc::default(),
             nested: false,
             finder: None,
         }
@@ -293,10 +307,24 @@ impl OpenClips {
         }
     }
 
+    /// Leave 3D models out of the frames, and have [`Self::take_stale`] say
+    /// so as it does while one is read, until this is called with `false`:
+    /// for a preview whose GPU is not ready to draw them. Their files are
+    /// read meanwhile. A patient caller has them all the same.
+    pub fn hold_models(&mut self, held: bool) {
+        self.models.hold(held);
+    }
+
+    /// Leave out of a frame each 3D model that `gate` says the GPU has not
+    /// got yet, as [`Self::hold_models`] does all of them.
+    pub fn set_model_gate(&mut self, gate: Option<crate::ModelGate>) {
+        self.models.set_gate(gate);
+    }
+
     /// Whether any clip showed an earlier picture than the one asked for
     /// since the last call. A caller redraws until this is false.
     pub fn take_stale(&mut self) -> bool {
-        let mut stale = false;
+        let mut stale = self.models.take_waiting();
         for source in self
             .sources
             .values()
@@ -335,6 +363,7 @@ impl OpenClips {
         self.reframes.clear();
         self.faces.clear();
         self.worked.clear();
+        self.models.clear();
         self.draft = None;
         self.revision = 0;
         self.bound = false;
@@ -348,15 +377,7 @@ impl OpenClips {
         if let Some(known) = self.lotties.get(stored) {
             return known.clone();
         }
-        let path = if Path::new(stored).is_absolute() {
-            Some(std::path::PathBuf::from(stored))
-        } else {
-            match &self.root {
-                Some(root) => cutlass_engine::media_in_project(root, stored),
-                None => Some(std::path::PathBuf::from(stored)),
-            }
-        };
-        let read = path.and_then(|path| {
+        let read = stored_file(self.root.as_deref(), stored).and_then(|path| {
             let size = std::fs::metadata(&path).ok()?.len();
             if size > cutlass_lottie::limits::MAX_BYTES as u64 {
                 return None;
@@ -366,6 +387,30 @@ impl OpenClips {
         });
         self.lotties.insert(stored.to_owned(), read.clone());
         read
+    }
+
+    /// The 3D model stored at `stored`, read once by the whole process and
+    /// kept across revisions while the draft uses it. A patient caller
+    /// waits for it; another gets `None` while it is read elsewhere, and
+    /// [`Self::take_stale`] says so. A file that is not there or does not
+    /// read is `None` too.
+    pub(crate) fn model(&self, stored: &str) -> Option<Arc<cutlass_glb::Model>> {
+        let path = stored_file(self.root.as_deref(), stored)?;
+        self.models.get(&path, self.patient)
+    }
+
+    /// A frame of the project is about to be drawn from these clips. A
+    /// compound clip's frame is part of its parent's.
+    pub(crate) fn next_frame(&self) {
+        if !self.nested {
+            self.models.next_frame();
+        }
+    }
+
+    /// The models kept, for a test to look at.
+    #[cfg(test)]
+    pub(crate) fn models(&self) -> &crate::model_store::Models {
+        &self.models
     }
 
     /// The light over `segment` at `time`, opening its depth video the
@@ -547,6 +592,7 @@ impl OpenClips {
         let still_edge = self.still_edge;
         let worked = Arc::clone(&self.worked);
         let compounds_left = Arc::clone(&self.compounds_left);
+        let models = Arc::clone(&self.models);
         if !self.nests.contains_key(id)
             && let Some(kept) = self.kept_nests.remove(id)
         {
@@ -563,6 +609,7 @@ impl OpenClips {
         child.nested = true;
         child.worked = worked;
         child.compounds_left = compounds_left;
+        child.models = models;
         child
     }
 
@@ -584,6 +631,8 @@ impl OpenClips {
     ) {
         self.prepare(draft, revision);
         let until = time.0.saturating_add(horizon.0);
+        self.models
+            .preroll(self.root.as_deref(), draft, time, Micros(until));
         for (row, track) in draft.tracks.iter().enumerate() {
             if track.attribute.contains(TrackAttribute::HIDE) {
                 continue;
@@ -596,7 +645,8 @@ impl OpenClips {
                         .is_none_or(|first| first.0 > until)
                     || !matches!(
                         draft.materials.get(segment.material_id.as_str()),
-                        Some(MaterialRef::Video(video)) if !cutlass_lottie::is_lottie_path(&video.path)
+                        Some(MaterialRef::Video(video))
+                            if !cutlass_lottie::is_lottie_path(&video.path) && !video.is_model()
                     )
                 {
                     continue;
@@ -651,6 +701,7 @@ impl OpenClips {
         self.lotties.clear();
         if !self.nested {
             self.worked.next_revision();
+            self.models.next_revision(self.root.as_deref(), draft);
         }
         self.draft = Some(draft.id.clone());
         self.revision = revision;
@@ -904,6 +955,19 @@ pub(crate) fn picture_transform(
     canvas_h: u32,
     camera: Option<CameraAt>,
 ) -> Option<PictureTransform> {
+    clip_transform(clip, uniform, (canvas_w, canvas_h), camera, false)
+}
+
+/// [`picture_transform`], or with `model` the one of a 3D model's clip,
+/// which is in 3D even at rest and whatever the clip says: a model has a
+/// depth of its own for the camera to see.
+fn clip_transform(
+    clip: &Clip,
+    uniform: &UniformScale,
+    (canvas_w, canvas_h): (u32, u32),
+    camera: Option<CameraAt>,
+    model: bool,
+) -> Option<PictureTransform> {
     let (mut scale_x, mut scale_y) = if uniform.on {
         (uniform.value, uniform.value)
     } else {
@@ -939,7 +1003,7 @@ pub(crate) fn picture_transform(
     let dx = clip.transform.x * f64::from(canvas_w) / 2.0;
     let dy = clip.transform.y * f64::from(canvas_h) / 2.0;
     let opacity = opacity_byte(clip.alpha)?;
-    let space = clip.space.on.then(|| {
+    let space = (clip.space.on || model).then(|| {
         let (sin_x, cos_x) = sin_cos(clip.space.rotation_x.rem_euclid(360.0));
         let (sin_y, cos_y) = sin_cos(clip.space.rotation_y.rem_euclid(360.0));
         let half = f64::from(canvas_w) / 2.0;
@@ -950,8 +1014,13 @@ pub(crate) fn picture_transform(
             sin_y,
             cos_y,
             swing: clip.space.swing().map(|part| part * half),
-            hide_back: clip.space.hide_back,
-            solid: solid::Solid::of(&clip.space, canvas_w),
+            // A model has a body and a back of its own.
+            hide_back: clip.space.hide_back && !model,
+            solid: if model {
+                solid::Solid::default()
+            } else {
+                solid::Solid::of(&clip.space, canvas_w)
+            },
             camera: Camera::of(camera, (canvas_w, canvas_h)),
             own_lens: clip.space.lens(),
         }
@@ -959,7 +1028,8 @@ pub(crate) fn picture_transform(
     // At depth 0 with no tilt the default camera sees the clip as it is
     // flat, unless it is thick, bent or waved.
     let space = space.filter(|depth| {
-        depth.solid.is_solid()
+        model
+            || depth.solid.is_solid()
             || !(depth.camera.default || depth.own_lens.is_some())
             || depth.z != 0.0
             || depth.sin_x != 0.0
@@ -1022,10 +1092,34 @@ pub(crate) fn posed_transform(
 ) -> Option<PictureTransform> {
     let at = cutlass_model::camera_at(draft, time);
     let transform = picture_transform(clip, uniform, canvas_w, canvas_h, at)?;
-    Some(match draft.group_pose {
-        Some(pose) => transform.posed(pose, group_camera(pose, at, (canvas_w, canvas_h))),
+    Some(in_group(draft, at, (canvas_w, canvas_h), transform))
+}
+
+/// [`posed_transform`] for the clip of a 3D model, which always has a depth.
+pub(crate) fn model_transform(
+    draft: &Draft,
+    time: Micros,
+    clip: &Clip,
+    uniform: &UniformScale,
+    canvas: (u32, u32),
+) -> Option<PictureTransform> {
+    let at = cutlass_model::camera_at(draft, time);
+    let transform = clip_transform(clip, uniform, canvas, at, true)?;
+    Some(in_group(draft, at, canvas, transform))
+}
+
+/// `transform` as the frameless compound `draft` is drawn in places it, if
+/// it is in one.
+fn in_group(
+    draft: &Draft,
+    at: Option<CameraAt>,
+    canvas: (u32, u32),
+    transform: PictureTransform,
+) -> PictureTransform {
+    match draft.group_pose {
+        Some(pose) => transform.posed(pose, group_camera(pose, at, canvas)),
         None => transform,
-    })
+    }
 }
 
 /// The camera that sees a flat clip in a frameless compound placed by
@@ -1076,6 +1170,7 @@ pub(crate) fn opacity_byte(alpha: f64) -> Option<u8> {
 /// its middle (where it is before it turns; a moved pivot turns it about
 /// another point) at its tip and turn, so a card lying just in front of a
 /// larger one is drawn over it; flat clips stay where their rows put them.
+/// A 3D model is a body around its card's middle, whatever way it is turned.
 /// See [`cutlass_model::PaintLayers::in_depth`].
 pub(crate) fn painted(
     draft: &Draft,
@@ -1086,7 +1181,8 @@ pub(crate) fn painted(
     let camera = Camera::of(camera_at, canvas);
     let (cw, ch) = (f64::from(canvas.0), f64::from(canvas.1));
     cutlass_model::PaintLayers::in_depth(draft, time, |segment| {
-        if !segment.clip.space.on {
+        let model = crate::model3d::shows_model(draft, segment);
+        if !segment.clip.space.on && !model {
             return None;
         }
         let (clip, _) = cutlass_model::animated_at(draft, segment, time)?;
@@ -1101,6 +1197,9 @@ pub(crate) fn painted(
         // In a frameless compound, where the compound puts it.
         let middle = draft.group_pose.map_or(middle, |pose| pose.apply(middle));
         let middle = camera.sees(middle);
+        if model {
+            return Some(cutlass_model::DepthCard::body(middle));
+        }
         // Square to its card, as the camera sees it.
         let angle = |degrees: f64| sin_cos(degrees.rem_euclid(360.0));
         let (a, b) = card_axes(
@@ -1198,7 +1297,8 @@ impl Defocus {
         // sees; the compound itself is not, its clips are softened in
         // their own right.
         let carded = draft.group_pose.is_some_and(|pose| pose.in_space);
-        if (!segment.clip.space.on && !carded) || segment.frameless {
+        let spaced = segment.clip.space.on || crate::model3d::shows_model(draft, segment);
+        if (!spaced && !carded) || segment.frameless {
             return None;
         }
         // One with a camera of its own is seen sharp by it.
@@ -1349,8 +1449,9 @@ pub(crate) fn video_layers<'a>(
             else {
                 continue;
             };
-            // A Lottie sticker is drawn from its geometry, not decoded.
-            if cutlass_lottie::is_lottie_path(&video.path) {
+            // A Lottie sticker is drawn from its geometry, and a 3D model
+            // from its mesh; neither is decoded.
+            if cutlass_lottie::is_lottie_path(&video.path) || video.is_model() {
                 continue;
             }
             let crop = crate::reframe::crop_at(clips, draft, segment, time, (width, height))
@@ -2606,6 +2707,125 @@ impl Card {
     }
 }
 
+/// How much of the picture a 3D model's clip is placed by the model fills,
+/// along the side it fills the most, before it is turned.
+const MODEL_FILL: f64 = 0.8;
+
+/// How long a unit of a model whose box at rest is `bounds` is on a `card`
+/// this wide and tall at scale 1, in what the card is measured in. A side
+/// with no size asks for nothing.
+pub(crate) fn model_unit(bounds: &cutlass_glb::Bounds, card: [f64; 2]) -> f64 {
+    let size = [0, 1, 2].map(|axis| f64::from(bounds.max[axis]) - f64::from(bounds.min[axis]));
+    [(card[0], size[0].max(size[2])), (card[1], size[1])]
+        .into_iter()
+        .filter(|&(_, side)| side > 0.0)
+        .map(|(card, side)| card * MODEL_FILL / side)
+        .reduce(f64::min)
+        .unwrap_or(1.0)
+}
+
+/// How a camera sees the 3D model of a clip placed by `transform`, from
+/// [`model_transform`]. The middle of `bounds`, the model's box at rest, is
+/// the middle of a card `picture` in shape, and the box fills
+/// [`MODEL_FILL`] of that card: its height by its height, and the larger of
+/// its width and depth by its width, so a long model keeps its size as it
+/// turns. Everything that moves, sizes, turns and flips the card does the
+/// same to the model, and each point of the model on the card is drawn
+/// where [`Card::seen`] draws the card's. Its depth is sized by the mean of
+/// the clip's two scales, as a frameless compound's is.
+///
+/// `None` for a clip scaled to nothing, or numbers too large to hold.
+pub(crate) fn model_view(
+    transform: PictureTransform,
+    picture: (u32, u32),
+    bounds: &cutlass_glb::Bounds,
+    canvas: (u32, u32),
+) -> Option<crate::gpu::ModelView> {
+    let depth = transform.space?;
+    let card = Card::of(transform, depth, picture, canvas)?;
+    let (pw, ph) = (f64::from(picture.0), f64::from(picture.1));
+    let (min, max) = (bounds.min.map(f64::from), bounds.max.map(f64::from));
+    let middle = [0, 1, 2].map(|axis| (max[axis] + min[axis]) / 2.0);
+    let unit = model_unit(bounds, [card.ku.abs() * pw, card.kv.abs() * ph]);
+
+    // The way the card faces, before a compound turns it.
+    let mean = (transform.scale_x * transform.scale_y).sqrt();
+    if !(mean.is_finite() && mean > 0.0) {
+        return None;
+    }
+    let [a, b, _] = transform.card(Some(depth), (0.0, 0.0));
+    let front = cross(a, b).map(|part| part / mean);
+    let front = transform.pose.map_or(front, |pose| pose.turn(front));
+
+    // The model's axes in the camera's frame. A flipped card runs its
+    // picture backwards; the picture's v is down and the model's y up.
+    let camera = card.camera;
+    let sized = |axis: [f64; 3], size: f64| camera.turned(axis).map(|part| part * size);
+    let axes = [
+        sized(card.a, unit * card.ku.signum()),
+        sized(card.b, -unit * card.kv.signum()),
+        sized(front, unit),
+    ];
+    // The card's middle, from its pivot.
+    let (x, y) = (card.ku * pw / 2.0 + card.cu, card.kv * ph / 2.0 + card.cv);
+    let at = camera.sees([0, 1, 2].map(|row| card.t[row] + x * card.a[row] + y * card.b[row]));
+    let view = crate::gpu::ModelView {
+        to_camera: [0, 1, 2].map(|row| {
+            let [a, b, n] = axes.map(|axis| axis[row]);
+            let moved = a * middle[0] + b * middle[1] + n * middle[2];
+            [a, b, n, at[row] - moved]
+        }),
+        turn: camera.view,
+        focal: camera.focal,
+        shift: camera.shift,
+        canvas,
+    };
+    let numbers = view.to_camera.iter().flatten().chain(&view.shift);
+    (numbers.copied().all(f64::is_finite) && view.focal.is_finite()).then_some(view)
+}
+
+/// The card of a 3D model's clip as move blur follows it, and the canvas of
+/// a frameless compound as the masks on a model in it do: through its
+/// middle, sized and spun as the clip is but never tipped or
+/// turned, for a body has no edge to be seen from. So one that moves,
+/// grows, spins in the picture's plane or is passed by the camera leaves a
+/// path, and one that only turns on the spot leaves none. The spin of a
+/// compound that is itself in 3D is not in it.
+fn body_place(
+    transform: PictureTransform,
+    picture: (u32, u32),
+    canvas: (u32, u32),
+) -> Option<Projective> {
+    let card = Card::of(transform, transform.space?, picture, canvas)?;
+    let (pw, ph) = (f64::from(picture.0), f64::from(picture.1));
+    let (x, y) = (card.ku * pw / 2.0 + card.cu, card.kv * ph / 2.0 + card.cv);
+    let middle = [0, 1, 2].map(|row| card.t[row] + x * card.a[row] + y * card.b[row]);
+    let long = |axis: [f64; 3]| axis.iter().map(|part| part * part).sum::<f64>().sqrt();
+    let (across, up) = (long(card.a), long(card.b));
+    let spin = [transform.cos, transform.sin, 0.0];
+    let spin = match transform.pose {
+        Some(pose) if !pose.in_space => pose.turn(spin),
+        _ => spin,
+    };
+    let size = spin[0].hypot(spin[1]);
+    if !(size.is_finite() && size > 0.0) {
+        return None;
+    }
+    let (cos, sin) = (spin[0] / size, spin[1] / size);
+    let camera = card.camera;
+    Card {
+        cu: -card.ku * pw / 2.0,
+        cv: -card.kv * ph / 2.0,
+        ..card
+    }
+    .forward(
+        camera.turned([cos * across, sin * across, 0.0]),
+        camera.turned([-sin * up, cos * up, 0.0]),
+        camera.sees(middle),
+    )
+    .inverse()
+}
+
 /// Canvas pixel center to placed-picture pixels for a clip drawn flat.
 pub(crate) fn flat_place(
     transform: PictureTransform,
@@ -2658,14 +2878,50 @@ pub(crate) fn flat_place(
 /// Canvas pixel centre to the clip's own frame at `time`: -1 to 1 across
 /// and up, so a mask follows the clip as it moves, turns and flips. The
 /// clip's media size gives its shape; a shape's frame is its outline as it
-/// is drawn; without either it fills the canvas.
+/// is drawn; without either it fills the canvas. A 3D model's is the canvas
+/// itself: a body has no flat card for a mask to lie on, and one that was
+/// tipped and turned with it would close to a line as the model turns.
 pub(crate) fn clip_frame(
     draft: &Draft,
     segment: &Segment,
     time: Micros,
     canvas: (u32, u32),
 ) -> Option<Projective> {
+    if crate::model3d::shows_model(draft, segment) {
+        return canvas_frame(draft, time, canvas);
+    }
     frame_at(draft, segment, time, canvas, true)
+}
+
+/// Canvas pixel centre to `draft`'s own canvas, -1 to 1 across and up. In a
+/// frameless compound that is the compound's canvas where the compound puts
+/// it, facing the viewer as [`body_place`] has it.
+fn canvas_frame(draft: &Draft, time: Micros, canvas: (u32, u32)) -> Option<Projective> {
+    let place = match group_fill(draft, time, canvas) {
+        Some(whole) => body_place(whole, canvas, canvas)?,
+        None => Projective([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]),
+    };
+    Some(centred(place, canvas))
+}
+
+/// `place`, a map to the pixels of `picture`, as one to -1 to 1 across it
+/// and up.
+fn centred(place: Projective, picture: (u32, u32)) -> Projective {
+    let [a, b, c, d, e, f, g, h, i] = place.0;
+    let (kx, ky) = (2.0 / f64::from(picture.0), 2.0 / f64::from(picture.1));
+    // Picture pixels (u, v) = (row 0, row 1) / row 2 to -1 to 1 with y up:
+    // u kx - 1 and 1 - v ky, over the same divisor.
+    Projective([
+        a * kx - g,
+        b * kx - h,
+        c * kx - i,
+        g - d * ky,
+        h - e * ky,
+        i - f * ky,
+        g,
+        h,
+        i,
+    ])
 }
 
 /// The map from `segment`'s own frame (-1 to 1 over what shows of it, y
@@ -2740,7 +2996,8 @@ pub(crate) fn selection_frame(
 
 /// As [`clip_frame`], a shape's frame its keyed outline when `keyed`, else
 /// the outline it is stored with, so only the clip's own move, turn, scale
-/// and camera change it.
+/// and camera change it. A 3D model's is the [`body_place`] of its card,
+/// which a turntable never shows edge on.
 fn frame_at(
     draft: &Draft,
     segment: &Segment,
@@ -2749,8 +3006,13 @@ fn frame_at(
     keyed: bool,
 ) -> Option<Projective> {
     let (clip, uniform) = cutlass_model::animated_at(draft, segment, time)?;
-    let transform = posed_transform(draft, time, &clip, &uniform, canvas.0, canvas.1)?;
     let material = draft.materials.get(segment.material_id.as_str());
+    let model = crate::model3d::shows_model(draft, segment);
+    let transform = if model {
+        model_transform(draft, time, &clip, &uniform, canvas)?
+    } else {
+        posed_transform(draft, time, &clip, &uniform, canvas.0, canvas.1)?
+    };
     if let Some(MaterialRef::Shape(stored)) = material {
         let keyed = keyed
             .then(|| {
@@ -2765,6 +3027,7 @@ fn frame_at(
     // hand) is measured over what is left of it, so -1 to 1 spans what
     // shows and not the parts cut away.
     let picture = match material {
+        Some(MaterialRef::Video(video)) if model => crate::model3d::picture_of(video),
         Some(MaterialRef::Video(video)) => u32::try_from(video.width)
             .ok()
             .zip(u32::try_from(video.height).ok())
@@ -2775,21 +3038,12 @@ fn frame_at(
         _ => None,
     }
     .unwrap_or(canvas);
-    let [a, b, c, d, e, f, g, h, i] = gpu_place(transform, picture, canvas)?.0;
-    let (kx, ky) = (2.0 / f64::from(picture.0), 2.0 / f64::from(picture.1));
-    // Picture pixels (u, v) = (row 0, row 1) / row 2 to -1 to 1 with y up:
-    // u kx - 1 and 1 - v ky, over the same divisor.
-    Some(Projective([
-        a * kx - g,
-        b * kx - h,
-        c * kx - i,
-        g - d * ky,
-        h - e * ky,
-        i - f * ky,
-        g,
-        h,
-        i,
-    ]))
+    let place = if model {
+        body_place(transform, picture, canvas)?
+    } else {
+        gpu_place(transform, picture, canvas)?
+    };
+    Some(centred(place, picture))
 }
 
 /// `segment`'s move blur at `time` on a `canvas`: where each point of
@@ -3891,6 +4145,9 @@ fn stamp(canvas_w: u32, canvas_h: u32, draw_w: u32, draw_h: u32, pixels: &[u8]) 
     }
     Some(canvas)
 }
+
+#[cfg(test)]
+mod model_tests;
 
 #[cfg(test)]
 mod tests {

@@ -37,6 +37,7 @@ impl File {
                 width,
                 height,
                 streams: vec!["video".to_owned(), "audio".to_owned()],
+                animations: Vec::new(),
             },
         }
     }

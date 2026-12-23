@@ -58,7 +58,7 @@ fn retouched<'a>(draft: &'a Draft, segment_id: &SegmentId) -> Option<&'a Segment
         .filter(|segment| {
             matches!(
                 draft.materials.get(segment.material_id.as_str()),
-                Some(MaterialRef::Video(_))
+                Some(MaterialRef::Video(video)) if !video.is_model()
             )
         })
 }

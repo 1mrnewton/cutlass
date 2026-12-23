@@ -30,6 +30,7 @@ mod linkage;
 mod materials;
 mod matte;
 mod meta;
+mod model_look;
 mod paint;
 mod relationship;
 mod search;
@@ -46,7 +47,7 @@ mod typing;
 
 pub use animation::{
     ANIMATION_PRESETS, AnimationPreset, Letter, LetterMotion, LetterPose, LetterStep, LoopMotion,
-    Motion, animated_at, animation_preset, letters_at, segment_animations, streak_at,
+    Motion, animated_at, animation_preset, in_space, letters_at, segment_animations, streak_at,
 };
 pub use bin::{BinFolder, BinLink, BinPath, VirtualStore};
 pub use camera::{
@@ -115,6 +116,10 @@ pub use materials::{
 };
 pub use matte::{Matte, MatteMode, drop_mattes_from, is_matte_source, matte_of, matte_sources};
 pub use meta::MetaType;
+pub use model_look::{
+    MAX_MODEL_LIGHT_ANGLE, MAX_MODEL_LIGHT_HEIGHT, MODEL_LIGHTS, ModelAnimation, ModelLightPreset,
+    ModelLook,
+};
 pub use paint::{DepthCard, PLANE_SLACK, PaintLayers, PaintOrder, is_free_picture, paint_order};
 pub use relationship::{LinkPair, Relationship};
 pub use search::{Rank, Search, Words};

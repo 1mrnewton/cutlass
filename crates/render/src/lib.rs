@@ -35,6 +35,11 @@ mod guard;
 mod keep;
 mod layer;
 mod mix;
+mod model;
+mod model_bend;
+mod model_ground;
+mod model_room;
+mod model_store;
 mod on_use;
 mod package;
 mod picture;
@@ -55,6 +60,7 @@ pub use cutlass_effects::{Block, Recipe, Step};
 pub use cutlass_gpu::{Affine, Placement, Projective};
 pub use guard::{guard_pipelines, pipelines_turned_off};
 pub use layer::{Layer, Plane, PlaneSource, Planes, Rgba};
+pub use model::largest_model_buffer;
 pub use picture::{Picture, Pixels};
 pub use relight::Relit;
 pub use show::fitted_rect;
@@ -99,6 +105,8 @@ pub enum RenderError {
     Bytes { expected: usize, actual: usize },
     /// The canvas could not be read back.
     Readback(String),
+    /// This device cannot draw 3D models, or not this one.
+    Model(String),
 }
 
 impl fmt::Display for RenderError {
@@ -112,6 +120,7 @@ impl fmt::Display for RenderError {
                 write!(formatter, "layer has {actual} bytes, expected {expected}")
             }
             Self::Readback(reason) => write!(formatter, "could not read the canvas: {reason}"),
+            Self::Model(reason) => write!(formatter, "could not draw the 3D model: {reason}"),
         }
     }
 }
@@ -137,6 +146,12 @@ pub struct Renderer {
     mix: on_use::OnUse<mix::Mix>,
     transition: on_use::OnUse<transition::Transition>,
     vector: on_use::OnUse<vector::Vector>,
+    /// The mesh pass, or why this device cannot run it.
+    model: on_use::OnUse<Result<model::Meshes, String>>,
+    /// The buffers and textures of the models drawn lately.
+    models: model_store::Store,
+    /// Held while a thread sends a model to the GPU ahead of its frame.
+    sending: std::sync::Mutex<()>,
     show: on_use::OnUse<show::Show>,
     import: Option<SurfaceImport>,
     pool: std::sync::Arc<pool::Pool>,
@@ -259,6 +274,12 @@ impl Renderer {
                 vector::Vector::new(&device, std::sync::Arc::clone(&pool))
             })
         };
+        let model = {
+            let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
+            on_use::OnUse::guarded("model", move || {
+                model::Meshes::new(&device, std::sync::Arc::clone(&pool))
+            })
+        };
         let show = {
             let device = device.clone();
             on_use::OnUse::new("show", move || show::Show::new(&device))
@@ -281,6 +302,9 @@ impl Renderer {
             mix,
             transition,
             vector,
+            model,
+            models: model_store::Store::new(model_store::MAX_BYTES),
+            sending: std::sync::Mutex::new(()),
             show,
             import: None,
             pool,
@@ -306,12 +330,27 @@ impl Renderer {
         let _ = self.glass.ready();
         let _ = self.blurs.ready();
         let _ = self.vector.ready();
+        let _ = self.model.ready();
         let _ = self.transition.ready();
         let _ = self.relights.ready();
         let _ = self.retouches.ready();
         let _ = self.packages.ready();
         let _ = self.effects.ready();
         let _ = self.show.ready();
+    }
+
+    /// Whether a frame with a 3D model draws without building the pipelines
+    /// for it first, which takes a second or two when the system has not
+    /// kept them from before.
+    #[must_use]
+    pub fn models_ready(&self) -> bool {
+        self.model.settled()
+    }
+
+    /// Build what draws 3D models, off the thread that draws, as
+    /// [`Self::warm`] does for everything.
+    pub fn warm_models(&self) {
+        let _ = self.model.ready();
     }
 
     /// Each pipeline group built so far and how long its build took.
@@ -333,6 +372,7 @@ impl Renderer {
             (self.mix.name(), self.mix.took()),
             (self.transition.name(), self.transition.took()),
             (self.vector.name(), self.vector.took()),
+            (self.model.name(), self.model.took()),
             (self.show.name(), self.show.took()),
         ]
         .into_iter()
@@ -441,8 +481,15 @@ impl Renderer {
         self.pool.begin();
         self.draw_into(&mut encoder, canvas.view(), canvas.size(), layers, full)?;
         self.submit(encoder.finish());
-        self.pool.recycle();
+        self.end_frame();
         Ok(())
+    }
+
+    /// After a frame's commands are sent: its working textures go back, and
+    /// what was kept of models that are gone is let go.
+    fn end_frame(&self) {
+        self.pool.recycle();
+        self.models.sweep();
     }
 
     /// Clear `target` and draw `layers` into it. A nested layer is drawn
@@ -718,6 +765,44 @@ impl Renderer {
                         queue,
                         &uploaded,
                         fit(*placement),
+                    ));
+                }
+                Layer::Model { frame, opacity } => {
+                    let meshes = match self.model.ready() {
+                        Some(Ok(meshes)) => meshes,
+                        Some(Err(reason)) => return Err(RenderError::Model(reason.clone())),
+                        None => {
+                            return Err(RenderError::Model(
+                                "drawing 3D models stopped the app before, so it is turned off"
+                                    .to_owned(),
+                            ));
+                        }
+                    };
+                    let kept = self
+                        .models
+                        .of(&frame.model, || meshes.upload(device, queue, &frame.model))?;
+                    if let Some(copies) = kept.take_copies() {
+                        model::watched(device, || self.submit(copies)).map_err(|reason| {
+                            self.models.refuse(&frame.model, reason.clone());
+                            RenderError::Model(reason)
+                        })?;
+                    }
+                    let room = meshes.rooms.of(
+                        device,
+                        &|commands| self.submit(commands),
+                        frame.light.room,
+                    )?;
+                    let view = blur::scratch(&self.pool, device, size);
+                    meshes.draw(device, queue, encoder, frame, (&kept, &room), (&view, size))?;
+                    bound.push(self.layers.bind(
+                        &self.pool,
+                        device,
+                        queue,
+                        &canvas_picture(view, size),
+                        Placement {
+                            opacity: *opacity,
+                            ..Placement::canvas(size.0, size.1)
+                        },
                     ));
                 }
                 Layer::Colour { colour, seed, mask } => {
@@ -1274,12 +1359,96 @@ impl Renderer {
         surface.configure(&self.device, config);
     }
 
+    /// Whether a frame with `model` draws without sending the model to the
+    /// GPU first, which for a large one takes many frames' time: packing
+    /// its points alone is a tenth of a second. If not, it is sent now on a
+    /// thread of its own, and this says so once it is there. Also `true`
+    /// for a model the GPU refused, since the frame says why.
+    ///
+    /// Ask before each frame that draws the model, or will soon: what was
+    /// asked for is kept until that frame.
+    #[must_use]
+    pub fn model_ready(
+        self: &std::sync::Arc<Self>,
+        model: &std::sync::Arc<cutlass_glb::Model>,
+    ) -> bool {
+        if self.model.settled() && !matches!(self.model.ready(), Some(Ok(_))) {
+            return true;
+        }
+        let ready = match self.models.stand(model) {
+            model_store::Stand::Ready => return true,
+            model_store::Stand::Coming => return false,
+            model_store::Stand::Wanted(ready) => ready,
+        };
+        let mut sending = Sending {
+            renderer: std::sync::Arc::clone(self),
+            model: Some(std::sync::Arc::clone(model)),
+            kept: None,
+        };
+        let started = std::thread::Builder::new()
+            .name("cutlass-gpu-model".to_owned())
+            .spawn(move || sending.send());
+        // With no thread the frame sends it itself.
+        ready || started.is_err()
+    }
+
+    /// Whether [`Self::model_ready`] is having `model` sent to the GPU.
+    #[must_use]
+    pub fn model_coming(&self, model: &std::sync::Arc<cutlass_glb::Model>) -> bool {
+        self.models.coming(model)
+    }
+
+    /// Give back what is kept from one frame to the next, and what is kept
+    /// of 3D models nobody holds any more: for when no frame follows, as
+    /// when a project is closed. The next frame makes what it needs again.
+    pub fn rest(&self) {
+        let _frame = self.frame();
+        self.pool.clear();
+        self.models.let_go();
+    }
+
     /// Bytes of the working textures kept from the last frame for the
     /// next: the pictures its layers, effects and blurs drew into.
     /// Canvases are the caller's and are not counted.
     #[must_use]
     pub fn texture_bytes(&self) -> u64 {
         self.pool.texture_bytes()
+    }
+
+    /// Bytes of the buffers and textures kept for the 3D models drawn
+    /// lately. A model's go at the end of the first frame drawn after the
+    /// last [`std::sync::Arc`] of it is dropped, or at [`Self::rest`].
+    #[must_use]
+    pub fn model_bytes(&self) -> u64 {
+        self.models.bytes()
+    }
+}
+
+/// One model on its way to the GPU. Dropped, however its thread ends, it
+/// says what came of that.
+struct Sending {
+    renderer: std::sync::Arc<Renderer>,
+    model: Option<std::sync::Arc<cutlass_glb::Model>>,
+    kept: Option<Result<model_store::Kept, RenderError>>,
+}
+
+impl Sending {
+    fn send(&mut self) {
+        let Renderer { device, queue, .. } = &*self.renderer;
+        // That there are no pipelines is for the frame to say.
+        if let (Some(Ok(meshes)), Some(model)) = (self.renderer.model.ready(), &self.model) {
+            // One at a time: each takes as much memory again as it goes.
+            let _turn = self.renderer.sending.lock();
+            self.kept = Some(meshes.upload(device, queue, model));
+        }
+    }
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        if let Some(model) = self.model.take() {
+            self.renderer.models.arrived(model, self.kept.take());
+        }
     }
 }
 

@@ -97,6 +97,13 @@ fn rendered(
     }
 }
 
+/// Take away a file drawn ahead that is not to be played.
+pub(super) fn drop_file(path: &Path) {
+    if let Err(error) = std::fs::remove_file(path) {
+        cutlass_logger::warn!("{} was not removed: {error}", path.display());
+    }
+}
+
 impl Shell {
     /// The key of the project as the window shows it now.
     fn render_key_now(&self) -> Option<u64> {
@@ -123,6 +130,14 @@ impl Shell {
             return None;
         }
         self.renders.at(self.render_key_now()?, time)
+    }
+
+    /// Whether one render plays from `from` to `until`, so that nothing of
+    /// the timeline itself is drawn there.
+    pub(super) fn rendered_through(&self, from: Micros, until: Micros) -> bool {
+        self.rendered_at(from).is_some_and(|render| {
+            render.range.start.0.saturating_add(render.range.duration.0) >= until.0
+        })
     }
 
     /// The key [`Renders::at`] takes, without asking when there is no render.
@@ -183,8 +198,8 @@ impl Shell {
         }
         let request = cutlass_export::render_request(&draft, range.clone(), side);
         cutlass_export::validate(&request).map_err(export_failure)?;
-        let (width, height) =
-            cutlass_export::output_size(canvas.0, canvas.1, side).map_err(export_failure)?;
+        let size = cutlass_export::output_size(canvas.0, canvas.1, side).map_err(export_failure)?;
+        let (width, height) = cutlass_export::coded_size(request.codec, size);
         let params = cutlass_decode::CodecParams::with_format(
             request.codec,
             width,
@@ -194,6 +209,7 @@ impl Shell {
         if let Err(error) = self.encoders.open(&params) {
             return Err(ShellError::CodecDeclined(error.to_string()));
         }
+        let models = self.models_ahead(&draft, &range)?;
         std::fs::create_dir_all(&self.renders.folder)
             .map_err(|error| ShellError::Io(error.to_string()))?;
         let root = self.path.clone();
@@ -221,9 +237,13 @@ impl Shell {
                 renderer: renderer.as_ref(),
                 encoders: &encoders,
             };
-            let written = cutlass_export::write_movie(&sources, &request, &path, &mut report);
+            let written = models.read().and_then(|()| {
+                cutlass_export::write_movie(&sources, &request, &path, &mut report)
+                    .map_err(|error| export_failure(error.without_kept()))?;
+                models.check().inspect_err(|_| drop_file(&path))
+            });
             Box::new(move |shell: &mut Shell| {
-                written.map_err(|error| export_failure(error.without_kept()))?;
+                written?;
                 shell.keep_render(rendered(&draft, &path, key, range, side));
                 shell.set_notice("Rendered".to_owned());
                 Ok(())
@@ -254,7 +274,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use cutlass_model::{Micros, SegmentId};
+    use cutlass_model::{Micros, SegmentId, TimeRange};
 
     use crate::shell::tests::{Temp, land_job, movie_project, shell};
 
@@ -329,5 +349,31 @@ mod tests {
         again.select(Some(SegmentId::new("two")));
         again.render_selected(false).unwrap();
         assert!(again.job().is_none(), "a kept render is taken at once");
+    }
+
+    /// The models under a render were read, and sent to the GPU, for a
+    /// picture nobody draws.
+    #[test]
+    fn nothing_is_read_ahead_where_a_render_plays_until_its_end() {
+        let temp = Temp::new();
+        let mut desktop = crate::shell::model3d::tests::open(&temp);
+        let car = temp.path.join("car.glb").canonicalize().unwrap();
+        let asked =
+            || cutlass_eval::model_reading(&car) || cutlass_eval::held_model(&car).is_some();
+        let movie = temp.path.join("render.mov");
+        std::fs::write(&movie, b"a movie").unwrap();
+        let key = desktop.render_key_now().unwrap();
+        let draft = desktop.draft().unwrap().clone();
+        let end = desktop.cut_duration().0;
+        let render = |length| super::rendered(&draft, &movie, key, TimeRange::new(0, length), 480);
+        desktop.playing = true;
+        desktop.keep_render(render(end));
+        desktop.preroll();
+        assert!(!asked());
+        // One that ends sooner is played on from by the timeline.
+        desktop.renders.list.clear();
+        desktop.keep_render(render(end / 2));
+        desktop.preroll();
+        assert!(asked());
     }
 }

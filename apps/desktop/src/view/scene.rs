@@ -492,6 +492,9 @@ fn map_room(rect: Rect) -> Rect {
     )
 }
 
+/// How far past a 3D model's front its arrow reaches, in points.
+const FRONT_ARROW: f32 = 9.0;
+
 fn paint_map(
     shell: &Shell,
     painter: &egui::Painter,
@@ -511,7 +514,10 @@ fn paint_map(
     let reach = map
         .cards
         .iter()
-        .flat_map(|card| card.ends)
+        .flat_map(|card| {
+            let body = card.body.iter().flat_map(|body| body.outline.iter());
+            card.ends.into_iter().chain(body.copied())
+        })
         .chain(map.plane)
         .map(|point| (point[0] - camera.at[0]).hypot(point[1] - camera.at[1]))
         .fold(0.0_f64, f64::max)
@@ -540,10 +546,32 @@ fn paint_map(
         } else {
             tokens::TEXT
         };
-        painter.line_segment(
-            [at(card.ends[0]), at(card.ends[1])],
-            Stroke::new(3.0, color),
-        );
+        let Some(body) = &card.body else {
+            painter.line_segment(
+                [at(card.ends[0]), at(card.ends[1])],
+                Stroke::new(3.0, color),
+            );
+            continue;
+        };
+        // A 3D model stands on the map as its outline, with an arrow out of
+        // its front so its turn can be read.
+        painter.add(egui::Shape::convex_polygon(
+            body.outline.iter().map(|point| at(*point)).collect(),
+            color.gamma_multiply(0.25),
+            Stroke::new(1.5, color),
+        ));
+        let [middle, front] = body.front.map(at);
+        let way = (front - middle).normalized();
+        if way.is_finite() && way != Vec2::ZERO {
+            let tip = front + way * FRONT_ARROW;
+            let side = way.rot90() * 3.5;
+            painter.line_segment([middle, tip - way * 5.0], Stroke::new(1.5, color));
+            painter.add(egui::Shape::convex_polygon(
+                vec![tip, tip - way * 6.0 + side, tip - way * 6.0 - side],
+                color,
+                Stroke::NONE,
+            ));
+        }
     }
     // The depth the camera keeps sharp, across what it sees, over the cards
     // so one at that depth does not hide it.

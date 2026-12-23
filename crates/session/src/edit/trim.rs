@@ -19,7 +19,9 @@ pub fn trim(
     let speed = super::speed::timeline_speed(draft, &current);
     let backward = current.plays_backward(&draft.materials);
     apply_edge(&mut next, edge, time, speed, backward)?;
-    within_media(draft, &next, edge, backward)?;
+    if !reaches_anywhere(draft, &mut next) {
+        within_media(draft, &next, edge, backward)?;
+    }
     if super::magnet::packs(draft.config.maintrack_adsorb, &draft.tracks[track_index]) {
         // The packed row sets every start, so only the length and the
         // footage change: the clip keeps its place in the order, and its
@@ -36,8 +38,8 @@ pub fn trim(
 /// A copy of `segment` reaching from `start` to `end` on the timeline over
 /// the same footage: each frame it shares with `segment` plays at the
 /// same time, and its keys stay on the moments they were set on. A still
-/// shows its one picture however far it reaches; other media must reach
-/// that far.
+/// shows its one picture however far it reaches, and a 3D model moves both
+/// ways; other media must reach that far.
 pub(super) fn reach(
     draft: &Draft,
     segment: &Segment,
@@ -46,10 +48,6 @@ pub(super) fn reach(
 ) -> Result<Segment, EditError> {
     let speed = super::speed::timeline_speed(draft, segment);
     let backward = segment.plays_backward(&draft.materials);
-    let still = matches!(
-        draft.materials.get(segment.material_id.as_str()),
-        Some(MaterialRef::Video(video)) if video.is_still()
-    );
     let mut next = segment.clone();
     // The far edge first, so the near one never passes it.
     if end.0 > next.target.start.0 {
@@ -59,11 +57,7 @@ pub(super) fn reach(
         apply_edge(&mut next, TrimEdge::Start, start, speed, backward)?;
         apply_edge(&mut next, TrimEdge::End, end, speed, backward)?;
     }
-    if still {
-        if let Some(source) = next.source_range.as_mut() {
-            source.start = Micros(source.start.0.max(0));
-        }
-    } else {
+    if !reaches_anywhere(draft, &mut next) {
         within_media(draft, &next, TrimEdge::Start, backward)?;
         within_media(draft, &next, TrimEdge::End, backward)?;
     }
@@ -78,6 +72,25 @@ pub(super) fn from_zero(draft: &Draft, segment: &Segment) -> Result<Segment, Edi
     let mut next = segment.clone();
     apply_edge(&mut next, TrimEdge::Start, Micros(0), speed, backward)?;
     Ok(next)
+}
+
+/// Whether the clip's media has no length of its own to stay within: a
+/// still or a 3D model, whose clip can be any length. A still is the same
+/// picture all through, so its range is put back to start no earlier than
+/// 0. A model's may start before 0, so that what the clip already showed
+/// stays at its times: an animation that repeats was going round before
+/// then too, and one that plays once waits in its first pose.
+fn reaches_anywhere(draft: &Draft, segment: &mut Segment) -> bool {
+    let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str()) else {
+        return false;
+    };
+    if video.is_still()
+        && !video.is_model()
+        && let Some(source) = segment.source_range.as_mut()
+    {
+        source.start = Micros(source.start.0.max(0));
+    }
+    video.is_endless()
 }
 
 /// Move one edge of the clip. The frames the clip keeps stay at their

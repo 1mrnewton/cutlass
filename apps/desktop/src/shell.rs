@@ -64,8 +64,13 @@ mod hear;
 mod inspector;
 mod listen;
 mod masks;
+mod model3d;
+mod model_import;
+pub(crate) use model_import::keep_model;
+mod model_thumb;
 mod offscreen;
 
+use model_import::bring_in;
 #[cfg(test)]
 pub(crate) use offscreen::tests::{
     absent, movie_middle_and_corner, still_middle_and_corner, vignette_draft,
@@ -1144,6 +1149,8 @@ pub struct Shell {
     /// The revision of the open draft the picture on the canvas was drawn
     /// from. `None` while a render plays in its place.
     shown_revision: std::cell::Cell<Option<u64>>,
+    /// Why a 3D model is not in the picture on the canvas, when one is not.
+    shown_without: Option<String>,
     /// The playhead is being dragged, so the preview shows a clip's picture
     /// on its way to the asked one.
     scrubbing: bool,
@@ -1289,6 +1296,7 @@ impl Shell {
             export_unmade: Unmade::default(),
             preview_stale: false,
             shown_revision: std::cell::Cell::new(None),
+            shown_without: None,
             scrubbing: false,
             preview_error: None,
             chrome: Chrome::default(),
@@ -1316,10 +1324,26 @@ impl Shell {
         folder: Option<PathBuf>,
         ready: impl Fn() + Send + 'static,
     ) {
+        self.start_thumbnails_drawing(folder, cutlass_render::Renderer::headless, ready);
+    }
+
+    /// [`Self::start_thumbnails_in`], drawing 3D models on the device `open`
+    /// opens when the first of them is asked for.
+    pub(crate) fn start_thumbnails_drawing(
+        &mut self,
+        folder: Option<PathBuf>,
+        open: OpenRenderer,
+        ready: impl Fn() + Send + 'static,
+    ) {
         let cache = folder.map(|folder| -> Box<dyn cutlass_engine::ThumbCache> {
             Box::new(cutlass_playback::FilmCache::new(folder))
         });
-        self.thumbnails = Some(Thumbnails::start_with(self.readers.clone(), cache, ready));
+        self.thumbnails = Some(Thumbnails::start_drawing(
+            self.readers.clone(),
+            cache,
+            Some(Arc::new(model_thumb::ModelDrawer::new(open))),
+            ready,
+        ));
     }
 
     /// The filmstrip of clip `id`, drawn `clip_width` by `height` pixels:
@@ -1404,8 +1428,8 @@ impl Shell {
     }
 
     /// The library poster of material `id`: a thumbnail of its first frame,
-    /// with the key it is stored under. Asked for when the frame ends while
-    /// missing. Sound has no poster.
+    /// with the key it is stored under, or a 3D model as its clip starts.
+    /// Asked for when the frame ends while missing. Sound has no poster.
     pub fn poster(&mut self, id: &str) -> Option<(ThumbKey, Option<Arc<Thumb>>)> {
         let thumbnails = self.thumbnails.as_ref()?;
         let draft = self.session.as_ref().map(Session::draft)?;
@@ -1413,6 +1437,10 @@ impl Shell {
             return None;
         };
         let path = self.media_file(Some(&video.path))?;
+        // A 3D model's file has no frame to read, only a picture drawn of it.
+        if video.is_model() && !thumbnails.draws(&path) {
+            return None;
+        }
         let key = ThumbKey {
             path,
             time: Micros(0),
@@ -1859,6 +1887,7 @@ impl Shell {
         }
         self.session = None;
         self.close_proxies();
+        self.let_pictures_go();
         self.waiting_imports.clear();
         self.lanes_cache.replace(None);
         self.bars_cache.replace(None);
@@ -1887,6 +1916,21 @@ impl Shell {
         self.transport.forget_files();
         self.silence();
         Ok(())
+    }
+
+    /// Hold nothing of what the preview showed: the open files, the read 3D
+    /// models and what the GPU has of them, which can be a gigabyte.
+    fn let_pictures_go(&mut self) {
+        self.preview_cache.borrow_mut().clear();
+        self.renders.cache.borrow_mut().clear();
+        self.precompiled.forget();
+        self.forget_lent();
+        if let Some(project) = self.path.as_ref() {
+            cutlass_eval::recall_models(project);
+        }
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.rest();
+        }
     }
 
     pub fn playing(&self) -> bool {
@@ -2036,6 +2080,9 @@ impl Shell {
             .draft
             .frame_rate()
             .unwrap_or(FrameRate::FPS_30);
+        if self.session.is_some() {
+            self.let_pictures_go();
+        }
         self.path = Some(path.to_path_buf());
         let has_pairs = draft_has_linkage(&opened.folder.draft);
         let linkage = linkage_from_biz(
@@ -2552,17 +2599,12 @@ impl Shell {
 
     fn import_file_in(&mut self, path: &Path) -> Result<(), ShellError> {
         cutlass_logger::info!("import {}", path.display());
-        let probed = probe::probe(path).map_err(|error| ShellError::Probe(error.to_string()))?;
         let project = self.path.clone().ok_or(ShellError::NoProject)?;
         let link = self.settings.import.link;
-        let (stored, copied) = place_in_project(&project, path, None, link)?;
-        let imported = self.import_medium(probed, stored);
-        if imported.is_err()
-            && let Some(copied) = copied
-        {
-            let _ = std::fs::remove_file(copied);
-        }
-        imported
+        let (probed, stored, mut copy) = bring_in(&project, path, None, link)?;
+        self.import_medium(probed, stored)?;
+        copy.keep();
+        Ok(())
     }
 
     /// The selected clip's file is no longer where the project stored it,
@@ -2601,15 +2643,7 @@ impl Shell {
             .ok_or_else(|| ShellError::Io("the file has no name".to_owned()))?;
         let link = self.settings.import.link;
         self.start_job("Link", move |progress| {
-            progress.stage(&format!("Reading {name}"));
-            let placed = probe::probe(&source)
-                .map_err(|error| ShellError::Probe(error.to_string()))
-                .and_then(|probed| {
-                    progress.stage(&format!("Copying {name}"));
-                    let (stored, copied) =
-                        place_in_project(&project, &source, Some(progress), link)?;
-                    Ok((probed, stored, CopyGuard(copied)))
-                });
+            let placed = bring_in(&project, &source, Some(progress), link);
             Box::new(move |shell: &mut Shell| {
                 let (probed, stored, mut copy) = placed?;
                 let requests = link_requests(shell.session_draft()?, &missing, &probed, &stored);
@@ -2657,15 +2691,7 @@ impl Shell {
             .ok_or_else(|| ShellError::Io("the file has no name".to_owned()))?;
         let link = self.settings.import.link;
         self.start_job("Replace", move |progress| {
-            progress.stage(&format!("Reading {name}"));
-            let placed = probe::probe(&source)
-                .map_err(|error| ShellError::Probe(error.to_string()))
-                .and_then(|probed| {
-                    progress.stage(&format!("Copying {name}"));
-                    let (stored, copied) =
-                        place_in_project(&project, &source, Some(progress), link)?;
-                    Ok((probed, stored, CopyGuard(copied)))
-                });
+            let placed = bring_in(&project, &source, Some(progress), link);
             Box::new(move |shell: &mut Shell| {
                 let (probed, stored, mut copy) = placed?;
                 let import = shell.medium_request(probed, stored);
@@ -2706,16 +2732,14 @@ impl Shell {
             .ok_or_else(|| ShellError::Io("the file has no name".to_owned()))?;
         let link = self.settings.import.link;
         self.start_job("Import", move |progress| {
-            progress.stage(&format!("Reading {name}"));
-            let placed = probe::probe(&source)
-                .map_err(|error| ShellError::Probe(error.to_string()))
-                .and_then(|probed| {
-                    progress.stage(&format!("Copying {name}"));
-                    let (stored, copied) =
-                        place_in_project(&project, &source, Some(progress), link)?;
-                    Ok((probed, stored, CopyGuard(copied)))
-                });
+            let placed = bring_in(&project, &source, Some(progress), link);
+            let parts = model_import::parts(&source);
             Box::new(move |shell: &mut Shell| {
+                // Also when it failed: why is said of the model, not of a
+                // file it is made of.
+                shell
+                    .waiting_imports
+                    .retain(|waiting| !model_import::is_one_of(&parts, waiting));
                 let (probed, stored, mut copy) = placed.inspect_err(|error| {
                     cutlass_logger::error!("import {name}: {error}");
                 })?;
@@ -2898,9 +2922,15 @@ impl Shell {
     }
 
     /// Open the clips playback reaches within [`PREROLL`] and start decoding
-    /// them, so a cut does not open a file on the frame it lands.
+    /// them, so a cut does not open a file on the frame it lands. A render
+    /// that plays all of that needs none of them.
     fn preroll(&self) {
         if !self.playing {
+            return;
+        }
+        let until = self.playhead.0.saturating_add(PREROLL.0);
+        let until = Micros(until.min(self.cut_duration().0));
+        if self.rendered_through(self.playhead, until) {
             return;
         }
         if let Some(session) = self.session.as_ref() {
@@ -3099,6 +3129,9 @@ impl Shell {
     /// [`Self::attach_gpu`]. A frame already on the canvas is not drawn again.
     pub fn preview_texture(&mut self) -> Result<Option<(egui::TextureId, [u32; 2])>, ShellError> {
         let time = self.sample_time().0;
+        // The file of a model left out was changed: with no edit made, what
+        // is on the canvas is still the picture asked for by its key.
+        let mended = self.shown_without.is_some() && self.shown_without != self.model_notice();
         let main = self.session.as_ref().ok_or(ShellError::NoProject)?;
         // A render standing for this stretch plays in its place; else
         // pre-processed clips play their files.
@@ -3132,6 +3165,9 @@ impl Shell {
             time,
             quality: self.settings.playback.preview_quality,
         };
+        if mended {
+            gpu.forget();
+        }
         if let Some(shown) = gpu.shown(&key) {
             self.shown_revision.set(revision);
             return Ok(Some(shown));
@@ -3139,6 +3175,8 @@ impl Shell {
         let mut device = SoftwareDevice::new();
         let mut cache = preview_cache.borrow_mut();
         cache.set_patient(false);
+        cache.hold_models(cutlass_eval::has_model(session.draft()) && gpu.hold_models());
+        cache.set_model_gate(Some(gpu.model_gate()));
         let layers = cache
             .layers(
                 session,
@@ -3170,6 +3208,7 @@ impl Shell {
             gpu.forget();
         }
         self.preview_stale = stale;
+        self.shown_without = self.model_notice();
         Ok(Some(shown))
     }
 
@@ -5110,6 +5149,7 @@ impl Shell {
         let sizes = FaceSizes {
             draft,
             fonts: &*self.face,
+            root: self.path.as_deref(),
         };
         let covers = cutlass_editor::camera_covers(before, draft, &sizes);
         if covers.is_empty() {
@@ -5860,14 +5900,16 @@ impl Shell {
     /// can put a still of one of its frames into the timeline.
     #[must_use]
     pub fn freeze_enabled(&self) -> bool {
-        self.selected_video()
-            .is_some_and(|video| video.freeze.is_none() && video.kind != "photo")
+        self.selected_video().is_some_and(|video| {
+            video.freeze.is_none() && (video.kind != "photo" || video.is_model())
+        })
     }
 
     /// Put a still of the frame under the playhead into the timeline at the
     /// playhead, for [`cutlass_eval::FREEZE_DURATION`]. The clip is split
     /// around it and later clips on its row move right; near the clip's
-    /// edge the still goes beside it instead. The still is selected. One
+    /// edge the still goes beside it instead. A 3D model's still is the
+    /// model held at that moment, not a picture. The still is selected. One
     /// undo takes it out and puts the clip back together.
     pub fn freeze_frame(&mut self) -> Result<(), ShellError> {
         let Some(segment_id) = self.selected().cloned() else {
@@ -5891,7 +5933,13 @@ impl Shell {
             )
         })?;
         self.refuse_locked(&segment_id)?;
-        let (stored, written) = self.save_freeze_image(&segment_id, &point.freeze)?;
+        let model = self.selected_video().is_some_and(MaterialVideo::is_model);
+        let (stored, written) = if model {
+            (None, None)
+        } else {
+            let (stored, written) = self.save_freeze_image(&segment_id, &point.freeze)?;
+            (Some(stored), Some(written))
+        };
         let mut ids = FreshIds::new(self.session_draft()?, self.next_id);
         let mut fresh = |prefix: &str| ids.make(prefix);
         let requests = cutlass_editor::freeze_requests(
@@ -5905,7 +5953,7 @@ impl Shell {
         );
         let next_id = ids.next;
         self.next_id = next_id;
-        let mut written = CopyGuard(Some(written));
+        let mut written = CopyGuard(written);
         let requests = requests
             .ok_or_else(|| ShellError::Unavailable("the clip is not on the timeline".to_owned()))?;
         let still = requests.iter().rev().find_map(|request| match request {
@@ -5958,7 +6006,9 @@ impl Shell {
         ))
     }
 
-    /// The selected clip is a picture or a sound, so Reverse can flip it.
+    /// The selected clip is a picture or a sound, so Reverse can flip it. A
+    /// 3D model that plays nothing has nothing to flip, but one flipped
+    /// already can be put back.
     #[must_use]
     pub fn reverse_enabled(&self) -> bool {
         let Some(draft) = self.draft() else {
@@ -5970,7 +6020,7 @@ impl Shell {
         matches!(
             draft.materials.get(segment.material_id.as_str()),
             Some(MaterialRef::Video(_) | MaterialRef::Audio(_))
-        )
+        ) && (segment.reverse || self.model_stands_still().is_none())
     }
 
     /// The selected picture or sound plays backward.
@@ -6133,6 +6183,7 @@ impl Shell {
     }
 
     /// The selected clip is a video or a composition, so Crop can inset it.
+    /// A 3D model has no edges to crop.
     #[must_use]
     pub fn crop_enabled(&self) -> bool {
         let Some(draft) = self.draft() else {
@@ -6141,7 +6192,7 @@ impl Shell {
         let Some(segment) = self.selected_segment() else {
             return false;
         };
-        stored_crop(draft, segment).is_some()
+        stored_crop(draft, segment).is_some() && !cutlass_eval::shows_model(draft, segment)
     }
 
     /// The selected picture is keeping less than the whole frame.
@@ -6257,7 +6308,7 @@ impl Shell {
                 matches!(
                     draft.materials.get(segment.material_id.as_str()),
                     Some(MaterialRef::Video(_) | MaterialRef::Draft(_))
-                )
+                ) && !cutlass_eval::shows_model(draft, segment)
             })
             .map(|segment| segment.id.clone())
             .collect();
@@ -6693,7 +6744,8 @@ impl Shell {
     }
 
     /// What files dropped on the window do: a project folder opens, and
-    /// files go into the open project one import after another.
+    /// files go into the open project one import after another. The files a
+    /// dropped `.gltf` is made of go in with it and not by themselves.
     pub fn drop_files(&mut self, paths: &[PathBuf]) -> Result<(), ShellError> {
         let Some(first) = paths.first() else {
             return Ok(());
@@ -6706,11 +6758,13 @@ impl Shell {
                 "open a project to import into first".to_owned(),
             ));
         }
-        let files: Vec<PathBuf> = paths
+        let mut files: Vec<PathBuf> = paths
             .iter()
             .filter(|path| path.is_file())
             .cloned()
             .collect();
+        // First, as its import takes the files it is made of off the queue.
+        files.sort_by_key(|path| !model_import::named_gltf(path));
         if files.is_empty() {
             return Err(ShellError::Unavailable(
                 "only files and project folders can be dropped".to_owned(),
@@ -6860,6 +6914,9 @@ impl Shell {
     }
 
     fn video_has_sound(&self, video: &MaterialVideo) -> Option<bool> {
+        if video.is_model() {
+            return Some(false);
+        }
         let file = self.sound_file(&video.path).ok()?;
         if let Some(known) = self.sound_known.borrow().get(&file) {
             return Some(*known);
@@ -6990,10 +7047,11 @@ impl Shell {
         self.apply(request)
     }
 
-    /// The selected clip is a video, so Split scenes can cut it.
+    /// The selected clip is a video, so Split scenes can cut it. A 3D model
+    /// has no scenes.
     #[must_use]
     pub fn split_scenes_enabled(&self) -> bool {
-        self.selected_video().is_some()
+        self.selected_video().is_some_and(|video| !video.is_model())
     }
 
     /// Cut the selected video where its picture changes. One undo restores
@@ -7048,6 +7106,11 @@ impl Shell {
                 "a scene split belongs on video".to_owned(),
             ));
         };
+        if video.is_model() {
+            return Err(ShellError::Unavailable(
+                "a scene split belongs on video".to_owned(),
+            ));
+        }
         if video.freeze.is_some() {
             return Err(ShellError::Unavailable(
                 "a held frame has one scene".to_owned(),
@@ -7233,6 +7296,7 @@ impl Shell {
         let sizes = FaceSizes {
             draft,
             fonts: &*self.face,
+            root: self.path.as_deref(),
         };
         let (x, y) = cutlass_editor::stage_align(draft, &segment_id, self.playhead, &sizes, align)
             .ok_or_else(|| ShellError::Unavailable("the clip has no size to align".to_owned()))?;
@@ -7249,6 +7313,7 @@ impl Shell {
         let sizes = FaceSizes {
             draft,
             fonts: &*self.face,
+            root: self.path.as_deref(),
         };
         cutlass_editor::stage_pick(draft, self.playhead, (x, y), &sizes)
     }
@@ -7286,6 +7351,7 @@ impl Shell {
         let sizes = FaceSizes {
             draft,
             fonts: &*self.face,
+            root: self.path.as_deref(),
         };
         cutlass_editor::stage_box(draft, segment_id, self.playhead, &sizes)
     }
@@ -7301,6 +7367,7 @@ impl Shell {
         let sizes = FaceSizes {
             draft,
             fonts: &*self.face,
+            root: self.path.as_deref(),
         };
         let gesture = cutlass_editor::stage_gesture(draft, segment_id, self.playhead, &sizes)
             .ok_or_else(|| {
@@ -7385,6 +7452,7 @@ impl Shell {
         let sizes = FaceSizes {
             draft,
             fonts: &*self.face,
+            root: self.path.as_deref(),
         };
         cutlass_editor::clip_animations(draft, segment_id, &sizes)
     }
@@ -7928,7 +7996,8 @@ impl Shell {
     }
 
     /// The other picture clips the selected one can match, by name, in
-    /// timeline order.
+    /// timeline order. A 3D model is measured by nothing here, so it is not
+    /// one.
     pub fn match_choices(&self) -> Vec<(SegmentId, String)> {
         let Some(selected) = self.selected().cloned() else {
             return Vec::new();
@@ -7950,7 +8019,7 @@ impl Shell {
             .filter(|(_, segment)| {
                 matches!(
                     draft.materials.get(segment.material_id.as_str()),
-                    Some(MaterialRef::Video(_))
+                    Some(MaterialRef::Video(video)) if !video.is_model()
                 )
             })
             .map(|(_, segment)| {
@@ -8002,7 +8071,8 @@ impl Shell {
     }
 
     /// `segment_id` drawn alone, without its colour work, on a clear
-    /// canvas, at the playhead or the nearest frame of the clip.
+    /// canvas, at the playhead or the nearest frame of the clip:
+    /// premultiplied RGBA.
     fn drawn_alone(&self, segment_id: &SegmentId) -> Result<Vec<u8>, ShellError> {
         let mut draft = self.session_draft()?.clone();
         let mut span = None;
@@ -8042,6 +8112,10 @@ impl Shell {
         draft.canvas_config.background = None;
         let end = span.start.0.saturating_add(span.duration.0.max(1) - 1);
         let time = Micros(self.sample_time().0.clamp(span.start.0, end));
+        let at = TimeRange::new(time.0, 1);
+        if !cutlass_eval::model_clips(&draft, &at).is_empty() {
+            return self.drawn_with_models(&draft, &at);
+        }
         let alone = Session::open(draft);
         let root = self.path.clone();
         let picture = FrameCache::new()
@@ -8143,7 +8217,7 @@ impl Shell {
     /// The selected clip is a picture or a sound, so its fade can change.
     #[must_use]
     pub fn fade_enabled(&self) -> bool {
-        self.reverse_enabled()
+        self.reverse_enabled() && self.model_look().is_none()
     }
 
     /// Fade the selected clip in. `seconds` is the duration, and the fade-out
@@ -9020,7 +9094,8 @@ impl Shell {
     /// job: a movie, or the sound alone when the pictures are off, then a
     /// GIF and a caption file beside it when asked. The window shows the
     /// job's progress; Cancel leaves no file. A codec this machine cannot
-    /// encode is refused before anything is written.
+    /// encode is refused before anything is written, and so is a film that
+    /// shows a 3D model on a machine with no GPU.
     pub fn export(&mut self, request: ExportRequest) -> Result<(), ShellError> {
         cutlass_logger::info!("export asked: {request:?}");
         self.export_left_out = None;
@@ -9113,9 +9188,10 @@ impl Shell {
         cutlass_png::register_encoders(&mut encoders);
         let mut mux = cutlass_still::StillMux::new();
         let mut device = SoftwareDevice::new();
+        self.refuse_undrawn_models(draft, &[&export_request.range])?;
         let left_out = self.left_out(draft, &[&export_request.range]);
         // Written at once, so it cannot wait for a job as a movie does.
-        let (waiting, unmade) = self.wanted(draft, &[&export_request.range], &[]);
+        let (waiting, mut unmade) = self.wanted(draft, &[&export_request.range], &[]);
         if let Some(lacked) = waiting.first() {
             let waiting = lacked.waiting();
             // Look for it again: its job may have been stopped.
@@ -9148,6 +9224,7 @@ impl Shell {
             ));
         };
         write_replaced(&request.path, bytes)?;
+        self.name_undrawn_models(draft, &[&export_request.range], &mut unmade);
         self.export_left_out = left_out;
         self.export_unmade = unmade;
         Ok(())
@@ -9285,7 +9362,10 @@ impl Shell {
         {
             return Err(ShellError::Unavailable(why));
         }
-        let (width, height) = self.scaled_canvas(request.short_side)?;
+        // The size the export writes: a 16:9 canvas at 480 is 853 wide, and
+        // most codecs take only even edges.
+        let (width, height) =
+            cutlass_export::coded_size(request.codec, self.scaled_canvas(request.short_side)?);
         let mut params = CodecParams::with_format(
             request.codec,
             width,
@@ -9370,6 +9450,7 @@ impl Shell {
                 ExportOutput::Gif { .. } => None,
             })
             .collect();
+        self.refuse_undrawn_models(&plan.draft, &pictures)?;
         let left_out = self.left_out(&plan.draft, &pictures);
         let makes = self.export_makes(&plan.draft, &pictures, &sounds);
         let first = plan.paths().into_iter().next().unwrap_or_default();
@@ -9658,6 +9739,7 @@ impl Shell {
         self.open_offscreen();
         let gpu = self.export_gpu();
         let at = TimeRange::new(time.0, 1);
+        self.refuse_undrawn_models(&draft, &[&at])?;
         let left_out = self.left_out(&draft, &[&at]);
         let makes = self.export_makes(&draft, &[&at], &[]);
         let destination = path.to_path_buf();
@@ -9756,6 +9838,23 @@ impl Shell {
                 material.width = width;
                 material.height = height;
                 material.has_audio = has_audio;
+                Request::Import {
+                    medium: ImportedMedium::Video(Box::new(material)),
+                }
+            }
+            Probed::Model {
+                width,
+                height,
+                duration,
+                ..
+            } => {
+                let material_id = self.fresh("mat");
+                let mut material = MaterialVideo::new(material_id.as_str());
+                material.kind = MaterialVideo::MODEL.to_owned();
+                material.path = stored;
+                material.duration = Micros(duration);
+                material.width = width;
+                material.height = height;
                 Request::Import {
                     medium: ImportedMedium::Video(Box::new(material)),
                 }
@@ -10495,7 +10594,8 @@ struct RunningJob {
 
 /// The requests that point every material stored at `missing` at the file
 /// stored at `stored`, which probed as `probed`. A movie takes a movie, a
-/// still a still, and a sound a sound; a material of another kind is left.
+/// still a still, a 3D model a model, and a sound a sound; a material of
+/// another kind is left.
 fn link_requests(draft: &Draft, missing: &str, probed: &Probed, stored: &str) -> Vec<Request> {
     let mut requests = Vec::new();
     match probed {
@@ -10509,7 +10609,28 @@ fn link_requests(draft: &Draft, missing: &str, probed: &Probed, stored: &str) ->
             // A photo, an image and a GIF are stills; only a movie is not.
             let movie = *meta == MetaType::Video;
             for video in &draft.materials.videos {
-                if video.path == missing && (video.kind == MetaType::Video.as_str()) == movie {
+                if video.path == missing
+                    && !video.is_model()
+                    && (video.kind == MetaType::Video.as_str()) == movie
+                {
+                    requests.push(Request::LinkMedia {
+                        material_id: video.id.clone(),
+                        path: stored.to_owned(),
+                        width: *width,
+                        height: *height,
+                        duration: Micros(*duration),
+                    });
+                }
+            }
+        }
+        Probed::Model {
+            width,
+            height,
+            duration,
+            ..
+        } => {
+            for video in &draft.materials.videos {
+                if video.path == missing && video.is_model() {
                     requests.push(Request::LinkMedia {
                         material_id: video.id.clone(),
                         path: stored.to_owned(),
@@ -10910,16 +11031,30 @@ struct StageLive {
     guides: cutlass_editor::StageGuides,
 }
 
-/// Title sizes from the installed faces, for the shared stage rules.
+/// Title sizes from the installed faces and the bodies of the 3D models
+/// that are read, for the shared stage rules.
 struct FaceSizes<'a> {
     draft: &'a Draft,
     fonts: &'a dyn cutlass_eval::Fonts,
+    /// The project folder the models' files are in.
+    root: Option<&'a Path>,
 }
 
 impl cutlass_editor::TextSizes for FaceSizes<'_> {
     fn text_size(&self, segment: &Segment, time: Micros) -> Option<(f64, f64)> {
         let (width, height) = cutlass_eval::text_size_at(self.draft, self.fonts, segment, time)?;
         Some((f64::from(width), f64::from(height)))
+    }
+
+    fn model_body(&self, segment: &Segment, time: Micros) -> Option<cutlass_editor::ModelBody> {
+        let Some(MaterialRef::Video(video)) =
+            self.draft.materials.get(segment.material_id.as_str())
+        else {
+            return None;
+        };
+        let file = media_file(self.root, Some(&video.path))?;
+        let [low, high] = cutlass_eval::model_fills(self.draft, segment, time, &file)?;
+        Some(cutlass_editor::ModelBody { low, high })
     }
 }
 
@@ -10932,6 +11067,8 @@ pub(crate) fn camera_follow_up(faces: crate::face::Faces) -> cutlass_agent::Foll
         let sizes = FaceSizes {
             draft: after,
             fonts: &*face,
+            // A model is no backdrop, so none is asked for.
+            root: None,
         };
         cutlass_editor::camera_covers(&cutlass_editor::camera_shots(before), after, &sizes)
     })
@@ -11038,12 +11175,10 @@ fn place_in_project(
         let kept = crate::plain_path::plain(source_path);
         return Ok((kept.to_string_lossy().into_owned(), None));
     }
-    let resources = cutlass_files::folder_inside(&project, "Resources")
-        .map_err(|error| ShellError::Io(error.to_string()))?;
     let name = source
         .file_name()
         .ok_or_else(|| ShellError::Io("the file has no name".to_owned()))?;
-    let destination = unique_file(&resources, name)?;
+    let (stored, destination) = resource_file(&project, name)?;
     match progress {
         Some(progress) => copy_reporting(source, &destination, progress)?,
         None => {
@@ -11051,11 +11186,21 @@ fn place_in_project(
                 .map_err(|error| ShellError::Io(error.to_string()))?;
         }
     }
+    Ok((stored, Some(destination)))
+}
+
+/// Where a file called `name` can be put among `project`'s resources, under
+/// that name or one beside it that is free: as the project stores it, and
+/// in full. Nothing is written there.
+fn resource_file(project: &Path, name: &std::ffi::OsStr) -> Result<(String, PathBuf), ShellError> {
+    let resources = cutlass_files::folder_inside(project, "Resources")
+        .map_err(|error| ShellError::Io(error.to_string()))?;
+    let destination = unique_file(&resources, name)?;
     let stored = destination
         .file_name()
         .map(|file| format!("Resources/{}", file.to_string_lossy()))
         .ok_or_else(|| ShellError::Io("the copy has no name".to_owned()))?;
-    Ok((stored, Some(destination)))
+    Ok((stored, destination))
 }
 
 fn portable(path: &Path) -> String {

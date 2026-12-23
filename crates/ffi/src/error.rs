@@ -203,7 +203,7 @@ fn edit_cause(error: &EditError) -> String {
         EditError::OwnLens => {
             "a clip's own camera takes a lens of 10 to 200 mm, or 0 for none".to_owned()
         }
-        EditError::TextFit(why) => (*why).to_owned(),
+        EditError::TextFit(why) | EditError::Model(why) => (*why).to_owned(),
         EditError::NotShape => "a shape style belongs on a shape".to_owned(),
         EditError::ShapeStyle => {
             "that shape size, stroke, trim, corner, shadow, softness, frost or glass is out of range"

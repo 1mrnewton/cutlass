@@ -335,6 +335,8 @@ fn constant_speed(draft: &Draft, segment: &Segment) -> Option<f64> {
 
 fn material_limit(draft: &Draft, segment: &Segment) -> Option<i64> {
     match draft.materials.get(segment.material_id.as_str()) {
+        // A 3D model plays on past its file's length.
+        Some(MaterialRef::Video(video)) if video.is_model() => None,
         Some(MaterialRef::Video(video)) if video.duration.0 > 0 => Some(video.duration.0),
         Some(MaterialRef::Audio(audio)) if audio.duration.0 > 0 => Some(audio.duration.0),
         _ => None,

@@ -17,15 +17,45 @@ use cutlass_session::{Draft, ImportedMedium, Micros, Request, SegmentId, TrackId
 use crate::error::FfiError;
 use crate::library_pick::ClipPart;
 
+/// Why a phone does not take a 3D model.
+const NO_MODELS: &str = "3D models can be added on the desktop";
+
+/// What the file at `path` is, for every way a phone brings one in. A 3D
+/// model is refused without being read: one can need more memory than a
+/// phone has, and a phone has no controls for it.
+pub(crate) fn probe(path: &Path) -> Result<Probed, FfiError> {
+    let refused = |reason: String| FfiError::Refused { reason };
+    if cutlass_probe::model_file(path).is_some() {
+        return Err(refused(NO_MODELS.to_owned()));
+    }
+    cutlass_probe::probe(path).map_err(|error| refused(error.to_string()))
+}
+
 fn duration(probed: &Probed) -> i64 {
     match probed {
-        Probed::Video { duration, .. } | Probed::Audio { duration } => *duration,
+        Probed::Video { duration, .. }
+        | Probed::Audio { duration }
+        | Probed::Model { duration, .. } => *duration,
     }
 }
 
 /// The import request for `probed`, stored at `path` inside the project.
 pub(crate) fn imported(id: &str, path: String, probed: Probed) -> ImportedMedium {
     match probed {
+        // [`probe`] and [`check`] refuse one before it gets here.
+        Probed::Model {
+            width,
+            height,
+            duration,
+            ..
+        } => ImportedMedium::Video(Box::new(MaterialVideo {
+            kind: MaterialVideo::MODEL.to_owned(),
+            path,
+            duration: Micros(duration),
+            width,
+            height,
+            ..MaterialVideo::new(id)
+        })),
         Probed::Video {
             meta,
             width,
@@ -66,6 +96,11 @@ pub(crate) fn from_library(medium: ImportedMedium, library_id: &str) -> Imported
 
 /// Refuse a probe the draft cannot place.
 pub(crate) fn check(probed: &Probed) -> Result<(), FfiError> {
+    if matches!(probed, Probed::Model { .. }) {
+        return Err(FfiError::Refused {
+            reason: NO_MODELS.to_owned(),
+        });
+    }
     if duration(probed) <= 0 {
         return Err(FfiError::Refused {
             reason: "the media has no duration".to_owned(),
@@ -385,5 +420,63 @@ mod tests {
             };
             assert_eq!(material.has_audio, sound);
         }
+    }
+
+    /// Every way in says where a model can be added, whatever the file is
+    /// called and whether or not it is whole, and leaves nothing behind.
+    #[test]
+    fn a_phone_refuses_a_3d_model_and_says_where_one_can_be_added() {
+        use crate::tests::{Roots, Temp, fixture};
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let picture = host.import(&fixture("pattern.png")).unwrap();
+        host.append(&picture).unwrap();
+        let clip = host.draft().tracks[0].segments[0].id.clone();
+        let copies = |host: &crate::PhoneHost| {
+            std::fs::read_dir(host.root().join("Resources"))
+                .unwrap()
+                .count()
+        };
+        let (before, revision) = (copies(&host), host.revision());
+        let model = cutlass_glb::testing::triangle();
+        for (name, bytes) in [
+            ("robot.glb", model.bytes()),
+            ("robot.mp4", model.bytes()),
+            ("robot.gltf", model.apart().0),
+            ("broken.GLB", b"not a model".to_vec()),
+        ] {
+            let source = temp.path.join(name);
+            std::fs::write(&source, &bytes).unwrap();
+            let placed = host.library_destination(name).unwrap();
+            std::fs::write(&placed, &bytes).unwrap();
+            let mut copied = Vec::new();
+            let refusals = [
+                host.import(&source).err(),
+                host.import_from_library(&source, "item").err(),
+                host.import_in_place(&placed, "item").err(),
+                host.replace_file(&clip, &source).err(),
+                host.import_sound_of(&source).err(),
+                host.read_into(&clip, &source, &mut copied, &[]).err(),
+            ];
+            for refusal in refusals {
+                let Some(crate::FfiError::Refused { reason }) = refusal else {
+                    panic!("{name}: {refusal:?}");
+                };
+                assert_eq!(reason, "3D models can be added on the desktop", "{name}");
+            }
+            assert!(copied.is_empty());
+            assert_eq!(copies(&host), before, "{name}");
+        }
+        assert_eq!(host.revision(), revision);
+        assert_eq!(host.draft().materials.videos.len(), 1);
+        // One that was read some other way is not placed either.
+        let probed = Probed::Model {
+            width: 1000,
+            height: 1000,
+            duration: 3_000_000,
+            animations: Vec::new(),
+        };
+        assert!(super::check(&probed).is_err());
     }
 }

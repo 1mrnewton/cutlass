@@ -22,12 +22,16 @@ pub(crate) struct TextureKey {
     pub(crate) size: (u32, u32),
     pub(crate) format: wgpu::TextureFormat,
     pub(crate) usage: wgpu::TextureUsages,
+    /// Samples a pixel: 1, or 4 for an attachment with smooth edges.
+    pub(crate) samples: u32,
 }
 
 /// A resource a bind group points at.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Bind<'a> {
     Buffer(&'a wgpu::Buffer),
+    /// So many bytes of a buffer, from an offset given as it is drawn.
+    Window(&'a wgpu::Buffer, wgpu::BufferSize),
     View(&'a wgpu::TextureView),
     Sampler(&'a wgpu::Sampler),
 }
@@ -35,6 +39,7 @@ pub(crate) enum Bind<'a> {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Held {
     Buffer(wgpu::Buffer),
+    Window(wgpu::Buffer, wgpu::BufferSize),
     View(wgpu::TextureView),
     Sampler(wgpu::Sampler),
 }
@@ -92,6 +97,8 @@ struct State {
     last_groups: HashMap<GroupKey, wgpu::BindGroup>,
     /// The pictures the draw under way has uploaded; see [`Pool::once`].
     uploads: HashMap<PictureKey, wgpu::TextureView>,
+    /// The pictures this frame shares; see [`Pool::passing`].
+    passing: HashMap<(&'static str, TextureKey), wgpu::TextureView>,
     created: u64,
 }
 
@@ -117,6 +124,7 @@ impl Pool {
                 groups: HashMap::new(),
                 last_groups: HashMap::new(),
                 uploads: HashMap::new(),
+                passing: HashMap::new(),
                 created: 0,
             }),
         }
@@ -146,7 +154,7 @@ impl Pool {
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
-                sample_count: 1,
+                sample_count: key.samples,
                 dimension: wgpu::TextureDimension::D2,
                 format: key.format,
                 usage: key.usage,
@@ -157,6 +165,40 @@ impl Pool {
         });
         state.created += u64::from(made);
         pair
+    }
+
+    /// An attachment of `key`'s shape and use that a pass clears as it
+    /// starts and nothing reads after: every pass of a frame that asks for
+    /// one gets the same, since the passes run one after another.
+    pub(crate) fn attachment(
+        &self,
+        device: &wgpu::Device,
+        label: &'static str,
+        key: TextureKey,
+    ) -> wgpu::TextureView {
+        let taken = |(held, (_, view)): &(TextureKey, (wgpu::Texture, wgpu::TextureView))| {
+            (*held == key).then(|| view.clone())
+        };
+        let found = self.state().textures.taken.iter().find_map(taken);
+        found.unwrap_or_else(|| self.texture(device, label, key).1)
+    }
+
+    /// A picture of `key`'s shape and use that a pass clears and fills, and
+    /// that is dead once the passes right after have read it: whoever asks
+    /// for `label` again in this frame gets the same one. The label is the
+    /// use, so it is never a picture that something else still reads.
+    pub(crate) fn passing(
+        &self,
+        device: &wgpu::Device,
+        label: &'static str,
+        key: TextureKey,
+    ) -> wgpu::TextureView {
+        if let Some(view) = self.state().passing.get(&(label, key)) {
+            return view.clone();
+        }
+        let (_, view) = self.texture(device, label, key);
+        self.state().passing.insert((label, key), view.clone());
+        view
     }
 
     /// Starts one draw: no picture is uploaded yet.
@@ -228,6 +270,7 @@ impl Pool {
                 .map(|(binding, bind)| {
                     let held = match bind {
                         Bind::Buffer(buffer) => Held::Buffer((*buffer).clone()),
+                        Bind::Window(buffer, size) => Held::Window((*buffer).clone(), *size),
                         Bind::View(view) => Held::View((*view).clone()),
                         Bind::Sampler(sampler) => Held::Sampler((*sampler).clone()),
                     };
@@ -249,6 +292,13 @@ impl Pool {
                         binding: *binding,
                         resource: match bind {
                             Bind::Buffer(buffer) => buffer.as_entire_binding(),
+                            Bind::Window(buffer, size) => {
+                                wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                    buffer,
+                                    offset: 0,
+                                    size: Some(*size),
+                                })
+                            }
                             Bind::View(view) => wgpu::BindingResource::TextureView(view),
                             Bind::Sampler(sampler) => wgpu::BindingResource::Sampler(sampler),
                         },
@@ -269,9 +319,17 @@ impl Pool {
     pub(crate) fn recycle(&self) {
         let mut state = self.state();
         state.uploads.clear();
+        state.passing.clear();
         state.textures.recycle();
         state.buffers.recycle();
         state.last_groups = std::mem::take(&mut state.groups);
+    }
+
+    /// Lets go of everything kept for the next frame. Not during a frame.
+    pub(crate) fn clear(&self) {
+        // What the last frame used is spare by now, and then unused.
+        self.recycle();
+        self.recycle();
     }
 
     /// Textures, buffers and bind groups created so far.
@@ -295,9 +353,10 @@ impl Pool {
 }
 
 impl TextureKey {
-    /// Bytes the texture holds, one level, no padding.
+    /// Bytes the texture holds, one level, no padding. An attachment some
+    /// GPUs never keep in memory is counted as the others hold it.
     fn bytes(&self) -> u64 {
         let texel = self.format.block_copy_size(None).unwrap_or(4);
-        u64::from(self.size.0) * u64::from(self.size.1) * u64::from(texel)
+        u64::from(self.size.0) * u64::from(self.size.1) * u64::from(texel) * u64::from(self.samples)
     }
 }

@@ -309,7 +309,12 @@ pub(super) fn camera_tracking(shell: &mut Shell, ui: &mut Ui, state: &mut Inspec
 
 /// The Mask page's Track mask: the clip's own picture is tracked and its
 /// mask follows. `colour` is the Adjust tab's mask, which cannot follow.
+///
+/// A 3D model has no footage to track.
 pub(super) fn track_mask(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, colour: bool) {
+    if shell.model_look().is_some() {
+        return;
+    }
     ui.horizontal(|ui| {
         ui.set_min_height(36.0);
         ui.label(RichText::new("Track mask").size(13.0));

@@ -16,7 +16,7 @@ use cutlass_model::{
 };
 use cutlass_session::Micros;
 
-use crate::stage::{TextSizes, canvas_size, flat_box};
+use crate::stage::{TextSizes, canvas_size, flat_box, footprint};
 
 /// Which way the map looks at the scene.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -35,6 +35,73 @@ pub struct MapCard {
     /// Its left and right edges from above; its top and bottom ones from
     /// the side.
     pub ends: [[f64; 2]; 2],
+    /// What a 3D model takes up on the map; `None` for a card, which is the
+    /// line between its ends.
+    pub body: Option<MapBody>,
+}
+
+/// A 3D model, on the map.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapBody {
+    /// The outline of its box as the map looks at it, in order round.
+    pub outline: Vec<[f64; 2]>,
+    /// The middle of its box, and the middle of its front.
+    pub front: [[f64; 2]; 2],
+}
+
+impl MapCard {
+    /// Every point the map has to hold to show it whole.
+    fn points(&self) -> impl Iterator<Item = [f64; 2]> + '_ {
+        let outline = self
+            .body
+            .iter()
+            .flat_map(|body| body.outline.iter().copied());
+        self.ends.into_iter().chain(outline)
+    }
+
+    /// How far `point` is from it: nothing inside a body.
+    fn gap(&self, point: [f64; 2]) -> f64 {
+        let Some(body) = &self.body else {
+            return to_segment(point, self.ends);
+        };
+        let mut inside = false;
+        let mut nearest = f64::INFINITY;
+        for (at, a) in body.outline.iter().enumerate() {
+            let b = body.outline[(at + 1) % body.outline.len()];
+            if (a[1] > point[1]) != (b[1] > point[1])
+                && point[0] < (b[0] - a[0]) * (point[1] - a[1]) / (b[1] - a[1]) + a[0]
+            {
+                inside = !inside;
+            }
+            nearest = nearest.min(to_segment(point, [*a, b]));
+        }
+        if inside { 0.0 } else { nearest }
+    }
+}
+
+/// The outline round `points`, in order; fewer than three when they lie on
+/// one line.
+fn hull(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    let mut points = points.to_vec();
+    points.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    let half = |points: &mut dyn Iterator<Item = [f64; 2]>| {
+        let mut out: Vec<[f64; 2]> = Vec::new();
+        for point in points {
+            while let [.., a, b] = out[..] {
+                let turn = (b[0] - a[0]) * (point[1] - a[1]) - (b[1] - a[1]) * (point[0] - a[0]);
+                if turn > 1e-12 {
+                    break;
+                }
+                out.pop();
+            }
+            out.push(point);
+        }
+        out.pop();
+        out
+    };
+    let mut out = half(&mut points.iter().copied());
+    out.extend(half(&mut points.iter().rev().copied()));
+    out
 }
 
 /// The camera, on the map.
@@ -103,7 +170,12 @@ pub fn scene_map(
             let Some((clip, _)) = clip_at(segment, &draft.keyframe_graph_list, time) else {
                 continue;
             };
-            if !clip.space.on {
+            let model = matches!(
+                draft.materials.get(segment.material_id.as_str()),
+                Some(MaterialRef::Video(video)) if video.is_model()
+            );
+            // A 3D model stands in the scene whatever its clip says.
+            if !clip.space.on && !model {
                 continue;
             }
             let Some(stage) = flat_box(draft, &segment.id, time, sizes) else {
@@ -138,10 +210,21 @@ pub fn scene_map(
                     ]
                 }
             };
+            let body = footprint(draft, &segment.id, time, sizes).map(|body| {
+                let seen = |[x, y, z]: [f64; 3]| match view {
+                    MapView::Top => [x, z],
+                    MapView::Side => [z, -y],
+                };
+                MapBody {
+                    outline: hull(&body.corners.map(seen)),
+                    front: body.front.map(seen),
+                }
+            });
             if ends.iter().flatten().all(|value| value.is_finite()) {
                 cards.push(MapCard {
                     segment_id: segment.id.clone(),
                     ends,
+                    body,
                 });
             }
         }
@@ -252,7 +335,7 @@ impl SceneMap {
         }
         self.cards
             .iter()
-            .map(|card| (to_segment(point, card.ends), card))
+            .map(|card| (card.gap(point), card))
             .filter(|(gap, _)| *gap <= reach)
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, card)| MapItem::Card(card.segment_id.clone()))
@@ -288,7 +371,7 @@ impl SceneMap {
     fn scene_bounds(&self) -> [[f64; 2]; 2] {
         self.cards
             .iter()
-            .flat_map(|card| card.ends)
+            .flat_map(MapCard::points)
             .chain(self.plane)
             .fold([self.plane[0], self.plane[0]], grow)
     }
@@ -302,7 +385,7 @@ impl SceneMap {
         let points = self
             .cards
             .iter()
-            .flat_map(|card| card.ends)
+            .flat_map(MapCard::points)
             .chain(self.plane)
             .chain([self.camera.at]);
         for point in points {

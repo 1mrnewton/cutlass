@@ -65,6 +65,12 @@ impl<T> OnUse<T> {
         Some(value)
     }
 
+    /// Whether [`Self::ready`] answers without building anything.
+    pub(crate) fn settled(&self) -> bool {
+        let off = |decided: &OnceLock<bool>| decided.get() == Some(&false);
+        self.value.get().is_some() || self.guarded.as_ref().is_some_and(off)
+    }
+
     /// The value, built now if nothing has built it.
     pub(crate) fn get(&self) -> &T {
         self.value.get_or_init(|| {
@@ -111,7 +117,9 @@ mod tests {
         });
         assert_eq!(builds.load(Ordering::SeqCst), 0);
         assert_eq!(group.took(), None);
+        assert!(!group.settled());
         assert_eq!(*group, 7);
+        assert!(group.settled());
         assert_eq!(*group.get(), 7);
         assert_eq!(builds.load(Ordering::SeqCst), 1);
         assert!(group.took().is_some());

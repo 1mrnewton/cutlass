@@ -21,7 +21,7 @@ pub fn set_clean_voice(
     let material_id = &draft.tracks[track_index].segments[segment_index].material_id;
     match draft.materials.get(material_id.as_str()) {
         Some(MaterialRef::Audio(_)) => {}
-        Some(MaterialRef::Video(video)) if !video.is_still() && !video.has_sound_separated => {}
+        Some(MaterialRef::Video(video)) if !video.is_endless() && !video.has_sound_separated => {}
         Some(_) => return Err(EditError::NoSound),
         None => return Err(EditError::MissingMaterial),
     }

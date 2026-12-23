@@ -105,6 +105,10 @@ pub enum GpuSource {
     /// A Lottie frame as geometry, drawn on a canvas of the scene's size
     /// by the renderer's vector pass, then placed like a picture.
     Vector(Arc<cutlass_lottie::Scene>),
+    /// A 3D model seen by its clip's camera, drawn by the renderer's mesh
+    /// pass over the whole canvas. Only its opacity is read from the
+    /// layer's placement. The CPU path draws none.
+    Model(Arc<ModelFrame>),
     /// Moment `t` of a built-in transition between two clips, each drawn
     /// on a canvas the size of the frame.
     Transition {
@@ -113,6 +117,86 @@ pub enum GpuSource {
         outgoing: Box<FrameLayers>,
         incoming: Box<FrameLayers>,
     },
+}
+
+/// A 3D model as one frame shows it.
+#[derive(Clone)]
+pub struct ModelFrame {
+    pub model: Arc<cutlass_glb::Model>,
+    /// Where its parts stand, from this model.
+    pub pose: cutlass_glb::Pose,
+    pub view: ModelView,
+    pub light: crate::ModelRig,
+    /// How high in the model's own space the ground its soft shadow lies on
+    /// is; `None` for a model with no shadow.
+    pub ground: Option<f64>,
+}
+
+impl PartialEq for ModelFrame {
+    /// The same model, not one like it: a model never changes once read.
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.model, &other.model)
+            && self.view == other.view
+            && self.light == other.light
+            && self.ground == other.ground
+            && self.pose == other.pose
+    }
+}
+
+impl std::fmt::Debug for ModelFrame {
+    /// Names the model by its id: its lists run to millions of numbers.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ModelFrame")
+            .field("model", &self.model.id())
+            .field("view", &self.view)
+            .field("light", &self.light)
+            .field("ground", &self.ground)
+            .finish_non_exhaustive()
+    }
+}
+
+/// How a camera sees a model: where the model's points are in the camera's
+/// own frame, and the canvas the camera draws them on. Every number is
+/// finite.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModelView {
+    /// Rows that take a point of the model, in the file's units, to the
+    /// camera's frame: x right, y up, looking down -z, in canvas pixels.
+    pub to_camera: [[f64; 4]; 3],
+    /// Rows that turn a direction in the canvas's space, x right, y up and
+    /// z toward the viewer, to the camera's frame. The light stands still in
+    /// the canvas's space.
+    pub turn: [[f64; 3]; 3],
+    /// In canvas pixels.
+    pub focal: f64,
+    /// Where what is straight ahead is drawn, from the canvas middle, right
+    /// and up.
+    pub shift: [f64; 2],
+    pub canvas: (u32, u32),
+}
+
+impl ModelView {
+    /// `point` of the model in the camera's frame.
+    #[must_use]
+    pub fn sees(&self, point: [f64; 3]) -> [f64; 3] {
+        self.to_camera
+            .map(|row| row[0] * point[0] + row[1] * point[1] + row[2] * point[2] + row[3])
+    }
+
+    /// Where on the canvas `point` of the model is drawn, in pixels from the
+    /// top left. `None` when it is not ahead of the camera.
+    #[must_use]
+    pub fn project(&self, point: [f64; 3]) -> Option<(f64, f64)> {
+        let [x, y, z] = self.sees(point);
+        if z.is_nan() || z >= 0.0 {
+            return None;
+        }
+        Some((
+            f64::from(self.canvas.0) / 2.0 + self.shift[0] - self.focal * x / z,
+            f64::from(self.canvas.1) / 2.0 - self.shift[1] + self.focal * y / z,
+        ))
+    }
 }
 
 /// How wide the disc that softens a clip off the camera's focus is at
@@ -513,6 +597,21 @@ impl GpuLayer {
         match self.source {
             GpuSource::Edge(edge) => Self {
                 source: GpuSource::Edge(edge.unlit()),
+                ..self
+            },
+            _ => self,
+        }
+    }
+
+    /// This layer as a clip's subject, what a body effect goes round: a 3D
+    /// model without the shadow it lays on the ground.
+    pub(crate) fn unshadowed(self) -> Self {
+        match self.source {
+            GpuSource::Model(frame) if frame.ground.is_some() => Self {
+                source: GpuSource::Model(Arc::new(ModelFrame {
+                    ground: None,
+                    ..ModelFrame::clone(&frame)
+                })),
                 ..self
             },
             _ => self,

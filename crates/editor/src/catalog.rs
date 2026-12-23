@@ -25,7 +25,8 @@ struct Entry {
 /// `transition cutlass-dissolve Dissolve`.
 /// An animation's kind says its side, `animation-in`, `animation-out` or
 /// `animation-loop`, and one that moves a title's letters ends
-/// `(text only)`, as it is refused on any other clip. A font's id is its
+/// `(text only)`, as it is refused on any other clip; one that turns a clip
+/// in space ends `(3D only)`, as a flat clip does not show it. A font's id is its
 /// file name, which a title takes as its face.
 #[must_use]
 pub fn catalog_entries() -> Vec<String> {
@@ -82,17 +83,28 @@ fn entries() -> Vec<Entry> {
             AnimType::None => "none",
         };
         let kind = format!("animation-{kind}");
-        let text_only = if preset.motion.is_for_text() {
+        let only_for = if preset.motion.is_for_text() {
             " (text only)"
+        } else if preset.motion.is_for_space() {
+            " (3D only)"
         } else {
             ""
         };
         entries.push(Entry {
-            line: format!("{kind} {} {}{text_only}", preset.resource_id, preset.name),
+            line: format!("{kind} {} {}{only_for}", preset.resource_id, preset.name),
             shelf: Shelved::Animation,
             name: preset.name.to_owned(),
             category: String::new(),
-            also: vec![kind, preset.resource_id.to_owned(), text_only.to_owned()],
+            also: vec![
+                kind,
+                preset.resource_id.to_owned(),
+                only_for.to_owned(),
+                if preset.motion.is_for_space() {
+                    "3d model object rotate orbit showcase".to_owned()
+                } else {
+                    String::new()
+                },
+            ],
         });
     }
     for family in cutlass_fonts::FAMILIES {
@@ -240,6 +252,10 @@ mod tests {
             "an animation any clip takes"
         );
         assert!(!catalog_search("cutlass-anim-in-zoom-in")[0].contains("text only"));
+        assert_eq!(
+            catalog_search("(3D only)"),
+            ["animation-loop cutlass-anim-loop-turntable Turntable (3D only)"]
+        );
         assert!(catalog_search("no such thing at all").is_empty());
     }
 
@@ -278,6 +294,8 @@ mod tests {
             ("wheel", "Spin"),
             ("ticks", "Clock Wipe"),
             ("dial", "Clock Wipe"),
+            ("3d model", "Turntable"),
+            ("rotate", "Turntable"),
         ] {
             let found = found(query);
             assert!(

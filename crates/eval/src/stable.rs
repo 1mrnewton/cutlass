@@ -114,7 +114,9 @@ pub fn stable_ask(
         .flat_map(|track| &track.segments)
         .find(|segment| &segment.id == segment_id)
         .ok_or_else(|| clip("the clip is not on the timeline"))?;
-    if is_graphic(draft, segment) {
+    // Every tool that reads a clip's frames asks here, and a 3D model has
+    // none.
+    if is_graphic(draft, segment) || crate::model3d::shows_model(draft, segment) {
         return Err(clip("only a video clip can be steadied"));
     }
     let stored = media_path(draft, segment)

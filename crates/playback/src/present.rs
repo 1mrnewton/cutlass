@@ -202,6 +202,18 @@ impl FrameCache {
         self.clips.set_patient(patient);
     }
 
+    /// Draw without 3D models, and count that as an earlier picture, until
+    /// this is called with `false`. See [`OpenClips::hold_models`].
+    pub fn hold_models(&mut self, held: bool) {
+        self.clips.hold_models(held);
+    }
+
+    /// Draw without each 3D model that `gate` says the GPU has not got yet.
+    /// See [`OpenClips::set_model_gate`].
+    pub fn set_model_gate(&mut self, gate: Option<cutlass_eval::ModelGate>) {
+        self.clips.set_model_gate(gate);
+    }
+
     /// Whether the last frame showed an earlier picture than asked for. The
     /// caller draws again until this is false.
     pub fn take_stale(&mut self) -> bool {

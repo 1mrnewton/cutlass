@@ -395,7 +395,7 @@ impl Shell {
     fn proxies_changed(&mut self) {
         self.proxies.readers = (!self.proxies.made.is_empty())
             .then(|| self.readers.with_stand_ins(self.proxies.made.clone()));
-        self.preview_cache.borrow_mut().clear();
+        self.forget_drawn();
     }
 
     /// Look through the project's movies: play the proxies that are in

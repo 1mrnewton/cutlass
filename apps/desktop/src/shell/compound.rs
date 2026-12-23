@@ -643,6 +643,59 @@ mod tests {
         }
     }
 
+    /// What a job lands (a matte, a depth map, a proxy) changes no revision,
+    /// so the one copy now kept through play went on drawing the clip as
+    /// it was first read, until the next edit. A file that turns up stands
+    /// in here for what a job writes.
+    #[test]
+    fn a_redraw_reads_the_files_again_inside_under_the_projects_camera() {
+        let temp = Temp::new();
+        let picture = temp.path.join("late.png");
+        let mut draft = Draft::empty("draft");
+        (draft.canvas_config.width, draft.canvas_config.height) = (64, 64);
+        let mut still = MaterialVideo::new("v");
+        still.kind = "photo".to_owned();
+        still.path = picture.to_string_lossy().into_owned();
+        (still.width, still.height) = (16, 16);
+        draft.materials.videos.push(still);
+        for (id, start) in [("a", 0), ("b", 2_000_000)] {
+            let mut clip = Segment::new(id, "v", TimeRange::new(start, 2_000_000));
+            clip.source_range = Some(TimeRange::new(0, 2_000_000));
+            draft.tracks[0].segments.push(clip);
+        }
+        draft.duration = Micros(4_000_000);
+        let folder = temp.path.join("project");
+        Folder::new(draft).save(&folder).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&folder).unwrap();
+        desktop.add_camera("camera:cutlass-camera-push-in").unwrap();
+        desktop.select(Some(SegmentId::new("a")));
+        desktop.toggle_selected(SegmentId::new("b"));
+        desktop.create_compound().unwrap();
+        desktop.open_compound().unwrap();
+        desktop.seek(Micros(500_000));
+        let session = desktop.session.as_ref().unwrap();
+        let copy = desktop.lent_session(session, Micros(500_000));
+        let copy = copy.expect("a camera reaches the inside");
+        let without = desktop.preview_bytes().unwrap().rgba;
+
+        let pattern = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/engine/fixtures/pattern.png");
+        std::fs::copy(pattern, &picture).unwrap();
+        desktop.redraw_preview();
+        let with = desktop.preview_bytes().unwrap().rgba;
+        assert!(with != without, "the clip is still drawn as first read");
+        // The copy itself stays: only what it read is read again.
+        let session = desktop.session.as_ref().unwrap();
+        let after = desktop.lent_session(session, Micros(500_000)).unwrap();
+        assert!(std::rc::Rc::ptr_eq(&copy, &after));
+        // And it is the picture a window that never saw the file missing
+        // draws there.
+        desktop.forget_lent();
+        desktop.redraw_preview();
+        assert!(desktop.preview_bytes().unwrap().rgba == with);
+    }
+
     /// An inside emptied to be built again, or cut shorter than where its
     /// trimmed clip starts, was refused on the way out: every save failed
     /// with "no project is open", and Back dropped the visit's edits.

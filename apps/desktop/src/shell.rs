@@ -2765,7 +2765,7 @@ impl Shell {
                     })?;
                 copy.keep();
                 // The pictures and waves drawn for the missing file are stale.
-                shell.preview_cache.borrow_mut().clear();
+                shell.forget_drawn();
                 shell.transport.forget_files();
                 shell.set_notice(match count {
                     1 => format!("Linked to {name}"),
@@ -5046,12 +5046,24 @@ impl Shell {
         Ok(())
     }
 
+    /// Drop every picture the preview has drawn of the open draft and close
+    /// the files they were read from, whichever copy of the draft drew
+    /// them: the draft itself, its copy with pre-processed clips, or the
+    /// open inside seen through a camera above. Each keeps what it read of
+    /// a clip (its file, matte, depth, proxy) for as long as the revision
+    /// stands, so all of them go when that changes underneath.
+    pub(crate) fn forget_drawn(&self) {
+        self.preview_cache.borrow_mut().clear();
+        self.precompiled.cache.borrow_mut().clear();
+        self.lent.cache.borrow_mut().clear();
+    }
+
     /// Draw the preview again from its files: a job that just landed, such
     /// as a matte or a depth map, makes the same revision and time draw
     /// differently, so neither the stored frames nor the shown canvas is
     /// current.
     pub(crate) fn redraw_preview(&mut self) {
-        self.preview_cache.borrow_mut().clear();
+        self.forget_drawn();
         if let Some(gpu) = self.gpu.as_mut() {
             gpu.forget();
         }

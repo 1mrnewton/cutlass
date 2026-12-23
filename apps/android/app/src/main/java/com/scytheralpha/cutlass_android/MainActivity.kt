@@ -16,14 +16,22 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import uniffi.cutlass_ffi_bindings.ProjectSummary
 import uniffi.cutlass_ffi_bindings.listProjects
 import uniffi.cutlass_ffi_bindings.setAiDevice
@@ -115,23 +123,45 @@ class MainActivity : ComponentActivity() {
  * system back gesture return here, and the list is read again.
  */
 @Composable
-fun AppScreen() {
+fun AppScreen() = AppScreen { listProjects(Places.root) }
+
+/** [AppScreen], finding a project it knows only the path of in what `read` lists. */
+@Composable
+internal fun AppScreen(read: () -> List<ProjectSummary>) {
     var openPath by rememberSaveable {
         mutableStateOf(PicksBench.openPath() ?: Bench.openPath() ?: AIBench.openPath() ?: GapsBench.openPath())
     }
+    // The project as the list knew it when it was tapped. Reading it again
+    // means reading every project, which kept the main thread from the fade
+    // into the editor.
+    var opened by remember { mutableStateOf<ProjectSummary?>(null) }
     AnimatedContent(
         targetState = openPath,
         transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(200)) },
         label = "screen",
     ) { path ->
-        val project = path?.let { wanted ->
-            listProjects(Places.root).firstOrNull { it.path == wanted }
+        if (path == null) {
+            ProjectsScreen(
+                onOpen = { summary: ProjectSummary ->
+                    opened = summary
+                    openPath = summary.path
+                },
+            )
+            return@AnimatedContent
         }
-        if (project != null) {
-            BackHandler { openPath = null }
-            EditorScreen(project = project, home = { openPath = null })
+        var project by remember { mutableStateOf(opened?.takeIf { it.path == path }) }
+        BackHandler { openPath = null }
+        val found = project
+        if (found != null) {
+            EditorScreen(project = found, home = { openPath = null })
         } else {
-            ProjectsScreen(onOpen = { summary: ProjectSummary -> openPath = summary.path })
+            // Android ended the app in the background and only the path was
+            // kept: the projects are read off the main thread.
+            Box(Modifier.fillMaxSize().background(Palette.editor))
+            LaunchedEffect(Unit) {
+                project = withContext(Dispatchers.IO) { read() }.firstOrNull { it.path == path }
+                if (project == null) openPath = null
+            }
         }
     }
 }

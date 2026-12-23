@@ -67,8 +67,23 @@ fn about(canvas: (f64, f64), media: (f64, f64), point: (f64, f64)) -> Option<Cro
     Crop::window(canvas, media, at)
 }
 
-/// Store the crop quad. Ratio and scale stay as they were.
+/// Store the crop quad. Ratio and scale stay as they were. A corner that
+/// is not a number is refused: it would be written as null, and the project
+/// would not open again.
 pub fn set_crop(draft: &mut Draft, segment_id: &SegmentId, crop: Crop) -> Result<(), EditError> {
+    let corners = [
+        crop.upper_left_x,
+        crop.upper_left_y,
+        crop.upper_right_x,
+        crop.upper_right_y,
+        crop.lower_left_x,
+        crop.lower_left_y,
+        crop.lower_right_x,
+        crop.lower_right_y,
+    ];
+    if corners.iter().any(|corner| !corner.is_finite()) {
+        return Err(EditError::Position);
+    }
     let (track_index, segment_index) = locate(draft, segment_id)?;
     ensure_unlocked(draft.tracks[track_index].attribute)?;
     let material_id = draft.tracks[track_index].segments[segment_index]

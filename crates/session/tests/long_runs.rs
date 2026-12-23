@@ -501,3 +501,25 @@ fn ungrouping_leaves_the_clips_that_followed_the_compound() {
             .all(|relationship| relationship.id_to_id.is_empty())
     );
 }
+
+#[test]
+fn a_crop_that_is_not_a_number_is_refused() {
+    let mut session = session();
+    apply(&mut session, &[place("over", "a", "film", 0, 1_000_000)]).unwrap();
+    let crop = cutlass_model::Crop {
+        upper_left_x: f64::NAN,
+        upper_right_x: 1.0,
+        lower_right_x: 1.0,
+        lower_left_y: 1.0,
+        lower_right_y: 1.0,
+        ..Default::default()
+    };
+    let cropped = apply(
+        &mut session,
+        &[Request::SetCrop {
+            segment_id: "a".into(),
+            crop,
+        }],
+    );
+    assert!(cropped.is_err(), "{cropped:?}");
+}

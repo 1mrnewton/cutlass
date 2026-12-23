@@ -338,7 +338,7 @@ final class EditorModel {
                 guard let self else { return }
                 switch opened {
                 case let .success((editor, fonts)):
-                    self.opened = RustQueue(editor)
+                    self.opened = RustQueue(editor, project: project)
                     self.tellView()
                     self.fonts = fonts
                     self.reload()

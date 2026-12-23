@@ -10,7 +10,9 @@ import Foundation
 ///
 /// The last hold on an `Editor` waits for its thread to end and its last
 /// save to be on the disk, and a screen lets go of its queue on the main
-/// thread. So the queue's own hold is let go of on `OffPool.closing`.
+/// thread. So the queue's own hold is let go of on `OffPool.closing`, once
+/// that save is answered: a failure is told by the next one, and after the
+/// last there is none, so `LostSave` hears it.
 nonisolated final class RustQueue: @unchecked Sendable {
     /// Held by hand: a property would be let go of where the queue is.
     private let held: Unmanaged<Editor>
@@ -23,13 +25,25 @@ nonisolated final class RustQueue: @unchecked Sendable {
     /// Whether Rust took the mask handle grabbed last. Queue only.
     var maskHeld = false
 
-    init(_ editor: Editor) {
+    /// The project's folder, which a failure's words leave out.
+    private let project: String
+
+    init(_ editor: Editor, project: String) {
         held = .passRetained(editor)
+        self.project = project
     }
 
     deinit {
         let held = Handed(held)
-        OffPool.closing.async { held.value.release() }
+        let project = project
+        OffPool.closing.async {
+            do {
+                try held.value.takeUnretainedValue().settle()
+            } catch {
+                LostSave.tell(error, project: project)
+            }
+            held.value.release()
+        }
     }
 
     /// Run `work` after every call sent before it, then give its answer to

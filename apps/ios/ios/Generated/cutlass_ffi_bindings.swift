@@ -1525,7 +1525,8 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     /**
      * Write the draft into the project folder, on a thread of its own:
      * the call does not wait for the disk. A write that failed is answered
-     * by the next save. Closing the project waits for the last write.
+     * by the next save, or by [`Self::settle`]. Closing the project waits
+     * for the last write.
      */
     func save() throws 
     
@@ -1677,6 +1678,14 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
      * Set a clip's linear gain, as one undo step. Below zero is refused.
      */
     func setVolume(clipId: String, volume: Double) throws 
+    
+    /**
+     * Wait until every save is on the disk, and answer the last one that
+     * failed, if none has been told of it. For a screen that lets go of
+     * the project: after its last save there is no other to answer. Call
+     * it off the main thread.
+     */
+    func settle() throws 
     
     /**
      * How a shape clip looks, or `None` when it is not a shape.
@@ -2225,12 +2234,12 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func makePicked(clipId: String, progress: JobProgress) throws 
     
     /**
-     * How many mattes an export has to make before its frames, and the
-     * features whose models to download first: Remove BG on clips inside
-     * a template or a compound clip, which have no panel to make them
-     * from. Before an export ask with `for_export` true, which closes a
-     * compound open for editing, as the export does; after a template's
-     * places are filled, with it false.
+     * How many mattes and AI remove photos an export has to make before
+     * its frames, and the features whose models to download first: above
+     * all for clips inside a template or a compound clip, which have no
+     * panel to make them from. Before an export ask with `for_export`
+     * true, which closes a compound open for editing, as the export does;
+     * after a template's places are filled, with it false.
      */
     func mattesDue(forExport: Bool) throws  -> MattesDue
     
@@ -2277,10 +2286,10 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func stopFollowing(itemId: String) throws 
     
     /**
-     * Make the mattes [`Self::mattes_due`] counts, one after another;
-     * none due does nothing. Slow, and it needs their models: call it off
-     * the main thread. Nothing in the draft changes: each clip is cut
-     * once its matte is made. Stopped or failed, it keeps those it made.
+     * Make what [`Self::mattes_due`] counts, one after another; none due
+     * does nothing. Slow, and it needs their models: call it off the main
+     * thread. Nothing in the draft changes: each clip is cut or filled
+     * once its file is made. Stopped or failed, it keeps those it made.
      */
     func sweepMattes(forExport: Bool, progress: JobProgress) throws 
     
@@ -3960,7 +3969,8 @@ nonisolated open func ruler(pixelSize: Double, fromUs: Int64, toUs: Int64)throws
     /**
      * Write the draft into the project folder, on a thread of its own:
      * the call does not wait for the disk. A write that failed is answered
-     * by the next save. Closing the project waits for the last write.
+     * by the next save, or by [`Self::settle`]. Closing the project waits
+     * for the last write.
      */
 nonisolated open func save()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
@@ -4324,6 +4334,20 @@ nonisolated open func setVolume(clipId: String, volume: Double)throws   {try rus
             self.uniffiCloneHandle(),
         FfiConverterString.lower(clipId),
         FfiConverterDouble.lower(volume),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Wait until every save is on the disk, and answer the last one that
+     * failed, if none has been told of it. For a screen that lets go of
+     * the project: after its last save there is no other to answer. Call
+     * it off the main thread.
+     */
+nonisolated open func settle()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_settle(
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 }
 }
@@ -5656,12 +5680,12 @@ nonisolated open func makePicked(clipId: String, progress: JobProgress)throws   
 }
     
     /**
-     * How many mattes an export has to make before its frames, and the
-     * features whose models to download first: Remove BG on clips inside
-     * a template or a compound clip, which have no panel to make them
-     * from. Before an export ask with `for_export` true, which closes a
-     * compound open for editing, as the export does; after a template's
-     * places are filled, with it false.
+     * How many mattes and AI remove photos an export has to make before
+     * its frames, and the features whose models to download first: above
+     * all for clips inside a template or a compound clip, which have no
+     * panel to make them from. Before an export ask with `for_export`
+     * true, which closes a compound open for editing, as the export does;
+     * after a template's places are filled, with it false.
      */
 nonisolated open func mattesDue(forExport: Bool)throws  -> MattesDue  {
     return try  FfiConverterTypeMattesDue_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
@@ -5778,10 +5802,10 @@ nonisolated open func stopFollowing(itemId: String)throws   {try rustCallWithErr
 }
     
     /**
-     * Make the mattes [`Self::mattes_due`] counts, one after another;
-     * none due does nothing. Slow, and it needs their models: call it off
-     * the main thread. Nothing in the draft changes: each clip is cut
-     * once its matte is made. Stopped or failed, it keeps those it made.
+     * Make what [`Self::mattes_due`] counts, one after another; none due
+     * does nothing. Slow, and it needs their models: call it off the main
+     * thread. Nothing in the draft changes: each clip is cut or filled
+     * once its file is made. Stopped or failed, it keeps those it made.
      */
 nonisolated open func sweepMattes(forExport: Bool, progress: JobProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
@@ -12653,11 +12677,12 @@ nonisolated public func FfiConverterTypeMastering_lower(_ value: Mastering) -> R
 
 
 /**
- * What an export has to cut out before its frames.
+ * What an export has to cut out and fill before its frames.
  */
 nonisolated public struct MattesDue: Equatable, Hashable {
     /**
-     * The mattes the movie draws with that the project lacks.
+     * The mattes and AI remove photos the movie draws with that the
+     * project lacks.
      */
     public var count: UInt32
     /**
@@ -12669,7 +12694,8 @@ nonisolated public struct MattesDue: Equatable, Hashable {
     // declare one manually.
     public init(
         /**
-         * The mattes the movie draws with that the project lacks.
+         * The mattes and AI remove photos the movie draws with that the
+         * project lacks.
          */count: UInt32, 
         /**
          * The features whose models are not on this phone yet.
@@ -25793,7 +25819,7 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_ruler() != 61631) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_save() != 64031) {
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_save() != 40044) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_seek() != 47374) {
@@ -25869,6 +25895,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_volume() != 9150) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_settle() != 27241) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_shape_style() != 58512) {
@@ -26153,7 +26182,7 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_make_picked() != 16434) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_mattes_due() != 23026) {
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_mattes_due() != 50176) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_remove_bg_state() != 65386) {
@@ -26177,7 +26206,7 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_stop_following() != 19851) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_sweep_mattes() != 6024) {
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_sweep_mattes() != 10804) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_tap_track_box() != 41214) {

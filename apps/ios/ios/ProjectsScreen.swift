@@ -53,6 +53,8 @@ struct AppScreen: View {
     /// Changes when an editor closes, for the lists under it to read the
     /// projects again.
     @State private var closed = 0
+    /// Whether an editor is over home, until it has slid away.
+    @State private var covered = false
 
     var body: some View {
         HomeScreen(picks: picks, closed: closed) { project, items, tool in
@@ -62,7 +64,10 @@ struct AppScreen: View {
         }
         // Read once more after the editor is gone: letting go of the
         // project can still write to it.
-        .fullScreenCover(item: $open, onDismiss: { closed += 1 }) { opened in
+        .fullScreenCover(item: $open, onDismiss: {
+            closed += 1
+            covered = false
+        }) { opened in
             EditorScreen(
                 project: opened.project, bringing: opened.bringing, tool: opened.tool,
                 places: opened.places
@@ -71,7 +76,9 @@ struct AppScreen: View {
                 open = nil
             }
             .preferredColorScheme(.dark)
+            .onAppear { covered = true }
         }
+        .tellsLostSave(covered: covered)
         .onAppear { if open == nil { open = PicksBench.summary().map { Opened(project: $0) } } }
         #if DEBUG
         .onAppear { if open == nil { open = Bench.summary().map { Opened(project: $0) } } }
@@ -86,6 +93,7 @@ struct AppScreen: View {
         .task { await CoreMLBench.run() }
         .task { await PreviewBench.run() }
         .task { await PhotoBench.run() }
+        .task { await LastSaveBench.run() }
         #endif
     }
 }

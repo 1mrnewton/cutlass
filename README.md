@@ -66,7 +66,7 @@ The Mac builds are signed and notarized by Apple and open like any other app. Th
 
 ## What you can do
 
-**Cut on a timeline.** Video, audio and text tracks. Split, trim, close gaps, freeze a frame, reverse, mirror, rotate and crop. Group clips, or fold them into a compound clip and open it later; a frameless compound draws its clips straight onto the canvas. Replace a clip and keep its edits, or copy one clip's attributes onto another. Heavy footage can be cut through a proxy. Undo and redo are kept with the project, so they still work after you close it and open it again.
+**Cut on a timeline.** Video, audio and text tracks. Split, trim, close gaps, freeze a frame, reverse, mirror, rotate and crop. Group clips, or fold them into a compound clip and open it later; a frameless compound draws its clips straight onto the canvas. Line up several cameras by their sound into one multi-camera clip, switch between them while it plays, and keep one sound under every cut. Replace a clip and keep its edits, or copy one clip's attributes onto another. Heavy footage can be cut through a proxy. Undo and redo are kept with the project, so they still work after you close it and open it again.
 
 **Speed and motion.** Set a constant speed, or pick a speed curve and reshape it by dragging its points. Animate a clip with keyframes, and move or delete several keyframes at once. In, out and combo animations are ready to apply. Put clips in 3D space with a camera that moves and orbits, give them thickness, bend and wave, and add move blur to anything that moves.
 
@@ -92,7 +92,7 @@ Say what you want, and the assistant edits the open project with the same reques
 - **Or on a cloud model, with your own key.** Turn on **Cloud model** in Settings › Assistant and paste a key for Claude or for any chat-completions service. Messages then go to that service, and the app says so where you turn it on.
 - **It asks first.** Anything that would send data off the machine waits for you to allow it.
 - **It looks at its work.** The assistant can ask for the frame at a time as a small picture, so it checks where a title sits or whether an effect shows instead of guessing. The model needs to take pictures; one that does not is told there was a picture and carries on.
-- **It has skills.** Captions, removing pauses, motion graphics, a product demo and project setup ship with the app, and it can call tools from the MCP servers you add.
+- **It has skills.** Captions, removing pauses, motion graphics, a product demo, project setup and a multi-camera edit ship with the app, and it can call tools from the MCP servers you add.
 - **Other agents can drive Cutlass too.** `cutlass mcp` serves the same tools over stdio with no window, so Claude or any MCP client can list, make, open and edit your Cutlass projects. `cutlass mcp /path/to/project` serves one project folder instead.
 
 ## Formats
@@ -137,10 +137,10 @@ cargo nextest run --workspace
 Cutlass is young. In the app, a feature that is drawn but not built is dimmed and marked **Later**, so you always know what works. The larger gaps today:
 
 - **Sound.** Recording from the microphone, and separating instruments, drums and other parts of a song. Isolating a voice is built.
-- **Timeline.** Multi-camera clips, and splitting a clip into its scenes.
+- **Timeline.** Splitting a clip into its scenes.
 - **Generative tools.** AI expand and stylize.
 - **Assistant credits.** The cloud model works with your own key today; a Cutlass account with credits comes later.
-- **Phones.** The iOS and Android apps are in [`apps`](apps) and share the same Rust core, but they do less than the desktop for now: enhance quality, noise reduction, optical flow, relight, motion blur and the assistant are desktop only, and AI remove works on photos only. The voice tools, text to speech, Retouch and stickers are on the phones too.
+- **Phones.** The iOS and Android apps are in [`apps`](apps) and share the same Rust core, but they do less than the desktop for now: enhance quality, noise reduction, optical flow, relight, motion blur, making and switching multi-camera clips, and the assistant are desktop only, and AI remove works on photos only. The voice tools, text to speech, Retouch and stickers are on the phones too.
 
 A bug report with the file that caused it is the most useful thing you can send. [Open an issue](https://github.com/1mrnewton/cutlass/issues).
 

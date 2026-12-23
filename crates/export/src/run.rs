@@ -1491,6 +1491,8 @@ mod tests {
         AudioExport, ExportError, ExportRequest, LOSSY_HEADROOM_DB, SidecarKind, SidecarRequest,
     };
 
+    mod multicam;
+
     struct Stamp {
         codec: CodecId,
         width: u32,

@@ -8,6 +8,7 @@
 
 mod alac;
 mod brand;
+mod clock;
 mod demux;
 mod file_mux;
 mod flac;

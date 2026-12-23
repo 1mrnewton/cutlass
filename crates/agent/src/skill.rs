@@ -84,16 +84,17 @@ impl Skill {
 }
 
 impl SkillLibrary {
-    /// The five skills that ship with the app.
+    /// The seven skills that ship with the app.
     #[must_use]
     pub fn bundled() -> Self {
-        const TEXTS: [&str; 6] = [
+        const TEXTS: [&str; 7] = [
             include_str!("../skills/remove-pauses/SKILL.md"),
             include_str!("../skills/motion-graphics/SKILL.md"),
             include_str!("../skills/product-demo/SKILL.md"),
             include_str!("../skills/captions/SKILL.md"),
             include_str!("../skills/project-setup/SKILL.md"),
             include_str!("../skills/3d-models/SKILL.md"),
+            include_str!("../skills/multicam/SKILL.md"),
         ];
         let mut skills = Vec::with_capacity(TEXTS.len());
         for text in TEXTS {
@@ -488,7 +489,7 @@ mod tests {
     }
 
     #[test]
-    fn five_bundled_skills_are_data() {
+    fn seven_bundled_skills_are_data() {
         let library = SkillLibrary::bundled();
         let titles: Vec<&str> = library
             .skills
@@ -504,6 +505,7 @@ mod tests {
                 "Captions",
                 "Project setup",
                 "3D models",
+                "Multi-camera edit",
             ]
         );
         assert_eq!(
@@ -565,6 +567,21 @@ mod tests {
         assert_eq!(
             library.skills[4].allowed_tools,
             ["draft.query", "draft.apply"]
+        );
+        assert_eq!(
+            library.skills[6].description,
+            "Sync cameras and sound recorders of the same moment and cut between their angles."
+        );
+        assert_eq!(
+            library.skills[6].allowed_tools,
+            [
+                "draft.query",
+                "sync.start",
+                "sync.poll",
+                "draft.apply",
+                "player.look",
+                "draft.undo",
+            ]
         );
         assert!(library.skills.iter().all(|skill| !skill.body.is_empty()));
         assert!(
@@ -629,6 +646,14 @@ mod tests {
             ("pull focus in 3D", "Motion graphics"),
             ("a cube turn", "Motion graphics"),
             ("turn the months as a wheel", "Motion graphics"),
+            ("multicam", "Multi-camera edit"),
+            ("a multi-camera edit", "Multi-camera edit"),
+            ("cut between my three cameras", "Multi-camera edit"),
+            (
+                "sync the audio recorder with the video",
+                "Multi-camera edit",
+            ),
+            ("edit this two camera interview", "Multi-camera edit"),
         ] {
             assert_eq!(found(ask), Some(title), "{ask}");
         }
@@ -712,7 +737,7 @@ mod tests {
         assert!(error.to_string().contains("refused"));
         assert!(approver.saw_external);
         assert!(!missing.path.exists());
-        assert_eq!(library.skills.len(), 6);
+        assert_eq!(library.skills.len(), 7);
         assert!(library.load("gather ocean debris").is_none());
     }
 
@@ -778,7 +803,7 @@ mod tests {
             .add_outside(&broken.path, &mut approver, false)
             .unwrap_err();
         assert!(matches!(error, SkillError::Invalid { .. }));
-        assert_eq!(library.skills.len(), 6);
+        assert_eq!(library.skills.len(), 7);
         assert!(library.load("Broken").is_none());
     }
 
@@ -819,7 +844,7 @@ mod tests {
             },
         ];
         let library = SkillLibrary::bundled().with_folders(&folders);
-        assert_eq!(library.skills().len(), 8);
+        assert_eq!(library.skills().len(), 9);
         let intro = library.load("open my shop video with the logo").unwrap();
         assert_eq!(intro.title, "Shop intro");
         assert!(intro.allowed_tools.is_empty());

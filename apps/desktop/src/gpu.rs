@@ -45,6 +45,8 @@ pub(crate) struct Preview {
     egui: Arc<RwLock<egui_wgpu::Renderer>>,
     canvas: Option<(Canvas, egui::TextureId)>,
     drawn: Option<Drawn>,
+    /// The draft whose picture is on the canvas.
+    draft: Option<String>,
     /// The layers on the canvas. Their pictures are shared with the clip
     /// caches, so a frame that brings the same ones is not drawn again.
     frame: Option<FrameLayers>,
@@ -52,6 +54,8 @@ pub(crate) struct Preview {
     effect_live: Option<(Canvas, egui::TextureId)>,
     /// Where a card's still is drawn before it is read back.
     effect_still: Option<Canvas>,
+    /// The wall of angles, shown in egui as is.
+    wall: Option<(Canvas, egui::TextureId)>,
 }
 
 impl Preview {
@@ -63,9 +67,11 @@ impl Preview {
             egui: Arc::clone(&state.renderer),
             canvas: None,
             drawn: None,
+            draft: None,
             frame: None,
             effect_live: None,
             effect_still: None,
+            wall: None,
         }
     }
 
@@ -114,6 +120,31 @@ impl Preview {
         self.drawn = None;
         self.frame = None;
         self.renderer.rest();
+    }
+
+    /// Draw `frame` on the canvas the wall of angles is shown from.
+    pub(crate) fn wall_frame(
+        &mut self,
+        frame: &FrameLayers,
+    ) -> Result<egui::TextureId, RenderError> {
+        let size = (frame.width, frame.height);
+        let (canvas, id) = live_card(&self.renderer, &self.egui, &mut self.wall, size)?;
+        self.renderer.draw_frame(canvas, frame)?;
+        Ok(id)
+    }
+
+    /// Let the wall's canvas go.
+    pub(crate) fn drop_wall(&mut self) {
+        if let Some((_, id)) = self.wall.take() {
+            self.egui.write().free_texture(&id);
+        }
+    }
+
+    /// The wall's canvas as premultiplied RGBA and its width, for tests.
+    #[cfg(test)]
+    pub(crate) fn read_wall(&self) -> Option<(Vec<u8>, u32)> {
+        let (canvas, _) = self.wall.as_ref()?;
+        Some((self.renderer.read(canvas).ok()?, canvas.size().0))
     }
 
     /// Draw `recipe` at `time` over `scene` on the card canvas egui shows.
@@ -198,6 +229,13 @@ impl Preview {
         Some((*id, [width, height]))
     }
 
+    /// [`Self::current`] when it is a picture of `draft`.
+    pub(crate) fn current_of(&self, draft: &str) -> Option<(egui::TextureId, [u32; 2])> {
+        (self.draft.as_deref() == Some(draft))
+            .then(|| self.current())
+            .flatten()
+    }
+
     /// Draw the next frame even when its key matches, because what is on
     /// the canvas is not the picture that key asks for yet.
     pub(crate) fn forget(&mut self) {
@@ -251,6 +289,7 @@ impl Preview {
                 ),
             };
             self.canvas = Some((canvas, id));
+            self.draft = None;
             self.frame = None;
         }
         self.drawn = None;
@@ -265,6 +304,7 @@ impl Preview {
             self.renderer.draw_frame_scaled(canvas, &frame)?;
             self.frame = Some(frame);
         }
+        self.draft = Some(key.draft.clone());
         self.drawn = Some(key);
         Ok((*id, [size.0, size.1]))
     }

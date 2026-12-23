@@ -16,11 +16,13 @@ pub use cutlass_model::{
 };
 pub use edit::masks::MAX_MASKS;
 pub use edit::{
-    BOLD_WIDTH, CANVAS_SHAPES, CAPTION_KIND, CanvasShape, ClipAttributes, EditError, GradePart,
-    ITALIC_DEGREE, LOCK_BLUR, MAX_CAPTION_STAGGER_MS, MAX_FIT_ZOOM, MAX_NESTED, MAX_TIMELINE,
-    MAX_TRANSLATED_LINE, NEW_TEXT_SIZE, SPREAD_BLUR, TextPattern, canvas_for, follow_first_picture,
-    grade_parts, lane_fits, layer_stack, new_lane_index, ratio_request, text_range_color,
-    text_range_pattern, unlocked, words_over,
+    AngleClip, AngleCut, BOLD_WIDTH, CANVAS_SHAPES, CAPTION_KIND, CanvasShape, ClipAttributes,
+    EditError, FlattenError, GradePart, ITALIC_DEGREE, LOCK_BLUR, MAX_ANGLE_CUTS, MAX_ANGLE_NAME,
+    MAX_ANGLES, MAX_CAPTION_STAGGER_MS, MAX_FIT_ZOOM, MAX_NESTED, MAX_TIMELINE,
+    MAX_TRANSLATED_LINE, MulticamError, NEW_TEXT_SIZE, NewAngle, RollError, SPREAD_BLUR,
+    TextPattern, canvas_for, changed_cut, cut_run, follow_first_picture, grade_parts, lane_fits,
+    layer_stack, new_lane_index, ratio_request, text_range_color, text_range_pattern, unlocked,
+    words_over,
 };
 pub use history::{SAVED_BYTES, SavedHistory, UNDO_BYTES, UNDO_LIMIT};
 pub use request::{

@@ -31,6 +31,7 @@ mod materials;
 mod matte;
 mod meta;
 mod model_look;
+mod multicam;
 mod paint;
 mod relationship;
 mod search;
@@ -120,6 +121,7 @@ pub use model_look::{
     MAX_MODEL_LIGHT_ANGLE, MAX_MODEL_LIGHT_HEIGHT, MODEL_LIGHTS, ModelAnimation, ModelLightPreset,
     ModelLook,
 };
+pub use multicam::{Angle, AngleRow, Multicam, PlayedRows, played_inside};
 pub use paint::{DepthCard, PLANE_SLACK, PaintLayers, PaintOrder, is_free_picture, paint_order};
 pub use relationship::{LinkPair, Relationship};
 pub use search::{Rank, Search, Words};

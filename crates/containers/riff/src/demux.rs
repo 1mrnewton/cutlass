@@ -17,8 +17,8 @@ use std::io::{Read, Seek};
 
 use cutlass_codec::{ContainerId, Packet, PacketError, Timescale, Timestamp};
 use cutlass_container::{
-    Access, Demux, Gap, Input, Landing, Limits, OpenError, ReadError, SeekError, SeekLanding,
-    SeekTo, SourceError, Stream, TrackId, Trim,
+    Access, Demux, FileClock, Gap, Input, Landing, Limits, OpenError, ReadError, SeekError,
+    SeekLanding, SeekTo, SourceError, Stream, Timecode, TrackId, Trim,
 };
 
 use crate::format::{Framing, WavFormat};
@@ -931,6 +931,23 @@ impl<R: Read + Seek + Send> Demux for WavDemux<R> {
         self.input.consumed()
     }
 
+    /// The time reference of a `bext` chunk (EBU Tech 3285): samples since
+    /// midnight. Its origination date has no time zone, so it is not taken
+    /// for a creation time.
+    fn clock(&mut self) -> Result<FileClock, ReadError> {
+        if self.cancelled {
+            return Err(ReadError::Cancelled);
+        }
+        Ok(FileClock {
+            timecode: self
+                .kept
+                .iter()
+                .find(|chunk| chunk.id() == *b"bext")
+                .and_then(|chunk| time_reference(chunk.payload(), self.format.sample_rate())),
+            created: None,
+        })
+    }
+
     fn indexed_end(&self, track: TrackId) -> Option<i64> {
         if track.get() != 0 {
             return None;
@@ -939,4 +956,20 @@ impl<R: Read + Seek + Send> Demux for WavDemux<R> {
             .filter(|samples| *samples != 0)
             .and_then(|samples| i64::try_from(samples).ok())
     }
+}
+
+/// Where `bext` stores its time reference: after 256 bytes of description,
+/// 32 and 32 that name the maker and the take, 10 of date and 8 of time.
+const TIME_REFERENCE: usize = 338;
+
+/// `None` for a chunk that ends before the reference, or one that is not a
+/// time of day.
+fn time_reference(bext: &[u8], rate: u32) -> Option<Timecode> {
+    let ticks = i64::try_from(crate::bytes::u64_at(bext, TIME_REFERENCE).ok()?).ok()?;
+    let day = i64::from(rate) * 86_400;
+    (ticks < day).then_some(Timecode {
+        ticks,
+        day,
+        timescale: Timescale::new(rate),
+    })
 }

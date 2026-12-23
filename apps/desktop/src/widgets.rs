@@ -329,6 +329,7 @@ pub fn sheet<R>(
 /// The filled accent button, the sheet's confirm.
 fn accent_button(ui: &mut Ui, rect: Rect, label: &str) -> egui::Response {
     let response = ui.allocate_rect(rect, Sense::click());
+    name_button(ui, &response, label);
     let fill = if response.hovered() {
         tokens::BUTTON.gamma_multiply(0.88)
     } else {
@@ -346,9 +347,16 @@ fn accent_button(ui: &mut Ui, rect: Rect, label: &str) -> egui::Response {
     response
 }
 
+/// Tell screen readers what a painted button says.
+fn name_button(ui: &Ui, response: &egui::Response, label: &str) {
+    let enabled = ui.is_enabled();
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+}
+
 /// A text-only button.
 fn quiet_button(ui: &mut Ui, rect: Rect, label: &str) -> egui::Response {
     let response = ui.allocate_rect(rect, Sense::click());
+    name_button(ui, &response, label);
     let color = if response.hovered() {
         tokens::TEXT
     } else {

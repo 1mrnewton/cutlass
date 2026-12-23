@@ -102,6 +102,21 @@ pub fn with_children<'a>(
         .collect()
 }
 
+/// `entries` with a row that captions the picked cuts of a multi-camera clip
+/// after Sync.
+#[must_use]
+pub fn with_transcript<'a>(entries: &[Entry<'a>]) -> Vec<Entry<'a>> {
+    let mut rows = entries.to_vec();
+    let sync = rows
+        .iter()
+        .position(|row| matches!(row, Entry::Item(item) if item.id == SYNC_ID));
+    rows.insert(
+        sync.map_or(rows.len(), |at| at + 1),
+        done("transcript", "Transcript", ""),
+    );
+    rows
+}
+
 const SEP: Entry<'static> = Entry::Separator;
 
 const COPY: Entry<'static> = done("copy", "Copy", "⌘C");
@@ -111,9 +126,10 @@ const PASTE_ATTRIBUTES: Entry<'static> = done("paste-attributes", "Paste attribu
 const DELETE: Entry<'static> = done("delete", "Delete", "⌫");
 const DEACTIVATE: Entry<'static> = done("deactivate", "Deactivate clip", "V");
 const REPLACE_SOUND: Entry<'static> = done("replace", "Replace", "");
-const SYNC: Entry<'static> = done("sync", "Sync video and audio", "");
+const SYNC_ID: &str = "sync";
+const SYNC: Entry<'static> = done(SYNC_ID, "Sync video and audio", "");
 const COMPOUND: Entry<'static> = done("compound", "Create compound clip (subproject)", "⌥G");
-const MULTICAM: Entry<'static> = todo("multicam", "Create multi-camera clip", "");
+const MULTICAM: Entry<'static> = done("multicam", "Create multi-camera clip", "");
 const SAVE_PRESET: Entry<'static> = done("save-preset", "Save preset", "");
 const GROUP: Entry<'static> = done("group", "Group", "⌘G");
 const LINK_MEDIA: Entry<'static> = done("link-media", "Link to media", "");
@@ -298,6 +314,42 @@ const VIDEO_COMPOUND_SILENT: &[Entry<'static>] = video_menu!(
         done("preprocess-compound", "Pre-process compound clip (subproject)", ""),
     ]
 );
+
+/// The menu of a multi-camera clip: a compound clip's, with the angle its
+/// cut shows and Flatten. Pre-process is there with why it is off. The
+/// angles go in the Angle row at run time.
+const VIDEO_MULTICAM: &[Entry<'static>] = video_menu!(
+    sound: [SEPARATE_AUDIO, done("extract-audio", "Extract audio", "⇧⌘S")],
+    compound: [OPEN_MULTICAM, ANGLE, ANGLE_VIEWER, JOIN_CUT, JOIN_CUTS, FLATTEN, NO_PREPROCESS]
+);
+
+/// A multi-camera clip whose sound was extracted.
+const VIDEO_MULTICAM_SILENT: &[Entry<'static>] = video_menu!(
+    sound: [done("recover-audio", "Recover audio", "⇧⌘S")],
+    compound: [OPEN_MULTICAM, ANGLE, ANGLE_VIEWER, JOIN_CUT, JOIN_CUTS, FLATTEN, NO_PREPROCESS]
+);
+
+const OPEN_MULTICAM: Entry<'static> = done("open-compound", "Open multi-camera clip", "");
+const ANGLE: Entry<'static> = done("angle", "Angle", "");
+const ANGLE_VIEWER: Entry<'static> = done("angle-viewer", "Angle viewer", "⌥V");
+const JOIN_CUT: Entry<'static> = done("join-cut", "Remove the cut before", "");
+const JOIN_CUTS: Entry<'static> = done("join-cuts", "Remove all cuts", "");
+const FLATTEN: Entry<'static> = done("flatten-multicam", "Flatten multi-camera clip", "");
+const NO_PREPROCESS: Entry<'static> = done(
+    "preprocess-compound",
+    "Pre-process (off: each cut has its own angle)",
+    "",
+);
+
+/// The menu for a multi-camera clip, `silent` when its sound was extracted.
+#[must_use]
+pub fn multicam_entries(silent: bool) -> &'static [Entry<'static>] {
+    if silent {
+        VIDEO_MULTICAM_SILENT
+    } else {
+        VIDEO_MULTICAM
+    }
+}
 
 /// The audio clip menu: the reference editor's rows in its order, with
 /// this build's Volume, Speed, Fade, Beat and Auto beats rows after Delete and its
@@ -1544,6 +1596,8 @@ mod tests {
             VIDEO_SILENT,
             VIDEO_COMPOUND,
             VIDEO_COMPOUND_SILENT,
+            VIDEO_MULTICAM,
+            VIDEO_MULTICAM_SILENT,
             AUDIO,
             TEXT,
             STICKER,
@@ -1561,8 +1615,7 @@ mod tests {
             "Separate audio",
             "Restore LUT",
             "Edit more",
-            // Greyed until now; nothing in this build does them yet.
-            "Create multi-camera clip",
+            // Greyed until now; nothing in this build does it yet.
             "Trim clip",
         ];
         for menu in menus {
@@ -1578,6 +1631,17 @@ mod tests {
                     labels(menu)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn picked_cuts_can_be_captioned_together() {
+        for entries in [MULTI, MULTI_SOUND, MULTI_COMPOUND, MULTI_SOUND_COMPOUND] {
+            let mut rows = ids(entries);
+            assert!(!rows.contains(&"transcript"));
+            let sync = rows.iter().position(|id| *id == "sync").unwrap();
+            rows.insert(sync + 1, "transcript");
+            assert_eq!(ids(&with_transcript(entries)), rows);
         }
     }
 
@@ -1668,6 +1732,8 @@ mod tests {
             VIDEO_SILENT,
             VIDEO_COMPOUND,
             VIDEO_COMPOUND_SILENT,
+            VIDEO_MULTICAM,
+            VIDEO_MULTICAM_SILENT,
             AUDIO,
             TEXT,
             STICKER,
@@ -1729,7 +1795,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(later, ["separate-audio", "multicam"]);
+        assert_eq!(later, ["separate-audio"]);
     }
 
     #[test]
@@ -1790,6 +1856,45 @@ mod tests {
     }
 
     #[test]
+    fn a_multi_camera_clip_has_its_angles_and_flatten() {
+        for silent in [false, true] {
+            let menu = multicam_entries(silent);
+            assert!(in_order(
+                menu,
+                &[
+                    "Create compound clip (subproject)",
+                    "Open multi-camera clip",
+                    "Angle",
+                    "Angle viewer",
+                    "Remove the cut before",
+                    "Remove all cuts",
+                    "Flatten multi-camera clip",
+                    "Create multi-camera clip",
+                ]
+            ));
+            assert_eq!(labels(menu).contains(&"Recover audio"), silent);
+            // But for its own rows it is a compound clip's menu.
+            let own = [
+                "angle",
+                "angle-viewer",
+                "join-cut",
+                "join-cuts",
+                "flatten-multicam",
+                "edit-more",
+            ];
+            let rest = |menu: &[Entry<'static>]| -> Vec<&'static str> {
+                let mut rows = ids(menu);
+                rows.retain(|id| !own.contains(id));
+                rows
+            };
+            assert_eq!(
+                rest(menu),
+                rest(clip_entries_for(&TrackType::Video, silent, true))
+            );
+        }
+    }
+
+    #[test]
     fn a_submenu_is_built_only_when_every_child_is() {
         let built = |id: &str| {
             VIDEO.iter().find_map(|entry| match entry {
@@ -1810,6 +1915,7 @@ mod tests {
             "transcript",
             "extract-audio",
             "compound",
+            "multicam",
             "copy-attributes",
             "paste-attributes",
             "group",

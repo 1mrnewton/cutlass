@@ -19,9 +19,7 @@ use cutlass_audio::{
     Ear, FadeCurve, FadeSpan, downmix, fade_window, fill_channel, limit, resample, stretch,
 };
 use cutlass_codec::access::{ChannelLayout, Pcm};
-use cutlass_model::{
-    Draft, FillChannel, KeyframeGraph, MaterialRef, Micros, Segment, Track, TrackAttribute,
-};
+use cutlass_model::{Draft, FillChannel, KeyframeGraph, MaterialRef, Micros, Segment, Track};
 
 use crate::clock::ClockKind;
 use crate::error::EngineError;
@@ -369,8 +367,7 @@ fn fade_of(draft: &Draft, segment: &Segment) -> (i64, i64, i32) {
 /// Whether a row is silent: muted itself, or by another being soloed.
 #[must_use]
 pub fn track_is_muted(track: &Track) -> bool {
-    track.attribute.contains(TrackAttribute::MUTE)
-        || track.attribute.contains(TrackAttribute::MUTE_BY_SOLO)
+    track.attribute.is_muted()
 }
 
 fn process(mix: &Mix, clip: &MixClip) -> Result<Pcm, EngineError> {

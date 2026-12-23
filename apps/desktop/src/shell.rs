@@ -44,8 +44,15 @@ use cutlass_session::{
 use cutlass_settings::{SeekDuringPlayback, Settings};
 use cutlass_storage::Home;
 use cutlass_store::{Folder, Hold, StoreError};
-use cutlass_transcription::{HeardClip, HeardMiss, PcmSource, Recognizer, caption_requests};
+use cutlass_transcription::{
+    HeardClip, HeardMiss, HeardSound, Pcm, PcmSource, PrepareError, Recognizer, caption_requests,
+};
 
+mod agent_sync;
+pub(crate) mod angle_files;
+#[cfg(test)]
+mod angle_tests;
+pub(crate) mod angle_viewer;
 mod assistant;
 mod beats;
 mod bundled;
@@ -68,6 +75,7 @@ mod model3d;
 mod model_import;
 pub(crate) use model_import::keep_model;
 mod model_thumb;
+pub(crate) mod multicam;
 mod offscreen;
 
 use model_import::bring_in;
@@ -91,6 +99,7 @@ mod relight;
 mod removal;
 mod render;
 mod retouch;
+mod roll;
 mod scene;
 mod select;
 mod shape;
@@ -101,7 +110,7 @@ mod stable;
 mod subject;
 pub use subject::install as find_subjects_live;
 mod clean_voice;
-mod sync;
+pub(crate) mod sync;
 mod template;
 mod thumbnail;
 mod translate;
@@ -121,6 +130,7 @@ pub use masks::{MaskDraw, MaskFocus, MaskRow};
 pub use matting::{
     Painting, PickRow, Trail, auto_model_here, follow_model_here, matte_model_question,
 };
+pub use multicam::{AngleView, MulticamView};
 pub use removal::{PickFor, inpaint_model_here, remove_model_question, remove_models_here};
 pub use retouch::{face_detector_here, face_model_question};
 
@@ -133,10 +143,17 @@ pub const SHORT_SIDES: [i32; 6] = [480, 720, 1080, 1440, 2160, 4320];
 
 pub use cutlass_editor::{TransitionOffer, transition_offers};
 
-/// How long a notice shows, its fade in and out included.
+/// How long a notice of a few words shows, its fade in and out included.
+/// One with more to read shows longer: see [`Shell::notice_shown`].
 pub const NOTICE_SHOWN: Duration = Duration::from_millis(2_160);
 
-/// How long a notice takes to fade out at the end of [`NOTICE_SHOWN`].
+/// How many words [`NOTICE_SHOWN`] is enough for, how much longer each one
+/// past them keeps a notice, and the longest any notice shows.
+const NOTICE_WORDS: usize = 7;
+const NOTICE_WORD: Duration = Duration::from_millis(300);
+const NOTICE_LONGEST: Duration = Duration::from_secs(30);
+
+/// How long a notice takes to fade out at its end.
 pub const NOTICE_FADE: Duration = Duration::from_millis(160);
 
 /// The shortest time between two automatic writes of the project.
@@ -314,6 +331,13 @@ impl std::fmt::Display for ShellError {
             }
             Self::Edit(EditError::Mastering) => formatter
                 .write_str("the ceiling is -24 to 0 dBTP and the loudness target -40 to -5 LUFS"),
+            Self::Edit(EditError::Multicam(error)) => {
+                formatter.write_str(multicam::multicam_words(error))
+            }
+            Self::Edit(EditError::Roll(error)) => formatter.write_str(multicam::roll_words(error)),
+            Self::Edit(EditError::Flatten(error)) => {
+                formatter.write_str(multicam::flatten_words(error))
+            }
             Self::Edit(error) => write!(formatter, "the edit was refused ({error:?})"),
             Self::Probe(message) | Self::Unavailable(message) | Self::Eval(message) => {
                 formatter.write_str(message)
@@ -357,7 +381,8 @@ fn build_lanes(draft: &Draft) -> Vec<LaneView> {
                 .map(|segment| ClipSpan {
                     effects: riding.remove(&segment.id).unwrap_or_default(),
                     id: segment.id.clone(),
-                    name: clip_name(draft, segment),
+                    name: lane_name(draft, segment),
+                    multicam: multicam::is_cut(draft, segment),
                     start: segment.target.start,
                     duration: segment.target.duration,
                     active: segment.visible,
@@ -419,6 +444,8 @@ pub enum LibraryLanding {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClipSpan {
+    /// A cut of a multi-camera clip; `name` is then its angle's.
+    pub multicam: bool,
     pub id: SegmentId,
     pub name: String,
     pub start: Micros,
@@ -1027,7 +1054,7 @@ pub struct Shell {
     /// undo step. Set only around one place call.
     gap_lane: Option<Request>,
     notice: String,
-    /// When the notice was set; it fades out [`NOTICE_SHOWN`] later.
+    /// When the notice was set; it goes [`Shell::notice_shown`] later.
     notice_since: Instant,
     /// The preview canvas shows black under the picture, or nothing.
     preview_black: bool,
@@ -1085,6 +1112,9 @@ pub struct Shell {
     agent_speech_jobs: std::collections::BTreeMap<String, cutlass_agent::SpeechJob>,
     /// The assistant's tracking jobs, carried from one tool call to the next.
     agent_track_jobs: std::collections::BTreeMap<String, cutlass_agent::TrackJob>,
+    /// The assistant's sync jobs, carried from one tool call to the next.
+    agent_sync_jobs: std::collections::BTreeMap<String, cutlass_agent::SyncJob>,
+    agent_syncs: agent_sync::AgentSyncs,
     /// Each assistant tracking job's path by id: `None` while it runs.
     agent_tracks: follow::AgentTracks,
     /// The request ids the assistant's combos carried, with their answers.
@@ -1146,6 +1176,12 @@ pub struct Shell {
     export_unmade: Unmade,
     /// The canvas shows a clip's earlier picture while the asked one decodes.
     preview_stale: bool,
+    /// The last picture shown while playing was behind the playhead.
+    preview_late: bool,
+    /// The angle viewer.
+    angles: angle_viewer::AngleViewer,
+    /// Whether the files of a multi-camera clip's angles can play.
+    angle_files: angle_files::AngleFiles,
     /// The revision of the open draft the picture on the canvas was drawn
     /// from. `None` while a render plays in its place.
     shown_revision: std::cell::Cell<Option<u64>>,
@@ -1266,6 +1302,8 @@ impl Shell {
             mcp_servers: crate::mcp_servers::McpServers::default(),
             agent_speech_jobs: std::collections::BTreeMap::new(),
             agent_track_jobs: std::collections::BTreeMap::new(),
+            agent_sync_jobs: std::collections::BTreeMap::new(),
+            agent_syncs: agent_sync::AgentSyncs::default(),
             agent_tracks: follow::AgentTracks::default(),
             agent_request_ids: cutlass_agent::Remembered::default(),
             agent_exports: 0,
@@ -1295,6 +1333,9 @@ impl Shell {
             export_left_out: None,
             export_unmade: Unmade::default(),
             preview_stale: false,
+            preview_late: false,
+            angles: angle_viewer::AngleViewer::default(),
+            angle_files: angle_files::AngleFiles::default(),
             shown_revision: std::cell::Cell::new(None),
             shown_without: None,
             scrubbing: false,
@@ -1899,6 +1940,7 @@ impl Shell {
         self.path = None;
         self.playhead = Micros(0);
         self.playing = false;
+        self.angles.close();
         self.marks.clear();
         self.view_origin = 0;
         self.selection.clear();
@@ -2127,6 +2169,7 @@ impl Shell {
         self.save_settings();
         self.playhead = Micros(0);
         self.playing = false;
+        self.angles.close();
         self.marks.clear();
         self.view_origin = 0;
         self.selection.clear();
@@ -2664,6 +2707,7 @@ impl Shell {
                 copy.keep();
                 // The pictures and waves drawn for the missing file are stale.
                 shell.preview_cache.borrow_mut().clear();
+                shell.angles.reload();
                 shell.transport.forget_files();
                 shell.set_notice(match count {
                     1 => format!("Linked to {name}"),
@@ -2683,6 +2727,7 @@ impl Shell {
         let project = self.path.clone().ok_or(ShellError::NoProject)?;
         let segment_id = self.selected().cloned().ok_or(ShellError::NoProject)?;
         self.refuse_locked(&segment_id)?;
+        self.ensure_replaceable()?;
         self.refuse_busy()?;
         let source = path.to_path_buf();
         let name = source
@@ -2830,6 +2875,7 @@ impl Shell {
     }
 
     pub fn seek(&mut self, time: Micros) {
+        self.angles.end_take();
         if self.playing && self.settings.playback.seek_during_playback == SeekDuringPlayback::Pause
         {
             self.playing = false;
@@ -2853,6 +2899,9 @@ impl Shell {
         if self.playhead.0 >= end {
             self.playhead = Micros(0);
         }
+        if !self.playing {
+            self.angles.end_take();
+        }
         self.playing = true;
         self.shuttle = 1;
         self.start_stream();
@@ -2862,6 +2911,7 @@ impl Shell {
 
     /// Stop on the frame being shown: the playhead lands on its start.
     pub fn pause(&mut self) {
+        self.angles.end_take();
         self.playing = false;
         self.shuttle = 0;
         self.silence();
@@ -3064,6 +3114,7 @@ impl Shell {
             self.reveal_playhead();
             return;
         }
+        self.keep_sound();
         let gain_db = self.play_gain_db();
         let Some(session) = self.session.as_ref() else {
             self.playing = false;
@@ -3083,6 +3134,11 @@ impl Shell {
             end,
             self.settings.playback.loop_playback,
         );
+        // Back at the start, or stopped at the end, is no longer the same
+        // stretch of playing.
+        if !ticked.playing || ticked.playhead < self.playhead {
+            self.angles.end_take();
+        }
         self.playhead = ticked.playhead;
         self.playing = ticked.playing;
         if end.0 <= 0 {
@@ -3092,12 +3148,31 @@ impl Shell {
         self.reveal_playhead();
     }
 
+    /// When the draft was changed while playing in a way that cannot be
+    /// heard, as by switching the camera a multi-camera clip shows, tell
+    /// playback so, and its sound runs on instead of starting over. Every
+    /// way to edit comes through here: the window, undo and the assistant.
+    fn keep_sound(&mut self) {
+        let (Some(playing), Some(session)) = (self.transport.playing(), self.session.as_ref())
+        else {
+            return;
+        };
+        let (from, to) = (playing.revision, session.revision());
+        if from != to
+            && cutlass_eval::sounds_same(&playing.draft, session.draft())
+            && self.transport.adopt(from, session.draft(), to)
+        {
+            self.play_gain.carry(from, to);
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn set_readers(&mut self, readers: ReaderFactory) {
         self.transport.forget_mixer();
         self.readers = readers;
         self.sync_proxies();
         self.preview_cache.borrow_mut().clear();
+        self.angles.reload();
         self.transport.forget_files();
     }
 
@@ -3128,6 +3203,7 @@ impl Shell {
     /// The preview as a GPU texture and its size, or `None` before
     /// [`Self::attach_gpu`]. A frame already on the canvas is not drawn again.
     pub fn preview_texture(&mut self) -> Result<Option<(egui::TextureId, [u32; 2])>, ShellError> {
+        self.preview_late = false;
         let time = self.sample_time().0;
         // The file of a model left out was changed: with no edit made, what
         // is on the canvas is still the picture asked for by its key.
@@ -3177,6 +3253,10 @@ impl Shell {
         cache.set_patient(false);
         cache.hold_models(cutlass_eval::has_model(session.draft()) && gpu.hold_models());
         cache.set_model_gate(Some(gpu.model_gate()));
+        // A camera just switched to is waited for with this project's
+        // picture on the canvas, or, when there is none yet, without.
+        let held = gpu.current_of(&key.draft);
+        cache.set_holding(held.is_some());
         let layers = cache
             .layers(
                 session,
@@ -3188,7 +3268,14 @@ impl Shell {
             )
             .map_err(|error| ShellError::Eval(error.to_string()))?;
         let stale = cache.take_stale();
+        let missing = cache.take_missing();
         drop(cache);
+        // The camera has no picture yet: the one before stays, playing or
+        // not, and the next repaint asks again.
+        if missing && let Some(held) = held {
+            self.preview_stale = true;
+            return Ok(Some(held));
+        }
         // A seek keeps the whole frame that was on the canvas until every
         // clip has the asked picture, so no clip shows a picture from
         // another time on the way. Playing and dragging show it moving.
@@ -3209,6 +3296,7 @@ impl Shell {
         }
         self.preview_stale = stale;
         self.shown_without = self.model_notice();
+        self.preview_late = stale;
         Ok(Some(shown))
     }
 
@@ -3460,9 +3548,13 @@ impl Shell {
                 self.clear_marks();
                 Ok(())
             }
-            _ => Err(ShellError::Unavailable(format!(
-                "{action} is not available"
-            ))),
+            Some("angle_viewer") => self.toggle_angle_viewer(),
+            _ => match action.strip_prefix("angle_").map(str::parse) {
+                Some(Ok(key)) => self.show_angle_key(key),
+                _ => Err(ShellError::Unavailable(format!(
+                    "{action} is not available"
+                ))),
+            },
         }
     }
 
@@ -3643,7 +3735,7 @@ impl Shell {
     /// Follow the pointer without writing the draft. The next paint uses this edge.
     pub fn preview_edge(&mut self, segment_id: SegmentId, edge: TrimEdge, x: f64) {
         self.pending_moves.clear();
-        if self.drag_escaped(&segment_id) {
+        if self.drag_escaped(&segment_id) || self.preview_roll(&segment_id, edge, x) {
             return;
         }
         match self.plan_trim(segment_id, edge, x) {
@@ -3677,22 +3769,29 @@ impl Shell {
         &self,
         request: &Request,
     ) -> std::collections::HashMap<SegmentId, (Micros, Micros)> {
+        self.spans_after(request).unwrap_or_default()
+    }
+
+    /// [`Self::trim_spans`], or why the edit would be refused.
+    fn spans_after(
+        &self,
+        request: &Request,
+    ) -> Result<std::collections::HashMap<SegmentId, (Micros, Micros)>, EditError> {
         let Some(session) = self.session.as_ref() else {
-            return std::collections::HashMap::new();
+            return Ok(std::collections::HashMap::new());
         };
         let draft = session.draft();
         let mut copy = Session::open(draft.clone());
         copy.set_linkage(session.linkage());
-        if copy.apply(0, std::slice::from_ref(request)).is_err() {
-            return std::collections::HashMap::new();
-        }
+        copy.apply(0, std::slice::from_ref(request))?;
         let before: std::collections::HashMap<&SegmentId, (Micros, Micros)> = draft
             .tracks
             .iter()
             .flat_map(|track| &track.segments)
             .map(|segment| (&segment.id, (segment.target.start, segment.target.duration)))
             .collect();
-        copy.draft()
+        Ok(copy
+            .draft()
             .tracks
             .iter()
             .flat_map(|track| &track.segments)
@@ -3700,7 +3799,7 @@ impl Shell {
                 let span = (segment.target.start, segment.target.duration);
                 (before.get(&segment.id) != Some(&span)).then(|| (segment.id.clone(), span))
             })
-            .collect()
+            .collect())
     }
 
     /// A held start drag: the clip from `time` to its end, and on a packed
@@ -3822,7 +3921,7 @@ impl Shell {
         let name = self
             .draft()
             .and_then(|draft| {
-                locate(draft, &pending.segment_id).map(|(segment, _)| clip_name(draft, segment))
+                locate(draft, &pending.segment_id).map(|(segment, _)| lane_name(draft, segment))
             })
             .unwrap_or_else(|| pending.segment_id.as_str().to_owned());
         MovePreview {
@@ -3920,7 +4019,7 @@ impl Shell {
         self.pending_trim = None;
         self.pending_moves.clear();
         match edge {
-            Some(edge) => self.trim_edge(segment_id, edge, x),
+            Some(edge) => self.drop_edge(segment_id, edge, x),
             None => self.drag_over(segment_id, x, over),
         }
     }
@@ -4946,6 +5045,7 @@ impl Shell {
     /// current.
     pub(crate) fn redraw_preview(&mut self) {
         self.preview_cache.borrow_mut().clear();
+        self.angles.reload();
         if let Some(gpu) = self.gpu.as_mut() {
             gpu.forget();
         }
@@ -6006,9 +6106,9 @@ impl Shell {
         ))
     }
 
-    /// The selected clip is a picture or a sound, so Reverse can flip it. A
-    /// 3D model that plays nothing has nothing to flip, but one flipped
-    /// already can be put back.
+    /// The selected clip is a picture, a sound or a compound clip, so
+    /// Reverse can flip it. A 3D model that plays nothing has nothing to
+    /// flip, but one flipped already can be put back.
     #[must_use]
     pub fn reverse_enabled(&self) -> bool {
         let Some(draft) = self.draft() else {
@@ -6019,7 +6119,7 @@ impl Shell {
         };
         matches!(
             draft.materials.get(segment.material_id.as_str()),
-            Some(MaterialRef::Video(_) | MaterialRef::Audio(_))
+            Some(MaterialRef::Video(_) | MaterialRef::Audio(_) | MaterialRef::Draft(_))
         ) && (segment.reverse || self.model_stands_still().is_none())
     }
 
@@ -6049,7 +6149,7 @@ impl Shell {
             })?;
             let reversible = matches!(
                 draft.materials.get(segment.material_id.as_str()),
-                Some(MaterialRef::Video(_) | MaterialRef::Audio(_))
+                Some(MaterialRef::Video(_) | MaterialRef::Audio(_) | MaterialRef::Draft(_))
             );
             if !reversible {
                 return Err(ShellError::Unavailable(
@@ -6365,6 +6465,10 @@ impl Shell {
         let Some(draft) = self.draft() else {
             return false;
         };
+        let cuts = self.picked_cuts();
+        if cuts.len() > 1 {
+            return cuts.iter().any(|cut| self.cut_sounds(cut));
+        }
         let Some(segment) = self.selected_segment() else {
             return false;
         };
@@ -6376,13 +6480,39 @@ impl Shell {
         matches!(
             draft.materials.get(segment.material_id.as_str()),
             Some(MaterialRef::Video(_) | MaterialRef::Audio(_))
-        )
+        ) || self.cut_sounds(&segment.id)
+    }
+
+    /// Whether the cut `segment_id` of a multi-camera clip has sound to hear.
+    fn cut_sounds(&self, segment_id: &SegmentId) -> bool {
+        self.multicam_files(segment_id).is_some_and(|files| {
+            files
+                .iter()
+                .any(|file| self.file_sounds(file) != Some(false))
+        })
+    }
+
+    /// The files a multi-camera clip is heard from. `None` for any other
+    /// clip, and for one that sounds nothing.
+    fn multicam_files(&self, segment_id: &SegmentId) -> Option<Vec<PathBuf>> {
+        let sound = cutlass_transcription::heard_sound(self.draft()?, segment_id).ok()?;
+        if !sound.clip.path.is_empty() {
+            return None;
+        }
+        self.sound_files(&sound).ok()
+    }
+
+    /// The file each part of `sound` is read from.
+    fn sound_files(&self, sound: &HeardSound) -> Result<Vec<PathBuf>, ShellError> {
+        let files = sound.parts.iter().map(|part| self.sound_file(&part.path));
+        files.collect()
     }
 
     /// Hear the selected clip and place the words on a text track, lined up
     /// with that clip. One undo removes the caption. The local speech model
     /// runs as a job; the caption lands when it finishes, unless the clip
-    /// changed meanwhile.
+    /// changed meanwhile. Several cuts of multi-camera clips are heard in one
+    /// go; of other clips picked together, the last one is.
     pub fn transcribe(&mut self) -> Result<(), ShellError> {
         let choice = self.speech_choice();
         self.transcribe_as(choice.0, choice.1)
@@ -6396,13 +6526,20 @@ impl Shell {
         model: &'static cutlass_speech::model::SpeechModel,
         language: Option<String>,
     ) -> Result<(), ShellError> {
-        let clip = self.selected_speech()?;
         let language = language.filter(|code| model.multilingual() && model.hears(code));
+        if let Some(cuts) = self.cuts_speech()? {
+            return self.caption_cuts(cuts, (model, language));
+        }
+        let clip = self.selected_speech()?;
         self.hear_job(
             "Transcribe",
             clip,
             (model, language),
-            |shell, clip, words, heard| shell.write_caption(clip, words, &heard),
+            |shell, clip, words, heard| {
+                shell.write_caption(clip, words, &heard)?;
+                shell.say_one_cut(&clip.source_id);
+                Ok(())
+            },
         )
     }
 
@@ -6439,6 +6576,7 @@ impl Shell {
             "Re-run captions",
             clip,
             choice,
+            Self::still_heard,
             move |progress, clip, words, _heard| {
                 progress.stage(&format!("Translating into {language}"));
                 #[expect(
@@ -6489,13 +6627,13 @@ impl Shell {
         (model, language)
     }
 
-    /// Hear `clip` as a job with `choice`, the speech model and the
+    /// Hear `sound` as a job with `choice`, the speech model and the
     /// language to tell it, then `land` the words and what heard them,
     /// unless the clip changed meanwhile.
     fn hear_job(
         &mut self,
         label: &str,
-        clip: HeardClip,
+        sound: HeardSound,
         choice: (&'static cutlass_speech::model::SpeechModel, Option<String>),
         land: impl FnOnce(&mut Shell, &HeardClip, WordColumns, HeardBy) -> Result<(), ShellError>
         + Send
@@ -6503,27 +6641,30 @@ impl Shell {
     ) -> Result<(), ShellError> {
         self.hear_job_then(
             label,
-            clip,
+            sound,
             choice,
+            Self::still_heard,
             |_, _, words, heard| Ok((words, heard)),
             move |shell, clip, (words, heard)| land(shell, clip, words, heard),
         )
     }
 
     /// [`Self::hear_job`] with `then` run on the job's thread after the
-    /// words are heard, such as translating them; what it makes is landed.
+    /// words are heard, such as translating them; what it makes is landed
+    /// when `still` finds the sound as it was.
     fn hear_job_then<T: Send + 'static>(
         &mut self,
         label: &str,
-        clip: HeardClip,
+        sound: HeardSound,
         choice: (&'static cutlass_speech::model::SpeechModel, Option<String>),
+        still: impl FnOnce(&Shell, &HeardSound) -> Result<(), ShellError> + Send + 'static,
         then: impl FnOnce(&crate::jobs::Progress, &HeardClip, WordColumns, HeardBy) -> Result<T, String>
         + Send
         + 'static,
         land: impl FnOnce(&mut Shell, &HeardClip, T) -> Result<(), ShellError> + Send + 'static,
     ) -> Result<(), ShellError> {
         // The draft keeps a copied file's path inside the project folder.
-        let file = self.sound_file(&clip.path)?;
+        let files = self.sound_files(&sound)?;
         self.refuse_busy()?;
         let (model, language) = choice;
         let loaded = self.take_speech(model)?;
@@ -6533,37 +6674,36 @@ impl Shell {
             let (recognizer, words) = match recognizer {
                 Ok(recognizer) => {
                     progress.stage("Listening");
-                    let words = heard_words(
-                        &recognizer,
-                        &mut cutlass_speech::MediaSource::new(&readers, &file),
-                        &clip,
-                    )
+                    let words = heard_words(&recognizer, &sound, &mut |at, part| {
+                        let file = files.get(at).ok_or(PrepareError::Open)?;
+                        cutlass_speech::MediaSource::new(&readers, file).read(&part.range)
+                    })
                     .map(|words| (words, recognizer.heard_by()));
                     (Some(recognizer), words)
                 }
                 Err(error) => (None, Err(error)),
             };
             let made = words.and_then(|(words, heard)| {
-                then(progress, &clip, words, heard).map_err(ShellError::Unavailable)
+                then(progress, &sound.clip, words, heard).map_err(ShellError::Unavailable)
             });
             Box::new(move |shell: &mut Shell| {
                 if recognizer.is_some() {
                     shell.speech.replace(recognizer);
                 }
                 let made = made?;
-                shell.still_heard(&clip)?;
-                land(shell, &clip, made)
+                still(shell, &sound)?;
+                land(shell, &sound.clip, made)
             })
         })
     }
 
     /// The selected caption and the clip it was heard from.
-    fn rerun_target(&self) -> Result<(SegmentId, HeardClip), ShellError> {
+    fn rerun_target(&self) -> Result<(SegmentId, HeardSound), ShellError> {
         let caption = self.text_segment()?;
         self.refuse_locked(&caption)?;
         let draft = self.session_draft()?;
         let source = cutlass_transcription::caption_source(draft, &caption).map_err(heard_error)?;
-        Ok((caption, self.heard_clip(&source)?))
+        Ok((caption, self.heard_sound(&source)?))
     }
 
     fn write_rerun(
@@ -6628,9 +6768,9 @@ impl Shell {
 
     /// The clip a transcript was heard from is still the same length and
     /// speed, so the words still line up with it.
-    fn still_heard(&self, heard: &HeardClip) -> Result<(), ShellError> {
-        let now = self.heard_clip(&heard.source_id)?;
-        if !cutlass_speech::same_sound(heard, &now) {
+    fn still_heard(&self, heard: &HeardSound) -> Result<(), ShellError> {
+        let now = self.heard_sound(&heard.clip.source_id)?;
+        if !cutlass_speech::same_sounds(heard, &now) {
             return Err(ShellError::Unavailable(
                 "the clip changed while it was heard".to_owned(),
             ));
@@ -6802,9 +6942,9 @@ impl Shell {
         source: &mut dyn PcmSource,
         heard: &HeardBy,
     ) -> Result<(), ShellError> {
-        let clip = self.selected_speech()?;
-        let words = heard_words(recognizer, source, &clip)?;
-        self.write_caption(&clip, words, heard)
+        let sound = self.selected_speech()?;
+        let words = heard_words(recognizer, &sound, &mut |_, part| source.read(&part.range))?;
+        self.write_caption(&sound.clip, words, heard)
     }
 
     /// Hear the selected caption's clip again with `recognizer`. Tests pass
@@ -6815,8 +6955,9 @@ impl Shell {
         recognizer: &dyn Recognizer,
         source: &mut dyn PcmSource,
     ) -> Result<(), ShellError> {
-        let (caption, clip) = self.rerun_target()?;
-        let words = heard_words(recognizer, source, &clip)?;
+        let (caption, sound) = self.rerun_target()?;
+        let words = heard_words(recognizer, &sound, &mut |_, part| source.read(&part.range))?;
+        let clip = sound.clip;
         let Some(language) = self.translated_lane(&caption) else {
             return self.write_rerun(&caption, &clip, &words, &HeardBy::default());
         };
@@ -6833,7 +6974,7 @@ impl Shell {
         self.write_rerun_lines(&caption, &clip, lines, None)
     }
 
-    fn selected_speech(&self) -> Result<HeardClip, ShellError> {
+    fn selected_speech(&self) -> Result<HeardSound, ShellError> {
         let Some(segment_id) = self.selected().cloned() else {
             return Err(if self.session.is_none() {
                 ShellError::NoProject
@@ -6842,7 +6983,12 @@ impl Shell {
             });
         };
         self.refuse_locked(&segment_id)?;
-        self.heard_clip(&segment_id)
+        self.heard_sound(&segment_id)
+    }
+
+    /// [`Self::heard_clip`], and for a multi-camera clip the sound under it.
+    fn heard_sound(&self, segment_id: &SegmentId) -> Result<HeardSound, ShellError> {
+        cutlass_transcription::heard_sound(self.session_draft()?, segment_id).map_err(heard_error)
     }
 
     /// The sound of clip `segment_id`, and how it maps onto the timeline.
@@ -6917,12 +7063,18 @@ impl Shell {
         if video.is_model() {
             return Some(false);
         }
-        let file = self.sound_file(&video.path).ok()?;
-        if let Some(known) = self.sound_known.borrow().get(&file) {
+        self.file_sounds(&self.sound_file(&video.path).ok()?)
+    }
+
+    /// Whether `file` carries sound; `None` when it cannot be read.
+    fn file_sounds(&self, file: &Path) -> Option<bool> {
+        if let Some(known) = self.sound_known.borrow().get(file) {
             return Some(*known);
         }
-        let heard = self.readers.carries_sound(&file).ok()?;
-        self.sound_known.borrow_mut().insert(file, heard);
+        let heard = self.readers.carries_sound(file).ok()?;
+        self.sound_known
+            .borrow_mut()
+            .insert(file.to_path_buf(), heard);
         Some(heard)
     }
 
@@ -8217,7 +8369,7 @@ impl Shell {
     /// The selected clip is a picture or a sound, so its fade can change.
     #[must_use]
     pub fn fade_enabled(&self) -> bool {
-        self.reverse_enabled() && self.model_look().is_none()
+        self.sound_segment().is_ok() && self.model_look().is_none()
     }
 
     /// Fade the selected clip in. `seconds` is the duration, and the fade-out
@@ -9081,11 +9233,27 @@ impl Shell {
         self.notice_since.elapsed()
     }
 
+    /// How long the notice shows, its fade in and out included: long
+    /// enough to read it.
+    #[must_use]
+    pub fn notice_shown(&self) -> Duration {
+        let words = self.notice.split_whitespace().count();
+        let more = u32::try_from(words.saturating_sub(NOTICE_WORDS)).unwrap_or(u32::MAX);
+        NOTICE_SHOWN
+            .saturating_add(NOTICE_WORD.saturating_mul(more))
+            .min(NOTICE_LONGEST)
+    }
+
     /// Drop the notice once it has faded out.
     pub fn expire_notice(&mut self) {
-        if self.notice_age() >= NOTICE_SHOWN {
-            self.notice.clear();
+        if self.notice_age() >= self.notice_shown() {
+            self.dismiss_notice();
         }
+    }
+
+    /// Drop the notice now.
+    pub fn dismiss_notice(&mut self) {
+        self.notice.clear();
     }
 
     /// Writes the export `request` names.
@@ -9837,7 +10005,7 @@ impl Shell {
                 material.duration = Micros(duration);
                 material.width = width;
                 material.height = height;
-                material.has_audio = has_audio;
+                material.note_sound(has_audio);
                 Request::Import {
                     medium: ImportedMedium::Video(Box::new(material)),
                 }
@@ -10698,13 +10866,13 @@ fn load_speech(
 /// The words of `clip`, heard through the shared speech crate.
 fn heard_words(
     recognizer: &dyn Recognizer,
-    source: &mut dyn PcmSource,
-    clip: &HeardClip,
+    sound: &HeardSound,
+    read: &mut dyn FnMut(usize, &HeardClip) -> Result<Pcm, PrepareError>,
 ) -> Result<WordColumns, ShellError> {
-    cutlass_speech::hear(recognizer, source, clip).map_err(hear_message)
+    cutlass_speech::hear_sound(recognizer, sound, read).map_err(hear_message)
 }
 
-/// [`heard_words`], with `None` for a clip whose file has no sound in it.
+/// The words of one clip's file, with `None` for a clip whose file has no sound in it.
 fn heard_words_or_silence(
     recognizer: &dyn Recognizer,
     source: &mut dyn PcmSource,
@@ -10949,6 +11117,12 @@ fn locate<'a>(draft: &'a Draft, id: &SegmentId) -> Option<(&'a Segment, bool)> {
         }
     }
     None
+}
+
+/// What a clip goes by on the timeline: a cut of a multi-camera clip by the
+/// angle it shows, since every cut plays the same clip.
+fn lane_name(draft: &Draft, segment: &Segment) -> String {
+    multicam::cut_name(draft, segment).unwrap_or_else(|| clip_name(draft, segment))
 }
 
 fn clip_name(draft: &Draft, segment: &Segment) -> String {
@@ -11343,7 +11517,7 @@ pub(crate) fn is_body_card(card_id: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{ExportRequest, SHORT_SIDES, Shell, ShellError};
     use cutlass_codec::{
         CodecId, ContainerId, FrameSize, Packet as FilePacket, StreamCodec, StreamParams,
@@ -11583,7 +11757,7 @@ mod tests {
         hash
     }
 
-    pub(super) fn shell() -> Shell {
+    pub(crate) fn shell() -> Shell {
         let (decoders, encoders) = crate::register_codecs();
         Shell::new(decoders, encoders, Settings::default())
     }
@@ -12677,12 +12851,12 @@ mod tests {
         );
     }
 
-    pub(super) struct Temp {
-        pub(super) path: PathBuf,
+    pub(crate) struct Temp {
+        pub(crate) path: PathBuf,
     }
 
     impl Temp {
-        pub(super) fn new() -> Self {
+        pub(crate) fn new() -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let path = std::env::temp_dir().join(format!(
                 "cutlass-desktop-{}-{}",
@@ -26197,6 +26371,7 @@ mod tests {
         desktop.set_drag_keys(cutlass_editor::DragKeys {
             lock_axis: true,
             no_snap: true,
+            ..cutlass_editor::DragKeys::default()
         });
         // Mostly across, so the small move down is dropped; near the middle
         // line it is not pulled onto it.

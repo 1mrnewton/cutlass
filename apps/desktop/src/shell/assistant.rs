@@ -105,6 +105,20 @@ impl Speech for Hearing<'_> {
             .saying(job_id)
             .map_err(|error| error.to_string())
     }
+
+    fn line_up(&mut self, ask: &cutlass_agent::SyncAsk) -> Result<String, String> {
+        self.window
+            .borrow_mut()
+            .start_lining_up(ask)
+            .map_err(|error| error.to_string())
+    }
+
+    fn lined_up(&mut self, job_id: &str) -> Result<Option<cutlass_agent::Synced>, String> {
+        self.window
+            .borrow()
+            .lined_up(job_id)
+            .map_err(|error| error.to_string())
+    }
 }
 
 /// Tracking: a job the window starts once the call is done, and the
@@ -550,6 +564,7 @@ impl Shell {
         let settings = SettingsTool::held(path.clone(), generation, self.settings.clone());
         let jobs = std::mem::take(&mut self.agent_speech_jobs);
         let track_jobs = std::mem::take(&mut self.agent_track_jobs);
+        let sync_jobs = std::mem::take(&mut self.agent_sync_jobs);
         let tracks = Tracks {
             now: tracks_now,
             started: None,
@@ -599,6 +614,7 @@ impl Shell {
         );
         registry.set_speech_jobs(jobs);
         registry.set_track_jobs(track_jobs);
+        registry.set_sync_jobs(sync_jobs);
         let mut outcome = registry.run_tool(call);
         let wants = registry.approver.wanted.take();
         let settings_now = registry.settings.get();
@@ -609,6 +625,7 @@ impl Shell {
         let exported = registry.export.ask.take();
         let jobs = registry.take_speech_jobs();
         let mut track_jobs = registry.take_track_jobs();
+        let sync_jobs = registry.take_sync_jobs();
         let tracks = std::mem::replace(
             &mut registry.tracking,
             Tracks {
@@ -629,6 +646,7 @@ impl Shell {
             self.settings_file = Some((path, settings_now.generation));
         }
         self.agent_speech_jobs = jobs;
+        self.agent_sync_jobs = sync_jobs;
         self.keep_track_ids(&tracks.now);
         if let Some((id, ask)) = tracks.started
             && let Err(error) = self.start_agent_track(id.clone(), &ask)

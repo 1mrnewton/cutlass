@@ -190,6 +190,7 @@ pub fn frame_in<D: Device>(
     root: Option<&std::path::Path>,
 ) -> Result<Frame, EvalError<D::Error>> {
     clips.set_project(root);
+    clips.begin_frame();
     compose(snapshot, time, device, media, clips, revision, &[])
 }
 
@@ -210,6 +211,7 @@ pub fn layers_in<D: Device>(
     root: Option<&std::path::Path>,
 ) -> Result<FrameLayers, EvalError<D::Error>> {
     clips.set_project(root);
+    clips.begin_frame();
     compose_layers(snapshot, time, device, media, clips, revision, &[])
 }
 

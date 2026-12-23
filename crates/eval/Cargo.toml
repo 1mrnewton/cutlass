@@ -33,6 +33,8 @@ cutlass-glb = { path = "../glb", version = "0.9.1", features = ["test-support"] 
 cutlass-editor = { path = "../editor", version = "0.9.1" }
 cutlass-session = { path = "../session", version = "0.9.1" }
 cutlass-container = { path = "../container", version = "0.9.1" }
+cutlass-avi = { path = "../containers/avi", version = "0.9.1" }
+cutlass-mjpeg = { path = "../codecs/mjpeg", version = "0.9.1" }
 cutlass-pcm = { path = "../codecs/pcm", version = "0.9.1" }
 cutlass-png = { path = "../codecs/png", version = "0.9.1" }
 cutlass-jpeg = { path = "../codecs/jpeg", version = "0.9.1" }

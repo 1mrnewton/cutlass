@@ -881,7 +881,7 @@ impl Encoder for AudioEncoder {
             return Ok(Vec::new());
         }
         self.pending.extend_from_slice(&bytes);
-        self.pull(false)
+        self.pull()
     }
 
     fn push_picture(&mut self, _input: &PictureInput) -> Result<Vec<Encoded>, CodecError> {
@@ -904,13 +904,32 @@ impl Encoder for AudioEncoder {
             SampleFormat::I16 => 2 * channels,
         };
         let frame_bytes = sample.saturating_mul(usize::try_from(self.frame).unwrap_or(1));
-        if frame_bytes != 0 && !self.pending.is_empty() {
-            let extra = frame_bytes - (self.pending.len() % frame_bytes);
-            if extra != frame_bytes {
-                self.pending.extend(std::iter::repeat_n(0, extra));
-            }
+        // What the encoder is given comes out `leading` frames later, so
+        // that much silence follows the last of it, up to a whole packet.
+        // How much of that is more than was asked is the padding.
+        let mut padding = 0;
+        if frame_bytes != 0 && (self.produced || !self.pending.is_empty()) {
+            let late = usize::try_from(self.leading).unwrap_or(0);
+            let held = self
+                .pending
+                .len()
+                .saturating_add(late.saturating_mul(sample));
+            let whole = held.next_multiple_of(frame_bytes);
+            self.pending.resize(whole, 0);
+            padding = u32::try_from((whole - held) / sample).unwrap_or(0);
         }
-        let packets = self.pull(true)?;
+        let mut packets = self.pull()?;
+        if self.leading != 0
+            && let Some(last) = packets.last_mut()
+        {
+            last.side
+                .retain(|side| !matches!(side, SideData::Gapless { .. }));
+            last.side.push(SideData::Gapless {
+                encoder_delay: self.leading,
+                trailing_padding: padding,
+                sample_rate: self.rate,
+            });
+        }
         self.drained = true;
         self.pending.clear();
         Ok(packets)
@@ -934,7 +953,7 @@ impl Encoder for AudioEncoder {
 }
 
 impl AudioEncoder {
-    fn pull(&mut self, flush: bool) -> Result<Vec<Encoded>, CodecError> {
+    fn pull(&mut self) -> Result<Vec<Encoded>, CodecError> {
         let channels = u32::try_from(self.layout.len()).unwrap_or(1);
         let bytes_per_frame = match self.format {
             SampleFormat::F32 => 4 * channels,
@@ -942,9 +961,7 @@ impl AudioEncoder {
         };
         let frame_bytes = bytes_per_frame.saturating_mul(self.frame.max(1));
         let mut packets = Vec::new();
-        while self.pending.len() >= usize::try_from(frame_bytes).unwrap_or(usize::MAX)
-            || (flush && !self.pending.is_empty())
-        {
+        while self.pending.len() >= usize::try_from(frame_bytes).unwrap_or(usize::MAX) {
             let take = usize::try_from(frame_bytes)
                 .unwrap_or(self.pending.len())
                 .min(self.pending.len());
@@ -990,9 +1007,6 @@ impl AudioEncoder {
                 self.produced = true;
             }
             packets.push(packet);
-            if flush {
-                break;
-            }
         }
         Ok(packets)
     }
@@ -1330,6 +1344,58 @@ mod tests {
         for packet in &packets {
             assert_eq!(packet.pts, at);
             at += packet.duration;
+        }
+    }
+
+    /// The encoder is `leading` frames late: a sound that is loud to its end
+    /// is loud to its end again, and the padding after it is told.
+    #[test]
+    fn aac_keeps_the_sound_to_its_last_sample() {
+        for length in [1_usize, 700, 1024, 48_000, 50_000] {
+            let mut encoder = open_encoder(&audio_params(CodecId::Aac, 48_000)).expect("open");
+            let tone: Vec<f32> = (0..length)
+                .map(|index| (index as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5)
+                .collect();
+            let pcm = Pcm::from_f32(48_000, ChannelLayout::mono(), tone.clone()).expect("pcm");
+            let mut packets = encoder.push(&AudioInput { pcm }).expect("push");
+            packets.extend(encoder.drain().expect("drain"));
+            let mut told = packets.iter().rev().flat_map(|packet| &packet.side);
+            let (delay, padding) = told
+                .find_map(|side| match side {
+                    SideData::Gapless {
+                        encoder_delay,
+                        trailing_padding,
+                        ..
+                    } => Some((*encoder_delay as usize, *trailing_padding as usize)),
+                    _ => None,
+                })
+                .expect("a trim");
+            assert_eq!(packets.len() * 1024, delay + length + padding);
+            assert!(padding < 1024);
+            let mut decoder = open_decoder(&audio_params(CodecId::Aac, 48_000)).expect("open");
+            let mut got = Vec::new();
+            for packet in &packets {
+                for output in decoder.push(packet).expect("decode") {
+                    let Output::Audio(audio) = output else {
+                        panic!("audio");
+                    };
+                    got.extend_from_slice(audio.pcm.as_f32().expect("f32"));
+                }
+            }
+            if length < 48_000 {
+                continue;
+            }
+            let end = length - 1024;
+            let power = |samples: &[f32]| samples.iter().map(|s| s * s).sum::<f32>();
+            let apart: Vec<f32> = got[delay + end..delay + length]
+                .iter()
+                .zip(&tone[end..])
+                .map(|(got, tone)| got - tone)
+                .collect();
+            assert!(
+                power(&apart) < 0.05 * power(&tone[end..]),
+                "{length}: the end is not the tone's"
+            );
         }
     }
 

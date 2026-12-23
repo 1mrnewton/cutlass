@@ -2,6 +2,7 @@
 //! An edit list is exposed on the stream and is not applied to those timestamps.
 
 use crate::brand::{self, parse_ftyp};
+use crate::clock;
 use crate::fragment::{self, RunAllowance, SidxRef, Tfra};
 use crate::heif;
 use crate::index::{Allowance, Grouped, Samples};
@@ -70,6 +71,8 @@ impl Media {
 /// A demuxer for MP4, QuickTime, M4A, M4V, 3GP, fragmented MP4, HEIC, and AVIF.
 pub struct IsoBmff {
     movie_timescale: Timescale,
+    /// `mvhd`'s creation time as it is stored. 0 is absent.
+    created: u64,
     brands: Vec<[u8; 4]>,
     streams: Vec<Stream>,
     tracks: Vec<Runtime>,
@@ -186,6 +189,7 @@ impl IsoBmff {
                 fragments,
                 file_len,
             );
+            opened.created = built.created;
             // A finished fragment movie often leaves `mvhd` and `mdhd` at zero.
             // The sample time lives in the fragments.
             if opened.fragments.is_some()
@@ -278,6 +282,7 @@ fn from_tracks(
     }
     IsoBmff {
         movie_timescale,
+        created: 0,
         brands,
         streams,
         tracks,
@@ -489,6 +494,50 @@ impl<R: Read + Seek + Send> cutlass_container::Demux for IsoBmffFile<R> {
 
     fn consumed(&self) -> u64 {
         self.source.consumed()
+    }
+
+    fn clock(&mut self) -> Result<cutlass_container::FileClock, cutlass_container::ReadError> {
+        if self.cancelled {
+            return Err(cutlass_container::ReadError::Cancelled);
+        }
+        self.movie
+            .clock(&mut self.source)
+            .map_err(crate::shared::map_read)
+    }
+}
+
+impl IsoBmff {
+    /// When the file says it was recorded: `mvhd`'s creation time and the
+    /// first timecode track that states one.
+    fn clock(&self, source: &mut dyn Source) -> Result<cutlass_container::FileClock, Error> {
+        let mut timecode = None;
+        for (stream, track) in self.streams.iter().zip(&self.tracks) {
+            if timecode.is_some() || stream.params.sample_entry != clock::TIMECODE_ENTRY {
+                continue;
+            }
+            let Some(counter) = clock::Counter::of(&stream.params) else {
+                continue;
+            };
+            let origin = clock::origin(&stream.edits, self.movie_timescale, counter.timescale);
+            let Some(sample) = (0..track.samples.len())
+                .rev()
+                .filter_map(|index| track.samples.get(index))
+                .find(|sample| sample.dts <= origin.media)
+                .or_else(|| track.samples.first())
+            else {
+                continue;
+            };
+            if sample.size < 4 || !self.media.contains(sample.offset, sample.size) {
+                continue;
+            }
+            let mut frame = [0; 4];
+            source.read_exact_at(sample.offset, &mut frame)?;
+            timecode = counter.timecode(i32::from_be_bytes(frame), sample.dts, origin);
+        }
+        Ok(cutlass_container::FileClock {
+            timecode,
+            created: clock::unix_seconds(self.created),
+        })
     }
 }
 

@@ -1564,6 +1564,95 @@ pub enum Request {
         material_id: MaterialId,
         inside: Box<cutlass_model::Draft>,
     },
+    /// Make one multi-camera clip `segment_id` of clips shot at the same
+    /// time, playing a draft of their own stored as `material_id`: a row for
+    /// each of `angles`, their clips where a clock they share says. It shows
+    /// `angle`, the longest one when it is `None`, and sounds `sound` all
+    /// through, or with `follow` the angle each cut shows.
+    CreateMulticam {
+        segment_id: SegmentId,
+        material_id: MaterialId,
+        angles: Vec<crate::edit::NewAngle>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sound: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        follow: bool,
+    },
+    /// Show `angle` in the multi-camera clip `segment_id`.
+    SetAngle {
+        segment_id: SegmentId,
+        angle: String,
+    },
+    /// Cut the multi-camera clip `segment_id` at `at` and show `angle` from
+    /// there to its end, in the new clip `right_id`; an empty one is made
+    /// up. At the clip's first moment it shows `angle` with no cut.
+    SwitchAngle {
+        segment_id: SegmentId,
+        at: Micros,
+        angle: String,
+        #[serde(default, skip_serializing_if = "SegmentId::is_empty")]
+        right_id: SegmentId,
+    },
+    /// Cut the multi-camera clip `segment_id` at each of `cuts`, in time
+    /// order, and show the angle each names from there to the next. With
+    /// `replace` the cuts it was made into are first joined again, so a
+    /// list can be rewritten.
+    CutAngles {
+        segment_id: SegmentId,
+        cuts: Vec<crate::edit::AngleCut>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        replace: bool,
+    },
+    /// Sound `angle` under every cut of the multi-camera clip `segment_id`,
+    /// or with `follow` the angle each cut shows. `None` keeps the angle.
+    SetMulticamSound {
+        segment_id: SegmentId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        follow: bool,
+    },
+    /// Play `angle` of the multi-camera clip `segment_id` `by` later beside
+    /// the others, or earlier below 0. What every cut shows of the others
+    /// stays.
+    SlideAngle {
+        segment_id: SegmentId,
+        angle: String,
+        by: Micros,
+    },
+    /// Name an angle of the multi-camera clip `segment_id`. A blank name
+    /// goes back to the one its place gives it.
+    RenameAngle {
+        segment_id: SegmentId,
+        angle: String,
+        name: String,
+    },
+    /// Make the multi-camera clip `segment_id` and the cuts it touches plain
+    /// clips of the angles they show, named from `prefix`. The kept sound
+    /// goes on the sound row `sound_track_id` in as few clips as it takes;
+    /// when the sound follows the picture each clip keeps its own.
+    FlattenMulticam {
+        segment_id: SegmentId,
+        #[serde(default, skip_serializing_if = "TrackId::is_empty")]
+        sound_track_id: TrackId,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        prefix: String,
+    },
+    /// Take the cut between two touching cuts of a multi-camera clip out:
+    /// `left_id` plays on to the end of `right_id`, with its own angle.
+    JoinCuts {
+        left_id: SegmentId,
+        right_id: SegmentId,
+    },
+    /// Move the cut between two clips that touch on one row to `at`: one
+    /// gives up what the other plays on into, and nothing else moves.
+    RollCut {
+        left_id: SegmentId,
+        right_id: SegmentId,
+        at: Micros,
+    },
     /// Play `material_id` in `segment_id` in place of its media, keeping
     /// the clip's edits. A picture takes a picture, a sound a sound.
     ReplaceMedia {

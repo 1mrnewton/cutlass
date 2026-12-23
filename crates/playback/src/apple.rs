@@ -114,6 +114,9 @@ struct SampleBuffer {
     live: Option<cutlass_platform_android::OutputQueue>,
     #[cfg(target_os = "linux")]
     live: Option<cutlass_platform_linux::OutputQueue>,
+    /// A stream a test pulls from as a device would.
+    #[cfg(test)]
+    held: Option<std::sync::Arc<cutlass_audio_stream::Stream>>,
 }
 
 impl SampleBuffer {
@@ -129,42 +132,40 @@ impl SampleBuffer {
             live: None,
             #[cfg(target_os = "linux")]
             live: None,
+            #[cfg(test)]
+            held: None,
         }
     }
 
     #[cfg(target_os = "linux")]
     fn alsa(queue: cutlass_platform_linux::OutputQueue) -> Self {
         Self {
-            copied: Vec::new(),
-            queued: Vec::new(),
             live: Some(queue),
+            ..Self::software()
         }
     }
 
     #[cfg(target_vendor = "apple")]
     fn core_audio(queue: cutlass_platform_apple::OutputQueue) -> Self {
         Self {
-            copied: Vec::new(),
-            queued: Vec::new(),
             live: Some(queue),
+            ..Self::software()
         }
     }
 
     #[cfg(target_os = "windows")]
     fn wasapi(queue: cutlass_platform_windows::OutputQueue) -> Self {
         Self {
-            copied: Vec::new(),
-            queued: Vec::new(),
             live: Some(queue),
+            ..Self::software()
         }
     }
 
     #[cfg(target_os = "android")]
     fn aaudio(queue: cutlass_platform_android::OutputQueue) -> Self {
         Self {
-            copied: Vec::new(),
-            queued: Vec::new(),
             live: Some(queue),
+            ..Self::software()
         }
     }
 
@@ -216,6 +217,12 @@ impl SampleBuffer {
     }
 
     fn sink(&self) -> Option<AudioSink> {
+        #[cfg(test)]
+        if let Some(held) = &self.held {
+            return Some(AudioSink {
+                to: SinkTo::Held(std::sync::Arc::clone(held)),
+            });
+        }
         #[cfg(any(
             target_vendor = "apple",
             target_os = "android",
@@ -224,7 +231,7 @@ impl SampleBuffer {
         ))]
         if let Some(queue) = &self.live {
             return Some(AudioSink {
-                inner: queue.sink(),
+                to: SinkTo::Device(queue.sink()),
             });
         }
         let _ = self;
@@ -232,6 +239,16 @@ impl SampleBuffer {
     }
 
     fn clock(&self) -> Option<StreamClock> {
+        #[cfg(test)]
+        if let Some(held) = &self.held {
+            return Some(StreamClock {
+                played: held.played_frames().0,
+                since: None,
+                buffer: 0,
+                buffered: held.buffered_frames(),
+                latency: 0,
+            });
+        }
         #[cfg(any(
             target_vendor = "apple",
             target_os = "android",
@@ -280,6 +297,11 @@ impl SampleBuffer {
 
     fn clear_stream(&mut self) {
         self.queued.clear();
+        #[cfg(test)]
+        if let Some(held) = &self.held {
+            held.clear();
+            return;
+        }
         #[cfg(any(
             target_vendor = "apple",
             target_os = "android",
@@ -297,65 +319,75 @@ impl SampleBuffer {
 /// Appends to a live stream from another thread, such as the mixer.
 #[derive(Clone)]
 pub struct AudioSink {
+    to: SinkTo,
+}
+
+/// Where a sink's samples go. A host with no stream has none.
+#[derive(Clone)]
+enum SinkTo {
     #[cfg(target_vendor = "apple")]
-    inner: cutlass_platform_apple::StreamSink,
+    Device(cutlass_platform_apple::StreamSink),
     #[cfg(target_os = "android")]
-    inner: cutlass_platform_android::StreamSink,
+    Device(cutlass_platform_android::StreamSink),
     #[cfg(target_os = "windows")]
-    inner: cutlass_platform_windows::StreamSink,
+    Device(cutlass_platform_windows::StreamSink),
     #[cfg(target_os = "linux")]
-    inner: cutlass_platform_linux::StreamSink,
+    Device(cutlass_platform_linux::StreamSink),
+    /// The stream a test pulls from.
+    #[cfg(test)]
+    Held(std::sync::Arc<cutlass_audio_stream::Stream>),
 }
 
 impl AudioSink {
     /// Play `sample` after what is already streamed.
     pub fn append(&self, sample: &[u8]) {
-        #[cfg(any(
-            target_vendor = "apple",
-            target_os = "android",
-            target_os = "windows",
-            target_os = "linux"
-        ))]
-        {
-            let _ = self.inner.append(sample);
+        let _ = sample;
+        match self.to {
+            #[cfg(any(
+                target_vendor = "apple",
+                target_os = "android",
+                target_os = "windows",
+                target_os = "linux"
+            ))]
+            SinkTo::Device(ref device) => {
+                let _ = device.append(sample);
+            }
+            #[cfg(test)]
+            SinkTo::Held(ref held) => {
+                let _ = held.append(sample);
+            }
         }
-        let _ = (self, sample);
     }
 
     /// Frames streamed that the device has not taken.
     #[must_use]
     pub fn buffered(&self) -> usize {
-        #[cfg(any(
-            target_vendor = "apple",
-            target_os = "android",
-            target_os = "windows",
-            target_os = "linux"
-        ))]
-        {
-            self.inner.buffered_frames()
-        }
-        #[cfg(not(any(
-            target_vendor = "apple",
-            target_os = "android",
-            target_os = "windows",
-            target_os = "linux"
-        )))]
-        {
-            let _ = self;
-            0
+        match self.to {
+            #[cfg(any(
+                target_vendor = "apple",
+                target_os = "android",
+                target_os = "windows",
+                target_os = "linux"
+            ))]
+            SinkTo::Device(ref device) => device.buffered_frames(),
+            #[cfg(test)]
+            SinkTo::Held(ref held) => held.buffered_frames(),
         }
     }
 
     /// Drop everything streamed and not yet played.
     pub fn clear(&self) {
-        #[cfg(any(
-            target_vendor = "apple",
-            target_os = "android",
-            target_os = "windows",
-            target_os = "linux"
-        ))]
-        self.inner.clear();
-        let _ = self;
+        match self.to {
+            #[cfg(any(
+                target_vendor = "apple",
+                target_os = "android",
+                target_os = "windows",
+                target_os = "linux"
+            ))]
+            SinkTo::Device(ref device) => device.clear(),
+            #[cfg(test)]
+            SinkTo::Held(ref held) => held.clear(),
+        }
     }
 }
 
@@ -406,6 +438,17 @@ pub struct AudioOutput {
 }
 
 impl AudioOutput {
+    /// An output that streams into `held`, for a test to pull from.
+    #[cfg(test)]
+    pub(crate) fn held(held: std::sync::Arc<cutlass_audio_stream::Stream>) -> Self {
+        Self {
+            kind: OutputKind::Buffer(SampleBuffer {
+                held: Some(held),
+                ..SampleBuffer::software()
+            }),
+        }
+    }
+
     #[must_use]
     pub(crate) fn software() -> Self {
         Self {

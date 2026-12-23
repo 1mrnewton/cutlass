@@ -71,6 +71,12 @@ struct State {
     answer: Option<(Micros, Micros)>,
     /// Why the last asked time has no picture, and when it failed.
     failed: Option<(Micros, EngineError, Instant)>,
+    /// The time the worker last answered with no picture that covers it, and
+    /// what it said: an error, or the nearest picture there is. A caller
+    /// that asks for a later time on every call never asks for that one
+    /// again, so this is how it learns that waiting is no use. It stands
+    /// until a time is answered with its own picture.
+    amiss: Option<(Micros, Result<HeldFrame, EngineError>)>,
     /// Decoding forward reached the last picture.
     ended: bool,
     /// The asked time last moved earlier.
@@ -98,6 +104,7 @@ impl ReadAhead {
                 frames: VecDeque::new(),
                 answer: None,
                 failed: None,
+                amiss: None,
                 ended: false,
                 backward: false,
                 moving_back: &MOVING_BACK,
@@ -171,6 +178,53 @@ impl ReadAhead {
             .iter()
             .min_by_key(|held| held.start.0.abs_diff(source.0))
             .cloned()
+    }
+
+    /// The decoded picture nearest `source` that the clip has played since
+    /// it came on at `entry`: none from before it did. It is the one held
+    /// from here on.
+    ///
+    /// `None` is one still to come. When the worker has already tried a time
+    /// since `entry` and has no picture of it, what a caller that waits is
+    /// given there stands: the nearest picture, or the error. A worker that
+    /// has stopped decodes none, which is an error too.
+    pub(crate) fn since(
+        &self,
+        entry: Micros,
+        source: Micros,
+    ) -> Result<Option<HeldFrame>, EngineError> {
+        let mut state = lock(&self.shared.state);
+        let (from, to) = (entry.0.min(source.0), entry.0.max(source.0));
+        let held = state
+            .frames
+            .iter()
+            .filter(|held| held.end.0 > from && held.start.0 <= to)
+            .min_by_key(|held| held.start.0.abs_diff(source.0))
+            .cloned();
+        let held = match (held, &state.amiss) {
+            (None, Some((at, said))) if (from..=to).contains(&at.0) => Some(said.clone()?),
+            (held, _) => held,
+        };
+        if held.is_some() {
+            state.shown.clone_from(&held);
+        } else if self.worker.as_ref().is_none_or(JoinHandle::is_finished) {
+            return Err(EngineError::NotReady);
+        }
+        Ok(held)
+    }
+
+    /// Drop every decoded picture and decode no more until asked again. The
+    /// file and its thread stay.
+    pub(crate) fn rest(&self) {
+        let mut state = lock(&self.shared.state);
+        state.want = None;
+        state.frames.clear();
+        state.answer = None;
+        state.failed = None;
+        state.amiss = None;
+        state.shown = None;
+        state.backward = false;
+        count_backward(&mut state);
     }
 
     /// Ask for the picture that covers `source` without waiting for it, so
@@ -400,6 +454,8 @@ fn run(shared: &Shared, mut media: Media, cover: &TimeRange, ahead: usize) {
             Ok(held) => {
                 if answering {
                     state.answer = Some((time, held.start));
+                    let covers = held.start.0 <= time.0 && time.0 < held.end.0;
+                    state.amiss = (!covers).then(|| (time, Ok(held.clone())));
                     state.ended = false;
                 } else if state
                     .frames
@@ -413,6 +469,7 @@ fn run(shared: &Shared, mut media: Media, cover: &TimeRange, ahead: usize) {
             }
             Err(error) => {
                 if answering {
+                    state.amiss = Some((time, Err(error.clone())));
                     state.failed = Some((time, error, Instant::now()));
                 } else {
                     state.ended = true;
@@ -575,6 +632,7 @@ mod tests {
             frames: VecDeque::new(),
             answer: None,
             failed: None,
+            amiss: None,
             ended: false,
             backward: false,
             moving_back,

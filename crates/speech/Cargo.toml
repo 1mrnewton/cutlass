@@ -7,16 +7,27 @@ license.workspace = true
 description = "The speech model on a device, a clip's sound, and a clip heard into words."
 
 [dependencies]
+cutlass-audio = { path = "../audio", version = "0.9.1" }
 cutlass-download = { path = "../download", version = "0.9.1", features = ["http"] }
 cutlass-engine = { path = "../engine", version = "0.9.1" }
 cutlass-logger = { path = "../logger", version = "0.9.1" }
 cutlass-model = { path = "../model", version = "0.9.1" }
+cutlass-pool = { path = "../pool", version = "0.9.1" }
 cutlass-session = { path = "../session", version = "0.9.1" }
 cutlass-transcription = { path = "../transcription", version = "0.9.1" }
 
 # Whisper's encoder on Core ML (`src/coreml.rs`).
 [target.'cfg(target_vendor = "apple")'.dependencies]
 cutlass-platform-apple = { path = "../platform-apple", version = "0.9.1" }
+
+# The files `examples/match_sound.rs` opens.
+[dev-dependencies]
+cutlass-aac = { path = "../codecs/aac", version = "0.9.1" }
+cutlass-codec = { path = "../codec", version = "0.9.1" }
+cutlass-container = { path = "../container", version = "0.9.1" }
+cutlass-isobmff = { path = "../containers/isobmff", version = "0.9.1" }
+cutlass-pcm = { path = "../codecs/pcm", version = "0.9.1" }
+cutlass-riff = { path = "../containers/riff", version = "0.9.1" }
 
 [lints]
 workspace = true

@@ -370,6 +370,8 @@ pub fn link_media(
         // A reversed copy was made from the file that is gone.
         video.reverse_path.clear();
         video.reverse_intensifies_path.clear();
+        // Nobody has said yet whether the new file has sound.
+        video.no_sound = false;
     } else if let Some(audio) = draft
         .materials
         .audios

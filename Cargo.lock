@@ -749,6 +749,7 @@ version = "0.9.1"
 dependencies = [
  "cutlass-codec",
  "cutlass-ml",
+ "cutlass-pool",
  "rustfft",
 ]
 
@@ -925,6 +926,7 @@ name = "cutlass-eval"
 version = "0.9.1"
 dependencies = [
  "cutlass-audio",
+ "cutlass-avi",
  "cutlass-backgrounds",
  "cutlass-captions",
  "cutlass-codec",
@@ -942,6 +944,7 @@ dependencies = [
  "cutlass-jpeg",
  "cutlass-logger",
  "cutlass-lottie",
+ "cutlass-mjpeg",
  "cutlass-model",
  "cutlass-motion",
  "cutlass-pcm",
@@ -1460,13 +1463,19 @@ name = "cutlass-playback"
 version = "0.9.1"
 dependencies = [
  "cutlass-audio",
+ "cutlass-audio-stream",
+ "cutlass-avi",
+ "cutlass-codec",
  "cutlass-container",
  "cutlass-editor",
+ "cutlass-encode",
  "cutlass-engine",
  "cutlass-eval",
  "cutlass-font",
  "cutlass-gpu",
+ "cutlass-jpeg",
  "cutlass-logger",
+ "cutlass-mjpeg",
  "cutlass-model",
  "cutlass-pcm",
  "cutlass-platform-android",
@@ -1579,6 +1588,7 @@ version = "0.9.1"
 dependencies = [
  "cutlass-effects",
  "cutlass-model",
+ "cutlass-store",
  "serde",
  "serde_json",
 ]
@@ -1600,11 +1610,19 @@ version = "0.9.1"
 name = "cutlass-speech"
 version = "0.9.1"
 dependencies = [
+ "cutlass-aac",
+ "cutlass-audio",
+ "cutlass-codec",
+ "cutlass-container",
  "cutlass-download",
  "cutlass-engine",
+ "cutlass-isobmff",
  "cutlass-logger",
  "cutlass-model",
+ "cutlass-pcm",
  "cutlass-platform-apple",
+ "cutlass-pool",
+ "cutlass-riff",
  "cutlass-session",
  "cutlass-transcription",
 ]

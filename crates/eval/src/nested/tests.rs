@@ -1,4 +1,4 @@
-use cutlass_model::Micros;
+use cutlass_model::{Micros, TrackAttribute};
 
 use super::*;
 

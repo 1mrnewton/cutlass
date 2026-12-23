@@ -214,10 +214,31 @@ impl FrameCache {
         self.clips.set_model_gate(gate);
     }
 
+    /// How many pictures each clip decodes ahead. See
+    /// [`OpenClips::set_read_ahead`].
+    pub fn set_read_ahead(&mut self, pictures: usize) {
+        self.clips.set_read_ahead(pictures);
+    }
+
     /// Whether the last frame showed an earlier picture than asked for. The
     /// caller draws again until this is false.
     pub fn take_stale(&mut self) -> bool {
         self.clips.take_stale()
+    }
+
+    /// While on, a multi-camera clip's camera that has just come on and has
+    /// no decoded picture is left out of the frame, instead of the frame
+    /// waiting for it. The caller has a picture on screen, asks
+    /// [`Self::take_missing`] after each frame, and keeps that picture when
+    /// it says yes.
+    pub fn set_holding(&mut self, holding: bool) {
+        self.clips.set_holding(holding);
+    }
+
+    /// Whether the last frame left out a camera that is not decoded yet.
+    /// The caller does not show that frame, and draws again.
+    pub fn take_missing(&mut self) -> bool {
+        self.clips.take_missing()
     }
 
     /// Open clips that start within `horizon` after `time` and start

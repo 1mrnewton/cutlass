@@ -276,6 +276,9 @@ fn edit_cause(error: &EditError) -> String {
         EditError::TooDeep => "compound clips go at most 24 deep".to_owned(),
         EditError::TooLong => "a clip would end past 24 hours".to_owned(),
         EditError::NothingToSlip => "that clip has no media to slip".to_owned(),
+        EditError::Multicam(why) => why.to_string(),
+        EditError::Flatten(why) => why.to_string(),
+        EditError::Roll(why) => why.to_string(),
     }
 }
 

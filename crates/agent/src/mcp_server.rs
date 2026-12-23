@@ -310,6 +310,7 @@ pub(crate) fn takes_object(tool: &str) -> bool {
         "draft.apply"
             | "sandbox.run"
             | "track.start"
+            | "sync.start"
             | "select.object"
             | "settings.set"
             | "mcp.call"
@@ -362,6 +363,21 @@ pub(crate) fn input_schema(tool: &str) -> Value {
                 },
             },
             "required": ["target", "at_us", "box"],
+        });
+    }
+    if tool == "sync.start" {
+        return json!({
+            "type": "object",
+            "properties": {
+                "clips": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "minItems": 2,
+                    "maxItems": crate::sync_tool::MOST_SYNC_CLIPS,
+                    "description": "The ids of the clips that recorded the same moment.",
+                },
+            },
+            "required": ["clips"],
         });
     }
     if tool == "select.object" {
@@ -523,6 +539,7 @@ pub(crate) fn input_hint(tool: &str) -> &'static str {
         "cuts.find" => "<clip id> [split]",
         "audio.normalize" => "<clip id> [<clip id> ...] [lufs=<target>]",
         "track.poll" => "The job id track_start returned.",
+        "sync.poll" => "The job id sync_start returned.",
         "catalog.search" => "Words to search for.",
         "package.ensure" => "A package id.",
         "export.start" => {

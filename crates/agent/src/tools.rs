@@ -16,6 +16,7 @@ use cutlass_settings::{McpServer, Settings};
 
 use crate::approval::{ApprovalAction, Approver, authorize, authorize_then};
 use crate::draft::{ApplyInput, ApplyMode, DraftQuery, DraftTools};
+use crate::heard::note_silent_cameras;
 use crate::r#loop::{ToolOutcome, ToolSink};
 use crate::mcp::{McpClient, McpError, McpTransport};
 use crate::model::{ToolCall, ToolDefinition};
@@ -23,6 +24,7 @@ use crate::picture::{PICTURE_LIMIT, Picture};
 use crate::sandbox::Sandbox;
 use crate::settings_tool::{SettingsTool, SettingsToolError};
 use crate::skill::{Skill, SkillLibrary};
+use crate::sync_tool::{self, NO_SYNC, SyncAsk, SyncJob, Synced};
 
 /// The model has no approval flag. Host approval ignores this value.
 const MODEL_SAYS_APPROVED: bool = false;
@@ -50,6 +52,8 @@ pub const TOOL_NAMES: &[&str] = &[
     "cuts.find",
     "track.start",
     "track.poll",
+    "sync.start",
+    "sync.poll",
     "select.object",
     "catalog.search",
     "package.ensure",
@@ -159,6 +163,15 @@ pub trait Media {
 
     /// Removes a file [`Media::keep_model`] wrote at `stored`.
     fn let_go(&mut self, _stored: &str) {}
+
+    /// Whether the movie the project stores as `stored` has a sound track.
+    /// `None` when its file cannot be read. A host whose projects keep files
+    /// of their own by a path from the project's folder finds them there.
+    fn has_sound(&mut self, stored: &str) -> Option<bool> {
+        let info = self.probe(stored).ok()?;
+        let has = |kind: &str| info.streams.iter().any(|stream| stream == kind);
+        has("video").then(|| has("audio"))
+    }
 }
 
 /// A transcription job and the draft revision it started on.
@@ -257,6 +270,22 @@ pub trait Speech {
              clips and turn on Normalize loudness in the Audio panel"
                 .to_owned(),
         )
+    }
+
+    /// Starts a job that finds where each clip of `ask` starts on one
+    /// clock, by its sound or its clock, and returns the job's id. It
+    /// changes nothing. A host that cannot listen to clips keeps this
+    /// answer.
+    fn line_up(&mut self, ask: &SyncAsk) -> Result<String, String> {
+        let _ = ask;
+        Err(NO_SYNC.to_owned())
+    }
+
+    /// What the job `job_id` found, `None` while it still listens, or why
+    /// it stopped.
+    fn lined_up(&mut self, job_id: &str) -> Result<Option<Synced>, String> {
+        let _ = job_id;
+        Err(NO_SYNC.to_owned())
     }
 }
 
@@ -566,6 +595,13 @@ pub enum Invocation {
         /// The id returned by start.
         job_id: String,
     },
+    /// Find where clips of one moment start on one clock.
+    SyncStart(SyncAsk),
+    /// Read a sync job: pending, stale, or what it found.
+    SyncPoll {
+        /// The id `sync.start` returned.
+        job_id: String,
+    },
     /// Search the catalog.
     CatalogSearch {
         /// The search text.
@@ -656,6 +692,11 @@ pub enum ToolError {
         /// The id that was asked for.
         job_id: String,
     },
+    /// `sync.poll` was asked for a job `sync.start` did not start.
+    SyncUnknown {
+        /// The id asked for.
+        job_id: String,
+    },
     /// The argument text is not the grammar for that tool.
     BadArguments(String),
 }
@@ -679,6 +720,7 @@ impl fmt::Display for ToolError {
             ),
             Self::SpeechUnknown { job_id } => write!(formatter, "unknown speech job {job_id}"),
             Self::TrackUnknown { job_id } => write!(formatter, "unknown tracking job {job_id}"),
+            Self::SyncUnknown { job_id } => write!(formatter, "unknown sync job {job_id}"),
             Self::BadArguments(message) => write!(formatter, "{message}"),
         }
     }
@@ -698,6 +740,7 @@ impl std::error::Error for ToolError {
             | Self::SkillNotFound { .. }
             | Self::SpeechUnknown { .. }
             | Self::TrackUnknown { .. }
+            | Self::SyncUnknown { .. }
             | Self::BadArguments(_) => None,
         }
     }
@@ -733,6 +776,7 @@ pub struct Registry<P, Med, Sp, Cat, Pkg, Exp, Sand, Appr, Tr, Trk> {
     pub tracking: Trk,
     speech_jobs: BTreeMap<String, SpeechJob>,
     track_jobs: BTreeMap<String, TrackJob>,
+    sync_jobs: BTreeMap<String, SyncJob>,
     /// The picture the call running now made, for its outcome.
     looked: Option<Picture>,
 }
@@ -786,6 +830,7 @@ where
             tracking,
             speech_jobs: BTreeMap::new(),
             track_jobs: BTreeMap::new(),
+            sync_jobs: BTreeMap::new(),
             looked: None,
         }
     }
@@ -811,6 +856,17 @@ where
     /// Carry on the tracking jobs an earlier registry started.
     pub fn set_track_jobs(&mut self, jobs: BTreeMap<String, TrackJob>) {
         self.track_jobs = jobs;
+    }
+
+    /// The sync jobs this registry started, for the next registry.
+    #[must_use]
+    pub fn take_sync_jobs(&mut self) -> BTreeMap<String, SyncJob> {
+        std::mem::take(&mut self.sync_jobs)
+    }
+
+    /// Carry on the sync jobs an earlier registry started.
+    pub fn set_sync_jobs(&mut self, jobs: BTreeMap<String, SyncJob>) {
+        self.sync_jobs = jobs;
     }
 
     /// Runs one call and returns its text.
@@ -977,6 +1033,22 @@ where
                 Ok(format!("job={id} revision={revision}"))
             }
             Invocation::TrackPoll { job_id } => self.poll_track(&job_id),
+            Invocation::SyncStart(ask) => {
+                let session = self.draft.session();
+                sync_tool::start(
+                    session.draft(),
+                    session.revision(),
+                    &mut self.speech,
+                    &mut self.sync_jobs,
+                    &ask,
+                )
+            }
+            Invocation::SyncPoll { job_id } => sync_tool::poll(
+                self.draft.session().revision(),
+                &mut self.speech,
+                &mut self.sync_jobs,
+                &job_id,
+            ),
             Invocation::SelectObject { ask, edge } => self.select_object(&ask, edge),
             Invocation::CatalogSearch { query } => self
                 .catalog
@@ -1086,6 +1158,10 @@ where
             "cuts.find" => parse_cuts(arguments),
             "audio.normalize" => parse_normalize(arguments),
             "track.start" => parse_track(arguments),
+            "sync.start" => sync_tool::parse(arguments),
+            "sync.poll" => {
+                text_arg(arguments, "sync.poll").map(|job_id| Invocation::SyncPoll { job_id })
+            }
             "select.object" => parse_select(arguments),
             "track.poll" => {
                 text_arg(arguments, "track.poll").map(|job_id| Invocation::TrackPoll { job_id })
@@ -1123,6 +1199,12 @@ where
             &input.requests,
             &packed,
         )?;
+        note_silent_cameras(
+            &mut self.media,
+            &mut self.draft,
+            input.expected_revision,
+            &input.requests,
+        );
         let focus = self.focus_on_faces(&mut input);
         self.draft
             .apply(input)
@@ -1633,7 +1715,9 @@ fn description(name: &str) -> &'static str {
              beyond a plain clip (position, scale, volume, speed, keys) and the records of its \
              materials, such as a title's words, size and color; \"text_box <id>\" where a \
              title's letters are on the canvas, in pixels: the box their ink fills, its lines' \
-             baselines and its whole box; \"range <start_us> <end_us>\" \
+             baselines and its whole box; a multi-camera cut also says [angle=id] after its times \
+             in a list, and \"segment <id>\" lists its angles (id, name, when each plays on the \
+             timeline, how it was lined up) and the angle heard; \"range <start_us> <end_us>\" \
              the clips playing then; \"materials\" the library (media files, texts, effects) and \
              \"material <id>\" one record. \"ops\" lists every request kind draft.apply takes; \
              \"ops add_text set_position\" shows their JSON."
@@ -1793,6 +1877,22 @@ fn description(name: &str) -> &'static str {
              the followers were made to follow the path, as one undo step. A clip stops \
              following, and loses the motion the track gave it, with draft.apply \
              {\"op\":\"untrack\",\"segment_id\":\"<clip id>\"}."
+        }
+        "sync.start" => {
+            "Find where clips of one moment (cameras and sound recorders that ran together) \
+             start on one clock, by their sound, else their timecode, else the time their file \
+             was made. JSON: {\"clips\":[\"<clip id>\", \"<clip id>\"]}, 2 to 64 clips on the \
+             timeline, played forwards at normal speed. It changes nothing and returns a job id \
+             for sync.poll. For a multi-camera edit, load the multicam skill first."
+        }
+        "sync.poll" => {
+            "Read a sync job: pending (poll again), stale when the draft moved (start again), or \
+             one clip= line each with start (microseconds on the shared clock), method \
+             (reference, sound, timecode, created or start), confidence 0 to 1, drift_ppm, sure \
+             (yes, or guess: check it) and the reason. Then angles=, the \"angles\" to pass as \
+             they are in a create_multicam request, with sound= the angle to hear; and moves=, \
+             requests to pass as they are to one draft.apply to line the clips up on their \
+             tracks instead. Use one of the two. It changes nothing."
         }
         "catalog.search" => {
             "Search the bundled effects, filters, transitions, animations and fonts by a word or \
@@ -2359,6 +2459,11 @@ fn check_imports(
                     if stated.is_none() && info.duration_us > 0 {
                         video.duration = Micros(info.duration_us);
                         video.has_audio |= info.streams.iter().any(|stream| stream == "audio");
+                    }
+                    // A file with no sound has none, whatever was said of it.
+                    let streams = |kind: &str| info.streams.iter().any(|stream| stream == kind);
+                    if streams("video") && !streams("audio") {
+                        video.note_sound(false);
                     }
                 }
                 cutlass_session::ImportedMedium::Audio(audio) => {
@@ -3691,6 +3796,11 @@ mod tests {
         /// What `loudness` answers, and the clips it was asked about.
         loudness: Result<f64, String>,
         loudness_asked: Vec<SegmentId>,
+        /// What `line_up` and `lined_up` answer, and what they were asked.
+        line_up: Result<String, String>,
+        lined_up: Result<Option<crate::sync_tool::Synced>, String>,
+        line_up_asked: Vec<crate::sync_tool::SyncAsk>,
+        lined_up_asked: Vec<String>,
     }
 
     impl Talk {
@@ -3709,6 +3819,10 @@ mod tests {
                 beats_asked: Vec::new(),
                 loudness: Ok(-20.0),
                 loudness_asked: Vec::new(),
+                line_up: Ok("sync-1".to_owned()),
+                lined_up: Ok(None),
+                line_up_asked: Vec::new(),
+                lined_up_asked: Vec::new(),
             }
         }
     }
@@ -3738,6 +3852,16 @@ mod tests {
         fn loudness(&mut self, segment_id: &SegmentId) -> Result<f64, String> {
             self.loudness_asked.push(segment_id.clone());
             self.loudness.clone()
+        }
+
+        fn line_up(&mut self, ask: &crate::sync_tool::SyncAsk) -> Result<String, String> {
+            self.line_up_asked.push(ask.clone());
+            self.line_up.clone()
+        }
+
+        fn lined_up(&mut self, job_id: &str) -> Result<Option<crate::sync_tool::Synced>, String> {
+            self.lined_up_asked.push(job_id.to_owned());
+            self.lined_up.clone()
         }
     }
 
@@ -3957,6 +4081,9 @@ mod tests {
         }
     }
 
+    mod heard;
+    mod sync;
+
     type TestRegistry =
         Registry<CountPlayer, Probe, Talk, Search, Pack, Exporter, Runner, Gate, CountMcp, Follow>;
 
@@ -4042,6 +4169,8 @@ mod tests {
                 "cuts.find",
                 "track.start",
                 "track.poll",
+                "sync.start",
+                "sync.poll",
                 "select.object",
                 "catalog.search",
                 "package.ensure",
@@ -4052,7 +4181,7 @@ mod tests {
                 "mcp.call",
             ]
         );
-        assert_eq!(TOOL_NAMES.len(), 29);
+        assert_eq!(TOOL_NAMES.len(), 31);
     }
 
     #[test]
@@ -5231,6 +5360,13 @@ mod tests {
             "{}",
             long.content
         );
+        // One with a length stated, and sound it does not have.
+        let claimed = apply(
+            2,
+            serde_json::json!({"video": {"id": "m-claimed", "path": "/media/real.mp4",
+                "duration": 2_000_000, "has_audio": true}}),
+        );
+        assert!(!claimed.is_error, "{}", claimed.content);
         let videos = &registry.draft.session().draft().materials.videos;
         let bare = videos.iter().find(|video| video.id.as_str() == "m-bare");
         let bare = bare.expect("imported");
@@ -5238,13 +5374,18 @@ mod tests {
         assert_eq!((bare.width, bare.height), (1920, 1080));
         assert_eq!(bare.duration.0, 5_833_333);
         // The test host's files have no sound stream.
-        assert!(!bare.has_audio);
+        assert!(!bare.has_audio && bare.no_sound);
         let own = videos.iter().find(|video| video.id.as_str() == "m-own");
         let own = own.expect("imported");
         assert_eq!(own.kind, "photo");
         assert_eq!((own.width, own.height), (640, 360));
         assert_eq!(own.duration.0, 2_000_000);
+        // A still has no sound to speak of.
+        assert!(!own.no_sound);
         assert!(!videos.iter().any(|video| video.id.as_str() == "m-long"));
+        let claimed = videos.iter().find(|video| video.id.as_str() == "m-claimed");
+        let claimed = claimed.expect("imported");
+        assert!(!claimed.has_audio && claimed.no_sound);
     }
 
     #[test]

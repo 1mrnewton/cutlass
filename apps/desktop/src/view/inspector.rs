@@ -136,14 +136,23 @@ fn tab_labels(panel: Panel) -> &'static [&'static str] {
     }
 }
 
-/// A compound clip holding titles: a Text tab leads the video tabs.
-const COMPOUND_TEXT_TABS: &[&str] = &["Text", "Video", "Audio", "Speed", "Animation", "Adjust"];
+const ANGLES_TAB: &str = "Angles";
+const TEXT_TAB: &str = "Text";
 
-/// The selected clip is a compound clip with titles inside, so its tabs
-/// lead with Text.
-fn leads_with_text(shell: &Shell, panel: Panel) -> bool {
-    matches!(panel, Panel::Main { .. } | Panel::Overlay { .. })
-        && !shell.compound_texts().is_empty()
+/// The tabs before a clip's own: the angles of a multi-camera clip, then
+/// the words of a compound clip's titles.
+fn leading_tabs(shell: &Shell, panel: Panel) -> Vec<&'static str> {
+    if !matches!(panel, Panel::Main { .. } | Panel::Overlay { .. }) {
+        return Vec::new();
+    }
+    let mut tabs = Vec::new();
+    if shell.multicam().is_some() {
+        tabs.push(ANGLES_TAB);
+    }
+    if !shell.compound_texts().is_empty() {
+        tabs.push(TEXT_TAB);
+    }
+    tabs
 }
 
 /// The picked clip's tabs, in the inspector's header, which stays put
@@ -152,7 +161,8 @@ fn leads_with_text(shell: &Shell, panel: Panel) -> bool {
 /// another tab starts it on its first page.
 pub(super) fn clip_tabs(shell: &Shell, ui: &mut Ui, view: &mut ViewState, inspection: &Inspection) {
     let panel = shell.panel().unwrap_or(Panel::Other);
-    let text_first = leads_with_text(shell, panel);
+    let mut labels = leading_tabs(shell, panel);
+    let leading = labels.len();
     let state = &mut view.inspector;
     let pending = state.pending.take();
     if state.clip != inspection.segment_id.as_str() {
@@ -188,8 +198,8 @@ pub(super) fn clip_tabs(shell: &Shell, ui: &mut Ui, view: &mut ViewState, inspec
     }
     if let Some(focus) = pending {
         // A caption's Captions tab comes before the text tabs a menu names.
-        // So does a compound clip's Text tab before the video tabs.
-        state.tab = focus.tab + usize::from(panel == Panel::Caption || text_first);
+        // So do a compound clip's Angles and Text before the video tabs.
+        state.tab = focus.tab + usize::from(panel == Panel::Caption) + leading;
         state.page = focus.page;
         if let Some(section) = focus.section {
             state.open.insert(section.to_owned());
@@ -197,16 +207,14 @@ pub(super) fn clip_tabs(shell: &Shell, ui: &mut Ui, view: &mut ViewState, inspec
     }
     let tab = state.tab;
     // A template is one closed clip with a panel of its own.
-    let labels: &[&str] = if shell.selected_template().is_some() {
+    if shell.selected_template().is_some() {
         state.tab = 0;
-        &["Template"]
-    } else if text_first {
-        COMPOUND_TEXT_TABS
+        labels = vec!["Template"];
     } else {
-        tab_labels(panel)
-    };
+        labels.extend(tab_labels(panel));
+    }
     ui.add_enabled_ui(!inspection.locked, |ui| {
-        tabs(ui, labels, &mut state.tab);
+        tabs(ui, &labels, &mut state.tab);
     });
     if tab != state.tab {
         state.page = 0;
@@ -231,14 +239,16 @@ pub(super) fn clip_panel(
         });
         return;
     }
-    let text_first = leads_with_text(shell, panel);
+    let leading = leading_tabs(shell, panel);
     ui.add_enabled_ui(!inspection.locked, |ui| match panel {
-        Panel::Main { .. } | Panel::Overlay { .. } if text_first && state.tab == 0 => {
-            compound_text_tab(shell, ui, state, inspection);
-        }
         Panel::Main { still } | Panel::Overlay { still } => {
-            // The video tabs count from after a compound clip's Text tab.
-            let shift = usize::from(text_first);
+            match leading.get(state.tab).copied() {
+                Some(ANGLES_TAB) => return super::multicam::angles_tab(shell, ui, state),
+                Some(_) => return compound_text_tab(shell, ui, state, inspection),
+                None => {}
+            }
+            // The video tabs count from after the leading ones.
+            let shift = leading.len();
             state.tab -= shift;
             video_panel(shell, ui, state, inspection, still);
             state.tab += shift;

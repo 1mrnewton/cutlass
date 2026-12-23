@@ -97,7 +97,7 @@ fn reaches_anywhere(draft: &Draft, segment: &mut Segment) -> bool {
 /// times: forward, the start edge is the first source frame and the end
 /// edge the last; a clip that plays `backward` has them the other way
 /// round.
-fn apply_edge(
+pub(super) fn apply_edge(
     segment: &mut Segment,
     edge: TrimEdge,
     time: Micros,

@@ -27,7 +27,11 @@ pub fn set_reverse(
     {
         return Err(EditError::NotVideo);
     }
-    let material_id = super::own::own(draft, track_index, segment_index, &material_id)?;
+    // A compound clip keeps no path, so its cuts go on sharing its draft.
+    let material_id = match draft.materials.get(material_id.as_str()) {
+        Some(MaterialRef::Draft(_)) if path.is_empty() => material_id,
+        _ => super::own::own(draft, track_index, segment_index, &material_id)?,
+    };
     let exists = draft
         .materials
         .videos

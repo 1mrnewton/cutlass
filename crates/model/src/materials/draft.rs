@@ -4,6 +4,7 @@ use serde_json::{Map, Value};
 use super::Crop;
 use crate::draft::Draft;
 use crate::id::MaterialId;
+use crate::multicam::Multicam;
 use crate::template_mark::TemplateRules;
 
 /// A compound clip. `draft` is the nested document, when the file inlines it.
@@ -46,6 +47,16 @@ pub struct MaterialDraft {
         skip_serializing_if = "TemplateRules::is_default"
     )]
     pub template_rules: TemplateRules,
+    /// The clip is a multi-camera clip: which rows of the draft inside are
+    /// its angles, and whose sound is heard. `None` is a plain compound.
+    /// The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_multicam",
+        deserialize_with = "crate::multicam::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub multicam: Option<Multicam>,
     /// The quad sampled from the child picture. Zero keeps the whole picture.
     #[serde(default, skip_serializing_if = "crop_is_clear")]
     pub crop: Crop,

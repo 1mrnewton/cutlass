@@ -119,6 +119,21 @@ impl PlayGain {
         self.known.map_or(0.0, |(_, gain)| gain)
     }
 
+    /// Revision `to` sounds as `from` did, so what was measured of one, or
+    /// is being, holds for the other and nothing is measured again.
+    pub fn carry(&mut self, from: u64, to: u64) {
+        if let Some((known, _)) = &mut self.known
+            && *known == from
+        {
+            *known = to;
+        }
+        if let Some((running, _)) = &mut self.running
+            && *running == from
+        {
+            *running = to;
+        }
+    }
+
     /// Whether a measurement is under way.
     #[must_use]
     pub fn measuring(&self) -> bool {
@@ -179,6 +194,24 @@ fn measured_gain(asked: &GainMeasure) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_silent_edit_keeps_the_gain_and_the_measurement_under_way() {
+        let never = || -> Option<GainMeasure> { panic!("measured again") };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let mut gain = PlayGain {
+            known: Some((3, -4.0)),
+            running: Some((4, receiver)),
+        };
+        // Another revision's news changes nothing.
+        gain.carry(7, 8);
+        gain.carry(4, 5);
+        assert_eq!(gain.gain(5, true, never), -4.0, "still being measured");
+        sender.send(Some(-6.0)).expect("sent");
+        assert_eq!(gain.gain(5, true, never), -6.0);
+        gain.carry(5, 6);
+        assert_eq!(gain.gain(6, true, never), -6.0);
+    }
 
     #[test]
     fn the_movie_sound_takes_the_projects_ceiling_and_target() {

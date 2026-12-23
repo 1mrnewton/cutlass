@@ -412,6 +412,32 @@ fn on_split(
     Ok(())
 }
 
+/// Link each clip of `owner` that no longer plays under any of it, but does
+/// under `other`, to that one.
+pub(super) fn hand_over(
+    draft: &mut Draft,
+    owner: &SegmentId,
+    other: &SegmentId,
+) -> Result<(), EditError> {
+    for dependent in dependent_ids(draft, owner) {
+        if &dependent == other
+            || !owner_excludes(draft, owner, &dependent)?
+            || owner_excludes(draft, other, &dependent)?
+        {
+            continue;
+        }
+        drop_pair(draft, owner, &dependent);
+        push_pair(
+            draft,
+            LinkPair {
+                owner: other.clone(),
+                dependent,
+            },
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn following(
     draft: &Draft,
     owner: &SegmentId,
@@ -435,7 +461,11 @@ pub(super) fn is_carried(draft: &Draft, id: &SegmentId, settings: &LinkageSettin
     linked || segment(draft, id).is_some_and(|clip| !group_mates(draft, clip).is_empty())
 }
 
-fn follow_allows(draft: &Draft, dependent_id: &SegmentId, settings: &LinkageSettings) -> bool {
+pub(super) fn follow_allows(
+    draft: &Draft,
+    dependent_id: &SegmentId,
+    settings: &LinkageSettings,
+) -> bool {
     track_of(draft, dependent_id).is_some_and(|index| settings.follow.allows(&draft.tracks[index]))
 }
 
@@ -735,7 +765,7 @@ fn dependent_ids(draft: &Draft, owner: &SegmentId) -> Vec<SegmentId> {
         .collect()
 }
 
-fn push_pair(draft: &mut Draft, pair: LinkPair) {
+pub(super) fn push_pair(draft: &mut Draft, pair: LinkPair) {
     if let Some(index) = draft
         .relationships
         .iter()
@@ -1112,6 +1142,32 @@ mod tests {
             session.draft().relationships[0].id_to_id,
             vec![pair("a", "b")]
         );
+    }
+
+    #[test]
+    fn followers_one_after_another_make_room_for_each_other() {
+        let (mut session, main, over) = open();
+        let mut requests = vec![place(&main, "a", 0, 1_000_000)];
+        for (id, start) in [("b", 0), ("c", 200_000), ("d", 400_000)] {
+            requests.push(place(&over, id, start, 200_000));
+            requests.push(Request::Link {
+                owner: "a".into(),
+                dependent: id.into(),
+            });
+        }
+        session.apply(0, &requests).unwrap();
+        for start in [50_000, 0] {
+            let revision = session.revision();
+            let to = Request::Move {
+                segment_id: "a".into(),
+                track_id: main.clone(),
+                start: Micros(start),
+            };
+            session.apply(revision, &[to]).unwrap();
+            let clips = session.draft().tracks[1].segments.iter();
+            let starts: Vec<i64> = clips.map(|clip| clip.target.start.0).collect();
+            assert_eq!(starts, [0, 200_000, 400_000].map(|at| at + start));
+        }
     }
 
     #[test]

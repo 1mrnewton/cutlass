@@ -185,6 +185,19 @@ impl TrackAttribute {
     pub fn contains(self, bit: i32) -> bool {
         self.0 & bit == bit
     }
+
+    /// These marks with `bit` on or off.
+    #[must_use]
+    pub const fn with(self, bit: i32, on: bool) -> Self {
+        Self(if on { self.0 | bit } else { self.0 & !bit })
+    }
+
+    /// Whether a row with these marks is silent: muted itself, or by
+    /// another being soloed.
+    #[must_use]
+    pub fn is_muted(self) -> bool {
+        self.contains(Self::MUTE) || self.contains(Self::MUTE_BY_SOLO)
+    }
 }
 
 /// Speed mode. Any int other than 1 is a constant speed.

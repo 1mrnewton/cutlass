@@ -912,6 +912,19 @@ impl Speech for Headless {
             .clip_loudness_now(segment_id)
             .map_err(|error| error.to_string())
     }
+
+    fn line_up(&mut self, ask: &cutlass_agent::SyncAsk) -> Result<String, String> {
+        self.0
+            .borrow_mut()
+            .start_lining_up(ask)
+            .map_err(|error| error.to_string())
+    }
+
+    fn lined_up(&mut self, job_id: &str) -> Result<Option<cutlass_agent::Synced>, String> {
+        let mut shell = self.0.borrow_mut();
+        shell.poll_job();
+        shell.lined_up(job_id).map_err(|error| error.to_string())
+    }
 }
 
 impl Tracking for Headless {
@@ -1065,6 +1078,19 @@ impl Probe {
 }
 
 impl Media for Probe {
+    fn has_sound(&mut self, stored: &str) -> Option<bool> {
+        let file = if Path::new(stored).is_absolute() {
+            PathBuf::from(stored)
+        } else {
+            cutlass_engine::media_in_project(self.project.as_deref()?, stored)?
+        };
+        match cutlass_probe::probe(&file).ok()? {
+            cutlass_probe::Probed::Video { has_audio, .. } => Some(has_audio),
+            cutlass_probe::Probed::Audio { .. } => Some(true),
+            cutlass_probe::Probed::Model { .. } => Some(false),
+        }
+    }
+
     fn probe(&mut self, path: &str) -> Result<MediaInfo, String> {
         if path.starts_with('~') {
             return Err(format!(
@@ -1494,6 +1520,22 @@ mod tests {
     }
 
     #[test]
+    fn the_probe_finds_the_sound_of_a_file_the_project_keeps() {
+        use cutlass_agent::Media;
+        let fixtures = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/containers/mpegts/tests/fixtures");
+        let mut probe = super::Probe {
+            project: Some(fixtures.clone()),
+        };
+        assert_eq!(probe.has_sound("h264_aac.ts"), Some(true));
+        let whole = fixtures.join("h264_aac.ts");
+        assert_eq!(probe.has_sound(whole.to_str().unwrap()), Some(true));
+        assert_eq!(probe.has_sound("gone.ts"), None);
+        assert_eq!(probe.has_sound("../fixtures/h264_aac.ts"), None);
+        assert_eq!(super::Probe::default().has_sound("h264_aac.ts"), None);
+    }
+
+    #[test]
     fn the_probe_names_the_import_type_and_a_movies_sound() {
         use cutlass_agent::Media;
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates");
@@ -1825,6 +1867,46 @@ mod tests {
                 assert!(why.is_none_or(|why| said.contains(why)), "{name}: {said}");
             }
         }
+    }
+
+    /// 16:9 at 480 is 853 across, an odd edge H.264 cannot code: the
+    /// export writes 852 rather than being refused.
+    #[test]
+    fn a_wide_project_exports_at_480() {
+        let project = Project::new("export-480");
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.canvas_config.width = 1920;
+        draft.canvas_config.height = 1080;
+        let color = cutlass_model::MaterialColorConfig {
+            id: "color".into(),
+            is_color_clip: true,
+            solid_color: "0xFF336699".to_owned(),
+            ..cutlass_model::MaterialColorConfig::default()
+        };
+        draft.materials.material_colors.push(color);
+        let range = cutlass_model::TimeRange::new(0, 66_000);
+        draft.tracks[0]
+            .segments
+            .push(cutlass_model::Segment::new("blue", "color", range));
+        draft.duration = cutlass_model::Micros(66_000);
+        cutlass_store::Folder::new(draft).save(&project.0).unwrap();
+        let movie = project.0.join("small.mp4");
+        let input = lines(&[
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+                "params":{"name":"export_start","arguments":{
+                    "input": format!("new {} size=480", movie.display())}}}),
+        ]);
+        let mut output = Vec::new();
+        serve(
+            Some(&project.0),
+            std::io::Cursor::new(input.into_bytes()),
+            &mut output,
+        )
+        .unwrap();
+        let answers = answers(output);
+        assert_eq!(answers[1]["result"]["isError"], false, "{}", answers[1]);
+        assert_eq!(file_size(&movie), (852, 480));
     }
 
     /// A one-second 1 kHz sine at full scale, 48 kHz mono 16-bit.

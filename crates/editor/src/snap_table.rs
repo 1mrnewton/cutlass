@@ -21,7 +21,7 @@ impl SnapTable {
     #[must_use]
     pub fn new(draft: &Draft, ignore: Option<&SegmentId>) -> Self {
         let mut targets = Vec::new();
-        each_target(draft, ignore, &mut |time, kind| {
+        each_target(draft, ignore.as_slice(), &mut |time, kind| {
             targets.push(SnapTarget { time, kind });
         });
         targets.sort_unstable_by_key(|target| (target.time, target.kind.rank()));

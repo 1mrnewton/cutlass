@@ -273,7 +273,7 @@ fn drawn_at(draft: &Draft, time: Micros) -> impl Iterator<Item = (usize, usize, 
             segment.visible
                 && segment.source_range.is_some()
                 && time.0 >= start
-                && time.0 - start < segment.target.duration.0
+                && time.0.saturating_sub(start) < segment.target.duration.0
                 && shows_model(draft, segment)
         })
 }

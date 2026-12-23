@@ -396,6 +396,21 @@ impl Shell {
         self.proxies.readers = (!self.proxies.made.is_empty())
             .then(|| self.readers.with_stand_ins(self.proxies.made.clone()));
         self.preview_cache.borrow_mut().clear();
+        self.angles.reload();
+    }
+
+    /// Draw the proxies wanted of the movies `materials` before the others
+    /// that wait. The one being drawn is finished first.
+    pub(super) fn proxies_first(&mut self, materials: &HashSet<String>) {
+        let proxies = &mut self.proxies;
+        let first: HashSet<&PathBuf> = materials
+            .iter()
+            .filter_map(|material| proxies.by_material.get(material))
+            .collect();
+        proxies
+            .waiting
+            .make_contiguous()
+            .sort_by_key(|wanted| !first.contains(&wanted.source));
     }
 
     /// Look through the project's movies: play the proxies that are in
@@ -708,7 +723,7 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::{Path, PathBuf};
 
     use cutlass_model::{Draft, MaterialVideo, Micros, Segment, TimeRange};
@@ -720,7 +735,7 @@ mod tests {
     use crate::shell::tests::{Temp, shell};
 
     /// A fifth of a second of the engine's pattern picture, 64 by 32.
-    fn source_movie(path: &Path) {
+    pub(crate) fn source_movie(path: &Path) {
         let pattern = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../crates/engine/fixtures/pattern.png");
         let mut draft = cutlass_export::proxy_draft(&pattern, 64, 32, Micros(200_000), 30.0);
@@ -799,6 +814,40 @@ mod tests {
 
     fn ids(ids: &[&str]) -> Vec<String> {
         ids.iter().map(|id| (*id).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_angle_viewers_movies_are_drawn_before_the_others() {
+        let temp = Temp::new();
+        let names = ["a", "b", "c", "d"];
+        let movies = names.map(|name| {
+            let file = temp.path.join(format!("{name}.mp4"));
+            std::fs::write(&file, name).unwrap();
+            movie(name, &file, 3840, 2160)
+        });
+        let folder = temp.path.join("project");
+        project(&folder, movies.to_vec());
+        let mut desktop = desktop(&temp, false);
+        desktop.open_folder(&folder).unwrap();
+        desktop.make_proxy(&ids(&names)).unwrap();
+        let waiting = |desktop: &Shell| -> Vec<String> {
+            let waiting = desktop.proxies.waiting.iter();
+            waiting
+                .map(|wanted| {
+                    let name = wanted.source.file_stem().unwrap();
+                    name.to_string_lossy().into_owned()
+                })
+                .collect()
+        };
+        let before = waiting(&desktop);
+        assert!(before.len() >= 3, "{before:?}");
+        let last = before.last().unwrap().clone();
+        let wanted = [last.clone(), "not a movie here".to_owned()].into();
+        desktop.proxies_first(&wanted);
+        let mut after = before.clone();
+        after.pop();
+        after.insert(0, last);
+        assert_eq!(waiting(&desktop), after, "the others keep their order");
     }
 
     #[test]

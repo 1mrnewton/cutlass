@@ -118,6 +118,33 @@ impl Mixer {
         self.shared.wake.notify_all();
     }
 
+    /// Play `draft` at `revision` from here on in place of the draft
+    /// playing at `from`, keeping what is streamed and going on from it.
+    /// For an edit that cannot be heard. `false`, changing nothing, when
+    /// `from` is not what plays.
+    #[must_use]
+    pub fn adopt(&self, from: u64, draft: &Draft, revision: u64) -> bool {
+        let mut state = lock(&self.shared.state);
+        let Some(job) = state.job.as_ref().filter(|job| job.revision == from) else {
+            return false;
+        };
+        state.job = Some(Arc::new(MixJob {
+            draft: draft.clone(),
+            revision,
+            root: job.root.clone(),
+            start: job.start,
+            end: job.end,
+            mastering: job.mastering,
+        }));
+        true
+    }
+
+    /// What is playing, if anything is.
+    #[must_use]
+    pub fn job(&self) -> Option<Arc<MixJob>> {
+        lock(&self.shared.state).job.clone()
+    }
+
     /// Drop what is streamed and mix nothing.
     pub fn stop(&self) {
         let mut state = lock(&self.shared.state);

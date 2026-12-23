@@ -13,6 +13,7 @@ use cutlass_model::{
 use cutlass_session::{EditError, Request, Session};
 use serde_json::Value;
 
+use crate::angle_view::{angle_lines, angle_mark, without_inside};
 use crate::notes::notes;
 
 /// A compact read of the open draft.
@@ -106,6 +107,8 @@ pub struct SegmentSnapshot {
     pub track: TrackId,
     /// That track's kind word.
     pub kind: String,
+    /// The angle a multi-camera cut shows; `None` for any other clip.
+    pub angle: Option<String>,
     /// What the segment stores beyond a plain clip, and its materials; only
     /// a segment query reads it.
     pub detail: Option<SegmentDetail>,
@@ -120,6 +123,9 @@ pub struct SegmentDetail {
     /// The material the segment plays and each one it refers to: the pool
     /// it is in and its record, without its empty, zero and false values.
     pub materials: Vec<(String, String)>,
+    /// What a multi-camera cut shows and sounds, then its angles, a line
+    /// each; empty for any other clip.
+    pub angles: Vec<String>,
 }
 
 /// A title's boxes on the canvas at one revision.
@@ -259,6 +265,7 @@ impl fmt::Display for QueryView {
                         " {}@{}+{}",
                         segment.id, segment.start.0, segment.duration.0
                     )?;
+                    write_angle(formatter, segment.angle.as_deref())?;
                 }
                 Ok(())
             }
@@ -284,6 +291,9 @@ impl fmt::Display for QueryView {
                     write!(formatter, " transition={effect}+{}", duration.0)?;
                 }
                 if let Some(detail) = &segment.detail {
+                    for line in &detail.angles {
+                        write!(formatter, "\n{line}")?;
+                    }
                     if !detail.changed.is_empty() {
                         write!(formatter, "\nset={}", detail.changed)?;
                     }
@@ -343,6 +353,7 @@ impl fmt::Display for QueryView {
                         segment.duration.0,
                         shown_track(&segment.track)
                     )?;
+                    write_angle(formatter, segment.angle.as_deref())?;
                 }
                 Ok(())
             }
@@ -414,11 +425,20 @@ impl fmt::Display for QueryView {
                         if let Some((effect, duration)) = transition_of(draft, segment) {
                             write!(formatter, " transition={effect}+{}", duration.0)?;
                         }
+                        write_angle(formatter, angle_mark(draft, segment).as_deref())?;
                     }
                 }
                 Ok(())
             }
         }
+    }
+}
+
+/// The angle a multi-camera cut shows, after the clip in a list.
+fn write_angle(formatter: &mut fmt::Formatter<'_>, angle: Option<&str>) -> fmt::Result {
+    match angle {
+        Some(angle) => write!(formatter, "[angle={angle}]"),
+        None => Ok(()),
     }
 }
 
@@ -736,6 +756,13 @@ impl DraftTools {
     #[must_use]
     pub fn session(&self) -> &Session {
         &self.session
+    }
+
+    /// Keep that the movies stored as `files` have no sound track. The
+    /// revision stays.
+    pub(crate) fn note_silent(&mut self, files: &std::collections::HashSet<String>) {
+        self.session
+            .note_silent(|video| files.contains(&video.path));
     }
 
     /// The request ids answered so far, for the tools that come next.
@@ -1131,6 +1158,16 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::CreateCompound { .. } => "create_compound",
         Request::Ungroup { .. } => "ungroup",
         Request::SetInside { .. } => "set_inside",
+        Request::CreateMulticam { .. } => "create_multicam",
+        Request::SetAngle { .. } => "set_angle",
+        Request::SwitchAngle { .. } => "switch_angle",
+        Request::CutAngles { .. } => "cut_angles",
+        Request::SetMulticamSound { .. } => "set_multicam_sound",
+        Request::SlideAngle { .. } => "slide_angle",
+        Request::RenameAngle { .. } => "rename_angle",
+        Request::FlattenMulticam { .. } => "flatten_multicam",
+        Request::JoinCuts { .. } => "join_cuts",
+        Request::RollCut { .. } => "roll_cut",
         Request::InsertTrack { .. } => "insert_track",
         Request::InsertTrackAt { .. } => "insert_track_at",
         Request::RemoveTrack { .. } => "remove_track",
@@ -1325,6 +1362,7 @@ fn segment_snapshot(
         transition: transition_of(draft, segment),
         track: track.id.clone(),
         kind: track.kind.as_str().to_owned(),
+        angle: angle_mark(draft, segment),
         detail: None,
     }
 }
@@ -1354,13 +1392,19 @@ fn segment_detail(draft: &Draft, segment: &Segment) -> SegmentDetail {
     let mut materials = Vec::new();
     for id in std::iter::once(&segment.material_id).chain(&segment.extra_material_refs) {
         if let Some((pool, record)) = find_material(&pools, id.as_str()) {
+            // The angle lines say what is inside a multi-camera clip.
+            let brief = without_inside(pool, record);
             materials.push((
                 pool.to_owned(),
-                cut(&shown_record(pool, record).to_string()),
+                cut(&shown_record(pool, brief.as_ref().unwrap_or(record)).to_string()),
             ));
         }
     }
-    SegmentDetail { changed, materials }
+    SegmentDetail {
+        changed,
+        materials,
+        angles: angle_lines(draft, segment),
+    }
 }
 
 /// The material pools as JSON: each pool's name and its records.
@@ -1674,7 +1718,7 @@ fn name_failed_request(session: &Session, expected: u64, requests: &[Request]) -
 }
 
 /// The fields a request names an existing clip by.
-const CLIP_FIELDS: [&str; 12] = [
+const CLIP_FIELDS: [&str; 13] = [
     "segment_id",
     "segment_ids",
     "source_id",
@@ -1686,18 +1730,37 @@ const CLIP_FIELDS: [&str; 12] = [
     "followers",
     "from",
     "to",
+    "left_id",
     "right_id",
 ];
 
-/// The clip ids `request` names that no clip on `draft` has, in the order
-/// it names them.
+/// The one of [`CLIP_FIELDS`] in which `request` names the clip it makes,
+/// which no clip has yet, and not one it asks for.
+fn made_field(request: &Request) -> Option<&'static str> {
+    match request {
+        Request::AddCaption { .. }
+        | Request::ExtractAudio { .. }
+        | Request::CreateCompound { .. }
+        | Request::CreateMulticam { .. } => Some("segment_id"),
+        Request::Split { .. } | Request::SwitchAngle { .. } => Some("right_id"),
+        _ => None,
+    }
+}
+
+/// The clip ids `request` asks for that no clip on `draft` has, in the
+/// order it names them.
 fn missing_clips(draft: &Draft, request: &Request) -> Vec<SegmentId> {
     let Ok(Value::Object(fields)) = serde_json::to_value(request) else {
         return Vec::new();
     };
+    let made = made_field(request);
     let mut named: Vec<&str> = Vec::new();
+    if let Request::CreateMulticam { angles, .. } = request {
+        let clips = angles.iter().flat_map(|angle| &angle.clips);
+        named.extend(clips.map(|clip| clip.segment_id.as_str()));
+    }
     for (key, value) in &fields {
-        if !CLIP_FIELDS.contains(&key.as_str()) {
+        if !CLIP_FIELDS.contains(&key.as_str()) || made == Some(key.as_str()) {
             continue;
         }
         match value {
@@ -2856,6 +2919,69 @@ mod tests {
             .unwrap_err();
         assert!(!error.to_string().contains("(\""), "{error}");
     }
+
+    /// A request that makes a clip names it too, and no clip has that id
+    /// yet: only the clips it asks for are missing.
+    #[test]
+    fn a_refusal_for_a_missing_clip_does_not_name_the_clip_to_be_made() {
+        let (mut tools, track) = open_tools();
+        let cases = [
+            (
+                serde_json::json!({"op": "create_multicam", "segment_id": "new",
+                "material_id": "new-m", "angles": [
+                    {"id": "angle-1", "clips": [{"segment_id": "a", "start": 0}]},
+                    {"id": "angle-2", "clips": [{"segment_id": "gone", "start": 0}]},
+                    {"id": "angle-3", "clips": [{"segment_id": "lost", "start": 0}]}]}),
+                "(\"gone\", \"lost\")",
+            ),
+            (
+                serde_json::json!({"op": "create_compound", "segment_ids": ["a", "gone"],
+                "segment_id": "new", "material_id": "new-m"}),
+                "(\"gone\")",
+            ),
+            (
+                serde_json::json!({"op": "extract_audio", "source_id": "gone",
+                "track_id": "sound", "segment_id": "new", "material_id": "new-m"}),
+                "(\"gone\")",
+            ),
+            (
+                serde_json::json!({"op": "add_caption", "source_id": "gone",
+                "track_id": "words", "segment_id": "new", "material_id": "new-m",
+                "words": {"text": ["Hi"], "start_time": [0], "end_time": [500]}}),
+                "(\"gone\")",
+            ),
+            (
+                serde_json::json!({"op": "split", "segment_id": "gone",
+                "at": 500_000, "right_id": "new"}),
+                "(\"gone\")",
+            ),
+            (
+                serde_json::json!({"op": "switch_angle", "segment_id": "gone",
+                "at": 500_000, "angle": "angle-2", "right_id": "new"}),
+                "(\"gone\")",
+            ),
+            (
+                serde_json::json!({"op": "join_cuts", "left_id": "gone", "right_id": "a"}),
+                "(\"gone\")",
+            ),
+            (
+                serde_json::json!({"op": "roll_cut", "left_id": "gone", "right_id": "a",
+                "at": 500_000}),
+                "(\"gone\")",
+            ),
+        ];
+        for (asked, named) in cases {
+            let request: Request = serde_json::from_value(asked.clone()).expect("request");
+            let requests = vec![place(&track, "a", 0, 1_000_000), request];
+            let error = tools
+                .apply(apply_input(None, 0, requests, ApplyMode::Commit))
+                .unwrap_err()
+                .to_string();
+            let wanted = format!("no clip has that id {named}. ");
+            assert!(error.contains(&wanted), "{asked}: {error}");
+        }
+    }
+
     #[test]
     fn dry_run_returns_the_revision_it_would_write() {
         let (mut tools, track) = open_tools();

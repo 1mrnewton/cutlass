@@ -15,15 +15,15 @@
 //! onto a canvas the parent's size through the compound's pose (see
 //! [`cutlass_model::GroupPose`]), so nothing is cut at its canvas's edge
 //! and, in 3D, its clips keep their own depth and turn about its pivot.
+//! A multi-camera clip's child is played with only the angle it shows
+//! drawn (see [`cutlass_model::played_inside`]).
 //! Playback does not read `sub_draft_stack`.
 
 use cutlass_compositor::Device;
 use cutlass_effects::PackageStore;
 use cutlass_engine::{DisplayQuarter, ReaderFactory, map_timeline, placement_of};
 use cutlass_gpu::{Affine, Placement};
-use cutlass_model::{
-    Crop, Draft, DraftId, MaterialRef, Micros, Segment, SegmentId, TrackAttribute,
-};
+use cutlass_model::{Crop, Draft, DraftId, MaterialRef, Micros, Segment, TrackAttribute};
 use cutlass_picture::{CpuBytes, Picture, PictureSource, Sample};
 
 use crate::canvas::over_backdrop;
@@ -31,7 +31,7 @@ use crate::frame::{EvalError, Fonts, Snapshot, compose, compose_layers};
 use crate::gpu::{FrameLayers, GpuBackdrop, GpuLayer, GpuSource};
 use crate::media::solid::Placing;
 use crate::media::{
-    CardPlace, OpenClips, PictureTransform, apply_crop, backdrop_for, gpu_cover, gpu_crop,
+    CardPlace, NestKey, OpenClips, PictureTransform, apply_crop, backdrop_for, gpu_cover, gpu_crop,
     place_with, posed_transform,
 };
 
@@ -303,9 +303,10 @@ fn place_child<D: Device>(
         return Ok(None);
     };
     let crop = material.crop;
-    let Some(child) = material.draft.as_deref() else {
+    let Some(child) = pass.clips.played(material, segment) else {
         return Ok(None);
     };
+    let child = &*child;
     if skips_child(draft, child, pass.ancestors) {
         return Ok(None);
     }
@@ -328,8 +329,17 @@ fn place_child<D: Device>(
     if !pass.clips.place_compound() {
         return Ok(None);
     }
+    let key = NestKey::of(draft, material, segment);
     if segment.frameless {
-        return grouped(draft, segment, child, (time, mapped), transform, pass, gpu);
+        return grouped(
+            draft,
+            (segment, &key),
+            child,
+            (time, mapped),
+            transform,
+            pass,
+            gpu,
+        );
     }
     // A flat compound is a group of the parent's layers: its clips in 3D
     // keep their depth under the parent's camera, unless it has its own.
@@ -350,12 +360,12 @@ fn place_child<D: Device>(
         time,
     );
     let child = if gpu {
-        let Some(layers) = child_layers(draft, child, &segment.id, mapped, pass)? else {
+        let Some(layers) = child_layers(draft, child, &key, mapped, pass)? else {
             return Ok(None);
         };
         Child::Gpu(layers, crop)
     } else {
-        let Some(rendered) = child_frame(draft, child, &segment.id, mapped, pass)? else {
+        let Some(rendered) = child_frame(draft, child, &key, mapped, pass)? else {
             return Ok(None);
         };
         let Ok(bytes) = CpuBytes::new(rendered.extent.width, rendered.extent.height, rendered.rgba)
@@ -380,7 +390,7 @@ fn place_child<D: Device>(
 /// compound's crop and canvas backdrop are not used.
 fn grouped<D: Device>(
     draft: &Draft,
-    segment: &Segment,
+    (segment, key): (&Segment, &NestKey),
     child: &Draft,
     (time, mapped): (Micros, Micros),
     transform: PictureTransform,
@@ -407,12 +417,12 @@ fn grouped<D: Device>(
     group.canvas_config.background = None;
     group.group_pose = Some(pose);
     let child = if gpu {
-        let Some(layers) = child_layers(draft, &group, &segment.id, mapped, pass)? else {
+        let Some(layers) = child_layers(draft, &group, key, mapped, pass)? else {
             return Ok(None);
         };
         Child::Gpu(layers, Crop::default())
     } else {
-        let Some(rendered) = child_frame(draft, &group, &segment.id, mapped, pass)? else {
+        let Some(rendered) = child_frame(draft, &group, key, mapped, pass)? else {
             return Ok(None);
         };
         let Ok(bytes) = CpuBytes::new(rendered.extent.width, rendered.extent.height, rendered.rgba)
@@ -433,11 +443,11 @@ fn grouped<D: Device>(
 fn child_frame<D: Device>(
     draft: &Draft,
     child: &Draft,
-    segment: &SegmentId,
+    key: &NestKey,
     time: Micros,
     pass: &mut NestPass<'_, D>,
 ) -> Result<Option<crate::Frame>, EvalError<D::Error>> {
-    let child_clips = pass.clips.child(segment);
+    let child_clips = pass.clips.child(key);
     let chain = descend(pass.ancestors, &draft.id);
     match compose(
         &Snapshot::with_fonts_and_packages(child, pass.fonts, pass.packages),
@@ -458,11 +468,11 @@ fn child_frame<D: Device>(
 fn child_layers<D: Device>(
     draft: &Draft,
     child: &Draft,
-    segment: &SegmentId,
+    key: &NestKey,
     time: Micros,
     pass: &mut NestPass<'_, D>,
 ) -> Result<Option<FrameLayers>, EvalError<D::Error>> {
-    let child_clips = pass.clips.child(segment);
+    let child_clips = pass.clips.child(key);
     let chain = descend(pass.ancestors, &draft.id);
     match compose_layers(
         &Snapshot::with_fonts_and_packages(child, pass.fonts, pass.packages),
@@ -500,7 +510,13 @@ fn covers(start: i64, duration: i64, time: i64) -> bool {
 }
 
 #[cfg(test)]
+mod flatten_tests;
+
+#[cfg(test)]
 mod frameless_tests;
+
+#[cfg(test)]
+mod multicam_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

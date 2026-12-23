@@ -291,7 +291,7 @@ fn clamp_trim(
 /// material. A clip played backward has the two the other way
 /// round. A missing source, a missing duration, or a curve
 /// leaves both edges to the caller.
-fn media_window(draft: &Draft, segment: &Segment) -> Option<(i64, i64)> {
+pub(crate) fn media_window(draft: &Draft, segment: &Segment) -> Option<(i64, i64)> {
     let source = segment.source_range.as_ref()?;
     let speed = constant_speed(draft, segment)?;
     let material = material_limit(draft, segment)?;
@@ -319,7 +319,7 @@ fn media_window(draft: &Draft, segment: &Segment) -> Option<(i64, i64)> {
     Some((earliest, latest))
 }
 
-fn constant_speed(draft: &Draft, segment: &Segment) -> Option<f64> {
+pub(crate) fn constant_speed(draft: &Draft, segment: &Segment) -> Option<f64> {
     let curve = segment.extra_material_refs.iter().any(|id| {
         draft
             .materials

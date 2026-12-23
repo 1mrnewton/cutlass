@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod act;
+mod angle_wall;
 mod animation;
 mod append;
 mod blend_edit;
@@ -42,11 +43,13 @@ mod lane;
 mod library;
 mod mask;
 mod media_place;
+mod multicam;
 mod other_names;
 mod pen;
 mod project_choices;
 mod reorder;
 mod ripple;
+mod roll_drag;
 mod row_group;
 mod ruler;
 mod saved_grade;
@@ -79,6 +82,10 @@ mod voiceover;
 mod zoom;
 
 pub use act::{can_cut_at, clip_under, delete_side, frame_margin};
+pub use angle_wall::{
+    AngleWall, FollowedCut, WALL_PAGE, WallCell, angle_wall, followed_cut, has_multicam,
+    switch_time, wall_page,
+};
 pub use animation::{ClipAnimation, ClipAnimations, animation_choices, clip_animations};
 pub use append::{Append, AppendLane, append_placement, free_row, material_span};
 pub use blend_edit::{blend_request, clip_blend};
@@ -167,6 +174,10 @@ pub use mask::{
     mask_edit_requests, mask_handles, mask_pick, pen_art, text_box,
 };
 pub use media_place::{MediaPlace, extract_request, media_requests, sound_row};
+pub use multicam::{
+    AngleTake, MulticamMiss, MulticamPlan, PlacedTake, PlannedAngles, line_up_plan,
+    multicam_angles, multicam_plan,
+};
 pub use other_names::{Shelved, font_rank, shelf_rank};
 pub use pen::{
     FREEHAND_TOLERANCE, PEN_DRAG_MIN, PenPath, PenPress, STROKE_COLORS, STROKE_WIDTHS, freehand,
@@ -179,6 +190,7 @@ pub use project_choices::{
 };
 pub use reorder::{place_of, reorder_start};
 pub use ripple::{close_gap, delete_clips, gap_at, ripple_delete};
+pub use roll_drag::{RollGesture, RollPlan, one_multicam, roll_gesture, touching};
 pub use row_group::{
     GroupedRow, KindLine, RowGroup, StackClip, focus_after_select, grouped_rows, kind_lines,
     merge_spans, off_bits, row_group, row_off, row_rank, stack_clips,
@@ -214,7 +226,10 @@ pub use sticker_place::{
     STICKER_LENGTH, STICKER_SCALE, StickerFile, StickerPlace, sticker_length, sticker_requests,
 };
 pub use subtitles::{SubtitleFormat, SubtitleMiss, subtitle_request};
-pub use sync::{SyncMiss, SyncPlan, sync_plan, sync_requests};
+pub use sync::{
+    SyncMiss, SyncMoves, SyncPlan, camera_sounds, has_recorder, mute_camera_requests, staying_clip,
+    sync_plan, sync_requests,
+};
 pub use template_fill::{
     FillError, SlotFraming, TEMPLATE_CARD_PREFIX, TemplateFill, fits_slot, fits_slot_alone,
     slot_framing, slot_framing_request, slot_sound_requests, template_clip_fill_requests,

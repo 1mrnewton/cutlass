@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+mod angle_view;
 mod anthropic;
 mod approval;
 mod chat;
@@ -15,6 +16,7 @@ mod chat_file;
 mod delegate;
 mod draft;
 mod forward;
+mod heard;
 mod r#loop;
 pub mod markdown;
 mod mcp;
@@ -30,6 +32,7 @@ mod script;
 mod settings_tool;
 mod skill;
 mod subagent;
+mod sync_tool;
 mod tools;
 mod translate;
 mod view;
@@ -72,6 +75,7 @@ pub use script::{run_script, serve_script};
 pub use settings_tool::{SettingsTool, SettingsToolError, SettingsView};
 pub use skill::{Skill, SkillError, SkillLibrary, SkillPlan, parse_skill_md};
 pub use subagent::{Subagent, SubagentError, SubagentResult, allowed_tools, parent_apply};
+pub use sync_tool::{MOST_SYNC_CLIPS, SyncAsk, SyncJob, Synced, SyncedClip};
 pub use tools::{
     Catalog, Cuts, EXPORT_SIDES, Export, ExportAsk, Frame, HearAsk, Invocation, KeptModel, Media,
     MediaInfo, Packages, Player, RESULT_LIMIT, Registry, SayAsk, SelectAsk, SelectEdge, Selected,

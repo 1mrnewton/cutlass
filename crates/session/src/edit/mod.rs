@@ -18,6 +18,7 @@ mod enhance;
 mod extract;
 mod fade;
 mod fit_text;
+mod flatten;
 mod follow;
 mod frameless;
 mod freeze;
@@ -39,6 +40,7 @@ mod matte;
 mod mirror;
 mod model3d;
 mod move_segment;
+mod multicam;
 mod name;
 mod nest;
 mod own;
@@ -47,6 +49,7 @@ mod placement;
 mod rate;
 mod replace;
 mod reverse;
+mod roll;
 mod rotate;
 mod shape;
 mod slip;
@@ -72,13 +75,19 @@ use cutlass_model::{
 use crate::request::Request;
 
 pub use canvas::{CANVAS_SHAPES, CanvasShape, canvas_for, follow_first_picture, ratio_request};
+pub use flatten::FlattenError;
 pub use grade::{GradePart, grade_parts};
 pub use group::ClipAttributes;
 pub use layer::layer_stack;
 pub use lock::{LOCK_BLUR, MAX_FIT_ZOOM, unlocked};
 pub use move_segment::move_segment;
+pub use multicam::{
+    AngleClip, AngleCut, MAX_ANGLE_CUTS, MAX_ANGLE_NAME, MAX_ANGLES, MulticamError, NewAngle,
+    changed_cut, cut_run,
+};
 pub use place::place;
 pub(crate) use place::{may_run_short, short_source};
+pub use roll::RollError;
 pub use text::{
     BOLD_WIDTH, ITALIC_DEGREE, MAX_CAPTION_STAGGER_MS, NEW_TEXT_SIZE, Pattern as TextPattern,
     text_range_color, text_range_pattern,
@@ -442,6 +451,12 @@ pub enum EditError {
     /// A slip moves which part of the media a clip plays: a still, a
     /// title, an effect or any clip without a source range has none.
     NothingToSlip,
+    /// A request on a multi-camera clip, for the reason inside.
+    Multicam(MulticamError),
+    /// A multi-camera clip was not made plain clips.
+    Flatten(FlattenError),
+    /// A cut was not moved.
+    Roll(RollError),
 }
 
 /// Whether `past` microseconds is less than half a frame of `draft`: a
@@ -853,6 +868,9 @@ impl std::fmt::Display for EditError {
                 );
             }
             Self::TooDeep => "compound clips go at most 24 deep, one inside another",
+            Self::Multicam(why) => return why.fmt(formatter),
+            Self::Flatten(why) => return why.fmt(formatter),
+            Self::Roll(why) => return why.fmt(formatter),
             Self::TooLong => "a clip would end past 24 hours (86400000000 microseconds)",
         };
         formatter.write_str(text)
@@ -1946,6 +1964,62 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
         } => replace::link_media(draft, material_id, path, (*width, *height), *duration),
         // A lane added on purpose may stay empty, so the project keeps
         // its empty lanes when it is opened again.
+        Request::CreateMulticam {
+            segment_id,
+            material_id,
+            angles,
+            angle,
+            sound,
+            follow,
+        } => multicam::create_multicam(
+            draft,
+            &multicam::NewMulticam {
+                segment_id,
+                material_id,
+                angles,
+                angle: angle.as_deref(),
+                sound: sound.as_deref(),
+                follow: *follow,
+            },
+        ),
+        Request::SetAngle { segment_id, angle } => multicam::set_angle(draft, segment_id, angle),
+        Request::SwitchAngle {
+            segment_id,
+            at,
+            angle,
+            right_id,
+        } => multicam::switch_angle(draft, segment_id, *at, angle, right_id),
+        Request::CutAngles {
+            segment_id,
+            cuts,
+            replace,
+        } => multicam::cut_angles(draft, segment_id, cuts, *replace),
+        Request::SetMulticamSound {
+            segment_id,
+            angle,
+            follow,
+        } => multicam::set_multicam_sound(draft, segment_id, angle.as_deref(), *follow),
+        Request::SlideAngle {
+            segment_id,
+            angle,
+            by,
+        } => multicam::slide_angle(draft, segment_id, angle, *by),
+        Request::RenameAngle {
+            segment_id,
+            angle,
+            name,
+        } => multicam::rename_angle(draft, segment_id, angle, name),
+        Request::FlattenMulticam {
+            segment_id,
+            sound_track_id,
+            prefix,
+        } => flatten::flatten_multicam(draft, segment_id, sound_track_id, prefix),
+        Request::JoinCuts { left_id, right_id } => multicam::join_two(draft, left_id, right_id),
+        Request::RollCut {
+            left_id,
+            right_id,
+            at,
+        } => roll::roll_cut(draft, left_id, right_id, *at),
         Request::InsertTrack { track_id, kind } => {
             track::insert_track(draft, track_id, kind)?;
             draft.config.lanes_kept = true;
@@ -2056,10 +2130,43 @@ pub fn apply_all(
     let rows = draft.tracks.iter().map(|track| track.id.clone()).collect();
     let mut carried = BTreeSet::new();
     for request in requests {
-        let before = carry::Before::of(draft);
+        let mut before = carry::Before::of(draft);
         let named = name_record(draft, request);
+        let links = multicam::links_taken_in(draft, request);
         apply_request(draft, named.as_ref().unwrap_or(request))?;
-        let waiting = linkage::after_request(draft, &before, linkage)?;
+        let waiting = match request {
+            // A cut between angles moves nothing and hands its links on
+            // itself, and so does taking the cuts apart.
+            Request::SwitchAngle { .. }
+            | Request::CutAngles { .. }
+            | Request::JoinCuts { .. }
+            | Request::FlattenMulticam { .. } => carry::Waiting::default(),
+            Request::RollCut {
+                left_id, right_id, ..
+            } => {
+                roll::follow(draft, &before.segments, left_id, right_id, linkage)?;
+                carry::Waiting::default()
+            }
+            Request::CreateMulticam { segment_id, .. } => {
+                let waiting = linkage::after_request(draft, &before, linkage)?;
+                multicam::bring_along(draft, &before.segments, segment_id, &links, linkage)?;
+                waiting
+            }
+            _ => linkage::after_request(draft, &before, linkage)?,
+        };
+        // These took what is linked along themselves, so it follows only
+        // what the magnet moves from here.
+        if matches!(
+            request,
+            Request::SwitchAngle { .. }
+                | Request::CutAngles { .. }
+                | Request::JoinCuts { .. }
+                | Request::FlattenMulticam { .. }
+                | Request::RollCut { .. }
+                | Request::CreateMulticam { .. }
+        ) {
+            before = carry::Before::of(draft);
+        }
         magnet::pack(draft, &before, &waiting, linkage)?;
         early::note_carried(draft, linkage, &mut carried);
         note_held_lanes(draft, &mut held);

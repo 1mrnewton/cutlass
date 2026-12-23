@@ -69,13 +69,7 @@ pub(crate) struct DraftSnap<'a> {
 
 impl Snapping for DraftSnap<'_> {
     fn nearest(&self, time: Micros, playhead: Micros, threshold: Micros) -> Option<SnapTarget> {
-        let limit = u64::try_from(threshold.0).ok()?;
-        let mut best = None;
-        consider(&mut best, playhead, SnapKind::Playhead, time.0, limit);
-        each_target(self.draft, self.ignore, &mut |target, kind| {
-            consider(&mut best, target, kind, time.0, limit);
-        });
-        best.map(Best::target)
+        snap(self.draft, time, playhead, threshold, self.ignore)
     }
 }
 
@@ -92,7 +86,24 @@ pub fn snap(
     threshold: Micros,
     ignore: Option<&SegmentId>,
 ) -> Option<SnapTarget> {
-    DraftSnap { draft, ignore }.nearest(time, playhead, threshold)
+    snap_past(draft, time, playhead, threshold, ignore.as_slice())
+}
+
+/// [`snap`], with every segment of `ignore` out of the search.
+pub(crate) fn snap_past(
+    draft: &Draft,
+    time: Micros,
+    playhead: Micros,
+    threshold: Micros,
+    ignore: &[&SegmentId],
+) -> Option<SnapTarget> {
+    let limit = u64::try_from(threshold.0).ok()?;
+    let mut best = None;
+    consider(&mut best, playhead, SnapKind::Playhead, time.0, limit);
+    each_target(draft, ignore, &mut |target, kind| {
+        consider(&mut best, target, kind, time.0, limit);
+    });
+    best.map(Best::target)
 }
 
 /// Snap a moving clip by whichever edge lands nearer a target.
@@ -117,12 +128,12 @@ pub fn snap_span(
 /// These are the snap rules, for a search of the draft and for a table alike.
 pub(crate) fn each_target(
     draft: &Draft,
-    ignore: Option<&SegmentId>,
+    ignore: &[&SegmentId],
     note: &mut impl FnMut(Micros, SnapKind),
 ) {
     for track in &draft.tracks {
         for segment in &track.segments {
-            if ignore.is_some_and(|id| id == &segment.id) {
+            if ignore.contains(&&segment.id) {
                 continue;
             }
             collect_segment(draft, segment, note);

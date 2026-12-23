@@ -188,7 +188,7 @@ pub fn recover_audio(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), Ed
     Ok(())
 }
 
-fn sound_path(video: &MaterialVideo, segment: &Segment) -> (String, bool) {
+pub(super) fn sound_path(video: &MaterialVideo, segment: &Segment) -> (String, bool) {
     if segment.reverse && !video.reverse_path.is_empty() {
         (video.reverse_path.clone(), false)
     } else {
@@ -196,7 +196,7 @@ fn sound_path(video: &MaterialVideo, segment: &Segment) -> (String, bool) {
     }
 }
 
-fn sound_is_separate(draft: &Draft, segment: &Segment) -> bool {
+pub(super) fn sound_is_separate(draft: &Draft, segment: &Segment) -> bool {
     draft
         .relationships
         .iter()

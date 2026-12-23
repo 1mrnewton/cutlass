@@ -19,6 +19,7 @@ use crate::ui;
 use crate::widgets;
 
 mod ai_remove;
+mod angle_viewer;
 mod assistant;
 mod audio;
 mod backgrounds;
@@ -35,6 +36,8 @@ mod markdown;
 mod mask;
 mod model3d;
 mod motion_blur;
+mod multicam;
+mod notice;
 mod reframe;
 mod relight;
 mod remove_bg;
@@ -43,10 +46,14 @@ mod scene;
 mod shape;
 mod space;
 mod speed;
+mod sync;
 mod template;
 mod track_matte;
 
 pub(crate) use markdown::install_fonts;
+use notice::paint_notice;
+#[cfg(test)]
+use notice::{notice_alpha, notice_layer};
 
 /// An imported file's card in the Media and Audio bins: a wide picture, as
 /// the files mostly are.
@@ -244,6 +251,8 @@ pub struct ViewState {
     approval: Option<Approval>,
     /// The Linkage settings dialog is open, with the kinds as ticked so far.
     linkage_kinds: Option<cutlass_model::KindSwitches>,
+    /// The Sync dialog's choice to mute the video's sound, while it is open.
+    sync_mute: Option<bool>,
     /// The model and language picked beside Transcribe while its menu is
     /// open, by id and code; `None` until it opens, when the settings' fill it.
     transcribe_with: Option<(String, String)>,
@@ -394,6 +403,7 @@ impl Default for ViewState {
             local_models: None,
             approval: None,
             linkage_kinds: None,
+            sync_mute: None,
             transcribe_with: None,
             transcribe_search: String::new(),
             export: ExportRequest::default(),
@@ -619,6 +629,9 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
     }
     if view.linkage_kinds.is_some() {
         linkage_dialog(shell, ui, view);
+    }
+    if view.sync_mute.is_some() {
+        sync::dialog(shell, ui, view);
     }
     if shell.wants_speech_model() {
         speech_model_dialog(shell, ui);
@@ -4994,6 +5007,12 @@ fn preview_panel(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
         rect.min + Vec2::new(16.0, 16.0),
         Pos2::new(rect.max.x - 16.0, transport.min.y - 8.0),
     );
+    let (wall, frame) = if shell.angle_viewer_showing() {
+        let (wall, frame) = angle_viewer::split(frame);
+        (Some(wall), frame)
+    } else {
+        (None, frame)
+    };
     let canvas = shell.draft().map(|draft| {
         Vec2::new(
             draft.canvas_config.width.max(1) as f32,
@@ -5111,6 +5130,12 @@ fn preview_panel(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
     } else {
         view.scene_map.drag = None;
         view.scene_map.drawn = None;
+    }
+    if let Some(wall) = wall {
+        angle_viewer::show(shell, ui, wall);
+        if shell.angle_viewer_pending() {
+            ui.ctx().request_repaint();
+        }
     }
     transport_bar(shell, ui, view, transport);
 }
@@ -6266,7 +6291,11 @@ fn transport_bar(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
     // A narrow preview drops what it has no room for: the guides button
     // first, then the zoom buttons, and the timecode keeps the playhead
     // alone.
-    let room = transport_room(rect.width(), live);
+    // The angle viewer's button takes a place on the right from them.
+    let angles = shell.has_multicam()
+        && rect.width() / 2.0 - PLAY_RADIUS - TRANSPORT_GAP >= ROUND_REACH + 120.0;
+    let taken = if angles { 80.0 } else { 0.0 };
+    let room = transport_room(rect.width() - taken, live);
     let font = FontId::monospace(tokens::TIMECODE_SIZE);
     let both = format!("{}  /  {}", shell.timecode(), duration_label(shell));
     let fits = ui
@@ -6346,6 +6375,10 @@ fn transport_bar(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
         next -= 40.0;
         if room.quality {
             quality_button(shell, ui, still.translate(Vec2::new(next, 0.0)));
+        }
+        if angles {
+            let place = if room.quality { next - 40.0 } else { next };
+            angle_viewer::button(shell, ui, still.translate(Vec2::new(place, 0.0)));
         }
         let full = view.preview_full;
         let tip = if full {
@@ -7682,65 +7715,6 @@ const TOOLS_RIGHT: &[Option<(&str, &str)>] = &[
     Some(("zoomIn", "Zoom in")),
 ];
 
-/// The notice as a toast that fades in, holds, then fades out and goes.
-fn paint_notice(shell: &mut Shell, ui: &Ui, center_x: f32, top: f32) {
-    shell.expire_notice();
-    if shell.notice().is_empty() {
-        return;
-    }
-    let age = shell.notice_age();
-    let alpha = notice_alpha(age);
-    let left = crate::shell::NOTICE_SHOWN.saturating_sub(age);
-    if alpha < 1.0 {
-        ui.ctx().request_repaint();
-    } else {
-        ui.ctx()
-            .request_repaint_after(left.saturating_sub(crate::shell::NOTICE_FADE));
-    }
-    let ink = Color32::from_rgb(0x14, 0x14, 0x14).gamma_multiply(alpha);
-    let galley = ui.ctx().fonts_mut(|fonts| {
-        fonts.layout_no_wrap(shell.notice().to_owned(), FontId::proportional(12.0), ink)
-    });
-    let size = galley.size() + Vec2::new(24.0, 12.0);
-    let rect = Rect::from_min_size(Pos2::new(center_x - size.x / 2.0, top), size);
-    let painter = notice_painter(ui.ctx());
-    painter.rect_filled(
-        rect,
-        CornerRadius::same(99),
-        Color32::WHITE.gamma_multiply(alpha),
-    );
-    painter.galley(
-        rect.left_center() + Vec2::new(12.0, -galley.size().y / 2.0),
-        galley,
-        ink,
-    );
-}
-
-/// The toast's own layer, above every panel, ruler, menu and drag: the
-/// tooltip order, moved to the top of it each frame, with the whole window as
-/// its clip so nothing painted later covers it.
-fn notice_painter(ctx: &egui::Context) -> egui::Painter {
-    let layer = notice_layer();
-    ctx.move_to_top(layer);
-    ctx.layer_painter(layer).with_clip_rect(ctx.content_rect())
-}
-
-fn notice_layer() -> egui::LayerId {
-    egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("notice-toast"))
-}
-
-/// How opaque a notice is `age` after it was set: a quick fade in, a hold,
-/// and [`crate::shell::NOTICE_FADE`] out at the end.
-fn notice_alpha(age: std::time::Duration) -> f32 {
-    const FADE_IN: f32 = 0.04;
-    let age = age.as_secs_f32();
-    let shown = crate::shell::NOTICE_SHOWN.as_secs_f32();
-    let fade = crate::shell::NOTICE_FADE.as_secs_f32();
-    let rising = if age < FADE_IN { age / FADE_IN } else { 1.0 };
-    let falling = ((shown - age) / fade).clamp(0.0, 1.0);
-    rising.min(falling)
-}
-
 /// Where this frame's key diamonds keep their hit rects.
 fn key_hits_id() -> egui::Id {
     egui::Id::unique("clip-key-hits")
@@ -8362,18 +8336,30 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
         shell.close_clip_menu();
         return;
     };
+    let cameras = shell.multicam();
+    let angles = multicam::menu_rows(cameras.as_ref());
+    let angle_rows = multicam::menu_entries(&angles);
     // Two or more clips picked: the menu of rows that act on all of them.
     let entries = if shell.selection().len() > 1 {
         let mix = shell.selection_mix();
         crate::menu::multi_entries(mix.sound, mix.compound)
     } else if shell.model_look().is_some() {
         crate::menu::MODEL
+    } else if cameras.is_some() {
+        crate::menu::multicam_entries(shell.recover_audio_enabled())
     } else {
         crate::menu::clip_entries_for(
             &kind,
             shell.recover_audio_enabled(),
             shell.compound_selected(),
         )
+    };
+    let with_transcript;
+    let entries = if shell.picked_cuts().len() > 1 {
+        with_transcript = crate::menu::with_transcript(entries);
+        &with_transcript
+    } else {
+        entries
     };
     // Edit effects picks the clip's one effect, or opens a row for each
     // when it has several. The rows are made for this frame.
@@ -8393,9 +8379,19 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
     } else {
         entries
     };
+    let with_angles = crate::menu::with_children(entries, "angle", &angle_rows);
+    let entries: &[crate::menu::Entry<'_>] = &with_angles;
     let enabled = |id: &str| match id {
+        // These two always answer: what is picked may not do, and only a
+        // press can say why.
+        "multicam" | "sync" => true,
+        "angle" => !angle_rows.is_empty(),
+        id if id.starts_with(multicam::ANGLE_ROW) => {
+            let shown = cameras.as_ref().map(|view| view.shown.as_str());
+            multicam::row_angle(cameras.as_ref(), id)
+                .is_some_and(|angle| Some(angle.id.as_str()) != shown)
+        }
         "edit-effects" => !effects.is_empty(),
-        "sync" => shell.sync_enabled(),
         "auto-beats" => shell.auto_beats_enabled(),
         "edit-freeze" => shell.freeze_enabled(),
         "edit-reverse" => shell.reverse_enabled(),
@@ -8448,10 +8444,9 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
             "flip" => shell.toggle_mirror(),
             "deactivate" => shell.toggle_active(),
             "open-file" => shell.reveal_selected_file(),
-            "replace" => {
+            "replace" => shell.ensure_replaceable().map(|()| {
                 view.wants_replace = true;
-                Ok(())
-            }
+            }),
             "compound" => shell.create_compound(),
             "render-preview" => shell.render_selected(false),
             "render-full" => shell.render_selected(true),
@@ -8465,7 +8460,18 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
             }
             "open-compound" => shell.open_compound(),
             "preprocess-compound" => shell.precompile_selected(),
-            "sync" => shell.start_sync(),
+            "sync" => sync::begin(shell, view),
+            "multicam" => shell.start_multicam(),
+            "flatten-multicam" => shell.flatten_multicam(),
+            "join-cut" => shell.remove_cut(),
+            "join-cuts" => shell.remove_cuts(),
+            "angle-viewer" => shell.toggle_angle_viewer(),
+            id if id.starts_with(multicam::ANGLE_ROW) => {
+                match multicam::row_angle(cameras.as_ref(), id) {
+                    Some(angle) => shell.set_angle(&angle.id),
+                    None => Ok(()),
+                }
+            }
             "auto-beats" => shell.auto_beats(),
             "edit-effects" => match effects.first() {
                 Some(effect) => shell.edit_clip_effect(&effect.segment_id),
@@ -10433,7 +10439,12 @@ fn paint_clip(
         paint_speed_curve(ui, area, visible, curve);
     }
     let span = format!(
-        "{} · {}–{}",
+        "{}{} · {}–{}",
+        if clip.multicam {
+            "Multi-camera clip, "
+        } else {
+            ""
+        },
         clip.name,
         shell.timecode_at(start),
         shell.timecode_at(Micros(start.0.saturating_add(duration.0)))
@@ -10816,9 +10827,19 @@ fn drag_clip_edge(
             .with(("clip-edge", index, clip.id.as_str(), edge_name(edge))),
         Sense::drag(),
     );
-    response.clone().on_hover_text(&clip.name);
-    if response.hovered() || response.dragged_by(egui::PointerButton::Primary) {
-        ui.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    let dragged = response.dragged_by(egui::PointerButton::Primary);
+    if response.hovered() || dragged {
+        // The hint and the pointer say what a press would do now.
+        ui.set_cursor_icon(if shell.edge_rolls(&clip.id, edge) {
+            egui::CursorIcon::ResizeColumn
+        } else {
+            egui::CursorIcon::ResizeHorizontal
+        });
+        let hint = shell.shared_edge(&clip.id, edge).map_or_else(
+            || clip.name.clone(),
+            |cameras| format!("{}\n{}", clip.name, multicam::edge_hint(cameras)),
+        );
+        response.clone().on_hover_text(hint);
     }
     if response.drag_started_by(egui::PointerButton::Primary)
         && let Some(pos) = pointer_pos(ui, &response)
@@ -11104,11 +11125,13 @@ fn slip_label(shift: i64) -> String {
 
 /// The keys held now, for the drag under way: Shift keeps it on one axis,
 /// and the primary key (Command on a Mac, Control elsewhere) lets go of
-/// snapping.
+/// snapping. Option (Alt elsewhere) rolls an edge that would trim, and
+/// trims one that would roll.
 fn drag_keys(ui: &Ui) -> cutlass_editor::DragKeys {
     ui.input(|input| cutlass_editor::DragKeys {
         lock_axis: input.modifiers.shift,
         no_snap: input.modifiers.command,
+        other_edge: input.modifiers.alt,
     })
 }
 
@@ -15301,7 +15324,10 @@ mod tests {
 
     #[test]
     fn a_notice_fades_in_holds_and_fades_out() {
-        let at = |ms| notice_alpha(std::time::Duration::from_millis(ms));
+        let at = |ms| {
+            let age = std::time::Duration::from_millis(ms);
+            notice_alpha(age, crate::shell::NOTICE_SHOWN)
+        };
         assert_eq!(at(0), 0.0);
         assert_eq!(at(100), 1.0);
         assert_eq!(at(1_900), 1.0);
@@ -18286,7 +18312,7 @@ mod tests {
         }
     }
 
-    fn text_pos(output: &egui::FullOutput, wanted: &str) -> Option<Pos2> {
+    pub(super) fn text_pos(output: &egui::FullOutput, wanted: &str) -> Option<Pos2> {
         for clipped in &output.shapes {
             if let Some(pos) = shape_pos(&clipped.shape, wanted) {
                 return Some(pos);

@@ -7,6 +7,7 @@
 //! through this, so the desktop and the phones hear the same thing.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use cutlass_eval::{Heard, ReaderFactory};
 use cutlass_model::{Draft, Micros};
@@ -208,6 +209,26 @@ impl Transport {
         });
     }
 
+    /// Take on an edit of the draft playing that cannot be heard: the
+    /// stream runs on and the edit does not restart it at the next
+    /// [`Self::tick`]. The caller says so, as with
+    /// [`cutlass_eval::sounds_same`] over [`Self::playing`]. `false`,
+    /// changing nothing, when `from` is not the revision playing.
+    pub fn adopt(&mut self, from: u64, draft: &Draft, revision: u64) -> bool {
+        self.stream.is_some()
+            && self
+                .mixer
+                .as_ref()
+                .is_some_and(|mixer| mixer.adopt(from, draft, revision))
+    }
+
+    /// What the stream is playing: the draft as it was last taken on.
+    #[must_use]
+    pub fn playing(&self) -> Option<Arc<MixJob>> {
+        self.stream?;
+        self.mixer.as_ref()?.job()
+    }
+
     /// Queue `frames` of the mix at `at`, for a scrub or a host with no
     /// stream.
     pub fn queue(&mut self, program: Program<'_>, at: Micros, frames: u32) {
@@ -235,7 +256,8 @@ impl Transport {
     /// frame, lands on the heard time, and then leans toward it. Past `end`
     /// play stops there, or wraps to the start when `looping`. An empty
     /// timeline stops at zero. A draft changed while playing restarts the
-    /// stream at the playhead, so the edit is heard.
+    /// stream at the playhead, so the edit is heard, unless
+    /// [`Self::adopt`] took it on.
     pub fn tick(
         &mut self,
         program: Program<'_>,
@@ -374,6 +396,9 @@ fn follow_audio(wall: i64, heard: i64) -> i64 {
         wall.saturating_add(drift / AUDIO_PULL)
     }
 }
+
+#[cfg(test)]
+mod live_tests;
 
 #[cfg(test)]
 mod tests {

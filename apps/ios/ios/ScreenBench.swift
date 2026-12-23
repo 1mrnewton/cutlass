@@ -1,4 +1,5 @@
 #if DEBUG
+import Photos
 import SwiftUI
 import UIKit
 
@@ -24,8 +25,16 @@ import UIKit
 /// - `importing`: Export waits while clips come in, and an edit made while
 ///   an export has the project says that it was not done.
 /// - `broken`: a project listed but not opening keeps its reason on screen.
+/// - `twins`: a library video brought in twice at once, for the main row and
+///   over it, is two clips with a file each, and a write to a name in use
+///   leaves the file there. Needs a video in the photo library and leave to
+///   read it.
+/// - `missing`: with the second clip's file gone, Export says which it is and
+///   writes no movie.
+/// - `sticker`: a small PNG file of 144 megapixels is refused as a sticker,
+///   and one kept by an earlier build is not decoded for its tile.
 ///
-/// All but `replace` and `notice` read the accessibility tree, which the system builds only
+/// All but `replace`, `notice`, `twins` and `sticker` read the accessibility tree, which the system builds only
 /// when asked. In the simulator, before the launch:
 /// `simctl spawn <device> defaults write com.apple.Accessibility
 /// ApplicationAccessibilityEnabled -bool true`.
@@ -103,6 +112,9 @@ enum ScreenBench {
             case "access": await access(model)
             case "notice": await notice(model)
             case "importing": await importing(model)
+            case "twins": await twins(model)
+            case "sticker": await sticker(model)
+            case "missing": await missing(hands)
             default: expect(false, "a check named \(check ?? "")")
             }
         }
@@ -181,6 +193,111 @@ enum ScreenBench {
         expect(model.notice != nil, "a refused split shows why")
         expect(Spoken.last == model.notice?.text, "and says it to VoiceOver")
         await picture("notice")
+    }
+
+    private static func twins(_ model: EditorModel) async {
+        guard let asset = PHAsset.fetchAssets(with: .video, options: nil).firstObject,
+              let resource = try? LibraryFile.resource(of: asset)
+        else { return expect(false, "a video in the photo library") }
+        let before = files()
+        let clipsBefore = model.lanes.flatMap(\.clips).count
+        async let first: Void = model.placeLibraryVideo(asset, .main, part: nil)
+        async let second: Void = model.placeLibraryVideo(asset, .overlay, part: nil)
+        do { try await first } catch { say("the first: \(error)") }
+        do { try await second } catch { say("the second: \(error)") }
+        await nap(3)
+        let brought = files().subtracting(before)
+        say("files \(brought.sorted())")
+        expect(model.lanes.flatMap(\.clips).count == clipsBefore + 2, "two clips came in")
+        expect(brought.count == 2, "each has its own file")
+
+        let taken = FileManager.default.temporaryDirectory.appending(path: "twins.mov")
+        try? Data("another item".utf8).write(to: taken)
+        var refused = false
+        do { try await LibraryFile.write(resource, to: taken) } catch { refused = true }
+        expect(refused, "a write to a name in use is refused")
+        expect((try? Data(contentsOf: taken)) == Data("another item".utf8), "the file under that name stays")
+        try? FileManager.default.removeItem(at: taken)
+    }
+
+    private static func sticker(_ model: EditorModel) async {
+        let side = 12_000
+        let folder = FileManager.default.temporaryDirectory
+        let (small, huge) = (folder.appending(path: "bench small.png"), folder.appending(path: "bench huge.png"))
+        guard blank(side: 64, to: small), blank(side: side, to: huge) else {
+            return expect(false, "the test pictures were written")
+        }
+        defer {
+            try? FileManager.default.removeItem(at: small)
+            try? FileManager.default.removeItem(at: huge)
+        }
+        var mine: [OwnStickerChoice] = []
+        model.importOwnStickers([huge]) { mine = $0 }
+        await nap(1)
+        say("said \(model.notice?.text ?? "nothing")")
+        expect(!mine.contains { $0.name.hasPrefix("bench huge") }, "a picture too large is refused")
+        for sticker in mine where sticker.name.hasPrefix("bench") { model.removeOwnSticker(sticker.fileName) { _ in } }
+
+        model.importOwnStickers([small]) { mine = $0 }
+        await nap(1)
+        guard let kept = mine.first(where: { $0.name == "bench small" }) else {
+            return expect(false, "a small one is kept")
+        }
+        let old = URL(filePath: kept.path).deletingLastPathComponent().appending(path: "bench old.png")
+        try? FileManager.default.copyItem(at: huge, to: old)
+        model.ownStickers { mine = $0 }
+        await nap(1)
+        for sticker in mine where sticker.name.hasPrefix("bench") {
+            let before = CoreMLBench.footprint().peak
+            _ = model.ownStickerPoster(sticker)
+            await nap(4)
+            let grew = (CoreMLBench.footprint().peak - before) / 1_000_000
+            say("\(sticker.name): tile \(model.ownStickerPoster(sticker) == nil ? "none" : "drawn"), the peak grew \(grew) MB")
+            expect(grew < 50, "its tile takes little memory")
+            if sticker.name == "bench small" { expect(model.ownStickerPoster(sticker) != nil, "it has a tile") }
+        }
+        for sticker in mine where sticker.name.hasPrefix("bench") { model.removeOwnSticker(sticker.fileName) { mine = $0 } }
+        await nap(1)
+        expect(!mine.contains { $0.name.hasPrefix("bench") }, "both can be deleted")
+    }
+
+    private static func missing(_ hands: Hands) async {
+        guard let project = listProjects(root: Places.root).first(where: { $0.name == projectName })
+        else { return expect(false, "the project is listed") }
+        try? FileManager.default.removeItem(
+            at: URL(filePath: project.path).appending(path: "Resources/photo 2.png"))
+        hands.export(true)
+        await nap(2)
+        _ = find { $0.accessibilityLabel == "Export" && $0.accessibilityTraits.contains(.button) }?
+            .accessibilityActivate()
+        await nap(6)
+        dump()
+        expect(find { $0.accessibilityLabel?.contains("photo 2.png at 0:03") == true } != nil,
+               "the sheet names the clip")
+        expect(find { $0.accessibilityLabel == "Share" } == nil, "no movie is offered")
+        await picture("missing")
+    }
+
+    /// Write a black 1-bit PNG `side` pixels square to `file`.
+    private static func blank(side: Int, to file: URL) -> Bool {
+        let row = (side + 7) / 8
+        guard let data = CGDataProvider(data: Data(count: row * side) as CFData),
+              let image = CGImage(
+                width: side, height: side, bitsPerComponent: 1, bitsPerPixel: 1, bytesPerRow: row,
+                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: 0),
+                provider: data, decode: nil, shouldInterpolate: false, intent: .defaultIntent),
+              let sink = CGImageDestinationCreateWithURL(file as CFURL, "public.png" as CFString, 1, nil)
+        else { return false }
+        CGImageDestinationAddImage(sink, image, nil)
+        return CGImageDestinationFinalize(sink)
+    }
+
+    /// The names in the test project's `Resources`.
+    private static func files() -> Set<String> {
+        guard let project = listProjects(root: Places.root).first(where: { $0.name == projectName })
+        else { return [] }
+        let folder = URL(filePath: project.path).appending(path: "Resources")
+        return Set((try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? [])
     }
 
     private static func importing(_ model: EditorModel) async {

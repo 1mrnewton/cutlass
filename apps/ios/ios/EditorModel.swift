@@ -64,6 +64,9 @@ final class EditorModel {
     private(set) var isPlaying = false
     private(set) var isOpening = true
     private(set) var isImporting = false
+    /// Why the project did not open. This model never will: `of` makes
+    /// another for the next try.
+    private(set) var failedOpen: String?
     private(set) var notice: Notice?
     var selectedClip: String? {
         didSet {
@@ -341,7 +344,10 @@ final class EditorModel {
                     self.reload()
                     self.findMissingFaces()
                 case let .failure(error):
-                    self.show(error)
+                    // Files are named from the project's own folder.
+                    let reason = Self.words(error).replacing(project + "/", with: "")
+                    self.say(reason)
+                    self.failedOpen = reason
                 }
                 self.isOpening = false
             }
@@ -1694,11 +1700,11 @@ final class EditorModel {
     }
 
     func show(_ error: Error) {
-        if case let EditorError.Failed(message) = error {
-            say(message)
-        } else {
-            say(error.localizedDescription)
-        }
+        say(Self.words(error))
+    }
+
+    private static func words(_ error: Error) -> String {
+        if case let EditorError.Failed(message) = error { message } else { error.localizedDescription }
     }
 
     /// Run one edit, save the project, and redraw, off the main thread. A

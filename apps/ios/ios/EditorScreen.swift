@@ -105,7 +105,7 @@ struct EditorScreen: View {
         let _ = Built.screen()
         editor
             .onChange(of: model.isOpening, initial: true) { _, opening in
-                guard !opening else { return }
+                guard !opening, model.failedOpen == nil else { return }
                 if starting?.kind == .textToSpeech {
                     model.say("Type the words to say, then tap the check")
                     panel = .text(nil)
@@ -177,7 +177,7 @@ struct EditorScreen: View {
     /// The system's bar over the editor: Home, the project's name, Export.
     private var editor: some View {
         NavigationStack {
-            workspace
+            page
                 .navigationTitle(name)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -191,6 +191,25 @@ struct EditorScreen: View {
                     }
                     ToolbarItem(placement: .topBarTrailing) { exportButton }
                 }
+        }
+    }
+
+    /// The editor, or why there is none.
+    @ViewBuilder private var page: some View {
+        if let reason = model.failedOpen {
+            ContentUnavailableView {
+                Label("This project did not open", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(reason)
+            } actions: {
+                Button("Back to Home", action: home)
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .tint(Palette.button)
+                    .foregroundStyle(Palette.buttonInk)
+            }
+        } else {
+            workspace
         }
     }
 

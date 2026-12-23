@@ -62,21 +62,30 @@ struct ExportSheet: View {
     private static let rates = exportRates()
 
     var body: some View {
-        VStack(spacing: 20) {
+        VStack(spacing: 0) {
             header
-            switch phase {
-            case .choosing: choosing
-            case let .cleaning(step, share): cleaning(step, share)
-            case let .writing(share): writing(share)
-            case .saving: writing(1)
-            case let .finished(file, saved): finished(file, saved: saved)
-            case let .failed(message): failed(message)
+                .padding(.horizontal, 20)
+            // Close stays in place, and the rest scrolls when the screen is
+            // too low for it, as a phone on its side is.
+            ScrollView {
+                Group {
+                    switch phase {
+                    case .choosing: choosing
+                    case let .cleaning(step, share): cleaning(step, share)
+                    case let .writing(share): writing(share)
+                    case .saving: writing(1)
+                    case let .finished(file, saved): finished(file, saved: saved)
+                    case let .failed(message): failed(message)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 20)
+                .padding(.bottom, 24)
             }
+            .scrollBounceBehavior(.basedOnSize)
         }
         .foregroundStyle(Palette.text)
-        .padding(.horizontal, 20)
         .padding(.top, 16)
-        .padding(.bottom, 24)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(Palette.panel)
         .presentationDetents([.height(phase == .choosing ? (makeTemplate == nil ? 540 : 592) : 280)])

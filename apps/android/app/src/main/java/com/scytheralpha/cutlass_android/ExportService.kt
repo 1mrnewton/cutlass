@@ -95,7 +95,10 @@ class ExportService : Service() {
     }
 
     override fun onDestroy() {
-        running = false
+        // Not while the next export's service is on its way in: an end and
+        // a begin close together bring this call after the begin, and the
+        // new service would take the export for over and stop itself.
+        if (!asked) running = false
         super.onDestroy()
     }
 

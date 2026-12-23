@@ -125,6 +125,28 @@ class ExportServiceTest {
         waitFor("the service is gone") { !foreground() }
     }
 
+    @Test
+    fun an_export_begun_as_the_last_one_lets_go_is_held_too() {
+        ExportService.begin(context, "Test") {}
+        waitFor("the service runs in the foreground") { foreground() }
+        // On the main thread, so the first service's end cannot run between
+        // the two: it arrives after the second export has begun.
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            ExportService.end(context)
+            ExportService.begin(context, "Test") {}
+        }
+        // Long enough for the old service to go and the new one to start.
+        Thread.sleep(3_000)
+        try {
+            assertTrue("the second export is held", foreground())
+        } finally {
+            ExportService.end(context)
+            waitFor("the service is gone") { !foreground() }
+            // The app in front starts Android's count of the service's time again, for the tests after this one.
+            ActivityScenario.launch(ComponentActivity::class.java).close()
+        }
+    }
+
     /** The ids of this app's notifications on show. */
     private fun shown(): List<Int> =
         context.getSystemService(NotificationManager::class.java).activeNotifications.map { it.id }

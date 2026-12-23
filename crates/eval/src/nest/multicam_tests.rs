@@ -534,3 +534,44 @@ fn touching_cuts_sound_as_the_uncut_clip() {
         }
     }
 }
+
+#[test]
+fn a_request_that_sets_an_angle_changes_the_revision_and_the_picture() {
+    use cutlass_session::{AngleCut, Request, Session};
+    let mut session = Session::open(multicam(&[(0, 4 * SECOND, 0, "a-red")]));
+    let mut clips = OpenClips::new();
+    let first = session.revision();
+    assert_eq!(
+        picture_with(session.draft(), SECOND, &mut clips, first),
+        RED
+    );
+    let set = Request::SetAngle {
+        segment_id: "cut-0".into(),
+        angle: "a-green".to_owned(),
+    };
+    let second = session.apply(first, &[set]).unwrap();
+    assert_ne!(second, first);
+    assert_eq!(
+        picture_with(session.draft(), SECOND, &mut clips, second),
+        GREEN
+    );
+    let cut = |at, angle: &str| AngleCut {
+        at: Micros(at),
+        angle: angle.to_owned(),
+        segment_id: "".into(),
+    };
+    let list = Request::CutAngles {
+        segment_id: "cut-0".into(),
+        cuts: vec![cut(0, "a-red"), cut(2 * SECOND, "a-green")],
+        replace: true,
+    };
+    let third = session.apply(second, &[list]).unwrap();
+    let mut at = |time| picture_with(session.draft(), time, &mut clips, third);
+    assert_eq!([at(SECOND), at(3 * SECOND)], [RED, GREEN]);
+    let fourth = session.undo().unwrap();
+    assert_ne!(fourth, third);
+    assert_eq!(
+        picture_with(session.draft(), SECOND, &mut clips, fourth),
+        GREEN
+    );
+}

@@ -383,6 +383,19 @@ jobs:
               echo "the APK has no lib/$abi/libcutlass_ffi_bindings.so" >&2
               exit 1
             fi
+            # Gradle only warns when it cannot strip the library, and every
+            # phone then downloads names it has no use for. They belong in
+            # the bundle, where Play reads crash reports with them.
+            unzip -p dist/Cutlass.apk "lib/$abi/libcutlass_ffi_bindings.so" > "$RUNNER_TEMP/packed.so"
+            sections=$("$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-readelf -S "$RUNNER_TEMP/packed.so")
+            if grep -q '[.]symtab' <<< "$sections"; then
+              echo "lib/$abi/libcutlass_ffi_bindings.so still has its symbols" >&2
+              exit 1
+            fi
+            if ! unzip -l "$RUNNER_TEMP/Cutlass.aab" | grep -q "debugsymbols/$abi/libcutlass_ffi_bindings.so"; then
+              echo "the AAB has no symbols for lib/$abi/libcutlass_ffi_bindings.so" >&2
+              exit 1
+            fi
           done
       - name: Say how Android is published
         run: |

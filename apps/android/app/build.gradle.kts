@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -17,7 +19,25 @@ val workspaceVersion: String = workspaceVersionParts.value.substringAfter('"').r
 val workspaceVersionCode: Int = workspaceVersionParts.groupValues.subList(1, 4).map(String::toInt)
     .let { (major, minor, patch) -> major * 1_000_000 + minor * 1_000 + patch }
 
+// The NDK whose tools strip the libraries: the one build-rust.sh builds with,
+// which is ANDROID_NDK_HOME, else the newest installed. Left alone, Gradle
+// looks for the one version it was made with, and without it packs the Rust
+// library with all its symbols, 16 MB a processor, and only a warning.
+val ndkFolder: File? = System.getenv("ANDROID_NDK_HOME")?.let(::File)?.takeIf(File::isDirectory)
+    ?: androidComponents.sdkComponents.sdkDirectory.get().dir("ndk").asFile
+        .listFiles { folder -> folder.resolve("source.properties").isFile }
+        ?.maxWithOrNull { a, b ->
+            fun parts(folder: File) = folder.name.split('.', '-').map { it.toIntOrNull() ?: 0 }
+            parts(a).zip(parts(b)) { x, y -> x.compareTo(y) }.firstOrNull { it != 0 } ?: 0
+        }
+
 android {
+    ndkFolder?.let { folder ->
+        ndkPath = folder.path
+        // Gradle leaves out a folder of any version but the one named here.
+        ndkVersion = Properties().apply { folder.resolve("source.properties").inputStream().use(::load) }
+            .getProperty("Pkg.Revision")
+    }
     namespace = "com.scytheralpha.cutlass_android"
     compileSdk {
         version = release(37)
@@ -62,6 +82,9 @@ android {
         }
         release {
             signingConfig = signingConfigs.findByName("release")
+            // The names taken out of the library go in the bundle beside it,
+            // for Play to read crash reports with; phones do not get them.
+            ndk { debugSymbolLevel = "SYMBOL_TABLE" }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

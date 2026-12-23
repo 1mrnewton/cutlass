@@ -104,7 +104,7 @@ mod tests {
             name: "العربية".to_owned(),
             right_to_left: true,
         };
-        assert_eq!(languages().len(), 14);
+        assert_eq!(languages().len(), cutlass_ffi::languages().len());
         assert!(languages().contains(&arabic));
         assert_eq!(
             set_language(String::new(), vec!["ar-EG".to_owned()]),

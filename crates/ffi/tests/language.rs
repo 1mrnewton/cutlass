@@ -62,7 +62,7 @@ fn the_list_has_every_language_by_its_own_name_and_direction() {
     ] {
         assert!(all.contains(&known), "no {known:?} in {all:?}");
     }
-    assert_eq!(all.len(), 14);
+    assert_eq!(all.len(), cutlass_i18n::languages().len());
     // The names are the same whatever the app is shown in.
     set_language("ar", &[]);
     assert_eq!(listed(languages()), all);

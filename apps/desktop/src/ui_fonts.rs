@@ -314,9 +314,11 @@ mod tests {
                 assert_eq!(shown, format!("{} (needs a font)", language.tag()));
             }
         }
-        let own = ["en", "de", "es", "fr", "id", "it", "pt-BR", "ru"];
-        for language in cutlass_i18n::languages() {
-            assert_eq!(draws_itself(*language), own.contains(&language.tag()));
+        for own in ["en", "de", "es", "fr", "id", "it", "pt-BR", "ru"] {
+            assert!(draws_itself(language(own)), "{own}");
+        }
+        for other in ["ar", "hi", "ja", "ko", "zh-CN", "zh-TW"] {
+            assert!(!draws_itself(language(other)), "{other}");
         }
         // Water alone is not Japanese.
         assert!(!draws(language("ja"), &windows()));

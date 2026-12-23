@@ -166,9 +166,9 @@ language-direction = ltr
 ```
 
 That is all: no line of code changes, and the language is in `languages()` at
-the next build. `a_language_is_added_by_adding_its_folder` holds this. The
-crate's tests name the languages the app ships, so add the tag to `TAGS` in
-`src/tests.rs` once it is meant to stay.
+the next build. `a_language_is_added_by_adding_its_folder` holds this. No test
+may count the languages or list all of them, or the next one breaks it: ask
+`languages()`, and name only those the test is about.
 
 A language with more than one written form in use, such as Chinese, may also
 need a rule in `Catalog::closest`, which picks one for the system's tag.
@@ -180,8 +180,8 @@ needed. A language that draws Han characters its own way needs a line in
 `Han::of_language` in `cutlass-playback`.
 
 Plurals come from `intl_pluralrules`, whose data misreads a few languages.
-`src/plural.rs` says which and puts them right; for a new language, add its rule
-to `expected_plural` in the tests to have it checked.
+`src/plural.rs` says which and puts them right. For a new language you may add
+its rule to `expected_plural` in the tests, to have it checked too.
 
 ## The glossary
 

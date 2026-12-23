@@ -8,12 +8,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use fluent_bundle::FluentValue;
+use unic_langid::{CharacterDirection, LanguageIdentifier};
 
 use crate::catalog::{Catalog, Folder};
 use crate::support::format;
 use crate::{CATALOG, EMBEDDED, Language, both, choose, current, languages, matches, text, within};
 use crate::{scan, t};
 
+/// The languages the app shipped with first. A new one is found without a line
+/// here, and nothing in this file may name how many there are.
 const TAGS: [&str; 14] = [
     "en", "ar", "de", "es", "fr", "hi", "id", "it", "ja", "ko", "pt-BR", "ru", "zh-CN", "zh-TW",
 ];
@@ -48,12 +51,17 @@ fn fill(catalog: &Catalog, tag: &str, key: &str, variables: &[(&str, FluentValue
 #[test]
 fn every_registered_language_names_itself() {
     let tags: Vec<&str> = languages().iter().map(|language| language.tag()).collect();
-    assert_eq!(tags, TAGS);
+    assert_eq!(tags.first(), Some(&"en"));
+    for tag in TAGS {
+        assert!(tags.contains(&tag), "{tag} is gone: {tags:?}");
+    }
     let names: BTreeSet<&str> = languages().iter().map(|language| language.name()).collect();
-    assert_eq!(names.len(), TAGS.len(), "{names:?}");
+    assert_eq!(names.len(), tags.len(), "{names:?}");
     for language in languages() {
         assert_ne!(language.name(), language.tag());
-        assert_eq!(language.rtl(), language.tag() == "ar");
+        let known: LanguageIdentifier = language.tag().parse().unwrap();
+        let rtl = known.character_direction() == CharacterDirection::RTL;
+        assert_eq!(language.rtl(), rtl, "{}", language.tag());
     }
     assert_eq!(language("pt-br").name(), "Português (Brasil)");
 }
@@ -203,17 +211,19 @@ fn expected_plural(tag: &str, number: f64) -> Option<&'static str> {
 #[test]
 fn every_language_counts_as_the_cldr_says() {
     let forms = "menu-n = { $n ->\n [zero] zero\n [one] one\n [two] two\n [few] few\n [many] many\n *[other] other\n }";
-    let folders: Vec<(&str, &str)> = TAGS.iter().map(|tag| (*tag, forms)).collect();
+    let tags = || languages().iter().map(|language| language.tag());
+    let folders: Vec<(&str, &str)> = tags().map(|tag| (tag, forms)).collect();
     let catalog = catalog_of(&folders);
-    for tag in TAGS {
+    for tag in tags() {
         for step in 0..2_400 {
             let number = f64::from(step) / 2.0;
+            let Some(expected) = expected_plural(tag, number) else {
+                // A language is not held up for want of its rule here.
+                assert!(!TAGS.contains(&tag), "{tag} has lost its rule");
+                break;
+            };
             let words = fill(catalog, tag, "menu-n", &[("n", number.into())]);
-            assert_eq!(
-                Some(words.as_str()),
-                expected_plural(tag, number),
-                "{tag} {number}"
-            );
+            assert_eq!(words, expected, "{tag} {number}");
         }
     }
 }

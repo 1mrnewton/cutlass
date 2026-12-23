@@ -113,7 +113,7 @@ const DEACTIVATE: Entry<'static> = done("deactivate", "Deactivate clip", "V");
 const REPLACE_SOUND: Entry<'static> = done("replace", "Replace", "");
 const SYNC: Entry<'static> = done("sync", "Sync video and audio", "");
 const COMPOUND: Entry<'static> = done("compound", "Create compound clip (subproject)", "⌥G");
-const MULTICAM: Entry<'static> = todo("multicam", "Create multi-camera clip", "");
+const MULTICAM: Entry<'static> = done("multicam", "Create multi-camera clip", "");
 const SAVE_PRESET: Entry<'static> = done("save-preset", "Save preset", "");
 const GROUP: Entry<'static> = done("group", "Group", "⌘G");
 const LINK_MEDIA: Entry<'static> = done("link-media", "Link to media", "");
@@ -253,6 +253,39 @@ const VIDEO_COMPOUND_SILENT: &[Entry<'static>] = video_menu!(
         done("preprocess-compound", "Pre-process compound clip (subproject)", ""),
     ]
 );
+
+/// The menu of a multi-camera clip: a compound clip's, with the angle its
+/// cut shows and Flatten. Pre-process is there with why it is off. The
+/// angles go in the Angle row at run time.
+const VIDEO_MULTICAM: &[Entry<'static>] = video_menu!(
+    sound: [SEPARATE_AUDIO, done("extract-audio", "Extract audio", "⇧⌘S")],
+    compound: [OPEN_MULTICAM, ANGLE, FLATTEN, NO_PREPROCESS]
+);
+
+/// A multi-camera clip whose sound was extracted.
+const VIDEO_MULTICAM_SILENT: &[Entry<'static>] = video_menu!(
+    sound: [done("recover-audio", "Recover audio", "⇧⌘S")],
+    compound: [OPEN_MULTICAM, ANGLE, FLATTEN, NO_PREPROCESS]
+);
+
+const OPEN_MULTICAM: Entry<'static> = done("open-compound", "Open multi-camera clip", "");
+const ANGLE: Entry<'static> = done("angle", "Angle", "");
+const FLATTEN: Entry<'static> = done("flatten-multicam", "Flatten multi-camera clip", "");
+const NO_PREPROCESS: Entry<'static> = done(
+    "preprocess-compound",
+    "Pre-process (off: each cut has its own angle)",
+    "",
+);
+
+/// The menu for a multi-camera clip, `silent` when its sound was extracted.
+#[must_use]
+pub fn multicam_entries(silent: bool) -> &'static [Entry<'static>] {
+    if silent {
+        VIDEO_MULTICAM_SILENT
+    } else {
+        VIDEO_MULTICAM
+    }
+}
 
 /// The audio clip menu: the reference editor's rows in its order, with
 /// this build's Volume, Speed, Fade, Beat and Auto beats rows after Delete and its
@@ -1499,6 +1532,8 @@ mod tests {
             VIDEO_SILENT,
             VIDEO_COMPOUND,
             VIDEO_COMPOUND_SILENT,
+            VIDEO_MULTICAM,
+            VIDEO_MULTICAM_SILENT,
             AUDIO,
             TEXT,
             STICKER,
@@ -1516,8 +1551,7 @@ mod tests {
             "Separate audio",
             "Restore LUT",
             "Edit more",
-            // Greyed until now; nothing in this build does them yet.
-            "Create multi-camera clip",
+            // Greyed until now; nothing in this build does it yet.
             "Trim clip",
         ];
         for menu in menus {
@@ -1623,6 +1657,8 @@ mod tests {
             VIDEO_SILENT,
             VIDEO_COMPOUND,
             VIDEO_COMPOUND_SILENT,
+            VIDEO_MULTICAM,
+            VIDEO_MULTICAM_SILENT,
             AUDIO,
             TEXT,
             STICKER,
@@ -1684,7 +1720,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(later, ["separate-audio", "multicam"]);
+        assert_eq!(later, ["separate-audio"]);
     }
 
     #[test]
@@ -1745,6 +1781,35 @@ mod tests {
     }
 
     #[test]
+    fn a_multi_camera_clip_has_its_angles_and_flatten() {
+        for silent in [false, true] {
+            let menu = multicam_entries(silent);
+            assert!(in_order(
+                menu,
+                &[
+                    "Create compound clip (subproject)",
+                    "Open multi-camera clip",
+                    "Angle",
+                    "Flatten multi-camera clip",
+                    "Create multi-camera clip",
+                ]
+            ));
+            assert_eq!(labels(menu).contains(&"Recover audio"), silent);
+            // But for its own rows it is a compound clip's menu.
+            let own = ["angle", "flatten-multicam", "edit-more"];
+            let rest = |menu: &[Entry<'static>]| -> Vec<&'static str> {
+                let mut rows = ids(menu);
+                rows.retain(|id| !own.contains(id));
+                rows
+            };
+            assert_eq!(
+                rest(menu),
+                rest(clip_entries_for(&TrackType::Video, silent, true))
+            );
+        }
+    }
+
+    #[test]
     fn a_submenu_is_built_only_when_every_child_is() {
         let built = |id: &str| {
             VIDEO.iter().find_map(|entry| match entry {
@@ -1765,6 +1830,7 @@ mod tests {
             "transcript",
             "extract-audio",
             "compound",
+            "multicam",
             "copy-attributes",
             "paste-attributes",
             "group",

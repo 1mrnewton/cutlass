@@ -24,6 +24,10 @@ use cutlass_session::Session;
 
 use super::{Shell, ShellError, export_failure, locate};
 
+/// Why a multi-camera clip is not pre-processed.
+const MULTICAM_LIVE: &str = "a multi-camera clip is not pre-processed: each cut shows its own \
+                             angle, so one file cannot stand in for them all";
+
 /// The draft's id and revision a copy was made from, and the copy.
 type Made = (String, u64, Option<Rc<Session>>);
 
@@ -96,9 +100,9 @@ impl Shell {
             .ok_or_else(|| ShellError::Unavailable("pick a compound clip first".to_owned()))?;
         match draft.materials.get(segment.material_id.as_str()) {
             // One file could hold only one of its angles, for every clip.
-            Some(MaterialRef::Draft(material)) if material.multicam.is_some() => Err(
-                ShellError::Unavailable("a multi-camera clip is not pre-processed".to_owned()),
-            ),
+            Some(MaterialRef::Draft(material)) if material.multicam.is_some() => {
+                Err(ShellError::Unavailable(MULTICAM_LIVE.to_owned()))
+            }
             Some(MaterialRef::Draft(material)) => material
                 .draft
                 .as_deref()

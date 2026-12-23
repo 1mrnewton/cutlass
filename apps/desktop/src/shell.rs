@@ -66,6 +66,7 @@ mod hear;
 mod inspector;
 mod listen;
 mod masks;
+pub(crate) mod multicam;
 mod offscreen;
 
 #[cfg(test)]
@@ -88,6 +89,7 @@ mod relight;
 mod removal;
 mod render;
 mod retouch;
+mod roll;
 mod scene;
 mod select;
 mod shape;
@@ -118,6 +120,7 @@ pub use masks::{MaskDraw, MaskFocus, MaskRow};
 pub use matting::{
     Painting, PickRow, Trail, auto_model_here, follow_model_here, matte_model_question,
 };
+pub use multicam::{AngleView, MulticamView};
 pub use removal::{PickFor, inpaint_model_here, remove_model_question, remove_models_here};
 pub use retouch::{face_detector_here, face_model_question};
 
@@ -311,6 +314,13 @@ impl std::fmt::Display for ShellError {
             }
             Self::Edit(EditError::Mastering) => formatter
                 .write_str("the ceiling is -24 to 0 dBTP and the loudness target -40 to -5 LUFS"),
+            Self::Edit(EditError::Multicam(error)) => {
+                formatter.write_str(multicam::multicam_words(error))
+            }
+            Self::Edit(EditError::Roll(error)) => formatter.write_str(multicam::roll_words(error)),
+            Self::Edit(EditError::Flatten(error)) => {
+                formatter.write_str(multicam::flatten_words(error))
+            }
             Self::Edit(error) => write!(formatter, "the edit was refused ({error:?})"),
             Self::Probe(message) | Self::Unavailable(message) | Self::Eval(message) => {
                 formatter.write_str(message)
@@ -354,7 +364,8 @@ fn build_lanes(draft: &Draft) -> Vec<LaneView> {
                 .map(|segment| ClipSpan {
                     effects: riding.remove(&segment.id).unwrap_or_default(),
                     id: segment.id.clone(),
-                    name: clip_name(draft, segment),
+                    name: lane_name(draft, segment),
+                    multicam: multicam::is_cut(draft, segment),
                     start: segment.target.start,
                     duration: segment.target.duration,
                     active: segment.visible,
@@ -416,6 +427,8 @@ pub enum LibraryLanding {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClipSpan {
+    /// A cut of a multi-camera clip; `name` is then its angle's.
+    pub multicam: bool,
     pub id: SegmentId,
     pub name: String,
     pub start: Micros,
@@ -3630,7 +3643,7 @@ impl Shell {
     /// Follow the pointer without writing the draft. The next paint uses this edge.
     pub fn preview_edge(&mut self, segment_id: SegmentId, edge: TrimEdge, x: f64) {
         self.pending_moves.clear();
-        if self.drag_escaped(&segment_id) {
+        if self.drag_escaped(&segment_id) || self.preview_roll(&segment_id, edge, x) {
             return;
         }
         match self.plan_trim(segment_id, edge, x) {
@@ -3664,22 +3677,29 @@ impl Shell {
         &self,
         request: &Request,
     ) -> std::collections::HashMap<SegmentId, (Micros, Micros)> {
+        self.spans_after(request).unwrap_or_default()
+    }
+
+    /// [`Self::trim_spans`], or why the edit would be refused.
+    fn spans_after(
+        &self,
+        request: &Request,
+    ) -> Result<std::collections::HashMap<SegmentId, (Micros, Micros)>, EditError> {
         let Some(session) = self.session.as_ref() else {
-            return std::collections::HashMap::new();
+            return Ok(std::collections::HashMap::new());
         };
         let draft = session.draft();
         let mut copy = Session::open(draft.clone());
         copy.set_linkage(session.linkage());
-        if copy.apply(0, std::slice::from_ref(request)).is_err() {
-            return std::collections::HashMap::new();
-        }
+        copy.apply(0, std::slice::from_ref(request))?;
         let before: std::collections::HashMap<&SegmentId, (Micros, Micros)> = draft
             .tracks
             .iter()
             .flat_map(|track| &track.segments)
             .map(|segment| (&segment.id, (segment.target.start, segment.target.duration)))
             .collect();
-        copy.draft()
+        Ok(copy
+            .draft()
             .tracks
             .iter()
             .flat_map(|track| &track.segments)
@@ -3687,7 +3707,7 @@ impl Shell {
                 let span = (segment.target.start, segment.target.duration);
                 (before.get(&segment.id) != Some(&span)).then(|| (segment.id.clone(), span))
             })
-            .collect()
+            .collect())
     }
 
     /// A held start drag: the clip from `time` to its end, and on a packed
@@ -3809,7 +3829,7 @@ impl Shell {
         let name = self
             .draft()
             .and_then(|draft| {
-                locate(draft, &pending.segment_id).map(|(segment, _)| clip_name(draft, segment))
+                locate(draft, &pending.segment_id).map(|(segment, _)| lane_name(draft, segment))
             })
             .unwrap_or_else(|| pending.segment_id.as_str().to_owned());
         MovePreview {
@@ -3907,7 +3927,7 @@ impl Shell {
         self.pending_trim = None;
         self.pending_moves.clear();
         match edge {
-            Some(edge) => self.trim_edge(segment_id, edge, x),
+            Some(edge) => self.drop_edge(segment_id, edge, x),
             None => self.drag_over(segment_id, x, over),
         }
     }
@@ -10833,6 +10853,12 @@ fn locate<'a>(draft: &'a Draft, id: &SegmentId) -> Option<(&'a Segment, bool)> {
         }
     }
     None
+}
+
+/// What a clip goes by on the timeline: a cut of a multi-camera clip by the
+/// angle it shows, since every cut plays the same clip.
+fn lane_name(draft: &Draft, segment: &Segment) -> String {
+    multicam::cut_name(draft, segment).unwrap_or_else(|| clip_name(draft, segment))
 }
 
 fn clip_name(draft: &Draft, segment: &Segment) -> String {
@@ -26000,6 +26026,7 @@ pub(crate) mod tests {
         desktop.set_drag_keys(cutlass_editor::DragKeys {
             lock_axis: true,
             no_snap: true,
+            ..cutlass_editor::DragKeys::default()
         });
         // Mostly across, so the small move down is dropped; near the middle
         // line it is not pulled onto it.

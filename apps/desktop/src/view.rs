@@ -34,6 +34,7 @@ mod inspector;
 mod markdown;
 mod mask;
 mod motion_blur;
+mod multicam;
 mod reframe;
 mod relight;
 mod remove_bg;
@@ -8329,10 +8330,15 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
         shell.close_clip_menu();
         return;
     };
+    let cameras = shell.multicam();
+    let angles = multicam::menu_rows(cameras.as_ref());
+    let angle_rows = multicam::menu_entries(&angles);
     // Two or more clips picked: the menu of rows that act on all of them.
     let entries = if shell.selection().len() > 1 {
         let mix = shell.selection_mix();
         crate::menu::multi_entries(mix.sound, mix.compound)
+    } else if cameras.is_some() {
+        crate::menu::multicam_entries(shell.recover_audio_enabled())
     } else {
         crate::menu::clip_entries_for(
             &kind,
@@ -8358,7 +8364,16 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
     } else {
         entries
     };
+    let with_angles = crate::menu::with_children(entries, "angle", &angle_rows);
+    let entries: &[crate::menu::Entry<'_>] = &with_angles;
     let enabled = |id: &str| match id {
+        "multicam" => shell.multicam_enabled(),
+        "angle" => !angle_rows.is_empty(),
+        id if id.starts_with(multicam::ANGLE_ROW) => {
+            let shown = cameras.as_ref().map(|view| view.shown.as_str());
+            multicam::row_angle(cameras.as_ref(), id)
+                .is_some_and(|angle| Some(angle.id.as_str()) != shown)
+        }
         "edit-effects" => !effects.is_empty(),
         "sync" => shell.sync_enabled(),
         "auto-beats" => shell.auto_beats_enabled(),
@@ -8431,6 +8446,14 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
             "open-compound" => shell.open_compound(),
             "preprocess-compound" => shell.precompile_selected(),
             "sync" => sync::begin(shell, view),
+            "multicam" => shell.start_multicam(),
+            "flatten-multicam" => shell.flatten_multicam(),
+            id if id.starts_with(multicam::ANGLE_ROW) => {
+                match multicam::row_angle(cameras.as_ref(), id) {
+                    Some(angle) => shell.set_angle(&angle.id),
+                    None => Ok(()),
+                }
+            }
             "auto-beats" => shell.auto_beats(),
             "edit-effects" => match effects.first() {
                 Some(effect) => shell.edit_clip_effect(&effect.segment_id),
@@ -10398,7 +10421,12 @@ fn paint_clip(
         paint_speed_curve(ui, area, visible, curve);
     }
     let span = format!(
-        "{} · {}–{}",
+        "{}{} · {}–{}",
+        if clip.multicam {
+            "Multi-camera clip, "
+        } else {
+            ""
+        },
         clip.name,
         shell.timecode_at(start),
         shell.timecode_at(Micros(start.0.saturating_add(duration.0)))
@@ -10781,9 +10809,19 @@ fn drag_clip_edge(
             .with(("clip-edge", index, clip.id.as_str(), edge_name(edge))),
         Sense::drag(),
     );
-    response.clone().on_hover_text(&clip.name);
-    if response.hovered() || response.dragged_by(egui::PointerButton::Primary) {
-        ui.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    let dragged = response.dragged_by(egui::PointerButton::Primary);
+    if response.hovered() || dragged {
+        // The hint and the pointer say what a press would do now.
+        ui.set_cursor_icon(if shell.edge_rolls(&clip.id, edge) {
+            egui::CursorIcon::ResizeColumn
+        } else {
+            egui::CursorIcon::ResizeHorizontal
+        });
+        let hint = shell.shared_edge(&clip.id, edge).map_or_else(
+            || clip.name.clone(),
+            |cameras| format!("{}\n{}", clip.name, multicam::edge_hint(cameras)),
+        );
+        response.clone().on_hover_text(hint);
     }
     if response.drag_started_by(egui::PointerButton::Primary)
         && let Some(pos) = pointer_pos(ui, &response)
@@ -11069,11 +11107,13 @@ fn slip_label(shift: i64) -> String {
 
 /// The keys held now, for the drag under way: Shift keeps it on one axis,
 /// and the primary key (Command on a Mac, Control elsewhere) lets go of
-/// snapping.
+/// snapping. Option (Alt elsewhere) rolls an edge that would trim, and
+/// trims one that would roll.
 fn drag_keys(ui: &Ui) -> cutlass_editor::DragKeys {
     ui.input(|input| cutlass_editor::DragKeys {
         lock_axis: input.modifiers.shift,
         no_snap: input.modifiers.command,
+        other_edge: input.modifiers.alt,
     })
 }
 
@@ -18249,7 +18289,7 @@ mod tests {
         }
     }
 
-    fn text_pos(output: &egui::FullOutput, wanted: &str) -> Option<Pos2> {
+    pub(super) fn text_pos(output: &egui::FullOutput, wanted: &str) -> Option<Pos2> {
         for clipped in &output.shapes {
             if let Some(pos) = shape_pos(&clipped.shape, wanted) {
                 return Some(pos);

@@ -1,0 +1,702 @@
+//! Multi-camera clips through the calls the window makes.
+
+use std::path::Path;
+
+use cutlass_model::{
+    Angle, Draft, MaterialAudio, MaterialVideo, Micros, Segment, SegmentId, TimeRange, Track,
+    TrackFlag, TrackType,
+};
+use cutlass_session::{Request, TrimEdge};
+use cutlass_store::Folder;
+
+use super::{AngleView, MulticamView, flatten_words, how_of, multicam_words, roll_words};
+use crate::shell::Shell;
+use crate::shell::sync::tests::{RATE, room, write_wav, write_wav_at};
+use crate::shell::tests::{Temp, land_job, shell};
+
+const SECOND: i64 = 1_000_000;
+
+/// Two cameras and a recorder of one room, and a camera in another room:
+/// `wide` runs 24 seconds on the main row, `close` starts 6.2 seconds into
+/// it and runs 8, `mic` starts 2 seconds in and runs 20, and `other` heard
+/// nothing of it.
+pub(crate) fn cameras(dir: &Path) {
+    let whole = room(11, 24);
+    let part = |from: f32, seconds: u32, loud: f32| -> Vec<f32> {
+        let from = (from * RATE as f32) as usize;
+        whole[from..from + (seconds * RATE) as usize]
+            .iter()
+            .map(|sample| sample * loud)
+            .collect()
+    };
+    std::fs::create_dir_all(dir).unwrap();
+    write_wav(&dir.join("wide.wav"), &whole);
+    write_wav(&dir.join("close.wav"), &part(6.2, 8, 0.4));
+    write_wav(&dir.join("mic.wav"), &part(2.0, 20, 0.7));
+    write_wav(&dir.join("other.wav"), &room(5, 8));
+    let clip = |id: &str, start: i64, seconds: i64| {
+        let mut clip = Segment::new(id, id, TimeRange::new(start * SECOND, seconds * SECOND));
+        clip.source_range = Some(TimeRange::new(0, seconds * SECOND));
+        clip
+    };
+    let mut draft = Draft::empty("draft");
+    draft.config.maintrack_adsorb = false;
+    draft.canvas_config.width = 64;
+    draft.canvas_config.height = 36;
+    for (id, seconds) in [("wide", 24), ("close", 8), ("other", 8)] {
+        draft.materials.videos.push(MaterialVideo {
+            id: id.into(),
+            kind: "video".to_owned(),
+            path: format!("{id}.wav"),
+            width: 64,
+            height: 36,
+            duration: Micros(seconds * SECOND),
+            ..MaterialVideo::default()
+        });
+    }
+    draft.materials.audios.push(MaterialAudio {
+        id: "mic".into(),
+        path: "mic.wav".to_owned(),
+        duration: Micros(20 * SECOND),
+        ..MaterialAudio::default()
+    });
+    draft.tracks[0].segments = vec![clip("wide", 1, 24)];
+    for (row, id, start) in [("over", "close", 0), ("top", "other", 30)] {
+        let mut track = Track::main(row);
+        track.flag = TrackFlag::SubVideo;
+        track.segments = vec![clip(id, start, 8)];
+        // The top row is the first.
+        draft.tracks.insert(0, track);
+    }
+    let mut sound = Track::main("sound");
+    sound.kind = TrackType::Audio;
+    sound.segments = vec![clip("mic", 0, 20)];
+    draft.tracks.push(sound);
+    Folder::new(draft).save(dir).unwrap();
+}
+
+pub(crate) fn opened(temp: &Temp, picked: &[&str]) -> Shell {
+    let mut desktop = shell();
+    desktop.open_folder(&temp.path).unwrap();
+    for id in picked {
+        desktop.toggle_selected(SegmentId::new(*id));
+    }
+    desktop
+}
+
+/// The three clips of the room as one multi-camera clip, picked.
+pub(crate) fn made(temp: &Temp) -> Shell {
+    cameras(&temp.path);
+    let mut desktop = opened(temp, &["wide", "close", "mic"]);
+    desktop.start_multicam().unwrap();
+    land_job(&mut desktop);
+    assert!(desktop.multicam().is_some(), "{}", desktop.notice());
+    desktop
+}
+
+/// Cut the picked clip `seconds` into the timeline and show the second
+/// camera after it. The ids of the two cuts.
+pub(crate) fn cut_at(desktop: &mut Shell, seconds: i64) -> (SegmentId, SegmentId) {
+    let left = desktop.selected().unwrap().clone();
+    let right = SegmentId::new("second-cut");
+    desktop
+        .apply(Request::SwitchAngle {
+            segment_id: left.clone(),
+            at: Micros(seconds * SECOND),
+            angle: "angle-2".to_owned(),
+            right_id: right.clone(),
+        })
+        .unwrap();
+    (left, right)
+}
+
+fn view(desktop: &Shell) -> MulticamView {
+    desktop.multicam().unwrap()
+}
+
+fn angle(desktop: &Shell, at: usize) -> AngleView {
+    view(desktop).angles[at].clone()
+}
+
+fn span(desktop: &Shell, id: &SegmentId) -> (i64, i64) {
+    let (segment, _) = super::locate(desktop.draft().unwrap(), id).unwrap();
+    (segment.target.start.0, segment.target.end().0)
+}
+
+/// `edit` is one undo step: undo puts the draft back as it was, and redo
+/// makes the edit again.
+fn one_step(desktop: &mut Shell, edit: impl FnOnce(&mut Shell)) {
+    let before = desktop.draft().unwrap().clone();
+    edit(desktop);
+    let after = desktop.draft().unwrap().clone();
+    assert!(before != after, "nothing changed");
+    desktop.undo().unwrap();
+    assert!(desktop.draft().unwrap() == &before, "undo left something");
+    desktop.redo().unwrap();
+    assert!(desktop.draft().unwrap() == &after, "redo made another edit");
+}
+
+/// `edit` changes nothing and is refused, or skipped, with `words`.
+fn refused(
+    desktop: &mut Shell,
+    words: &str,
+    edit: impl FnOnce(&mut Shell) -> Result<(), crate::shell::ShellError>,
+) {
+    let before = desktop.draft().unwrap().clone();
+    let error = edit(desktop).unwrap_err().to_string();
+    assert_eq!(error, words);
+    assert!(desktop.draft().unwrap() == &before);
+}
+
+#[test]
+fn picked_cameras_and_a_recorder_become_one_clip_lined_up_by_sound() {
+    let temp = Temp::new();
+    cameras(&temp.path);
+    let mut desktop = opened(&temp, &["wide"]);
+    assert!(!desktop.multicam_enabled());
+    refused(
+        &mut desktop,
+        "pick two or more clips of the same moment, at normal speed and played forwards",
+        Shell::start_multicam,
+    );
+    for id in ["close", "mic"] {
+        desktop.toggle_selected(SegmentId::new(id));
+        assert!(desktop.multicam_enabled());
+    }
+    one_step(&mut desktop, |desktop| {
+        desktop.start_multicam().unwrap();
+        assert_eq!(
+            desktop.job().map(|job| job.label),
+            Some("Multi-camera".to_owned())
+        );
+        land_job(desktop);
+        assert_eq!(
+            desktop.notice(),
+            "Made a multi-camera clip with 3 angles; Camera 2 and Sound 3 lined up by sound"
+        );
+        // The new clip is picked.
+        assert!(desktop.multicam().is_some());
+    });
+    let id = desktop
+        .lanes()
+        .iter()
+        .flat_map(|lane| &lane.clips)
+        .find(|clip| clip.multicam)
+        .unwrap()
+        .id
+        .clone();
+    desktop.select(Some(id));
+    let made = view(&desktop);
+    let starts: Vec<i64> = made.angles.iter().map(|angle| angle.starts.0).collect();
+    for (start, wanted) in starts.iter().zip([0, 6_200_000, 2_000_000]) {
+        assert!((start - wanted).abs() <= 10_000, "{starts:?}");
+    }
+    assert_eq!(made.shown, "angle-1");
+    // The recorder is heard, though a camera is louder.
+    assert_eq!(made.sound.as_deref(), Some("angle-3"));
+    assert!(!made.follow);
+    assert_eq!(made.pictures().count(), 2);
+    assert_eq!(made.angles[0].file, "wide.wav");
+    assert_eq!(
+        made.angles[0].how,
+        "By sound; the others were matched to it"
+    );
+    assert!(made.angles[1].how.starts_with("By sound, "), "{made:?}");
+    assert!(made.angles.iter().all(|angle| !angle.guess));
+}
+
+#[test]
+fn a_camera_nothing_places_is_named_as_a_guess() {
+    let temp = Temp::new();
+    cameras(&temp.path);
+    let mut desktop = opened(&temp, &["wide", "close", "other"]);
+    desktop.start_multicam().unwrap();
+    land_job(&mut desktop);
+    let said = desktop.notice().to_owned();
+    assert!(
+        said.starts_with(
+            "Made a multi-camera clip with 3 angles; Camera 2 lined up by sound; Camera 3 "
+        ),
+        "{said}"
+    );
+    assert!(said.contains("guess") || said.contains("by hand"), "{said}");
+    let guess = angle(&desktop, 2);
+    assert!(guess.guess, "{guess:?}");
+}
+
+#[test]
+fn clocks_place_cameras_that_heard_nothing_alike() {
+    let temp = Temp::new();
+    cameras(&temp.path);
+    write_wav_at(&temp.path.join("wide.wav"), &room(11, 24), Some(3_600.0));
+    write_wav_at(&temp.path.join("other.wav"), &room(5, 8), Some(3_603.0));
+    let mut desktop = opened(&temp, &["wide", "other"]);
+    desktop.start_multicam().unwrap();
+    land_job(&mut desktop);
+    assert_eq!(
+        desktop.notice(),
+        "Made a multi-camera clip with 2 angles; Camera 2 lined up by timecode"
+    );
+    let second = angle(&desktop, 1);
+    assert!((second.starts.0 - 3 * SECOND).abs() < 1_000, "{second:?}");
+    assert!(second.how.starts_with("By timecode, "), "{second:?}");
+}
+
+#[test]
+fn a_clip_that_cannot_be_an_angle_stays_and_is_counted() {
+    let temp = Temp::new();
+    cameras(&temp.path);
+    let mut desktop = opened(&temp, &["wide", "close", "mic"]);
+    desktop
+        .apply(Request::SetReverse {
+            segment_id: "mic".into(),
+            reverse: true,
+            path: String::new(),
+        })
+        .unwrap();
+    desktop.start_multicam().unwrap();
+    land_job(&mut desktop);
+    assert!(
+        desktop
+            .notice()
+            .ends_with("; 1 clip that cannot be an angle stayed"),
+        "{}",
+        desktop.notice()
+    );
+    assert_eq!(view(&desktop).angles.len(), 2);
+    assert_eq!(span(&desktop, &"mic".into()), (0, 20 * SECOND));
+}
+
+#[test]
+fn a_file_that_vanished_a_cancel_and_an_edit_leave_the_project_alone() {
+    let temp = Temp::new();
+    cameras(&temp.path);
+    let mut desktop = opened(&temp, &["wide", "close", "mic"]);
+    let before = desktop.draft().unwrap().clone();
+
+    desktop.start_multicam().unwrap();
+    desktop.cancel_job();
+    land_job(&mut desktop);
+    assert!(desktop.draft().unwrap() == &before);
+
+    // It goes while the job runs, and is gone when it is asked for again.
+    let close = temp.path.join("close.wav");
+    let kept = std::fs::read(&close).unwrap();
+    desktop.start_multicam().unwrap();
+    std::fs::remove_file(&close).unwrap();
+    land_job(&mut desktop);
+    assert_eq!(desktop.notice(), "the file of close.wav is missing");
+    assert!(desktop.draft().unwrap() == &before);
+    refused(
+        &mut desktop,
+        "the file of close.wav is missing",
+        Shell::start_multicam,
+    );
+    std::fs::write(&close, kept).unwrap();
+
+    // One of the clips is trimmed while the job runs: that edit stays, and
+    // nothing else happens.
+    desktop.start_multicam().unwrap();
+    desktop
+        .apply(Request::Trim {
+            segment_id: "wide".into(),
+            edge: TrimEdge::End,
+            time: Micros(20 * SECOND),
+        })
+        .unwrap();
+    let trimmed = desktop.draft().unwrap().clone();
+    land_job(&mut desktop);
+    assert_eq!(
+        desktop.notice(),
+        "the clips changed while they were read; make the multi-camera clip again"
+    );
+    assert!(desktop.draft().unwrap() == &trimmed);
+    assert_ne!(trimmed, before);
+
+    // So is one that was deleted.
+    desktop.start_multicam().unwrap();
+    desktop
+        .apply(Request::Remove {
+            segment_id: "mic".into(),
+        })
+        .unwrap();
+    let removed = desktop.draft().unwrap().clone();
+    land_job(&mut desktop);
+    assert!(desktop.draft().unwrap() == &removed);
+
+    // An edit to something else is no reason to start over.
+    desktop.start_multicam().unwrap();
+    desktop
+        .apply(Request::Remove {
+            segment_id: "other".into(),
+        })
+        .unwrap();
+    land_job(&mut desktop);
+    assert!(desktop.multicam().is_some(), "{}", desktop.notice());
+}
+
+fn lock(desktop: &mut Shell, id: &SegmentId) {
+    let row = desktop.track_of(id).unwrap();
+    desktop
+        .toggle_attribute(row, cutlass_model::TrackAttribute::LOCK)
+        .unwrap();
+}
+
+#[test]
+fn a_locked_row_keeps_its_clips() {
+    let temp = Temp::new();
+    cameras(&temp.path);
+    let mut desktop = opened(&temp, &["wide", "close"]);
+    lock(&mut desktop, &"close".into());
+    let locked = "the track is locked";
+    refused(&mut desktop, locked, Shell::start_multicam);
+    // Locked while the job runs.
+    lock(&mut desktop, &"close".into());
+    desktop.start_multicam().unwrap();
+    lock(&mut desktop, &"close".into());
+    let before = desktop.draft().unwrap().clone();
+    land_job(&mut desktop);
+    assert_eq!(desktop.notice(), locked);
+    assert!(desktop.draft().unwrap() == &before);
+
+    let temp = Temp::new();
+    let mut desktop = made(&temp);
+    let (left, right) = cut_at(&mut desktop, 10);
+    lock(&mut desktop, &left);
+    refused(&mut desktop, locked, |desktop| desktop.set_angle("angle-2"));
+    refused(&mut desktop, locked, |desktop| {
+        desktop.rename_angle("angle-1", "Wide")
+    });
+    refused(&mut desktop, locked, |desktop| {
+        desktop.slide_angle("angle-1", Micros(40_000))
+    });
+    refused(&mut desktop, locked, |desktop| {
+        desktop.set_multicam_sound(None, true)
+    });
+    refused(&mut desktop, locked, Shell::flatten_multicam);
+    refused(&mut desktop, locked, |desktop| {
+        drag(desktop, &right, TrimEdge::Start, 12.0, false)
+    });
+}
+
+#[test]
+fn each_edit_of_the_panel_is_one_step_and_reads_back() {
+    let temp = Temp::new();
+    let mut desktop = made(&temp);
+    one_step(&mut desktop, |desktop| {
+        desktop.set_angle("angle-2").unwrap();
+    });
+    assert_eq!(view(&desktop).shown, "angle-2");
+    let name = |desktop: &Shell| {
+        let id = desktop.selected().unwrap().clone();
+        let lanes = desktop.lanes();
+        let mut clips = lanes.iter().flat_map(|lane| &lane.clips);
+        clips.find(|clip| clip.id == id).unwrap().name.clone()
+    };
+    assert_eq!(name(&desktop), "Camera 2");
+
+    one_step(&mut desktop, |desktop| {
+        desktop.rename_angle("angle-2", "Balcony").unwrap();
+    });
+    assert_eq!(name(&desktop), "Balcony");
+
+    let was = angle(&desktop, 1).starts.0;
+    let frame = desktop.frames_long(1);
+    one_step(&mut desktop, |desktop| {
+        desktop.slide_angle("angle-2", frame).unwrap();
+    });
+    let slid = angle(&desktop, 1);
+    assert_eq!(slid.starts.0, was + frame.0);
+    assert_eq!((slid.how.as_str(), slid.guess), ("By hand", false));
+
+    one_step(&mut desktop, |desktop| {
+        desktop.set_multicam_sound(Some("angle-1"), false).unwrap();
+    });
+    assert_eq!(view(&desktop).sound.as_deref(), Some("angle-1"));
+    one_step(&mut desktop, |desktop| {
+        desktop.set_multicam_sound(None, true).unwrap();
+    });
+    assert!(view(&desktop).follow);
+
+    // What is already so is no edit.
+    let before = desktop.draft().unwrap().clone();
+    desktop.set_angle("angle-2").unwrap();
+    desktop.rename_angle("angle-2", "Balcony").unwrap();
+    desktop.slide_angle("angle-2", Micros(0)).unwrap();
+    desktop.set_multicam_sound(None, true).unwrap();
+    assert!(desktop.draft().unwrap() == &before);
+    desktop.undo().unwrap();
+    assert!(!view(&desktop).follow, "a skipped edit made an undo step");
+}
+
+#[test]
+fn what_cannot_be_done_says_so_plainly() {
+    let temp = Temp::new();
+    let mut desktop = made(&temp);
+    refused(
+        &mut desktop,
+        "that angle has no picture to show",
+        |desktop| desktop.set_angle("angle-3"),
+    );
+    refused(
+        &mut desktop,
+        "that angle is no longer in the clip",
+        |desktop| desktop.set_angle("gone"),
+    );
+    refused(
+        &mut desktop,
+        "that angle is no longer in the clip",
+        |desktop| desktop.slide_angle("gone", Micros(1_000)),
+    );
+    refused(
+        &mut desktop,
+        "a multi-camera clip is not pre-processed: each cut shows its own angle, \
+         so one file cannot stand in for them all",
+        Shell::precompile_selected,
+    );
+    assert!(!desktop.precompile_enabled());
+    desktop.select(Some("other".into()));
+    refused(&mut desktop, "pick a multi-camera clip", |desktop| {
+        desktop.set_angle("angle-1")
+    });
+    refused(
+        &mut desktop,
+        "pick a multi-camera clip",
+        Shell::flatten_multicam,
+    );
+}
+
+/// Drag an edge to `seconds` as the window does, with Option held or not.
+/// The clips' spans as they are drawn on the way are checked against where
+/// they land.
+fn drag(
+    desktop: &mut Shell,
+    id: &SegmentId,
+    edge: TrimEdge,
+    seconds: f64,
+    option: bool,
+) -> Result<(), crate::shell::ShellError> {
+    desktop.set_drag_keys(cutlass_editor::DragKeys {
+        no_snap: true,
+        other_edge: option,
+        ..cutlass_editor::DragKeys::default()
+    });
+    let x = seconds * 1.0e6 * desktop.pixel_size();
+    desktop.begin_clip_drag(id.clone(), Some(edge), (0.0, 0.0), (0.0, 0.0));
+    desktop.preview_edge(id.clone(), edge, x);
+    let shown = desktop.pending_trim.as_ref().map(|trim| trim.spans.clone());
+    let done = desktop.finish_clip_drag(id.clone(), x, 0.0);
+    if done.is_ok() {
+        for (id, (start, duration)) in shown.unwrap_or_default() {
+            assert_eq!(span(desktop, &id), (start.0, start.0 + duration.0));
+        }
+    }
+    done
+}
+
+fn near((start, end): (i64, i64), wanted: (i64, i64)) -> bool {
+    // A pointer is a pixel, a few thousandths of a second here.
+    (start - wanted.0).abs() < 1_000 && (end - wanted.1).abs() < 1_000
+}
+
+#[test]
+fn an_edge_between_two_cuts_rolls_and_option_trims_one_side() {
+    let temp = Temp::new();
+    let mut desktop = made(&temp);
+    let (left, right) = cut_at(&mut desktop, 10);
+    let (from, to) = (span(&desktop, &left).0, span(&desktop, &right).1);
+    assert_eq!(desktop.shared_edge(&left, TrimEdge::End), Some(true));
+    one_step(&mut desktop, |desktop| {
+        drag(desktop, &left, TrimEdge::End, 12.0, false).unwrap();
+        assert!(near(span(desktop, &left), (from, 12 * SECOND)));
+        assert!(near(span(desktop, &right), (12 * SECOND, to)));
+    });
+    // From the other side, and as far as a frame of the left one.
+    drag(&mut desktop, &right, TrimEdge::Start, 0.0, false).unwrap();
+    assert_eq!(
+        span(&desktop, &left).1 - from,
+        cutlass_editor::frame_margin(desktop.draft().unwrap()).0
+    );
+    assert_eq!(span(&desktop, &right).1, to);
+    desktop.undo().unwrap();
+
+    // Let go where it was: no undo step.
+    let before = desktop.draft().unwrap().clone();
+    let at = span(&desktop, &right).0;
+    let scale = desktop.pixel_size();
+    desktop.begin_clip_drag(right.clone(), Some(TrimEdge::Start), (0.0, 0.0), (0.0, 0.0));
+    desktop
+        .finish_clip_drag(right.clone(), at as f64 * scale, 0.0)
+        .unwrap();
+    assert!(desktop.draft().unwrap() == &before);
+
+    // Option trims the one clip and leaves a gap.
+    one_step(&mut desktop, |desktop| {
+        drag(desktop, &left, TrimEdge::End, 9.0, true).unwrap();
+        assert!(near(span(desktop, &left), (from, 9 * SECOND)));
+        assert_eq!(span(desktop, &right), (at, to));
+    });
+}
+
+#[test]
+fn ordinary_clips_trim_and_option_rolls_them() {
+    let temp = Temp::new();
+    cameras(&temp.path);
+    let mut desktop = opened(&temp, &["wide"]);
+    desktop
+        .apply(Request::Split {
+            segment_id: "wide".into(),
+            at: Micros(10 * SECOND),
+            right_id: "rest".into(),
+        })
+        .unwrap();
+    let (left, right) = ("wide".into(), "rest".into());
+    assert_eq!(desktop.shared_edge(&left, TrimEdge::End), Some(false));
+    assert!(!desktop.edge_rolls(&left, TrimEdge::End));
+    drag(&mut desktop, &left, TrimEdge::End, 8.0, false).unwrap();
+    assert!(near(span(&desktop, &left), (SECOND, 8 * SECOND)));
+    assert_eq!(span(&desktop, &right).0, 10 * SECOND);
+    desktop.undo().unwrap();
+    one_step(&mut desktop, |desktop| {
+        drag(desktop, &left, TrimEdge::End, 8.0, true).unwrap();
+        assert!(near(span(desktop, &left), (SECOND, 8 * SECOND)));
+        assert!(near(span(desktop, &right), (8 * SECOND, 25 * SECOND)));
+    });
+    // An edge nothing touches trims either way.
+    drag(&mut desktop, &right, TrimEdge::End, 20.0, true).unwrap();
+    assert!(near(span(&desktop, &right), (8 * SECOND, 20 * SECOND)));
+}
+
+#[test]
+fn escape_lets_a_rolled_cut_go_back() {
+    let temp = Temp::new();
+    let mut desktop = made(&temp);
+    let (left, _) = cut_at(&mut desktop, 10);
+    let before = desktop.draft().unwrap().clone();
+    let x = 12.0e6 * desktop.pixel_size();
+    desktop.begin_clip_drag(left.clone(), Some(TrimEdge::End), (0.0, 0.0), (0.0, 0.0));
+    desktop.preview_edge(left.clone(), TrimEdge::End, x);
+    assert!(desktop.pending_trim.is_some());
+    desktop.escape_clip_drag();
+    desktop.preview_edge(left.clone(), TrimEdge::End, x);
+    desktop.finish_clip_drag(left, x, 0.0).unwrap();
+    assert!(desktop.draft().unwrap() == &before);
+}
+
+#[test]
+fn flatten_leaves_plain_clips_and_the_kept_sound() {
+    let temp = Temp::new();
+    let mut desktop = made(&temp);
+    // The second camera plays from 6.2 to 14.2 seconds into the clip.
+    let (_, right) = cut_at(&mut desktop, 10);
+    desktop
+        .apply(Request::Trim {
+            segment_id: right,
+            edge: TrimEdge::End,
+            time: Micros(14 * SECOND),
+        })
+        .unwrap();
+    let rows = desktop.draft().unwrap().tracks.len();
+    one_step(&mut desktop, |desktop| {
+        desktop.flatten_multicam().unwrap();
+        assert_eq!(desktop.notice(), "Flattened into plain clips");
+        assert!(desktop.multicam().is_none());
+        // The clip where the picked one was is picked.
+        assert_eq!(desktop.selection().len(), 1);
+    });
+    let draft = desktop.draft().unwrap();
+    assert_eq!(draft.tracks.len(), rows + 1);
+    let main = draft.tracks.iter().find(|track| track.is_main()).unwrap();
+    let played: Vec<&str> = main
+        .segments
+        .iter()
+        .filter_map(
+            |clip| match draft.materials.get(clip.material_id.as_str()) {
+                Some(cutlass_model::MaterialRef::Video(video)) => Some(video.path.as_str()),
+                _ => None,
+            },
+        )
+        .collect();
+    assert_eq!(played, ["wide.wav", "close.wav"]);
+}
+
+#[test]
+fn a_gap_in_an_angle_is_said_with_what_to_do() {
+    let temp = Temp::new();
+    let mut desktop = made(&temp);
+    desktop.toggle_magnet().unwrap();
+    assert!(desktop.magnet_enabled());
+    // The second camera had not started when the clip does.
+    desktop.set_angle("angle-2").unwrap();
+    let before = desktop.draft().unwrap().clone();
+    let said = desktop
+        .flatten_multicam()
+        .map_err(|error| error.to_string());
+    assert_eq!(
+        said,
+        Err(
+            "an angle shows nothing for a moment; trim that part or show another angle there, \
+             or turn the main track magnet off"
+                .to_owned()
+        )
+    );
+    assert!(desktop.draft().unwrap() == &before);
+}
+
+#[test]
+fn how_an_angle_was_placed_reads_plainly() {
+    let said = |sync: &str, confidence: Option<f64>, drift_ppm: Option<f64>| {
+        let angle = Angle {
+            sync: sync.to_owned(),
+            confidence,
+            drift_ppm,
+            ..Angle::default()
+        };
+        how_of(&angle, 600 * SECOND)
+    };
+    assert_eq!(
+        said("sound", Some(0.996), None),
+        ("By sound, 99% sure".to_owned(), false)
+    );
+    assert!(said("sound", Some(0.4), None).1);
+    assert_eq!(
+        said("sound", Some(0.9), Some(-90.0)).0,
+        "By sound, 90% sure; its clock drifts 27 ms by the ends"
+    );
+    // Not worth saying, or not a number.
+    for small in [5.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(said("hand", None, Some(small)).0, "By hand");
+    }
+    assert!(said("created", Some(0.2), None).1);
+    assert!(said("start", Some(0.0), None).1);
+    assert_eq!(
+        said("a word from later", None, None),
+        (String::new(), false)
+    );
+}
+
+#[test]
+fn every_refusal_is_short_and_plain() {
+    use cutlass_session::{FlattenError as F, MulticamError as M, RollError as R};
+    let id = || SegmentId::new("segment-7");
+    let words = [
+        multicam_words(&M::NoPicture),
+        multicam_words(&M::ClipSpeed { clip: id() }),
+        multicam_words(&M::SoundApart {
+            clip: id(),
+            sound: id(),
+        }),
+        roll_words(&R::Apart {
+            left: id(),
+            right: id(),
+        }),
+        roll_words(&R::Sound { clip: id() }),
+        flatten_words(&F::Nothing),
+        flatten_words(&F::NoSoundRow),
+        flatten_words(&F::Gap { at: Micros(0) }),
+    ];
+    for said in words {
+        assert!(said.len() < 170, "{said}");
+        assert!(!said.contains("segment-7") && !said.ends_with('.'));
+    }
+}

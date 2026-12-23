@@ -330,7 +330,7 @@ pub(crate) mod tests {
     use crate::shell::Shell;
     use crate::shell::tests::{Temp, land_job, shell};
 
-    const RATE: u32 = 8_000;
+    pub(crate) const RATE: u32 = 8_000;
 
     /// A repeatable noise source.
     struct Noise(u64);
@@ -345,7 +345,7 @@ pub(crate) mod tests {
     }
 
     /// `seconds` of a room: bursts of sound at times `seed` places.
-    fn room(seed: u64, seconds: u32) -> Vec<f32> {
+    pub(crate) fn room(seed: u64, seconds: u32) -> Vec<f32> {
         let mut noise = Noise(seed);
         let mut events = Noise(seed.wrapping_mul(31).wrapping_add(7));
         let total = (seconds * RATE) as usize;
@@ -362,12 +362,12 @@ pub(crate) mod tests {
         sound
     }
 
-    fn write_wav(path: &Path, samples: &[f32]) {
+    pub(crate) fn write_wav(path: &Path, samples: &[f32]) {
         write_wav_at(path, samples, None);
     }
 
     /// `seconds` is the time of day the recorder's clock said at the start.
-    fn write_wav_at(path: &Path, samples: &[f32], seconds: Option<f64>) {
+    pub(crate) fn write_wav_at(path: &Path, samples: &[f32], seconds: Option<f64>) {
         let data = (samples.len() * 2) as u32;
         let mut bytes = Vec::new();
         bytes.extend_from_slice(b"RIFF");

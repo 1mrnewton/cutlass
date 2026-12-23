@@ -649,9 +649,7 @@ pub fn set_inside(
 
 /// The material `id` alone, written out, to compare two pools' copies.
 pub(super) fn one_material(materials: &Materials, id: &str) -> Option<serde_json::Value> {
-    let mut one = materials.clone();
-    one.retain(|other| other == id);
-    serde_json::to_value(one).ok()
+    serde_json::to_value(materials.only(id)).ok()
 }
 
 /// Whether the materials `a` and `b` are the same but for their ids.

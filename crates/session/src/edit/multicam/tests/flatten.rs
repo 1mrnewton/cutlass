@@ -897,3 +897,55 @@ fn a_long_cut_list_keeps_every_cut_and_one_sound() {
     // One silent copy of each camera is enough.
     assert_eq!(bench.draft().materials.videos.len(), 3 + 3 + 1);
 }
+
+/// How long the quickest of a few tries at flattening `count` takes of one
+/// camera, each a file of its own, takes.
+fn time_to_flatten(count: i64) -> std::time::Duration {
+    let mut made = filmed();
+    made.given(sound(Some("t"), false));
+    let mut draft = made.draft().clone();
+    let (main, each) = (main_row(&draft), 20_000);
+    let cut = &mut draft.tracks[main].segments[0];
+    cut.target = TimeRange::new(0, count * each);
+    cut.source_range = Some(TimeRange::new(0, count * each));
+    draft.tracks[main].segments.truncate(1);
+    draft.duration = Micros(count * each);
+    let inside = inner_of(&mut draft);
+    let row = inside
+        .tracks
+        .iter_mut()
+        .find(|row| row.segments.iter().any(|clip| clip.id.as_str() == "one"))
+        .unwrap();
+    let take = row.segments[0].clone();
+    row.segments.clear();
+    for at in 0..count {
+        let mut clip = take.clone();
+        clip.id = format!("take-{at}").into();
+        clip.material_id = format!("file-{at}").into();
+        clip.target = TimeRange::new(at * each, each);
+        clip.source_range = Some(TimeRange::new(0, each));
+        row.segments.push(clip);
+        let mut video = MaterialVideo::new(format!("file-{at}"));
+        video.kind = "video".to_owned();
+        video.path = format!("/take-{at}.mp4");
+        video.duration = Micros(S);
+        inside.materials.videos.push(video);
+    }
+    let tries = (0..3).map(|_| {
+        let mut bench = Bench::new(draft.clone());
+        let started = std::time::Instant::now();
+        bench.given(flat("cam", "kept"));
+        let took = started.elapsed();
+        assert_eq!(bench.row("main").len() as i64, count);
+        took
+    });
+    tries.min().unwrap()
+}
+
+#[test]
+fn flattening_many_takes_costs_no_more_for_each_one() {
+    // Copying every file's material for each take made it a hundred times.
+    let (short, long) = (time_to_flatten(150), time_to_flatten(1_500));
+    eprintln!("{short:?} for 150, {long:?} for 1500");
+    assert!(long < short * 40, "{short:?} for 150, {long:?} for 1500");
+}

@@ -1155,8 +1155,7 @@ impl Maker {
         if let Some(out) = self.brought.get(&key) {
             return Ok(out.clone());
         }
-        let mut one = inside.materials.clone();
-        one.retain(|other| other == id.as_str());
+        let mut one = inside.materials.only(id.as_str());
         let out = if draft.materials.get(id.as_str()).is_none() {
             draft.materials.absorb(one);
             id.clone()

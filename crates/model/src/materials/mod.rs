@@ -362,6 +362,32 @@ impl Materials {
         }
     }
 
+    /// The material `id` alone, in its pool, without copying the others.
+    /// Every pool is empty when there is none.
+    #[must_use]
+    pub fn only(&self, id: &str) -> Self {
+        let mut one = Self::default();
+        macro_rules! copy_to {
+            ($($field:ident, $wrap:path);* $(;)?) => {
+                $(
+                    let found = self.$field.iter().filter(|item| item.id.as_str() == id);
+                    one.$field.extend(found.cloned());
+                )*
+            };
+        }
+        each_pool!(copy_to);
+        for (name, pool) in &self.extra_pools {
+            let found = pool.as_array().map(|items| {
+                let named = |item: &&Value| item.get("id").and_then(Value::as_str) == Some(id);
+                items.iter().filter(named).cloned().collect::<Vec<_>>()
+            });
+            if let Some(items) = found.filter(|items| !items.is_empty()) {
+                one.extra_pools.insert(name.clone(), Value::Array(items));
+            }
+        }
+        one
+    }
+
     /// Move every material of `other` into these pools, after the ones here.
     pub fn absorb(&mut self, other: Materials) {
         let mut other = other;
@@ -480,6 +506,23 @@ mod tests {
         assert!(!materials.copy_as("f", &"y".into()));
         assert!(!materials.copy_as("missing", &"w".into()));
         assert!(!materials.copy_as("f", &"".into()));
+    }
+
+    #[test]
+    fn one_material_is_copied_out_alone_with_its_pool() {
+        let materials: Materials = serde_json::from_str(
+            r#"{"speeds":[{"id":"s","speed":2.0},{"id":"t"}],"chromas":[{"id":"c","n":3}],"future_pool":[{"id":"z","n":1},{"id":"y"},{"n":2}],"future_word":"x"}"#,
+        )
+        .unwrap();
+        let one = materials.only("s");
+        assert_eq!(one.speeds, [materials.speeds[0].clone()]);
+        assert!(one.chromas.is_empty() && one.extra_pools.is_empty());
+        assert_eq!(materials.only("c").chromas[0].fields["n"], 3);
+        assert_eq!(
+            materials.only("z").extra_pools["future_pool"],
+            serde_json::json!([{ "id": "z", "n": 1 }])
+        );
+        assert_eq!(materials.only("gone"), Materials::default());
     }
 
     #[test]

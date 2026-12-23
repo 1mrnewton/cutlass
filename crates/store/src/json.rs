@@ -12,7 +12,9 @@
 //! [`MAX_STRING_BYTES`], or an array or object past [`MAX_ITEMS`], is refused
 //! before anything is built from the file. So is a file that holds more in all
 //! than [`MAX_RECORDS`], [`MAX_OBJECTS`] or [`MAX_VALUES`]: what is read takes
-//! many times the bytes it was written in. Nesting is bounded by serde_json's
+//! many times the bytes it was written in. A clip that names more than
+//! [`MAX_CLIP_REFS`] materials is refused, and a draft that plays more than
+//! [`MAX_CLIPS_AT_ONCE`] clips at one time. Nesting is bounded by serde_json's
 //! own limit of 128 levels, and a deeper file is refused as
 //! [`StoreError::Json`]. Each refusal is an error, not a panic.
 
@@ -77,6 +79,14 @@ pub(crate) const MAX_VALUES: usize = 16_000_000;
 /// clip names about ten: its speed, its animation, its masks and effects.
 pub(crate) const MAX_CLIP_REFS: usize = 4_000;
 
+/// The most clips of a project, or of one compound in it, that may play at
+/// one time: four thousand.
+///
+/// Every one of them is opened and drawn for the frame there, so a file of
+/// a hundred thousand in one place took minutes to show anything. A row
+/// plays one at a time, so this is four thousand rows.
+pub(crate) const MAX_CLIPS_AT_ONCE: usize = 4_000;
+
 /// Which bound a project file went past.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JsonLimit {
@@ -90,6 +100,8 @@ pub enum JsonLimit {
     Records,
     /// One clip names more than `MAX_CLIP_REFS` materials, four thousand.
     ClipRefs,
+    /// More than `MAX_CLIPS_AT_ONCE` clips play at one time, four thousand.
+    ClipsAtOnce,
     /// The file holds more than `MAX_OBJECTS` objects, two million, or more
     /// than `MAX_VALUES` values, sixteen million.
     Total,
@@ -115,6 +127,10 @@ impl fmt::Display for JsonLimit {
                 formatter,
                 "a clip names more than {MAX_CLIP_REFS} materials"
             ),
+            Self::ClipsAtOnce => write!(
+                formatter,
+                "more than {MAX_CLIPS_AT_ONCE} clips play at one time"
+            ),
             Self::Total => write!(
                 formatter,
                 "the file holds more than {MAX_OBJECTS} objects or {MAX_VALUES} values"
@@ -134,7 +150,43 @@ pub fn parse_draft(bytes: &[u8], path: &Path) -> Result<Draft, StoreError> {
         text.adopt_subtitle_keywords();
     }
     cutlass_model::compounds_from_file(&mut draft);
+    if clips_at_once(&draft) > MAX_CLIPS_AT_ONCE {
+        return Err(StoreError::TooLarge {
+            path: path.to_path_buf(),
+            limit: JsonLimit::ClipsAtOnce,
+        });
+    }
     Ok(draft)
+}
+
+/// The most clips that play at one time in `draft` or in one compound
+/// inside it.
+fn clips_at_once(draft: &Draft) -> usize {
+    let mut starts = Vec::new();
+    let mut ends = Vec::new();
+    for segment in draft.tracks.iter().flat_map(|track| &track.segments) {
+        if segment.target.duration.0 > 0 {
+            starts.push(segment.target.start);
+            ends.push(segment.target.end());
+        }
+    }
+    starts.sort_unstable();
+    ends.sort_unstable();
+    let mut ended = 0;
+    let mut most = 0;
+    for (started, start) in starts.iter().enumerate() {
+        while ends.get(ended).is_some_and(|end| end <= start) {
+            ended += 1;
+        }
+        most = most.max((started + 1).saturating_sub(ended));
+    }
+    draft
+        .materials
+        .drafts
+        .iter()
+        .filter_map(|nest| nest.draft.as_deref())
+        .map(clips_at_once)
+        .fold(most, usize::max)
 }
 
 /// Read one typed file of the project, inside the same bounds as the draft.
@@ -391,12 +443,12 @@ pub fn write_value(value: &Value, path: &Path) -> Result<Vec<u8>, StoreError> {
 mod tests {
     use std::path::Path;
 
-    use cutlass_model::{Draft, Micros, StickerAnimation};
+    use cutlass_model::{Draft, MaterialDraft, Micros, Segment, StickerAnimation, TimeRange};
     use serde_json::Value;
 
     use super::{
-        JsonLimit, MAX_CLIP_REFS, MAX_ITEMS, MAX_OBJECTS, MAX_RECORDS, MAX_STRING_BYTES,
-        MAX_VALUES, check_limits, parse_draft, parse_value, write_draft,
+        JsonLimit, MAX_CLIP_REFS, MAX_CLIPS_AT_ONCE, MAX_ITEMS, MAX_OBJECTS, MAX_RECORDS,
+        MAX_STRING_BYTES, MAX_VALUES, check_limits, parse_draft, parse_value, write_draft,
     };
 
     #[test]
@@ -414,6 +466,48 @@ mod tests {
         );
         assert_eq!(value["tracks"][0]["segments"][0]["clip"]["future_clip"], 2);
         assert_eq!(value["tracks"][0]["segments"][0]["id"], "s");
+    }
+
+    #[test]
+    fn too_many_clips_at_one_time_are_refused_and_a_long_row_is_not() {
+        let path = Path::new("draft_info.json");
+        let read = |mut draft: Draft, inside: bool| {
+            if inside {
+                let mut outer = Draft::empty("outer");
+                outer.materials.drafts.push(MaterialDraft {
+                    id: "nest".into(),
+                    draft: Some(Box::new(draft)),
+                    ..MaterialDraft::default()
+                });
+                draft = outer;
+            }
+            parse_draft(&serde_json::to_vec(&draft).unwrap(), path)
+        };
+        // Clips `apart` after each other, each a thousand long.
+        let row = |count: usize, apart: i64| {
+            let mut draft = Draft::empty("D");
+            draft.tracks[0].segments = (0..count)
+                .map(|at| {
+                    Segment::new(
+                        format!("s{at}"),
+                        "m",
+                        TimeRange::new(at as i64 * apart, 1_000),
+                    )
+                })
+                .collect();
+            draft
+        };
+        for inside in [false, true] {
+            assert!(read(row(MAX_CLIPS_AT_ONCE * 3, 1_000), inside).is_ok());
+            assert!(read(row(MAX_CLIPS_AT_ONCE, 0), inside).is_ok());
+            assert!(matches!(
+                read(row(MAX_CLIPS_AT_ONCE + 1, 0), inside),
+                Err(crate::StoreError::TooLarge {
+                    limit: JsonLimit::ClipsAtOnce,
+                    ..
+                })
+            ));
+        }
     }
 
     #[test]

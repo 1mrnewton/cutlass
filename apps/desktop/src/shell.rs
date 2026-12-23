@@ -722,12 +722,17 @@ pub const MAX_BITRATE: u32 = 400_000_000;
 pub const RECOVERED_NOTICE: &str =
     "Cutlass did not close last time; this is the project as it was last saved";
 
-/// The damaged files a project's opening found.
-fn damaged_files(report: &[cutlass_store::RepairNote]) -> Vec<String> {
+/// The damaged files a project's opening found, each with what became of it.
+fn damaged_files(
+    report: &[cutlass_store::RepairNote],
+    main: &str,
+) -> Vec<(String, cutlass_store::DamagedPart)> {
     report
         .iter()
         .filter_map(|note| match note {
-            cutlass_store::RepairNote::DamagedFile { file } => Some(file.clone()),
+            cutlass_store::RepairNote::DamagedFile { file } => {
+                Some((file.clone(), cutlass_store::damaged_part(file, main)))
+            }
             _ => None,
         })
         .collect()
@@ -993,7 +998,7 @@ pub struct Shell {
     library_edits: u64,
     library_saved: u64,
     /// The open project's files that were damaged when it opened.
-    damaged_files: Vec<String>,
+    damaged_files: Vec<(String, cutlass_store::DamagedPart)>,
     hold: Option<Hold>,
     /// The loopback socket other hosts reach the held project on.
     socket: Option<cutlass_agent::ProjectSocket>,
@@ -2195,7 +2200,9 @@ impl Shell {
                 path.display()
             );
         }
-        self.damaged_files = damaged_files(&opened.report);
+        self.damaged_files = self.folder.as_ref().map_or_else(Vec::new, |folder| {
+            damaged_files(&opened.report, &folder.project.main_timeline_id)
+        });
         // One notice shows at a time, so all there is to say goes in it, a
         // line each.
         let mut said = Vec::new();
@@ -7486,17 +7493,42 @@ impl Shell {
         self.face = self.faces.now();
     }
 
-    /// The files of the open project that were damaged when it opened, in
-    /// words; `None` when all were whole.
+    /// The files of the open project that were damaged when it opened, and
+    /// what became of each, in words; `None` when all were whole. Only a
+    /// file that has a copy is said to be read from one: what has none was
+    /// lost, and the person is told so and where what was left of it lies.
     #[must_use]
     pub fn damaged_note(&self) -> Option<String> {
-        (!self.damaged_files.is_empty()).then(|| {
-            format!(
-                "Part of this project was damaged ({}). It opened from its last good copy. \
-                 Check it before you go on.",
-                self.damaged_files.join(", ")
-            )
-        })
+        use cutlass_store::DamagedPart;
+        if self.damaged_files.is_empty() {
+            return None;
+        }
+        let named = |part: DamagedPart| {
+            let files: Vec<&str> = self
+                .damaged_files
+                .iter()
+                .filter(|(_, became)| *became == part)
+                .map(|(file, _)| file.as_str())
+                .collect();
+            (!files.is_empty()).then(|| files.join(", "))
+        };
+        let mut said = vec!["Part of this project was damaged.".to_owned()];
+        if let Some(files) = named(DamagedPart::FromCopy) {
+            said.push(format!("Read from the last good copy: {files}."));
+        }
+        if let Some(files) = named(DamagedPart::Lost) {
+            said.push(format!(
+                "Lost, and started empty: {files}. What was left is kept beside each, \
+                 ending in .damaged."
+            ));
+        }
+        if let Some(files) = named(DamagedPart::LeftOut) {
+            said.push(format!(
+                "Left out of the project, and left as it is on disk: {files}."
+            ));
+        }
+        said.push("Check the project before you go on.".to_owned());
+        Some(said.join(" "))
     }
 
     /// The fonts the open project's text is set in that are not here, in
@@ -21614,6 +21646,49 @@ mod tests {
         let note = desktop.damaged_note().unwrap();
         assert!(note.contains("draft_info.json"), "{note}");
         assert_eq!(desktop.notice(), note);
+    }
+
+    /// Only the cut and the index have a copy to open from. A layout or a
+    /// bins file has none, so the notice must not say it was read from one.
+    #[test]
+    fn a_damaged_file_with_no_copy_is_told_as_lost_and_where_it_is_kept() {
+        let temp = Temp::new();
+        movie_project(&temp.path);
+        std::fs::write(temp.path.join("timeline_layout.json"), "{\"dock").unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let note = desktop.damaged_note().unwrap();
+        assert_eq!(
+            note,
+            "Part of this project was damaged. Lost, and started empty: \
+             timeline_layout.json. What was left is kept beside each, ending in .damaged. \
+             Check the project before you go on."
+        );
+        assert_eq!(
+            std::fs::read(temp.path.join("timeline_layout.json.damaged")).unwrap(),
+            b"{\"dock"
+        );
+        desktop.close_project().unwrap();
+
+        // Each kind is told apart when a project has all three.
+        std::fs::write(temp.path.join("draft_info.json"), "{\"id\":").unwrap();
+        std::fs::write(temp.path.join("draft_meta_info.json"), "{\"draft").unwrap();
+        std::fs::create_dir_all(temp.path.join("common_attachment")).unwrap();
+        std::fs::write(temp.path.join("common_attachment/notes.json"), "{").unwrap();
+        desktop.open_folder(&temp.path).unwrap();
+        let note = desktop.damaged_note().unwrap();
+        assert!(
+            note.contains("Read from the last good copy: draft_info.json."),
+            "{note}"
+        );
+        assert!(
+            note.contains("draft_meta_info.json. What was left is kept"),
+            "{note}"
+        );
+        assert!(
+            note.contains("left as it is on disk: common_attachment/notes.json."),
+            "{note}"
+        );
     }
 
     /// A 16:9 canvas is 853 wide at 480 and a 9:16 one 853 high. The file is

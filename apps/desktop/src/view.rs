@@ -7800,6 +7800,11 @@ fn ruler_and_lanes(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: R
     // Lanes scrolled past the ruler or the panel's foot are cut there.
     let clip = ui.clip_rect();
     ui.set_clip_rect(clip.intersect(tracks));
+    let notes = ClipNotes::of(shell);
+    let lanes = LanesAt {
+        boxes: &boxes,
+        notes: &notes,
+    };
     for (index, lane) in rows.iter().enumerate() {
         let (Some(row), Some(band)) = (drawn.get(index).copied(), laid.bands.get(index)) else {
             continue;
@@ -7814,7 +7819,7 @@ fn ruler_and_lanes(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: R
             continue;
         }
         ui.set_clip_rect(cut);
-        paint_lane(shell, ui, lane, row, lanes_left, index, &boxes);
+        paint_lane(shell, ui, lane, row, lanes_left, index, lanes);
         lane_head(shell, ui, view, lane, row, index);
         resize_lane(
             ui,
@@ -9318,7 +9323,7 @@ fn paint_lane(
     row: Rect,
     lanes_left: f32,
     index: usize,
-    boxes: &[Rect],
+    lanes: LanesAt<'_>,
 ) {
     // The head and the row take the lane fill; the cover column between
     // them is left bare, so the panel shows there, and the hairline between
@@ -9351,7 +9356,7 @@ fn paint_lane(
         .filter(|preview| preview.track_id == lane.track_id)
         .collect();
     for clip in &lane.clips {
-        let at = RowAt { index, row, boxes };
+        let at = RowAt { index, row, lanes };
         paint_clip(shell, ui, lane, clip, lanes_left, at);
     }
     // A right-click on the row but off its clips may be over a gap.
@@ -10282,14 +10287,46 @@ fn paint_speed_curve(ui: &Ui, area: Rect, visible: Rect, curve: &[(f64, f64)]) {
     ));
 }
 
-/// A clip's lane: its index, its whole row (part of it may be scrolled out
-/// of its band), and the part of every row that shows, which a body drag
-/// reads for the row under the pointer.
+/// The markers and beats on each clip, read once for a repaint: reading
+/// them goes through the whole project.
+#[derive(Default)]
+struct ClipNotes {
+    markers: std::collections::HashMap<SegmentId, Vec<crate::shell::MarkerView>>,
+    beats: std::collections::HashMap<SegmentId, Vec<crate::shell::BeatView>>,
+}
+
+impl ClipNotes {
+    fn of(shell: &Shell) -> Self {
+        let mut notes = Self::default();
+        for mark in shell.markers() {
+            if let Some(id) = mark.segment_id.clone() {
+                notes.markers.entry(id).or_default().push(mark);
+            }
+        }
+        for beat in shell.beats() {
+            let id = beat.segment_id.clone();
+            notes.beats.entry(id).or_default().push(beat);
+        }
+        notes
+    }
+}
+
+/// What every lane is drawn with: the part of every row that shows, which a
+/// body drag reads for the row under the pointer, and the clips' markers
+/// and beats.
+#[derive(Clone, Copy)]
+struct LanesAt<'a> {
+    boxes: &'a [Rect],
+    notes: &'a ClipNotes,
+}
+
+/// A clip's lane: its index and its whole row (part of it may be scrolled
+/// out of its band).
 #[derive(Clone, Copy)]
 struct RowAt<'a> {
     index: usize,
     row: Rect,
-    boxes: &'a [Rect],
+    lanes: LanesAt<'a>,
 }
 
 fn paint_clip(
@@ -10301,7 +10338,8 @@ fn paint_clip(
     at: RowAt<'_>,
 ) {
     // The whole row, so a clip keeps its height while its row is part hidden.
-    let RowAt { index, row, boxes } = at;
+    let RowAt { index, row, lanes } = at;
+    let LanesAt { boxes, notes } = lanes;
     let (start, duration) = preview_bounds(shell, clip);
     let clip_rect = clip_bounds(shell, lane_size(lane), start, duration, row, lanes_left);
     let visible = clip_rect.intersect(row);
@@ -10563,8 +10601,8 @@ fn paint_clip(
         index,
     );
     if !ghost {
-        paint_clip_markers(shell, ui, clip, lanes_left, row);
-        paint_clip_beats(shell, ui, clip, lanes_left, row);
+        paint_clip_markers(shell, ui, clip, notes, lanes_left, row);
+        paint_clip_beats(shell, ui, clip, notes, lanes_left, row);
         if shell.is_selected(&clip.id) {
             paint_clip_keys(shell, ui, clip, clip_rect, row);
         }
@@ -10875,15 +10913,11 @@ fn paint_clip_markers(
     shell: &mut Shell,
     ui: &mut Ui,
     clip: &crate::shell::ClipSpan,
+    notes: &ClipNotes,
     lanes_left: f32,
     row: Rect,
 ) {
-    let marks: Vec<_> = shell
-        .markers()
-        .into_iter()
-        .filter(|mark| mark.segment_id.as_ref() == Some(&clip.id))
-        .collect();
-    for mark in marks {
+    for mark in notes.markers.get(&clip.id).into_iter().flatten() {
         let x = lane_x(
             lanes_left,
             shell.pixel_size(),
@@ -10894,7 +10928,7 @@ fn paint_clip_markers(
         if !row.intersects(flag) {
             continue;
         }
-        let _ = paint_marker_flag(shell, ui, &mark, flag, clip.id.as_str());
+        let _ = paint_marker_flag(shell, ui, mark, flag, clip.id.as_str());
     }
 }
 
@@ -10937,15 +10971,11 @@ fn paint_clip_beats(
     shell: &mut Shell,
     ui: &mut Ui,
     clip: &crate::shell::ClipSpan,
+    notes: &ClipNotes,
     lanes_left: f32,
     row: Rect,
 ) {
-    let beats: Vec<_> = shell
-        .beats()
-        .into_iter()
-        .filter(|beat| beat.segment_id == clip.id)
-        .collect();
-    for beat in beats {
+    for beat in notes.beats.get(&clip.id).into_iter().flatten() {
         let x = lane_x(
             lanes_left,
             shell.pixel_size(),
@@ -22143,6 +22173,102 @@ mod tests {
         assert!(beats[0].source > 0);
         assert!(beats[0].source < 2_000_000);
         assert_eq!(beats[0].time.0, beats[0].source);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn a_repaint_reads_the_markers_and_beats_once_and_draws_each_on_its_clip() {
+        let temp = std::env::temp_dir().join(format!("cutlass-notes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.canvas_config.width = 2;
+        draft.canvas_config.height = 1;
+        let span = |at: i64| cutlass_model::TimeRange::new(at * 1_000_000, 1_000_000);
+        let mut songs = cutlass_model::Track::main("songs");
+        songs.kind = cutlass_model::TrackType::Audio;
+        for at in 0..12 {
+            let mut clip =
+                cutlass_model::Segment::new(format!("clip{at}").as_str(), "color", span(at));
+            let mut song =
+                cutlass_model::Segment::new(format!("song{at}").as_str(), "song", span(at));
+            // A marker on the third clip, and two beats on the fifth song.
+            if at == 2 {
+                let mut raw = cutlass_model::RawMaterial {
+                    id: "mark".into(),
+                    ..cutlass_model::RawMaterial::default()
+                };
+                cutlass_model::set_time_mark_items(
+                    &mut raw,
+                    &[cutlass_model::TimeMarkItem {
+                        start: Micros(500_000),
+                        duration: Micros(0),
+                        color: "#123456".to_owned(),
+                        title: String::new(),
+                    }],
+                );
+                draft.materials.time_marks.push(raw);
+                clip.extra_material_refs.push("mark".into());
+            }
+            if at == 4 {
+                let mut raw = cutlass_model::RawMaterial {
+                    id: "beats".into(),
+                    ..cutlass_model::RawMaterial::default()
+                };
+                cutlass_model::set_user_beats(&mut raw, &[200_000, 700_000]);
+                draft.materials.beats.push(raw);
+                song.extra_material_refs.push("beats".into());
+            }
+            draft.tracks[0].segments.push(clip);
+            songs.segments.push(song);
+        }
+        draft.tracks.push(songs);
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let mut paint = |shell: &mut Shell| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, &mut view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let _ = paint(&mut shell);
+        shell.zoom_fit().unwrap();
+        let before = shell.notes_read.get();
+        let output = paint(&mut shell);
+        let reads = shell.notes_read.get() - before;
+        assert!(reads <= 3, "read {reads} times for 24 clips");
+        let at = |x: f32, micros: f64| {
+            let clip = text_pos(&output, "clip0").expect("the first clip").x;
+            // Its name is a few points in from its start.
+            let start = f64::from(clip);
+            let place = start + micros * shell.pixel_size();
+            assert!((f64::from(x) - place).abs() < 20.0, "{x} is not at {place}");
+        };
+        let mut flags = 0;
+        let mut dots = Vec::new();
+        for clipped in &output.shapes {
+            match &clipped.shape {
+                egui::Shape::Rect(rect) if rect.fill == Color32::from_rgb(0x12, 0x34, 0x56) => {
+                    at(rect.rect.center().x, 2_500_000.0);
+                    flags += 1;
+                }
+                egui::Shape::Circle(dot) if dot.fill == Color32::from_rgb(0xF4, 0xFB, 0xF8) => {
+                    dots.push(dot.center.x);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!((flags, dots.len()), (1, 2));
+        at(dots[0], 4_200_000.0);
+        at(dots[1], 4_700_000.0);
         let _ = std::fs::remove_dir_all(&temp);
     }
 

@@ -1129,6 +1129,9 @@ pub struct Shell {
     stage: Option<StageLive>,
     /// Where the media files the timeline and the library draw lie.
     media_paths: MediaPaths,
+    /// Times the project's markers or beats were read.
+    #[cfg(test)]
+    pub(crate) notes_read: std::cell::Cell<usize>,
     /// Timeline thumbnails, once the window starts them.
     thumbnails: Option<Thumbnails>,
     /// Thumbnails this frame's clips asked for, nearest the view first.
@@ -1290,6 +1293,8 @@ impl Shell {
             cover_from: None,
             stage: None,
             media_paths: MediaPaths::default(),
+            #[cfg(test)]
+            notes_read: std::cell::Cell::default(),
             thumbnails: None,
             film_asks: Vec::new(),
             waveforms: None,
@@ -8670,6 +8675,8 @@ impl Shell {
     /// Markers currently drawn. A clip mark past the clip is omitted.
     #[must_use]
     pub fn markers(&self) -> Vec<MarkerView> {
+        #[cfg(test)]
+        self.notes_read.set(self.notes_read.get() + 1);
         let Some(draft) = self.draft() else {
             return Vec::new();
         };
@@ -8804,6 +8811,8 @@ impl Shell {
     /// Beats currently drawn. A beat outside the clip is omitted.
     #[must_use]
     pub fn beats(&self) -> Vec<BeatView> {
+        #[cfg(test)]
+        self.notes_read.set(self.notes_read.get() + 1);
         let Some(draft) = self.draft() else {
             return Vec::new();
         };

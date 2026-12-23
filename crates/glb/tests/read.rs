@@ -829,3 +829,22 @@ fn a_container_may_be_padded_and_carry_chunks_of_its_own() {
     text.resize(text.len().next_multiple_of(4) + 4, 0);
     assert!(Model::parse(&container(2, &text, Some(&glb.bin))).is_ok());
 }
+
+#[test]
+fn the_picture_is_as_wide_as_the_model_is_from_any_side() {
+    let model = |size: [f32; 3]| {
+        let mut glb = Glb::new();
+        let [x, y, z] = size;
+        let places = glb.floats(&[[-x, 0.0, 0.0], [x, y, z], [0.0, 0.0, -z]]);
+        let mesh = glb.mesh(json!([{"attributes": {"POSITION": places}}]));
+        glb.root(json!({"mesh": mesh}));
+        read(&glb).unwrap().picture_size()
+    };
+    assert_eq!(model([1.0, 1.0, 0.5]), (1000, 500));
+    // Deeper than it is wide.
+    assert_eq!(model([0.5, 4.0, 1.0]), (500, 1000));
+    // A sheet and a line keep a side, and neither end of the numbers breaks.
+    assert_eq!(model([1.0, 0.0, 1.0]), (1000, 1));
+    assert_eq!(model([0.0, 1.0, 0.0]), (1, 1000));
+    assert_eq!(model([1e18, 1e18, 0.0]), (1000, 500));
+}

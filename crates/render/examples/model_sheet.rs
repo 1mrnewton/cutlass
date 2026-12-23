@@ -79,14 +79,7 @@ fn main() -> Result<(), Failure> {
         turns = vec![(0.0, 0.0), (-15.0, 35.0), (-15.0, 180.0)];
     }
     let model = Arc::new(Model::parse(&std::fs::read(from)?)?);
-    let (min, max) = (model.bounds.min, model.bounds.max);
-    let across = (max[0] - min[0])
-        .max(max[2] - min[2])
-        .max(f32::MIN_POSITIVE);
-    let up = (max[1] - min[1]).max(f32::MIN_POSITIVE);
-    let longest = across.max(up);
-    let edge = |side: f32| ((side / longest * 1000.0).round() as u32).max(1);
-    let picture = (edge(across), edge(up));
+    let picture = model.picture_size();
 
     let renderer = Renderer::headless()?;
     let (width, height) = size;

@@ -88,6 +88,20 @@ impl Model {
         self.id
     }
 
+    /// The width and height of the model's picture: as wide as the model is
+    /// across or deep, whichever is more, so that turning it round keeps it
+    /// inside, and as tall as it is. The longer side is 1000.
+    #[must_use]
+    pub fn picture_size(&self) -> (u32, u32) {
+        let side =
+            |axis: usize| f64::from(self.bounds.max[axis]) - f64::from(self.bounds.min[axis]);
+        let across = side(0).max(side(2)).max(f64::MIN_POSITIVE);
+        let up = side(1).max(f64::MIN_POSITIVE);
+        let longest = across.max(up);
+        let edge = |side: f64| ((side / longest * 1000.0).round() as u32).clamp(1, 1000);
+        (edge(across), edge(up))
+    }
+
     /// Triangles in one picture of the model.
     #[must_use]
     pub fn triangles_drawn(&self) -> usize {

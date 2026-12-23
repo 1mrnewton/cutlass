@@ -337,6 +337,8 @@ pub struct ViewState {
     /// The app itself asked to quit (to restart after an update), so a
     /// close is not turned back into a return to the projects.
     quitting: bool,
+    /// The question a quit during an export asks is up.
+    asking_quit: bool,
     listed: Vec<ListedProject>,
     listed_stamp: String,
     /// The Templates tab, Save as template, and the fill sheet.
@@ -445,6 +447,7 @@ impl Default for ViewState {
             library_renaming: None,
             projects_root: None,
             quitting: false,
+            asking_quit: false,
             listed: Vec::new(),
             recent: Vec::new(),
             recent_stamp: String::new(),
@@ -551,6 +554,7 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
         }
     } else if shell.draft().is_none() {
         projects_home(shell, ui, view, full, parent);
+        job_strip(shell, ui, full);
     } else {
         view.listed.clear();
         view.listed_stamp.clear();
@@ -633,6 +637,9 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
     }
     if shell.update_offer().is_some() {
         update_dialog(shell, ui);
+    }
+    if view.asking_quit {
+        quit_prompt(shell, ui, view);
     }
     restart_for_update(shell, ui, view);
     let templates = template::templates_root(&projects_root(view));
@@ -1074,18 +1081,61 @@ fn utc_date(seconds: u64) -> String {
 
 /// The window's close button with a project open saves it and goes back
 /// to the projects, as leaving the editor does, instead of quitting. At the
-/// projects the button closes the app. Quit from the menu or the Dock ends
-/// the app without asking the window, so it is never held here.
+/// projects the button closes the app, asking first while an export runs.
+/// Quit from the Dock ends the app without asking the window, so it is
+/// never held here.
 pub fn close_to_projects(shell: &mut Shell, view: &mut ViewState, ctx: &egui::Context) {
-    if view.quitting
-        || shell.draft().is_none()
-        || !ctx.input(|input| input.viewport().close_requested())
-    {
+    if view.quitting || !ctx.input(|input| input.viewport().close_requested()) {
+        return;
+    }
+    if shell.draft().is_none() {
+        if shell.exporting() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            quit(shell, view, ctx);
+        }
         return;
     }
     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
     cutlass_logger::info!("window closed with a project open: back to the projects");
     return_to_projects(shell, view);
+}
+
+/// Quit the app; while an export runs, ask first, on a window that can be
+/// seen.
+pub fn quit(shell: &Shell, view: &mut ViewState, ctx: &egui::Context) {
+    if shell.exporting() {
+        view.asking_quit = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    } else {
+        view.quitting = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+}
+
+/// What a quit during an export asks. An export that ends meanwhile takes
+/// the question with it.
+fn quit_prompt(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
+    if !shell.exporting() {
+        view.asking_quit = false;
+        return;
+    }
+    let ((), end) = widgets::sheet(ui, "An export is running", 420.0, "Stop and quit", |ui| {
+        ui.label(
+            RichText::new("Quitting now stops the export, and its file is not kept.")
+                .size(tokens::TYPE_SIZE + 1.0)
+                .color(tokens::TEXT),
+        );
+    });
+    match end {
+        widgets::SheetEnd::Open => {}
+        widgets::SheetEnd::Cancel => view.asking_quit = false,
+        widgets::SheetEnd::Confirm => {
+            view.asking_quit = false;
+            view.quitting = true;
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
 }
 
 fn return_to_projects(shell: &mut Shell, view: &mut ViewState) {
@@ -22442,6 +22492,79 @@ mod tests {
         // The box now shows the cover, under the word.
         let output = frame(&mut shell, &mut view, Vec::new());
         assert!(text_pos(&output, "Cover").is_some());
+    }
+
+    #[test]
+    fn quitting_during_an_export_asks_first() {
+        let (mut shell, temp) = blue_project("quit-export");
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let pass = |shell: &mut Shell, view: &mut ViewState, close: bool, keys| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                events: keys,
+                ..Default::default()
+            };
+            if close {
+                input.viewports.insert(
+                    egui::ViewportId::ROOT,
+                    egui::ViewportInfo {
+                        events: vec![egui::ViewportEvent::Close],
+                        ..Default::default()
+                    },
+                );
+            }
+            let mut output = ctx.run_ui(input, |ui| {
+                close_to_projects(shell, view, ui.ctx());
+                show(shell, ui, view, None);
+            });
+            output.textures_delta.clear();
+            let commands = output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .clone();
+            (painted_text(&output), commands)
+        };
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        shell
+            .start_app_job(crate::shell::EXPORT_JOB, move |progress| {
+                progress.stage("Writing cut.mp4");
+                let _ = gate.recv();
+                Box::new(|_: &mut Shell| Ok(()))
+            })
+            .unwrap();
+        while shell.job().is_some_and(|job| job.stage.is_empty()) {
+            std::thread::yield_now();
+        }
+        // Leaving the project loses nothing: the export goes on, in view.
+        pass(&mut shell, &mut view, true, Vec::new());
+        assert!(shell.draft().is_none());
+        let _ = pass(&mut shell, &mut view, false, Vec::new());
+        let (painted, _) = pass(&mut shell, &mut view, false, Vec::new());
+        assert!(painted.contains("Export: Writing cut.mp4"), "{painted}");
+        // At the projects the button would quit, and asks.
+        let (_, commands) = pass(&mut shell, &mut view, true, Vec::new());
+        assert!(commands.contains(&egui::ViewportCommand::CancelClose));
+        let (painted, _) = pass(&mut shell, &mut view, false, Vec::new());
+        assert!(painted.contains("Stop and quit"), "{painted}");
+        // Escape goes on exporting.
+        let escape = vec![key(egui::Key::Escape, egui::Modifiers::NONE)];
+        pass(&mut shell, &mut view, false, escape);
+        let (painted, commands) = pass(&mut shell, &mut view, false, Vec::new());
+        assert!(!painted.contains("Stop and quit"), "{painted}");
+        assert!(!commands.contains(&egui::ViewportCommand::Close));
+        assert!(shell.exporting());
+        // Asked again and left open, the question goes with the export, and
+        // the button closes the app.
+        pass(&mut shell, &mut view, true, Vec::new());
+        go.send(()).unwrap();
+        while shell.poll_job() {
+            std::thread::yield_now();
+        }
+        let (painted, _) = pass(&mut shell, &mut view, false, Vec::new());
+        assert!(!painted.contains("Stop and quit"), "{painted}");
+        let (_, commands) = pass(&mut shell, &mut view, true, Vec::new());
+        assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
+        let _ = std::fs::remove_dir_all(&temp);
     }
 
     #[test]

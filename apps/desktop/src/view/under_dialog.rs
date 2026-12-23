@@ -17,7 +17,8 @@ pub(super) fn under_dialog(shell: &Shell, view: &ViewState) -> bool {
         || view.linkage_kinds.is_some()
         || shell.wants_speech_model()
         || shell.wants_voice_model()
-        || shell.update_offer().is_some();
+        || shell.update_offer().is_some()
+        || view.asking_quit;
     let over_project = !view.preview_full
         && shell.draft().is_some()
         && (view.export_open

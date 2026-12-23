@@ -37,6 +37,10 @@ pub const EXPORT_LOG: &str = "export_log";
 pub const CHECK_UPDATES: &str = "check_updates";
 pub const CLEAR_HISTORY: &str = "clear_history";
 
+/// Quit in the macOS app menu while an export runs.
+#[cfg(target_os = "macos")]
+const QUIT: &str = "quit";
+
 /// The menus, in order. The app menu of macOS (About, Hide, Quit) comes
 /// before them there.
 pub const MENUS: &[Menu] = &[
@@ -168,6 +172,16 @@ pub struct Native {
     chosen: std::sync::mpsc::Receiver<String>,
     /// Each action's item, with the keys it shows now.
     items: Vec<(&'static str, muda::MenuItem, String)>,
+    /// The app menu, whose last item quits.
+    app: muda::Submenu,
+    /// The system's Quit, which ends the app at once.
+    quits: muda::PredefinedMenuItem,
+    /// The Quit in its place while quitting would lose something.
+    asks: muda::MenuItem,
+    /// `asks` is the one in the menu.
+    asking: bool,
+    /// `asks` was chosen.
+    quit: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The menus show keys only once AppKit leaves key presses to the
     /// window; until then an item with keys would take them.
     keys_shown: bool,
@@ -187,6 +201,8 @@ impl Native {
             version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             ..AboutMetadata::default()
         };
+        let quits = PredefinedMenuItem::quit(None);
+        let asks = MenuItem::with_id(QUIT, "Quit Cutlass", true, "cmd+q".parse().ok());
         app.append_items(&[
             &PredefinedMenuItem::about(None, Some(about)),
             &PredefinedMenuItem::separator(),
@@ -198,7 +214,7 @@ impl Native {
             &PredefinedMenuItem::hide_others(None),
             &PredefinedMenuItem::show_all(None),
             &PredefinedMenuItem::separator(),
-            &PredefinedMenuItem::quit(None),
+            &quits,
         ])
         .ok()?;
         bar.append(&app).ok()?;
@@ -230,8 +246,14 @@ impl Native {
         window.set_as_windows_menu_for_nsapp();
         bar.init_for_nsapp();
         let (sender, chosen) = std::sync::mpsc::channel();
+        let quit = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let chose_quit = std::sync::Arc::clone(&quit);
         muda::MenuEvent::set_event_handler(Some(move |event: muda::MenuEvent| {
-            let _ = sender.send(event.id().0.clone());
+            if event.id().0 == QUIT {
+                chose_quit.store(true, std::sync::atomic::Ordering::Relaxed);
+            } else {
+                let _ = sender.send(event.id().0.clone());
+            }
             wake();
         }));
         let titles: Vec<&str> = MENUS.iter().map(|menu| menu.title).collect();
@@ -247,8 +269,36 @@ impl Native {
             _menu: bar,
             chosen,
             items,
+            app,
+            quits,
+            asks,
+            asking: false,
+            quit,
             keys_shown,
         })
+    }
+
+    /// With `ask`, Quit in the app menu is told to the window, by
+    /// [`Self::quit_chosen`], for it to ask first; without, it is the
+    /// system's own, which ends the app at once. Quit in the Dock always is.
+    pub fn ask_before_quit(&mut self, ask: bool) {
+        if ask == self.asking {
+            return;
+        }
+        self.asking = ask;
+        let (goes, comes): (&dyn muda::IsMenuItem, &dyn muda::IsMenuItem) = if ask {
+            (&self.quits, &self.asks)
+        } else {
+            (&self.asks, &self.quits)
+        };
+        if let Err(error) = self.app.append(comes).and_then(|()| self.app.remove(goes)) {
+            cutlass_logger::warn!("the Quit menu item: {error}");
+        }
+    }
+
+    /// Whether the Quit that asks was chosen since the last call.
+    pub fn quit_chosen(&self) -> bool {
+        self.quit.swap(false, std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Show each item's keys from `keys_for`, the settings' bindings. Only

@@ -379,7 +379,7 @@ impl Shell {
     /// while it writes, the file once written, or why it failed.
     pub(crate) fn agent_export_now(&mut self) -> Option<(String, Result<Option<String>, String>)> {
         self.poll_job();
-        let writing = self.job().is_some_and(|job| job.label == "Export");
+        let writing = self.job().is_some_and(|job| job.label == super::EXPORT_JOB);
         let export = self.agent_export.as_mut()?;
         // A job that landed has answered already. One that is neither
         // writing nor landed was stopped, or its project closed under it.

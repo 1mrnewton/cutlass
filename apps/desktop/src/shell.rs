@@ -135,6 +135,9 @@ pub const SHORT_SIDES: [i32; 6] = [480, 720, 1080, 1440, 2160, 4320];
 
 pub use cutlass_editor::{TransitionOffer, transition_offers};
 
+/// What a job that writes a movie, a sound or a GIF is called.
+pub const EXPORT_JOB: &str = "Export";
+
 /// How long a notice shows, its fade in and out included.
 pub const NOTICE_SHOWN: Duration = Duration::from_millis(2_160);
 
@@ -6664,7 +6667,8 @@ impl Shell {
 
     /// [`Self::start_job`] for work that is the app's own and not an open
     /// project's, such as a download. Its landing runs whatever project is
-    /// open by then, so it must not edit one.
+    /// open by then, so it must not edit one. An export is one too: its
+    /// draft is a copy, and its file belongs to no project.
     pub(crate) fn start_app_job(
         &mut self,
         label: &str,
@@ -6712,6 +6716,31 @@ impl Shell {
             cutlass_logger::info!("job {} cancel asked", running.job.view().label);
             running.job.cancel();
             running.stopping = true;
+        }
+    }
+
+    /// An export is being written and has not been asked to stop.
+    #[must_use]
+    pub fn exporting(&self) -> bool {
+        self.job
+            .as_ref()
+            .is_some_and(|running| !running.stopping && running.job.view().label == EXPORT_JOB)
+    }
+
+    /// The app is quitting: ask the running job to stop, and wait for it at
+    /// most `limit`, so an export takes its unfinished file with it.
+    pub fn stop_job(&mut self, limit: Duration) {
+        self.cancel_job();
+        let until = Instant::now() + limit;
+        while let Some(running) = self.job.as_ref() {
+            if !matches!(running.job.poll(), crate::jobs::Poll::Running) {
+                self.job = None;
+            } else if Instant::now() >= until {
+                cutlass_logger::warn!("job {} was still running at quit", running.job.view().label);
+                return;
+            } else {
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
     }
 
@@ -9475,7 +9504,9 @@ impl Shell {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         self.exported = None;
-        self.start_job("Export", move |progress| {
+        // The file goes where the user asked, whatever project is open by
+        // the time it is written.
+        self.start_app_job(EXPORT_JOB, move |progress| {
             let renderer = gpu.map(|(device, queue)| cutlass_render::Renderer::new(device, queue));
             // GIF and WebP pictures come from the Rust encoders, whose
             // packets the animation is built from.
@@ -9765,7 +9796,7 @@ impl Shell {
         let makes = self.export_makes(&draft, &[&at], &[]);
         let destination = path.to_path_buf();
         self.exported = None;
-        self.start_job("Still", move |progress| {
+        self.start_app_job("Still", move |progress| {
             let (makes, ready) = makes.make(progress);
             progress.stage(&format!("Writing {name}"));
             let renderer = gpu.map(|(device, queue)| cutlass_render::Renderer::new(device, queue));
@@ -21078,6 +21109,86 @@ mod tests {
             assert_eq!(desktop.notice(), "Exported hevc.mp4");
             assert_eq!(&std::fs::read(&hevc).unwrap()[4..8], b"ftyp");
         }
+    }
+
+    #[test]
+    fn an_export_lands_after_its_project_closes_and_in_another() {
+        let (temp, other) = (Temp::new(), Temp::new());
+        movie_project(&temp.path);
+        empty_project(&other.path);
+        let mut desktop = shell();
+        for reopen in [false, true] {
+            desktop.open_folder(&temp.path).unwrap();
+            let destination = temp.path.join(format!("cut-{reopen}.mp4"));
+            desktop
+                .export(ExportRequest {
+                    path: destination.clone(),
+                    short_side: 480,
+                    ..ExportRequest::default()
+                })
+                .unwrap();
+            assert!(desktop.exporting());
+            desktop.close_project().unwrap();
+            if reopen {
+                desktop.open_folder(&other.path).unwrap();
+            }
+            land_job(&mut desktop);
+            assert!(!desktop.exporting());
+            assert_eq!(desktop.notice(), format!("Exported cut-{reopen}.mp4"));
+            assert_eq!(desktop.exported(), Some(destination.as_path()));
+            assert!(destination.is_file());
+        }
+    }
+
+    #[test]
+    fn quitting_stops_an_export_and_leaves_no_part_of_it() {
+        let temp = Temp::new();
+        movie_project(&temp.path);
+        // Hours of it, so it is still being written when the app quits.
+        let mut folder = Folder::read(&temp.path).unwrap();
+        let long = 4 * 3_600 * 1_000_000;
+        folder.draft.tracks[0].segments[1].target = TimeRange::new(1_000_000, long);
+        folder.draft.duration = Micros(1_000_000 + long);
+        folder.save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let destination = temp.path.join("out");
+        std::fs::create_dir_all(&destination).unwrap();
+        desktop
+            .export(ExportRequest {
+                path: destination.join("cut.mp4"),
+                short_side: 480,
+                sound: false,
+                ..ExportRequest::default()
+            })
+            .unwrap();
+        let files = || std::fs::read_dir(&destination).unwrap().count();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while files() == 0 {
+            assert!(desktop.poll_job(), "{}", desktop.notice());
+            assert!(std::time::Instant::now() < until, "nothing was written");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        desktop.stop_job(std::time::Duration::from_secs(60));
+        assert!(desktop.job().is_none());
+        assert_eq!(files(), 0, "a part of the movie was left");
+    }
+
+    #[test]
+    fn a_quit_does_not_wait_for_a_job_that_will_not_stop() {
+        let mut desktop = shell();
+        desktop.stop_job(std::time::Duration::from_secs(60));
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        desktop
+            .start_job("Deaf", move |_| {
+                let _ = gate.recv();
+                Box::new(|_: &mut Shell| Ok(()))
+            })
+            .unwrap();
+        desktop.stop_job(std::time::Duration::from_millis(30));
+        assert!(desktop.job().is_some());
+        go.send(()).unwrap();
+        land(&mut desktop);
     }
 
     #[test]

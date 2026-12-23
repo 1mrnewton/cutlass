@@ -182,6 +182,10 @@ pub(crate) fn logic(shell: &mut Shell, view: &mut ViewState, ctx: &egui::Context
     crate::unseen::work(shell, view, ctx);
 }
 
+/// The longest a quit waits for the running job to stop. An export looks
+/// for it before every frame.
+const QUIT_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 struct DesktopWindow {
     shell: Shell,
     view: ViewState,
@@ -199,6 +203,13 @@ impl eframe::App for DesktopWindow {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(target_os = "macos")]
+        if let Some(bar) = self.menu_bar.as_mut() {
+            bar.ask_before_quit(self.shell.exporting());
+            if bar.quit_chosen() {
+                crate::view::quit(&self.shell, &mut self.view, ctx);
+            }
+        }
         logic(&mut self.shell, &mut self.view, ctx);
     }
 
@@ -259,6 +270,7 @@ impl eframe::App for DesktopWindow {
         {
             cutlass_logger::error!("save on quit: {error}");
         }
+        self.shell.stop_job(QUIT_WAIT);
     }
 }
 

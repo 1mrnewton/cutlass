@@ -223,7 +223,7 @@ pub fn set_model(
     }
     let mut look = segment.model.clone().unwrap_or_default();
     if let Some(light) = change.light {
-        if !MODEL_LIGHTS.contains(&light) {
+        if !MODEL_LIGHTS.iter().any(|known| known.id == light) {
             return Err(EditError::Model(LIGHT));
         }
         light.clone_into(&mut look.light);

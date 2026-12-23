@@ -7,9 +7,36 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
-/// The lights a model can stand in, by id. The first is what a clip that
-/// names none, or one this build does not know, is lit by.
-pub const MODEL_LIGHTS: [&str; 4] = ["studio", "soft", "hard", "flat"];
+/// A light a model can stand in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModelLightPreset {
+    /// How a clip stores it.
+    pub id: &'static str,
+    /// What a picker calls it.
+    pub name: &'static str,
+}
+
+/// The lights a model can stand in, in the order a picker shows them. The
+/// first is what a clip that names none, or one this build does not know, is
+/// lit by.
+pub const MODEL_LIGHTS: [ModelLightPreset; 4] = [
+    ModelLightPreset {
+        id: "studio",
+        name: "Studio",
+    },
+    ModelLightPreset {
+        id: "soft",
+        name: "Soft",
+    },
+    ModelLightPreset {
+        id: "hard",
+        name: "Hard",
+    },
+    ModelLightPreset {
+        id: "flat",
+        name: "Flat",
+    },
+];
 /// The farthest the light turns either way from the preset's own place, in
 /// degrees.
 pub const MAX_MODEL_LIGHT_ANGLE: f64 = 180.0;
@@ -103,7 +130,7 @@ pub struct ModelLook {
 }
 
 fn studio() -> String {
-    MODEL_LIGHTS[0].to_owned()
+    MODEL_LIGHTS[0].id.to_owned()
 }
 
 const fn yes() -> bool {

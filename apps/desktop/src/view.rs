@@ -2079,7 +2079,7 @@ fn settings_keys(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
             view.recording = None;
             return;
         }
-        let Some(chord) = ui.input(pressed_chord) else {
+        let Some(chord) = ui.input(pressed_chords).into_iter().next() else {
             return;
         };
         view.recording = None;
@@ -2097,8 +2097,10 @@ fn settings_keys(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
     }
     if !view.settings_open
         && view.licenses.is_none()
-        && let Some(chord) = ui.input(pressed_chord)
-        && shell.settings().action_for(&chord) == Some("settings")
+        && ui
+            .input(pressed_chords)
+            .iter()
+            .any(|chord| shell.settings().action_for(chord) == Some("settings"))
     {
         view.settings_open = true;
     }
@@ -12449,23 +12451,42 @@ fn shortcuts(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
     if ui::focus::holds_key(ui.ctx()) {
         return;
     }
-    if let Some(chord) = ui.input(pressed_chord)
-        && let Err(error) = shell.run_shortcut(&chord)
-        && !error.to_string().contains("not available")
-    {
-        shell.notice_error(&error);
+    for chord in ui.input(pressed_chords) {
+        if let Err(error) = shell.run_shortcut(&chord)
+            && !error.to_string().contains("not available")
+        {
+            shell.notice_error(&error);
+        }
     }
 }
 
-/// The chord a key press makes, like `primary+shift+s`, whatever it is
-/// bound to. Modifier keys alone make none.
-fn pressed_chord(input: &egui::InputState) -> Option<String> {
-    let key = input
-        .keys_down
-        .iter()
-        .find(|key| input.key_pressed(**key))?;
-    let name = key_name(*key)?;
-    let modifiers = input.modifiers;
+/// The chords this frame's key presses make, in the order they were
+/// pressed. Read from the presses and not from the keys still down, as a key
+/// can be let go in the frame that pressed it. A key held through a slow
+/// frame counts once in it.
+fn pressed_chords(input: &egui::InputState) -> Vec<String> {
+    let mut chords = Vec::new();
+    for event in &input.events {
+        if let egui::Event::Key {
+            key,
+            pressed: true,
+            repeat,
+            modifiers,
+            ..
+        } = event
+            && let Some(chord) = chord_of(*key, *modifiers)
+            && !(*repeat && chords.contains(&chord))
+        {
+            chords.push(chord);
+        }
+    }
+    chords
+}
+
+/// The chord `key` makes with `modifiers`, like `primary+shift+s`, whatever
+/// it is bound to. Modifier keys alone make none.
+fn chord_of(key: egui::Key, modifiers: egui::Modifiers) -> Option<String> {
+    let name = key_name(key)?;
     let mut parts = Vec::new();
     // Control apart from the primary key, as on a Mac.
     if modifiers.ctrl && !modifiers.command {
@@ -18730,6 +18751,58 @@ mod tests {
     }
 
     #[test]
+    fn a_key_pressed_and_let_go_in_one_frame_still_runs_its_shortcut() {
+        let (mut shell, temp) = open_span("one-frame-key", 1_000_000);
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let event = |pressed, repeat, modifiers| egui::Event::Key {
+            key: egui::Key::Space,
+            physical_key: None,
+            pressed,
+            repeat,
+            modifiers,
+        };
+        let none = egui::Modifiers::NONE;
+        let mut frame = |shell: &mut Shell, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, &mut view, None),
+            );
+            output.textures_delta.clear();
+        };
+        frame(&mut shell, Vec::new());
+        let tap = [event(true, false, none), event(false, false, none)];
+        frame(&mut shell, tap.to_vec());
+        assert!(shell.playing(), "a tap within one frame plays");
+        frame(&mut shell, [tap.clone(), tap.clone()].concat());
+        assert!(shell.playing(), "two taps pause and play again");
+        // Held through a slow frame, the key is still one press.
+        let held = event(true, true, none);
+        frame(
+            &mut shell,
+            vec![event(true, false, none), held.clone(), held],
+        );
+        assert!(!shell.playing());
+        frame(&mut shell, vec![event(false, false, none)]);
+        // The keys held as it was pressed count, not those held at the end.
+        let command = egui::Modifiers::COMMAND;
+        frame(
+            &mut shell,
+            vec![
+                event(true, false, command),
+                event(false, false, command),
+                egui::Event::ModifiersChanged(none),
+            ],
+        );
+        assert!(!shell.playing(), "Cmd or Ctrl with Space is not Space");
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
     fn every_s_chord_is_named_with_its_modifiers() {
         let chord = |modifiers: egui::Modifiers| {
             let ctx = egui::Context::default();
@@ -18748,7 +18821,7 @@ mod tests {
                     ],
                     ..Default::default()
                 },
-                |ui| chord = ui.input(pressed_chord),
+                |ui| chord = ui.input(pressed_chords).pop(),
             );
             output.textures_delta.clear();
             chord
@@ -18784,7 +18857,7 @@ mod tests {
                     ],
                     ..Default::default()
                 },
-                |ui| chord = ui.input(pressed_chord),
+                |ui| chord = ui.input(pressed_chords).pop(),
             );
             output.textures_delta.clear();
             chord

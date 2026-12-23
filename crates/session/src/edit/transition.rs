@@ -9,7 +9,7 @@ use super::{EditError, ensure_unlocked};
 pub fn set_transition(
     draft: &mut Draft,
     segment_id: &SegmentId,
-    transition: MaterialTransition,
+    mut transition: MaterialTransition,
 ) -> Result<(), EditError> {
     if transition.id.is_empty() {
         return Err(EditError::MissingMaterial);
@@ -17,7 +17,12 @@ pub fn set_transition(
     let (track_index, segment_index) = locate(draft, segment_id)?;
     ensure_unlocked(draft.tracks[track_index].attribute)?;
     let existing = transition_on_segment(draft, track_index, segment_index);
-    if let Some(existing_id) = existing {
+    if let Some(shared) = existing {
+        // Copies of a clip list the same blend, and each keeps its own.
+        let existing_id = super::own::own(draft, track_index, segment_index, &shared)?;
+        if transition.id == shared {
+            transition.id = existing_id.clone();
+        }
         if existing_id != transition.id && material_taken(draft, &transition.id) {
             return Err(EditError::duplicate_material(transition.id.as_str()));
         }
@@ -50,7 +55,7 @@ pub fn set_transition(
 }
 
 /// Take the blend off the outgoing segment, and its material off the
-/// draft. A segment with no blend is refused.
+/// draft when no other clip lists it. A segment with no blend is refused.
 pub fn remove_transition(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditError> {
     let (track_index, segment_index) = locate(draft, segment_id)?;
     ensure_unlocked(draft.tracks[track_index].attribute)?;
@@ -65,7 +70,9 @@ fn lift(draft: &mut Draft, track_index: usize, segment_index: usize, id: &Materi
     draft.tracks[track_index].segments[segment_index]
         .extra_material_refs
         .retain(|reference| reference != id);
-    draft.materials.transitions.retain(|item| &item.id != id);
+    if super::own::users(draft, id) == 0 {
+        draft.materials.transitions.retain(|item| &item.id != id);
+    }
 }
 
 /// Whether a clip on `track` starts where the clip at `segment_index`

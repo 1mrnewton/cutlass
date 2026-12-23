@@ -612,3 +612,73 @@ fn a_pasted_look_or_a_tilt_that_is_not_a_number_is_refused() {
     );
     assert!(placed.is_err(), "{placed:?}");
 }
+
+/// Two clips on one row that share a blend, as the copies of a clip do.
+fn sharing_a_blend() -> Session {
+    let mut session = session();
+    let blend = |id: &str, duration| {
+        let mut blend = cutlass_model::MaterialTransition::default();
+        blend.id = id.into();
+        blend.duration = Micros(duration);
+        blend
+    };
+    apply(
+        &mut session,
+        &[
+            place("over", "a", "film", 0, 1_000_000),
+            Request::SetTransition {
+                segment_id: "a".into(),
+                transition: Box::new(blend("blend", 200_000)),
+            },
+        ],
+    )
+    .unwrap();
+    let mut copy = clip(session.draft(), "a").clone();
+    copy.id = "b".into();
+    copy.target.start = Micros(2_000_000);
+    let copy = Request::Place {
+        track_id: "over".into(),
+        segment: Box::new(copy),
+    };
+    apply(&mut session, &[copy]).unwrap();
+    session
+}
+
+fn blend_of<'a>(session: &'a Session, id: &str) -> &'a cutlass_model::MaterialTransition {
+    let refs = &clip(session.draft(), id).extra_material_refs;
+    session
+        .draft()
+        .materials
+        .transitions
+        .iter()
+        .find(|blend| refs.contains(&blend.id))
+        .unwrap()
+}
+
+#[test]
+fn a_copys_blend_stays_when_the_clips_own_is_changed_or_taken_off() {
+    let mut session = sharing_a_blend();
+    for id in ["blend", "other"] {
+        let mut longer = blend_of(&session, "a").clone();
+        longer.id = id.into();
+        longer.duration = Micros(400_000);
+        apply(
+            &mut session,
+            &[Request::SetTransition {
+                segment_id: "a".into(),
+                transition: Box::new(longer),
+            }],
+        )
+        .unwrap();
+        assert_eq!(blend_of(&session, "a").duration, Micros(400_000));
+        assert_eq!(blend_of(&session, "b").duration, Micros(200_000));
+    }
+
+    let mut session = sharing_a_blend();
+    let taken = Request::RemoveTransition {
+        segment_id: "a".into(),
+    };
+    apply(&mut session, &[taken]).unwrap();
+    assert!(clip(session.draft(), "a").extra_material_refs.is_empty());
+    assert_eq!(blend_of(&session, "b").duration, Micros(200_000));
+}

@@ -660,12 +660,13 @@ fn caption_list(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
                 }
                 let key = format!("caption line {}", row.segment_id.as_str());
                 let text = state.fields.entry(key).or_default();
-                let response = ui.add(
+                let letters = crate::direction::Letters::body(ui, color);
+                let response = crate::direction::edit(ui, text, &letters, |text| {
                     egui::TextEdit::singleline(text)
                         .frame(egui::Frame::NONE)
                         .text_color(color)
-                        .desired_width(f32::INFINITY),
-                );
+                        .desired_width(f32::INFINITY)
+                });
                 if super::commits(ui, &response) && *text != row.text {
                     edit = Some((row.segment_id.clone(), text.clone()));
                 } else if !response.has_focus() {
@@ -1032,11 +1033,12 @@ fn effect_preset_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState)
         .or_insert_with(|| default.clone());
     let mut save = false;
     ui.horizontal(|ui| {
-        let field = ui.add(
+        let letters = crate::direction::Letters::body(ui, tokens::TEXT);
+        let field = crate::direction::edit(ui, name, &letters, |name| {
             egui::TextEdit::singleline(name)
                 .hint_text("Preset name")
-                .desired_width(140.0),
-        );
+                .desired_width(140.0)
+        });
         if field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
             save = true;
         }

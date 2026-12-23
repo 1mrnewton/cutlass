@@ -433,13 +433,17 @@ pub fn text_box(ui: &mut Ui, name: &str, text: &mut String) -> egui::Response {
         .corner_radius(CornerRadius::same(tokens::EXPORT_RADIUS))
         .inner_margin(egui::Margin::symmetric(12, 9))
         .show(ui, |ui| {
-            ui.add(
+            let letters = crate::direction::Letters {
+                font: FontId::proportional(tokens::TYPE_SIZE + 1.0),
+                ..crate::direction::Letters::body(ui, tokens::TEXT)
+            };
+            crate::direction::edit(ui, text, &letters, |text| {
                 TextEdit::singleline(text)
                     .frame(egui::Frame::NONE)
                     .text_color(tokens::TEXT)
-                    .font(FontId::proportional(tokens::TYPE_SIZE + 1.0))
-                    .desired_width(f32::INFINITY),
-            )
+                    .font(letters.font.clone())
+                    .desired_width(f32::INFINITY)
+            })
         })
         .inner;
     // Named for screen readers by the row it sits in.

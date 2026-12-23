@@ -250,14 +250,18 @@ fn command_box(shell: &Shell, ui: &mut Ui, assistant: &mut Assistant) {
         .padding(8)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let response = ui.add(
-                TextEdit::multiline(&mut assistant.draft)
+            let letters = crate::direction::Letters {
+                lines: true,
+                ..crate::direction::Letters::body(ui, tokens::TEXT)
+            };
+            let response = crate::direction::edit(ui, &mut assistant.draft, &letters, |draft| {
+                TextEdit::multiline(draft)
                     .id_salt("assistant-box")
                     .hint_text(HINT)
                     .desired_rows(2)
                     .desired_width(f32::INFINITY)
-                    .frame(Frame::NONE),
-            );
+                    .frame(Frame::NONE)
+            });
             // Enter sends; Shift+Enter starts a new line.
             let enter = response.has_focus()
                 && ui.input(|input| input.key_pressed(Key::Enter) && !input.modifiers.shift);

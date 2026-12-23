@@ -273,3 +273,78 @@ fn a_light_that_shows_nothing_lacks_no_depth_in_a_picture() {
         assert_eq!(missing.len(), wanted, "{preset} at {strength}");
     }
 }
+
+thread_local! {
+    static OPENS: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// [`stills`] that keeps the files this thread opens in [`OPENS`].
+fn counted_stills() -> ReaderFactory {
+    fn open(path: &Path) -> Result<Box<dyn Demux>, OpenError> {
+        OPENS.with_borrow_mut(|opens| opens.push(path.to_path_buf()));
+        open_still(path)
+    }
+    let mut factory = ReaderFactory::new();
+    factory.register_container(
+        |header: &[u8]| -> ProbeResult { StillProbe.probe(header) },
+        open,
+    );
+    cutlass_png::register_decoders(factory.decoders_mut());
+    cutlass_jpeg::register_decoders(factory.decoders_mut());
+    factory
+}
+
+/// The files opened since the last time, each once.
+fn opened_files() -> Vec<PathBuf> {
+    let mut files = OPENS.take();
+    files.sort();
+    files.dedup();
+    files
+}
+
+/// `draft` at 2.5 s as `clips` draw it at `revision`, and the files opened
+/// for it.
+fn drawn_at(
+    clips: &mut OpenClips,
+    readers: &ReaderFactory,
+    draft: &Draft,
+    root: &Path,
+    revision: u64,
+) -> (Vec<u8>, Vec<PathBuf>) {
+    OPENS.take();
+    let frame = frame_in(
+        &Snapshot::new(draft),
+        Micros(2_500_000),
+        &mut SoftwareDevice::new(),
+        readers,
+        clips,
+        revision,
+        Some(root),
+    )
+    .unwrap();
+    (frame.rgba, opened_files())
+}
+
+#[test]
+fn a_depth_stays_open_from_one_revision_to_the_next_until_it_changes() {
+    let (temp, mut draft) = project(Some(("warm_key", 1.0)));
+    let file = keep_depth(&temp, &draft);
+    let (readers, mut clips) = (counted_stills(), OpenClips::new());
+    let (_, opens) = drawn_at(&mut clips, &readers, &draft, &temp.0, 1);
+    assert_eq!(opens.len(), 2, "the clip and its depth are opened");
+    for revision in 2..6 {
+        draft.tracks[0].segments[0].clip.alpha = 1.0 - revision as f64 / 10.0;
+        let (drawn, opens) = drawn_at(&mut clips, &readers, &draft, &temp.0, revision);
+        assert!(opens.is_empty(), "revision {revision}: {opens:?}");
+        assert_eq!(drawn, draw(&draft, &temp.0, 2_500_000));
+    }
+    // Made again where it lies.
+    fs::copy(fixture("pattern.png"), &file).unwrap();
+    let (drawn, opens) = drawn_at(&mut clips, &readers, &draft, &temp.0, 6);
+    assert_eq!(
+        opens,
+        std::slice::from_ref(&file),
+        "only the depth is opened again"
+    );
+    assert_eq!(drawn, draw(&draft, &temp.0, 2_500_000));
+}

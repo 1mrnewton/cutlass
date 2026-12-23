@@ -20,7 +20,8 @@
 //! [`OpenClips`] keeps a file open for one draft revision. A later time seeks
 //! that file. A failed open is not kept, so the next time tries again. A
 //! clip open at the last revision whose file and timing did not change is
-//! used again at the next one, with its decoded pictures and its thread.
+//! used again at the next one, with its decoded pictures and its thread,
+//! and so are the matte, depth and subject videos made from it.
 //! Within a revision at most [`MAX_OPEN`] clips stay open besides the ones
 //! the frame being drawn asks for: past that the clips asked for longest
 //! ago are closed, and open again if a later time shows them. A file that
@@ -34,7 +35,7 @@ use cutlass_codec::access::{ColorPrimaries, ColorRange, PixelFormat, Transfer};
 use cutlass_color::{Matrix, Signal, SignalCurve};
 use cutlass_engine::{
     ClockKind, DecodedFrame, DisplayQuarter, EngineError, ReaderFactory, VideoSource,
-    decoded_picture, open_plan, open_segment_from, segment_plan_from, segment_plan_in,
+    decoded_picture, open_plan, segment_plan_from, segment_plan_in,
 };
 use cutlass_gpu::{Affine, Placement, Projective, ToneCurve, YuvMatrix, YuvTone};
 use cutlass_model::{
@@ -140,36 +141,37 @@ fn patient_as(source: VideoSource, patient: bool) -> VideoSource {
     source
 }
 
-/// Open the depth video that lights clip `id`, when it has one, decoding
-/// ahead like the clip.
-fn open_depth(
+/// Open a video made from clip `id`'s own, its matte or its depth: `made`
+/// names the file and where in the clip's file it starts. It decodes ahead
+/// like the clip.
+///
+/// `kept` is that video as the last revision opened it. When it reads the
+/// same file with the same timing, it is used again instead.
+fn open_made(
     media: &ReaderFactory,
     draft: &Draft,
     id: &SegmentId,
-    root: Option<&Path>,
+    made: Option<(std::path::PathBuf, Micros)>,
     patient: bool,
+    kept: Option<VideoSource>,
 ) -> Option<VideoSource> {
-    let (path, from) = crate::relight::relight_depth(draft, root, id)?;
-    let mut source = open_segment_from(media, draft, id, ClockKind::Export, 1, path, from).ok()?;
-    let _ = source.read_ahead(media, READ_AHEAD);
-    source.set_patient(patient);
-    Some(source)
+    let (path, from) = made?;
+    let plan = segment_plan_from(draft, id, path, from).ok()?;
+    if let Some(source) = kept
+        && source.reads(media, &plan)
+    {
+        return Some(patient_as(source, patient));
+    }
+    let source = open_plan(media, plan, ClockKind::Export, 1).ok()?;
+    Some(started(media, source, patient))
 }
 
-/// Open the matte video that cuts clip `id`, when it has one, decoding
-/// ahead like the clip.
-fn open_matte(
-    media: &ReaderFactory,
-    draft: &Draft,
-    id: &SegmentId,
-    root: Option<&Path>,
-    patient: bool,
-) -> Option<VideoSource> {
-    let (path, from) = crate::matte::matte_video(draft, root, id)?;
-    let mut source = open_segment_from(media, draft, id, ClockKind::Export, 1, path, from).ok()?;
-    let _ = source.read_ahead(media, READ_AHEAD);
-    source.set_patient(patient);
-    Some(source)
+/// The videos that did open.
+fn opened(videos: HashMap<SegmentId, Option<VideoSource>>) -> HashMap<SegmentId, VideoSource> {
+    videos
+        .into_iter()
+        .filter_map(|(id, video)| Some((id, video?)))
+        .collect()
 }
 
 /// A shape drawn once and shown on every frame after: the shape as it was
@@ -181,6 +183,14 @@ pub(crate) struct KeptShape {
     pub(crate) wanted: f64,
     pub(crate) drawn: f64,
     pub(crate) raster: CpuBytes,
+}
+
+/// The videos made from clips' own that the last revision had open.
+#[derive(Default)]
+struct KeptMade {
+    relights: HashMap<SegmentId, VideoSource>,
+    mattes: HashMap<SegmentId, VideoSource>,
+    subjects: HashMap<SegmentId, VideoSource>,
 }
 
 /// Open video files for one draft revision.
@@ -196,6 +206,9 @@ pub struct OpenClips {
     kept: HashMap<SegmentId, VideoSource>,
     /// The compounds the last revision had open, waiting the same way.
     kept_nests: HashMap<SegmentId, OpenClips>,
+    /// The depth, matte and subject videos the last revision had open,
+    /// waiting the same way.
+    kept_made: KeptMade,
     /// Relit clips' depth videos for this revision; `None` is a clip
     /// whose depth is not made yet.
     relights: HashMap<SegmentId, Option<VideoSource>>,
@@ -257,6 +270,7 @@ impl OpenClips {
             sources: HashMap::new(),
             kept: HashMap::new(),
             kept_nests: HashMap::new(),
+            kept_made: KeptMade::default(),
             relights: HashMap::new(),
             mattes: HashMap::new(),
             subjects: HashMap::new(),
@@ -439,6 +453,7 @@ impl OpenClips {
         self.sources.clear();
         self.kept.clear();
         self.kept_nests.clear();
+        self.kept_made = KeptMade::default();
         self.relights.clear();
         self.mattes.clear();
         self.subjects.clear();
@@ -498,12 +513,13 @@ impl OpenClips {
     ) -> Option<cutlass_effects::Lighting> {
         let lit = crate::relight::light_at(draft, segment, time)?;
         if !self.relights.contains_key(&segment.id) {
-            let depth = open_depth(
+            let depth = open_made(
                 media,
                 draft,
                 &segment.id,
-                self.root.as_deref(),
+                crate::relight::relight_depth(draft, self.root.as_deref(), &segment.id),
                 self.patient,
+                self.kept_made.relights.remove(&segment.id),
             );
             self.relights.insert(segment.id.clone(), depth);
         }
@@ -520,12 +536,13 @@ impl OpenClips {
     ) -> Option<cutlass_effects::Matting> {
         let matting = cutlass_effects::segment_matting(draft, segment)?;
         if !self.mattes.contains_key(&segment.id) {
-            let matte = open_matte(
+            let matte = open_made(
                 media,
                 draft,
                 &segment.id,
-                self.root.as_deref(),
+                crate::matte::matte_video(draft, self.root.as_deref(), &segment.id),
                 self.patient,
+                self.kept_made.mattes.remove(&segment.id),
             );
             self.mattes.insert(segment.id.clone(), matte);
         }
@@ -562,23 +579,15 @@ impl OpenClips {
                     Subject::Live(crate::subject::LiveSubject::new(finder, self.patient))
                 });
             let found = live.or_else(|| {
-                crate::matte::subject_video(draft, self.root.as_deref(), &segment.id).and_then(
-                    |(path, from)| {
-                        let mut source = open_segment_from(
-                            media,
-                            draft,
-                            &segment.id,
-                            ClockKind::Export,
-                            1,
-                            path,
-                            from,
-                        )
-                        .ok()?;
-                        let _ = source.read_ahead(media, READ_AHEAD);
-                        source.set_patient(self.patient);
-                        Some(Subject::Made(Box::new(source)))
-                    },
+                open_made(
+                    media,
+                    draft,
+                    &segment.id,
+                    crate::matte::subject_video(draft, self.root.as_deref(), &segment.id),
+                    self.patient,
+                    self.kept_made.subjects.remove(&segment.id),
                 )
+                .map(|video| Subject::Made(Box::new(video)))
             });
             self.subjects.insert(segment.id.clone(), found);
         }
@@ -775,10 +784,19 @@ impl OpenClips {
         // revision does not ask for is dropped at the revision after.
         self.kept = std::mem::take(&mut self.sources);
         self.kept_nests = std::mem::take(&mut self.nests);
+        // So does what was made from a clip's file.
+        self.kept_made = KeptMade {
+            relights: opened(std::mem::take(&mut self.relights)),
+            mattes: opened(std::mem::take(&mut self.mattes)),
+            subjects: std::mem::take(&mut self.subjects)
+                .into_iter()
+                .filter_map(|(id, subject)| match subject? {
+                    Subject::Made(video) => Some((id, *video)),
+                    Subject::Live(_) => None,
+                })
+                .collect(),
+        };
         self.used.clear();
-        self.relights.clear();
-        self.mattes.clear();
-        self.subjects.clear();
         self.images.clear();
         self.texts.clear();
         self.captions.clear();

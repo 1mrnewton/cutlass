@@ -30,6 +30,7 @@ mod linkage;
 mod materials;
 mod matte;
 mod meta;
+mod multicam;
 mod paint;
 mod relationship;
 mod search;
@@ -115,6 +116,7 @@ pub use materials::{
 };
 pub use matte::{Matte, MatteMode, drop_mattes_from, is_matte_source, matte_of, matte_sources};
 pub use meta::MetaType;
+pub use multicam::{Angle, Multicam, PlayedRows, played_inside};
 pub use paint::{DepthCard, PLANE_SLACK, PaintLayers, PaintOrder, is_free_picture, paint_order};
 pub use relationship::{LinkPair, Relationship};
 pub use search::{Rank, Search, Words};

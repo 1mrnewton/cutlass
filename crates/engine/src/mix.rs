@@ -369,8 +369,7 @@ fn fade_of(draft: &Draft, segment: &Segment) -> (i64, i64, i32) {
 /// Whether a row is silent: muted itself, or by another being soloed.
 #[must_use]
 pub fn track_is_muted(track: &Track) -> bool {
-    track.attribute.contains(TrackAttribute::MUTE)
-        || track.attribute.contains(TrackAttribute::MUTE_BY_SOLO)
+    track.attribute.is_muted()
 }
 
 fn process(mix: &Mix, clip: &MixClip) -> Result<Pcm, EngineError> {

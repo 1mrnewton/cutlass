@@ -2,4 +2,6 @@
 <!-- Exports wait in the cache folder to be saved or shared. -->
 <paths>
     <cache-path name="exports" path="exports/" />
+    <!-- Saved ones are shared from Movies: Android 9 has no other link to them. -->
+    <external-path name="movies" path="Movies/Cutlass/" />
 </paths>

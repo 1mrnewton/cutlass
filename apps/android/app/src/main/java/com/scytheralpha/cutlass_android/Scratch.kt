@@ -25,9 +25,15 @@ internal object Scratch {
         if (left.isNotEmpty()) thread(name = "cutlass-sweep") { left.forEach { it.deleteRecursively() } }
     }
 
-    /** What an earlier run left in `cache`. */
-    fun left(cache: File): List<File> = cache.listFiles().orEmpty().filter {
-        it.name == "exports" || it.name == "cover-pick" || isPick(it.name)
+    /** How long an app given a movie has to read it. */
+    private const val SHARED_MS = 24 * 60 * 60 * 1_000L
+
+    /** What an earlier run left in `cache`. A movie shared less than a day before `now` is not left over. */
+    fun left(cache: File, now: Long = System.currentTimeMillis()): List<File> {
+        val shared = ExportFolders.shared(cache)
+        val picks = cache.listFiles().orEmpty().filter { it.name == "cover-pick" || isPick(it.name) }
+        val movies = shared.parentFile?.listFiles().orEmpty().filter { it != shared }
+        return picks + movies + shared.listFiles().orEmpty().filter { now - it.lastModified() > SHARED_MS }
     }
 
     /** Whether `name` is a folder one picked file is copied into. */

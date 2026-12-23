@@ -1,20 +1,13 @@
 package com.scytheralpha.cutlass_android
 
 import android.Manifest
-import android.content.ClipData
-import android.content.ContentValues
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.MediaScannerConnection
+import android.net.Uri
 import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
-import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.annotation.RequiresApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -68,7 +61,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -94,23 +86,30 @@ import uniffi.cutlass_ffi_bindings.exportSides
  * Rust draws, encodes and writes the file; this sheet picks the size,
  * shows the frames done, stops it on request, and hands the finished file
  * to Movies or the share sheet. The file is written in the cache folder
- * and removed when the sheet closes.
+ * and removed when the sheet closes; one Movies did not take is kept a day
+ * once it is shared.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) =
-    ExportSheet(model, name, RustExportSounds, onDismiss)
+    ExportSheet(model, name, RustExportSounds, onDismiss = onDismiss)
 
-/** The sheet over `sounds`: Rust's in the app, a stand-in in the device tests. */
+/** The sheet over `sounds` and `save`: Rust's and Movies in the app, stand-ins in the device tests. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ExportSheet(model: EditorModel, name: String, sounds: ExportSounds, onDismiss: () -> Unit) {
+internal fun ExportSheet(
+    model: EditorModel,
+    name: String,
+    sounds: ExportSounds,
+    save: suspend (Context, File, suspend () -> Boolean) -> ExportSheetSave = ::saveExportToMovies,
+    onDismiss: () -> Unit,
+) {
     // The activity's context, for the share chooser and the permission prompt.
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sides = remember { exportSides() }
     val rates = remember { exportRates() }
-    val folder = remember { File(context.cacheDir, "exports") }
+    val folder = remember { ExportFolders.writing(context.cacheDir) }
     val exportRun = remember { ExportSheetRun() }
     var side by remember { mutableStateOf(1080u) }
     // Frames a second; 0 keeps the project's own.
@@ -207,7 +206,7 @@ internal fun ExportSheet(model: EditorModel, name: String, sounds: ExportSounds,
                 val error = written.exceptionOrNull()
                 phase = if (error == null) {
                     phase = ExportSheetPhase.Saving
-                    val saved = saveExportToMovies(context, file) { askStorage() }
+                    val saved = save(context, file) { askStorage() }
                     ExportSheetPhase.Finished(file, saved)
                 } else if (listener.stopped) {
                     ExportSheetPhase.Choosing
@@ -292,6 +291,7 @@ internal fun ExportSheet(model: EditorModel, name: String, sounds: ExportSounds,
             return
         }
         exportRun.editor = editor
+        exportRun.link = null
         removeExportFolder(folder)
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
@@ -376,8 +376,10 @@ internal fun ExportSheet(model: EditorModel, name: String, sounds: ExportSounds,
                 is ExportSheetPhase.Finished -> ExportSheetFinished(
                     saved = now.saved,
                     share = {
-                        runCatching { shareExportedMovie(context, now.file) }
-                            .onFailure { model.show(it) }
+                        runCatching {
+                            val link = exportRun.link ?: linkToShare(context, now.file, now.saved).also { exportRun.link = it }
+                            shareExportedMovie(context, now.file.name, link)
+                        }.onFailure { model.show(it) }
                     },
                     done = close,
                 )
@@ -484,9 +486,6 @@ private sealed interface ExportSheetPhase {
     data class Failed(val message: String) : ExportSheetPhase
 }
 
-/** How saving to Movies went. */
-private enum class ExportSheetSave { Saved, Denied, Failed }
-
 /** What the running export and the permission prompt leave behind for the sheet. */
 private class ExportSheetRun {
     var listener: ExportSheetListener? = null
@@ -496,6 +495,9 @@ private class ExportSheetRun {
 
     /** Hears the sounds cleaned before the frames, and keeps their Stop. */
     var cleaner: ExportSheetCleaner? = null
+
+    /** The link the finished movie was shared by, for a second tap on Share. */
+    var link: Uri? = null
 
     /** The sheet has left the screen. */
     var closed = false
@@ -727,11 +729,11 @@ private fun ExportSheetFinished(saved: ExportSheetSave, share: () -> Unit, done:
             HugeIcon(
                 "saved",
                 size = 20.dp,
-                tint = if (saved == ExportSheetSave.Saved) Palette.accent else Palette.muted,
+                tint = if (saved is ExportSheetSave.Saved) Palette.accent else Palette.muted,
             )
             Text(
                 when (saved) {
-                    ExportSheetSave.Saved -> "Saved to Movies"
+                    is ExportSheetSave.Saved -> "Saved to Movies"
                     ExportSheetSave.Denied -> "Storage access is off. Share the movie instead."
                     ExportSheetSave.Failed -> "The movie could not be saved. Share it instead."
                 },
@@ -846,86 +848,4 @@ private class ExportSheetListener(private val report: (Double) -> Unit) : Export
         if (percent.getAndSet(whole) != whole) report(share)
         return !stopping.get()
     }
-}
-
-/**
- * Add the movie to Movies/Cutlass. Android 10 and later take it through
- * MediaStore without asking; Android 9 asks for storage access first and
- * writes the folder itself.
- */
-private suspend fun saveExportToMovies(
-    context: Context,
-    file: File,
-    askStorage: suspend () -> Boolean,
-): ExportSheetSave {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        return withContext(Dispatchers.IO) { saveExportToMediaStore(context, file) }
-    }
-    val granted = ContextCompat.checkSelfPermission(
-        context,
-        Manifest.permission.WRITE_EXTERNAL_STORAGE,
-    ) == PackageManager.PERMISSION_GRANTED || askStorage()
-    if (!granted) return ExportSheetSave.Denied
-    return withContext(Dispatchers.IO) { saveExportToMoviesFolder(context, file) }
-}
-
-/** Copy the movie into a pending MediaStore entry, then publish it. */
-@RequiresApi(Build.VERSION_CODES.Q)
-private fun saveExportToMediaStore(context: Context, file: File): ExportSheetSave {
-    val resolver = context.contentResolver
-    val values = ContentValues().apply {
-        put(MediaStore.Video.Media.DISPLAY_NAME, file.name)
-        put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-        put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Cutlass")
-        put(MediaStore.Video.Media.IS_PENDING, 1)
-    }
-    val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-    val uri = try {
-        resolver.insert(collection, values)
-    } catch (error: Exception) {
-        Log.e("cutlass", "movies refused the movie: ${error.message}")
-        null
-    } ?: return ExportSheetSave.Failed
-    return try {
-        val sink = resolver.openOutputStream(uri) ?: error("no stream for $uri")
-        sink.use { out -> file.inputStream().use { it.copyTo(out) } }
-        val published = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
-        resolver.update(uri, published, null, null)
-        ExportSheetSave.Saved
-    } catch (error: Exception) {
-        Log.e("cutlass", "movies refused the movie: ${error.message}")
-        runCatching { resolver.delete(uri, null, null) }
-        ExportSheetSave.Failed
-    }
-}
-
-/** Copy the movie into the Movies/Cutlass folder under a free name and have it scanned. */
-private fun saveExportToMoviesFolder(context: Context, file: File): ExportSheetSave = try {
-    @Suppress("DEPRECATION")
-    val movies = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
-    val folder = File(movies, "Cutlass").apply { mkdirs() }
-    var target = File(folder, file.name)
-    var count = 2
-    while (target.exists()) {
-        target = File(folder, "${file.nameWithoutExtension} $count.${file.extension}")
-        count += 1
-    }
-    file.copyTo(target)
-    MediaScannerConnection.scanFile(context, arrayOf(target.path), arrayOf("video/mp4"), null)
-    ExportSheetSave.Saved
-} catch (error: Exception) {
-    Log.e("cutlass", "movies refused the movie: ${error.message}")
-    ExportSheetSave.Failed
-}
-
-/** Offer the movie to other apps through the system share sheet. */
-private fun shareExportedMovie(context: Context, file: File) {
-    val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
-    val send = Intent(Intent.ACTION_SEND).apply {
-        type = "video/mp4"
-        putExtra(Intent.EXTRA_STREAM, uri)
-        clipData = ClipData.newRawUri(file.name, uri)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    }
-    context.startActivity(Intent.createChooser(send, null))
 }

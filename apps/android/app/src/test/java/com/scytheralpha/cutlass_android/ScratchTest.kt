@@ -32,18 +32,30 @@ class ScratchTest {
         file("image_cache/a.png")
         file("1-1-1-1-1/a.png")
         file("notes.txt")
-        val others = setOf("image_cache", "1-1-1-1-1", "notes.txt")
+        val others = setOf("image_cache", "1-1-1-1-1", "notes.txt", "exports")
 
         Scratch.sweep(cache)
         val until = System.currentTimeMillis() + 10_000
-        while (names() != others && System.currentTimeMillis() < until) Thread.sleep(10)
+        val exports = File(cache, "exports")
+        while ((names() != others || exports.list().orEmpty().isNotEmpty()) && System.currentTimeMillis() < until) Thread.sleep(10)
         assertEquals(others, names())
+        assertEquals(emptyList<String>(), exports.list().orEmpty().toList())
 
         // A second screen of the same run leaves the files now in use alone.
         val pick = file("${UUID.randomUUID()}/second.mp4")
         Scratch.sweep(cache)
         Thread.sleep(200)
         assertTrue(pick.exists())
+    }
+
+    @Test
+    fun a_shared_movie_stays_for_a_day() {
+        val day = 24 * 60 * 60 * 1_000L
+        val folder = file("exports/shared/one/Film.mp4").parentFile!!
+        val writing = file("exports/new/Film.mp4").parentFile!!
+        val shared = folder.lastModified()
+        assertEquals(listOf(writing), Scratch.left(cache, now = shared + day))
+        assertEquals(setOf(writing, folder), Scratch.left(cache, now = shared + day + 1).toSet())
     }
 
     @Test

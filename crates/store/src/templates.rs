@@ -197,8 +197,9 @@ pub fn save_as_template_with(
     let made = (|| {
         copy_tree(project, &target)?;
         let mut copied = Folder::read(&target)?;
-        carry_linked_media(&mut copied, &target)?;
+        // First, so a linked file no clip plays is never copied in.
         let unplayed = crate::unplayed::leave_out_unplayed(&mut copied, &target)?;
+        carry_linked_media(&mut copied, &target)?;
         if let Some(sound) = save.sound {
             set_slot_sound(&mut copied.draft, sound);
         }
@@ -753,6 +754,31 @@ mod tests {
         }
         // The project keeps everything it had.
         assert_eq!(files_under(&project), before);
+    }
+
+    #[test]
+    fn a_linked_file_no_clip_plays_is_not_copied_in_and_may_be_missing() {
+        let temp = Temp::new();
+        let path = project(&temp.path, true, None);
+        let outside = temp.path.join("elsewhere-private.mp4");
+        fs::write(&outside, b"OUTSIDE-BYTES").unwrap();
+        let mut folder = Folder::read(&path).unwrap();
+        for (id, file) in [
+            ("far", outside.clone()),
+            ("lost", temp.path.join("no-longer-there.mp4")),
+        ] {
+            let mut video = MaterialVideo::new(id);
+            video.path = file.display().to_string();
+            folder.draft.materials.videos.push(video);
+        }
+        folder.save(&path).unwrap();
+        let root = temp.path.join("Templates");
+        let template = save_as_template(&path, &root, "Linked", "").unwrap();
+        let files = files_under(&template);
+        assert!(!holds(&files, "OUTSIDE-BYTES"));
+        assert!(!holds(&files, "elsewhere-private"));
+        assert!(!holds(&files, "no-longer-there"));
+        assert!(outside.is_file(), "the file outside is not touched");
     }
 
     #[test]

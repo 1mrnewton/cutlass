@@ -255,6 +255,8 @@ final class EditorModel {
     /// read back.
     private var stillHolds = 0
     private var playback: Task<Void, Never>?
+    /// Hears the sound being taken away while the project plays.
+    private var soundWatch: SoundWatch?
     /// The strip sliding on after a swipe.
     private var coasting: Task<Void, Never>?
     /// Time sliding under a clip or edge held near a side of the strip, and
@@ -481,11 +483,13 @@ final class EditorModel {
     ///
     /// The audio session is made active again first, off the main thread:
     /// iOS lets it go when another app or a video preview takes the sound,
-    /// and Rust starts its stopped output again on play.
+    /// and Rust starts its stopped output again on play. Play pauses when
+    /// the sound is taken away: see `SoundWatch`.
     func play() {
         guard let editor, durationUs > 0 else { return }
         stopCoast()
         isPlaying = true
+        soundWatch = SoundWatch { [weak self] in self?.pause() }
         playback = Task.detached(priority: .userInitiated) { [weak self] in
             try? AVAudioSession.sharedInstance().setActive(true)
             // Paused while the session woke.
@@ -557,6 +561,8 @@ final class EditorModel {
     private func stopped() {
         playback?.cancel()
         playback = nil
+        soundWatch?.end()
+        soundWatch = nil
         isPlaying = false
     }
 

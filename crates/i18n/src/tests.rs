@@ -452,6 +452,23 @@ fn odd_numbers_do_not_panic() {
 }
 
 #[test]
+fn an_arabic_proxy_is_no_agent() {
+    // The word for an agent, which the assistant is, and its plural.
+    let agent = |words: &str| words.contains("وكيل") || words.contains("وكلاء");
+    let mut proxies = 0;
+    within(language("ar"), || {
+        for key in CATALOG.keys() {
+            let (english, arabic) = both(&key);
+            if english.to_lowercase().contains("prox") {
+                proxies += 1;
+                assert!(!agent(arabic), "{key}: {arabic}");
+            }
+        }
+    });
+    assert!(proxies >= 3);
+}
+
+#[test]
 fn a_fraction_has_the_sign_its_language_writes() {
     let size = |language| {
         within(language, || {

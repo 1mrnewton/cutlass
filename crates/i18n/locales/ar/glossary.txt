@@ -86,7 +86,8 @@ limiter = محدِّد الصوت
 
 # Files and speed
 
-proxy = وكيل
+# Not وكيل: that is an agent, as an AI one.
+proxy = بروكسي
 render = معالجة
 bitrate = معدل البت
 codec = برنامج ترميز

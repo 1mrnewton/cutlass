@@ -32,7 +32,7 @@ settings-loop = البدء من جديد عند النهاية
 settings-scrub-audio = تشغيل الصوت أثناء سحب رأس التشغيل
 
 # en: 0e0cd1ae
-settings-proxies = الوكلاء
+settings-proxies = ملفات البروكسي
 
 # en: e9cbcda7
 settings-proxies-off = لا

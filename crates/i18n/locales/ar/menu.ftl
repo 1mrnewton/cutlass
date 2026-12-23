@@ -269,10 +269,10 @@ menu-delete-track = حذف المسار
 menu-new-folder-with = مجلد جديد بالعناصر المحددة
 
 # en: 63d0bad0
-menu-make-proxy = إنشاء وكيل
+menu-make-proxy = إنشاء بروكسي
 
 # en: a25ba638
-menu-cancel-proxy = إلغاء الوكيل
+menu-cancel-proxy = إلغاء البروكسي
 
 # en: 84d8ec54
 menu-rename = إعادة تسمية

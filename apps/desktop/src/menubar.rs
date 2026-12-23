@@ -97,6 +97,14 @@ pub const MENUS: &[Menu] = &[
         ],
     },
     Menu {
+        title: "Timeline",
+        items: &[
+            item("zoom_in", "Zoom in"),
+            item("zoom_out", "Zoom out"),
+            item("zoom_fit", "Zoom to fit"),
+        ],
+    },
+    Menu {
         title: "Playback",
         items: &[
             item("play", "Play or pause"),
@@ -150,7 +158,7 @@ pub fn is_window_command(id: &str) -> bool {
 
 /// A key binding from the settings, such as `primary+shift+s`, as the menu
 /// bar writes its keys: `cmd+shift+s`. The settings' `delete` is the
-/// Backspace key.
+/// Backspace key, and only the number pad's plus is written `+` there.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn accelerator(chord: &str) -> String {
     chord
@@ -158,6 +166,7 @@ fn accelerator(chord: &str) -> String {
         .map(|part| match part {
             "primary" => "cmd",
             "delete" => "backspace",
+            "plus" => "numadd",
             other => other,
         })
         .collect::<Vec<_>>()

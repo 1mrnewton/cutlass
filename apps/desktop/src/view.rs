@@ -1309,6 +1309,10 @@ fn sizes(shell: &Shell, window: Vec2) -> Sizes {
 
 fn style(ui: &mut Ui) {
     ui.ctx().set_theme(egui::ThemePreference::Dark);
+    // The usual zoom keys are the timeline's, not the whole window's, whose
+    // larger controls would have no room and no way back in any menu.
+    ui.ctx()
+        .options_mut(|options| options.zoom_with_keyboard = false);
     install_fonts(ui.ctx());
     ui.style_mut().interaction.selectable_labels = false;
     ui.ctx().global_style_mut(install_style);
@@ -1387,16 +1391,11 @@ fn project_bar(
     window_buttons(shell, ui, bar);
     // On macOS the menus live in the system's menu bar; the window's own
     // are the fallback when that could not be built, and elsewhere.
-    if !view.system_menus {
-        menus(shell, ui, view, bar, parent);
-    }
-    ui.painter().text(
-        bar.center(),
-        Align2::CENTER_CENTER,
-        shell.project_name(),
-        FontId::proportional(14.0),
-        tokens::TEXT,
-    );
+    let taken = if view.system_menus {
+        bar.left() + MENUS_LEFT
+    } else {
+        menus(shell, ui, view, bar, parent)
+    };
     let export = Rect::from_min_size(
         bar.right_center() - Vec2::new(CAPTION_WIDTH + 12.0 + 72.0, 13.0),
         Vec2::new(72.0, 26.0),
@@ -1414,6 +1413,7 @@ fn project_bar(
         export.left_center() - Vec2::new(12.0 + 84.0, 13.0),
         Vec2::new(84.0, 26.0),
     );
+    project_title(ui, bar, taken..=toggle.left(), shell.project_name());
     let open = view.assistant.open;
     let response = ui
         .scope_builder(egui::UiBuilder::new().max_rect(toggle), |ui| {
@@ -1432,6 +1432,23 @@ fn project_bar(
     if response.clicked() {
         view.assistant.open = !open;
     }
+}
+
+/// The project's name in the middle of the bar, moved aside and cut short to
+/// stay in `room`, between the menus and the buttons.
+fn project_title(ui: &Ui, bar: Rect, room: std::ops::RangeInclusive<f32>, name: String) {
+    const GAP: f32 = 12.0;
+    let (left, right) = (room.start() + GAP, room.end() - GAP);
+    let mut job =
+        egui::text::LayoutJob::simple_singleline(name, FontId::proportional(14.0), tokens::TEXT);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((right - left).max(0.0));
+    let galley = ui.painter().layout_job(job);
+    let size = galley.size();
+    let x = (bar.center().x - size.x / 2.0)
+        .min(right - size.x)
+        .max(left);
+    let at = Pos2::new(x, bar.center().y - size.y / 2.0);
+    ui.painter().galley(at, galley, tokens::TEXT);
 }
 
 /// Where the window's own menus start on the bar: past the system's window
@@ -1606,13 +1623,14 @@ fn paint_caption_glyph(
     }
 }
 
+/// The window's own menus. Returns where they end on the bar.
 fn menus(
     shell: &mut Shell,
     ui: &mut Ui,
     view: &mut ViewState,
     bar: Rect,
     parent: Option<&eframe::Frame>,
-) {
+) -> f32 {
     let menu = Rect::from_min_size(
         bar.min + Vec2::new(MENUS_LEFT, 0.0),
         Vec2::new(400.0, bar.height()),
@@ -1629,7 +1647,7 @@ fn menus(
                 edit_menu(shell, ui);
                 menu_items(shell, ui, view, parent, "Edit", &["undo", "redo"]);
             });
-            for title in ["Clip", "Playback"] {
+            for title in ["Clip", "Timeline", "Playback"] {
                 ui.menu_button(RichText::new(title).color(tokens::FAINT), |ui| {
                     menu_items(shell, ui, view, parent, title, &[]);
                 });
@@ -1638,7 +1656,10 @@ fn menus(
                 help_menu(shell, ui, view, parent);
             });
         });
-    });
+    })
+    .response
+    .rect
+    .right()
 }
 
 fn file_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option<&eframe::Frame>) {
@@ -12495,7 +12516,8 @@ fn chord_of(key: egui::Key, modifiers: egui::Modifiers) -> Option<String> {
     if modifiers.command {
         parts.push("primary");
     }
-    if modifiers.shift {
+    // Whether + takes Shift is up to the keyboard, so it is no part of it.
+    if modifiers.shift && name != "plus" {
         parts.push("shift");
     }
     if modifiers.alt {
@@ -12518,6 +12540,9 @@ fn key_name(key: egui::Key) -> Option<String> {
             Key::Delete | Key::Backspace => "delete",
             Key::Comma => "comma",
             Key::Period => "period",
+            // One key on many keyboards, where + is = with Shift held.
+            Key::Plus | Key::Equals => "plus",
+            Key::Minus => "minus",
             Key::Home => "home",
             Key::End => "end",
             Key::Escape | Key::Tab | Key::Enter => return None,
@@ -16215,6 +16240,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp);
     }
 
+    /// A long name in a small window neither runs under the menus nor under
+    /// the buttons, and one with room stays in the middle.
+    #[test]
+    fn a_projects_name_stays_between_the_menus_and_the_buttons() {
+        let ctx = egui::Context::default();
+        let bar = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 38.0));
+        let long = "The long way round the lake in spring, second cut with music";
+        for (name, room, middle) in [
+            ("Lake", 400.0..=800.0, true),
+            ("Lake", 505.0..=800.0, false),
+            (long, 480.0..=800.0, false),
+            (long, 480.0..=500.0, false),
+        ] {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                project_title(ui, bar, room.clone(), name.to_owned());
+            });
+            output.textures_delta.clear();
+            let mut drawn = Vec::new();
+            for clipped in &output.shapes {
+                if let egui::Shape::Text(text) = &clipped.shape {
+                    drawn.push(Rect::from_min_size(text.pos, text.galley.size()));
+                }
+            }
+            let [title] = drawn[..] else {
+                panic!("one name: {drawn:?}");
+            };
+            assert!(title.left() >= *room.start(), "{name} {title:?}");
+            if room.end() - room.start() > 40.0 {
+                assert!(title.right() <= *room.end(), "{name} {title:?}");
+            }
+            let off = (title.center().x - bar.center().x).abs();
+            assert_eq!(off < 1.0, middle, "{name} {title:?}");
+        }
+    }
+
     #[test]
     fn a_hidden_side_panel_gives_its_room_to_the_preview() {
         let temp = std::env::temp_dir().join(format!("cutlass-hide-{}", std::process::id()));
@@ -18803,6 +18863,52 @@ mod tests {
     }
 
     #[test]
+    fn the_zoom_keys_zoom_the_timeline_and_leave_the_window_its_size() {
+        use egui::{Key, Modifiers};
+        let (mut shell, temp) = open_span("zoom-keys", 60_000_000);
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let mut press = |shell: &mut Shell, keys: &[(Key, Modifiers)]| {
+            let mut events = Vec::new();
+            for (code, modifiers) in keys {
+                for pressed in [true, false] {
+                    events.push(egui::Event::Key {
+                        key: *code,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: *modifiers,
+                    });
+                }
+            }
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, &mut view, None),
+            );
+            output.textures_delta.clear();
+            assert_eq!(ctx.zoom_factor(), 1.0, "the window keeps its size");
+            shell.pixel_size()
+        };
+        press(&mut shell, &[]);
+        let fitted = press(&mut shell, &[(Key::Num0, Modifiers::COMMAND)]);
+        let near = press(&mut shell, &[(Key::Equals, Modifiers::COMMAND)]);
+        assert!(near > fitted, "{near} {fitted}");
+        let shifted = Modifiers::COMMAND | Modifiers::SHIFT;
+        let nearer = press(&mut shell, &[(Key::Plus, shifted)]);
+        assert!(nearer > near, "{nearer} {near}");
+        let back = press(&mut shell, &[(Key::Minus, Modifiers::COMMAND)]);
+        assert!(back < nearer, "{back} {nearer}");
+        let whole = press(&mut shell, &[(Key::Num0, Modifiers::COMMAND)]);
+        assert_eq!(whole, fitted);
+        assert_eq!(press(&mut shell, &[]), fitted);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
     fn every_s_chord_is_named_with_its_modifiers() {
         let chord = |modifiers: egui::Modifiers| {
             let ctx = egui::Context::default();
@@ -19548,7 +19654,7 @@ mod tests {
         };
         let mut view = ViewState::new();
         let text = painted(&mut view);
-        for title in ["File", "Edit", "Clip", "Playback", "Help"] {
+        for title in ["File", "Edit", "Clip", "Timeline", "Playback", "Help"] {
             assert!(
                 text.lines().any(|line| line == title),
                 "no {title} menu: {text}"
@@ -19556,7 +19662,7 @@ mod tests {
         }
         view.system_menus = true;
         let text = painted(&mut view);
-        for title in ["File", "Edit", "Clip", "Playback", "Help"] {
+        for title in ["File", "Edit", "Clip", "Timeline", "Playback", "Help"] {
             assert!(
                 !text.lines().any(|line| line == title),
                 "a {title} menu: {text}"

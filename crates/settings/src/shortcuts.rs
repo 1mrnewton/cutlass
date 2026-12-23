@@ -43,6 +43,9 @@ pub const ACTIONS: &[(&str, &str)] = &[
     ("copy_attributes", "Copy attributes"),
     ("paste_attributes", "Paste attributes"),
     ("speed_curves", "Show variable speed animation"),
+    ("zoom_in", "Zoom in on the timeline"),
+    ("zoom_out", "Zoom out of the timeline"),
+    ("zoom_fit", "Fit the timeline"),
     ("settings", "Settings"),
 ];
 
@@ -86,6 +89,9 @@ pub fn default_keys(action: &str) -> Option<&'static str> {
         "copy_attributes" => "primary+shift+c",
         "paste_attributes" => "primary+shift+v",
         "speed_curves" => "alt+k",
+        "zoom_in" => "primary+plus",
+        "zoom_out" => "primary+minus",
+        "zoom_fit" => "primary+0",
         "settings" => "primary+comma",
         _ => return None,
     })
@@ -139,6 +145,8 @@ pub fn keys_label(keys: &str, mac: bool) -> String {
         "delete" => if mac { "⌫" } else { "Delete" }.to_owned(),
         "comma" => ",".to_owned(),
         "period" => ".".to_owned(),
+        "plus" => "+".to_owned(),
+        "minus" => "-".to_owned(),
         other => other.to_uppercase(),
     };
     out.push_str(&key);
@@ -178,6 +186,8 @@ pub fn keys_words(keys: &str, mac: bool) -> String {
         "delete" => "Delete".to_owned(),
         "comma" => ",".to_owned(),
         "period" => ".".to_owned(),
+        "plus" => "+".to_owned(),
+        "minus" => "-".to_owned(),
         other => other.to_uppercase(),
     };
     out.push_str(&key);
@@ -351,6 +361,9 @@ mod tests {
         assert_eq!(keys_label("space", false), "Space");
         assert_eq!(keys_label("shift+delete", true), "⇧⌫");
         assert_eq!(keys_label("primary+comma", true), "⌘,");
+        assert_eq!(keys_label("primary+plus", true), "⌘+");
+        assert_eq!(keys_label("primary+minus", false), "Ctrl+-");
+        assert_eq!(super::keys_words("primary+plus", true), "Cmd++");
         assert_eq!(keys_label("", true), "");
     }
 

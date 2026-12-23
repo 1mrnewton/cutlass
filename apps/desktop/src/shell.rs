@@ -3523,6 +3523,9 @@ impl Shell {
                 self.toggle_speed_curves();
                 Ok(())
             }
+            Some("zoom_in") => self.zoom_in(),
+            Some("zoom_out") => self.zoom_out(),
+            Some("zoom_fit") => self.zoom_fit(),
             Some("shuttle_back") => {
                 self.shuttle(cutlass_editor::Shuttle::Back);
                 Ok(())

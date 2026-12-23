@@ -3,6 +3,8 @@ package com.scytheralpha.cutlass_android
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.os.ParcelFileDescriptor
+import android.os.Process
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.CountDownLatch
@@ -14,8 +16,8 @@ import org.junit.runner.RunWith
 
 /**
  * The export's foreground service: it holds the app up while an export
- * runs, its notification's Stop reaches the export, and it goes away when
- * the export ends.
+ * runs, its notification's Stop reaches the export, the processor is kept
+ * awake, and all of it goes away when the export ends.
  */
 @RunWith(AndroidJUnit4::class)
 class ExportServiceTest {
@@ -46,6 +48,36 @@ class ExportServiceTest {
         ExportService.end(context)
         waitFor("the service is gone") { !foreground() }
         assertFalse(foreground())
+    }
+
+    /** Whether the system holds the processor awake for the export. */
+    private fun awake(): Boolean {
+        val power = InstrumentationRegistry.getInstrumentation().uiAutomation
+            .executeShellCommand("dumpsys power")
+        val dump = ParcelFileDescriptor.AutoCloseInputStream(power).bufferedReader().readText()
+        // The lock's line in "Wake Locks", with this process: the dump also keeps a log of old ones.
+        return dump.lineSequence().any {
+            it.trim().startsWith("PARTIAL_WAKE_LOCK") && "'cutlass:export'" in it && "pid=${Process.myPid()}" in it
+        }
+    }
+
+    @Test
+    fun an_export_keeps_the_processor_awake_until_it_ends() {
+        assertFalse("nothing is held before the export", awake())
+        ExportService.begin(context, "Test") {}
+        waitFor("the processor is held awake") { awake() }
+        // Another export right after takes the place of the first; it is not held twice.
+        ExportService.begin(context, "Test") {}
+        ExportService.end(context)
+        waitFor("the processor may sleep again") { !awake() }
+        waitFor("the service is gone") { !foreground() }
+        // An end with nothing running is no error.
+        ExportService.end(context)
+
+        // Refused by Android, nothing is held: there is no service to show it by.
+        ExportService.begin(context, "Test", start = { _, _ -> throw IllegalStateException("not allowed") }) {}
+        assertFalse("a refused export holds nothing", awake())
+        ExportService.end(context)
     }
 
     @Test

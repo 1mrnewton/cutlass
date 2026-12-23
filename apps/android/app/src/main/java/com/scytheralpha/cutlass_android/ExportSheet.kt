@@ -184,28 +184,33 @@ internal fun ExportSheet(model: EditorModel, name: String, sounds: ExportSounds,
         }
         exportRun.listener = listener
         scope.launch {
-            // The export holds the editor until it returns, even when the
-            // sheet goes away; only then is the editor handed back.
-            val written = try {
-                withContext(Dispatchers.Default) {
-                    runCatching { editor.exportWith(file.path, options, listener) }
+            // The service, and the processor it keeps awake, are held until
+            // the movie is in Movies: that copy is as long as the file is.
+            try {
+                // The export holds the editor until it returns, even when the
+                // sheet goes away; only then is the editor handed back.
+                val written = try {
+                    withContext(Dispatchers.Default) {
+                        runCatching { editor.exportWith(file.path, options, listener) }
+                    }
+                } finally {
+                    exportRun.editor = null
+                    model.endExport()
+                    exportRun.listener = null
+                    if (exportRun.closed) removeExportFolder(folder)
+                }
+                val error = written.exceptionOrNull()
+                phase = if (error == null) {
+                    phase = ExportSheetPhase.Saving
+                    val saved = saveExportToMovies(context, file) { askStorage() }
+                    ExportSheetPhase.Finished(file, saved)
+                } else if (listener.stopped) {
+                    ExportSheetPhase.Choosing
+                } else {
+                    ExportSheetPhase.Failed(error.message ?: error.toString())
                 }
             } finally {
                 ExportService.end(context)
-                exportRun.editor = null
-                model.endExport()
-                exportRun.listener = null
-                if (exportRun.closed) removeExportFolder(folder)
-            }
-            val error = written.exceptionOrNull()
-            phase = if (error == null) {
-                phase = ExportSheetPhase.Saving
-                val saved = saveExportToMovies(context, file) { askStorage() }
-                ExportSheetPhase.Finished(file, saved)
-            } else if (listener.stopped) {
-                ExportSheetPhase.Choosing
-            } else {
-                ExportSheetPhase.Failed(error.message ?: error.toString())
             }
         }
     }

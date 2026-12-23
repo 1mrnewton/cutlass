@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -17,8 +18,9 @@ import androidx.core.content.ContextCompat
 
 /**
  * Keeps the app in the foreground while a movie exports, so leaving the
- * app does not let Android stop it, and shows its progress with a Stop
- * button in a notification.
+ * app does not let Android stop it, holds the processor awake, so a phone
+ * whose screen has gone dark does not sleep in the middle of the movie, and
+ * shows its progress with a Stop button in a notification.
  *
  * The export itself runs where the sheet started it. This service only
  * holds the process up and draws the notification; the sheet tells it the
@@ -82,6 +84,16 @@ class ExportService : Service() {
         @Volatile private var onStop: (() -> Unit)? = null
 
         /**
+         * The longest one export keeps the phone awake: as long as Android 15
+         * lets a media processing service run. An export that never ended
+         * would otherwise hold it until the app is closed.
+         */
+        private const val AWAKE_MS = 6 * 60 * 60 * 1_000L
+
+        /** Held from [begin] to [end]; both are called on the main thread. */
+        private var awake: PowerManager.WakeLock? = null
+
+        /**
          * Start holding the app up for an export of `name`. `stop` ends it
          * early. Call it while the app is in front, at the tap that starts
          * the export: Android 12 and later refuse the service to an app
@@ -105,6 +117,7 @@ class ExportService : Service() {
             asked = true
             return try {
                 start(context, Intent(context, ExportService::class.java))
+                stayAwake(context)
                 true
             } catch (refused: RuntimeException) {
                 // ForegroundServiceStartNotAllowedException (the app is not
@@ -115,6 +128,27 @@ class ExportService : Service() {
                 onStop = null
                 false
             }
+        }
+
+        /**
+         * Keep the processor running with the screen off. The service alone
+         * does not: on battery the phone slept, and the export stood still
+         * until it was woken.
+         */
+        private fun stayAwake(context: Context) {
+            letSleep()
+            awake = context.getSystemService(PowerManager::class.java)
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "cutlass:export")
+                ?.apply {
+                    // One release lets go, and one that comes after the time is up is no error.
+                    setReferenceCounted(false)
+                    acquire(AWAKE_MS)
+                }
+        }
+
+        private fun letSleep() {
+            awake?.release()
+            awake = null
         }
 
         /** Show `fraction` of the movie written. */
@@ -131,6 +165,7 @@ class ExportService : Service() {
         fun end(context: Context) {
             onStop = null
             running = false
+            letSleep()
             // A service still on its way in stops itself once it has started.
             if (!asked) context.stopService(Intent(context, ExportService::class.java))
         }

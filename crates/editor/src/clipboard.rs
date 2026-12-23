@@ -160,6 +160,43 @@ pub fn rehome(copies: &mut [CopiedClip], requests: &[Request], draft: &Draft) {
     }
 }
 
+/// Point each pasted clip at the copy of its partner, the clip it shows
+/// through or an effect is bound to, when that was pasted with it. A matte
+/// whose source was not, and is gone, is left off, as deleting its source
+/// takes it off.
+fn keep_partners(
+    draft: &Draft,
+    copies: &[CopiedClip],
+    pasted: &[SegmentId],
+    places: &mut [Request],
+) {
+    let copy_of = |id: &SegmentId| {
+        let mut pairs = copies.iter().zip(pasted);
+        pairs
+            .find(|(item, _)| &item.segment.id == id)
+            .map(|(_, copy)| copy.clone())
+    };
+    let stands = |id: &SegmentId| {
+        let mut clips = draft.tracks.iter().flat_map(|track| &track.segments);
+        clips.any(|clip| &clip.id == id)
+    };
+    for request in places {
+        let Request::Place { segment, .. } = request else {
+            continue;
+        };
+        if let Some(copy) = segment.bound_clip().as_ref().and_then(copy_of) {
+            segment.bind_to(Some(&copy));
+        }
+        if let Some(matte) = segment.matte.as_mut() {
+            if let Some(copy) = copy_of(&matte.source) {
+                matte.source = copy;
+            } else if !stands(&matte.source) {
+                segment.matte = None;
+            }
+        }
+    }
+}
+
 /// Whether `range` runs into a clip already on `track`, or one this paste
 /// has put there. A range that cannot be compared counts as taken.
 fn taken(
@@ -316,6 +353,7 @@ pub fn paste_requests(
         });
         ids.push(id);
     }
+    keep_partners(draft, copies, &ids, &mut places);
     for (segment_id, at, color) in marks {
         places.push(Request::AddTimeMark {
             segment_id: Some(segment_id),
@@ -801,5 +839,46 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_pasted_matte_shows_through_the_copy_of_its_source() {
+        let mut session = session();
+        session
+            .apply(
+                0,
+                &[Request::SetMatte {
+                    segment_id: SegmentId::new("a"),
+                    source_id: Some(SegmentId::new("b")),
+                    mode: cutlass_model::MatteMode::Alpha,
+                    invert: false,
+                }],
+            )
+            .unwrap();
+        let source = |session: &Session, id: &SegmentId| {
+            let mut clips = session.draft().tracks.iter().flat_map(|row| &row.segments);
+            let clip = clips.find(|clip| &clip.id == id).unwrap();
+            clip.matte.as_ref().map(|matte| matte.source.clone())
+        };
+        let mut both = session.clone();
+        let pasted = cut_and_paste(&mut both, &["a", "b"], 9_000_000);
+        assert_eq!(source(&both, &pasted[0]), Some(pasted[1].clone()));
+
+        // Copied alone it shows through the same clip as the original,
+        // while there is one.
+        let copies = copy_clips(session.draft(), &[SegmentId::new("a")]).unwrap();
+        let (requests, there) =
+            paste_requests(session.draft(), &copies, Micros(9_000_000), &mut counter()).unwrap();
+        session.apply(session.revision(), &requests).unwrap();
+        assert_eq!(source(&session, &there[0]), Some(SegmentId::new("b")));
+        session.undo().unwrap();
+        let remove = Request::Remove {
+            segment_id: SegmentId::new("b"),
+        };
+        session.apply(session.revision(), &[remove]).unwrap();
+        let (requests, gone) =
+            paste_requests(session.draft(), &copies, Micros(9_000_000), &mut counter()).unwrap();
+        session.apply(session.revision(), &requests).unwrap();
+        assert_eq!(source(&session, &gone[0]), None);
     }
 }

@@ -2683,6 +2683,57 @@ mod tests {
     }
 
     #[test]
+    fn what_is_added_after_its_row_is_turned_off_is_on_a_row_that_is_on() {
+        type Add = fn(&mut PhoneHost, Micros) -> cutlass_session::SegmentId;
+        let adds: [(&str, Add); 5] = [
+            ("text", |host, at| host.add_text("Hi", "", at).unwrap()),
+            ("effect", |host, at| {
+                let id = crate::phone_effects().remove(0).id;
+                host.add_effect(&id, at).unwrap()
+            }),
+            ("sticker", |host, at| {
+                let id = crate::phone_stickers().remove(0).id;
+                host.add_sticker(&id, at).unwrap()
+            }),
+            ("filter", |host, at| {
+                let id = crate::phone_filters().remove(0).id;
+                host.add_filter(&id, at).unwrap()
+            }),
+            ("adjustment", |host, at| host.add_adjustment(at).unwrap()),
+        ];
+        for (what, add) in adds {
+            let temp = Temp::new();
+            let roots = Roots::new(&temp);
+            let mut host = roots.create();
+            let row = |host: &PhoneHost, clip: &cutlass_session::SegmentId| {
+                host.lanes()
+                    .into_iter()
+                    .find(|lane| lane.clips.iter().any(|own| own.id == *clip))
+                    .map(|lane| (lane.track_id, lane.off))
+                    .unwrap()
+            };
+            let first = add(&mut host, Micros(0));
+            let (off, _) = row(&host, &first);
+            host.set_rows_off(std::slice::from_ref(&off), true).unwrap();
+            // Its time is free on the row that is off.
+            let second = add(&mut host, Micros(60_000_000));
+            let (on, is_off) = row(&host, &second);
+            assert!(on != off && !is_off, "{what}");
+            assert_eq!(row(&host, &first), (off.clone(), true), "{what}");
+            // The next one shares the new row, and one undo takes one away.
+            let third = add(&mut host, Micros(120_000_000));
+            assert_eq!(row(&host, &third), (on, false), "{what}");
+            host.undo().unwrap();
+            host.undo().unwrap();
+            assert!(!host.lanes().iter().any(|lane| {
+                lane.clips
+                    .iter()
+                    .any(|own| own.id == second || own.id == third)
+            }));
+        }
+    }
+
+    #[test]
     fn a_failed_request_leaves_the_draft_and_the_file() {
         let temp = Temp::new();
         let roots = Roots::new(&temp);

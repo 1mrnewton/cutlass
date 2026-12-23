@@ -1100,3 +1100,88 @@ fn a_camera_moved_later_by_a_recorder_that_began_first_is_said() {
         "{said}"
     );
 }
+
+/// Open the picked multi-camera clip, make `edits` inside, and go Back.
+fn edit_inside(desktop: &mut Shell, edits: &[Request]) -> String {
+    desktop.open_compound().unwrap();
+    assert!(desktop.notice().contains("Each row here is one angle"));
+    desktop.apply_requests(edits).unwrap();
+    desktop.set_notice(String::new());
+    desktop.close_compound().unwrap();
+    desktop.notice().to_owned()
+}
+
+#[test]
+fn a_camera_dragged_to_a_new_row_inside_stays_an_angle_and_back_says_so() {
+    let temp = Temp::new();
+    let mut desktop = made(&temp);
+    let (left, right) = cut_at(&mut desktop, 10);
+    desktop.select(Some(right.clone()));
+    let was = view(&desktop);
+    let before = desktop.draft().unwrap().clone();
+    let later = Micros(was.angles[1].starts.0 + SECOND);
+    let said = edit_inside(
+        &mut desktop,
+        &[
+            Request::InsertTrack {
+                track_id: "stray".into(),
+                kind: TrackType::Video,
+            },
+            Request::Move {
+                segment_id: "close".into(),
+                track_id: "stray".into(),
+                start: later,
+            },
+        ],
+    );
+    assert_eq!(
+        said,
+        "The clip moved off its row stays with Camera 2, as each row is an angle"
+    );
+    let now = view(&desktop);
+    assert_eq!(now.shown, was.shown);
+    assert_eq!(now.angles.len(), was.angles.len());
+    assert_eq!(now.angles[1].file, was.angles[1].file);
+    assert_eq!(now.angles[1].starts.0, was.angles[1].starts.0 + SECOND);
+    desktop.undo().unwrap();
+    assert!(desktop.draft().unwrap() == &before, "one step");
+    // Taken out, it goes, and what its cut shows instead is said.
+    desktop.select(Some(right));
+    let said = edit_inside(
+        &mut desktop,
+        &[Request::Remove {
+            segment_id: "close".into(),
+        }],
+    );
+    assert_eq!(
+        said,
+        "Camera 2 has no clip left, so it is not an angle any more; the cut that showed it shows Camera 1 now"
+    );
+    assert_eq!(view(&desktop).angles.len(), 2);
+    // The recorder is the sound kept.
+    desktop.select(Some(left));
+    let said = edit_inside(
+        &mut desktop,
+        &[Request::Remove {
+            segment_id: "mic".into(),
+        }],
+    );
+    assert_eq!(
+        said,
+        "Sound 3 has no clip left, so it is not an angle any more; Camera 1 is heard now"
+    );
+}
+
+#[test]
+fn an_edit_inside_that_keeps_every_angle_says_nothing() {
+    let temp = Temp::new();
+    let mut desktop = made(&temp);
+    let said = edit_inside(
+        &mut desktop,
+        &[Request::SetVolume {
+            segment_id: "mic".into(),
+            volume: 0.5,
+        }],
+    );
+    assert_eq!(said, "");
+}

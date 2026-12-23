@@ -583,8 +583,10 @@ pub(super) fn length_of(draft: &Draft) -> i64 {
 /// Store `inside` as the draft the compound material `material_id` plays.
 /// A compound clip that showed the whole inside follows its new length
 /// where its row has room; one cut shorter keeps its cut, ending no later
-/// than the inside does. An angle of a multi-camera clip whose row is not
-/// in `inside` goes, and the cuts on it show the first angle.
+/// than the inside does. The rows inside a multi-camera clip are its angles:
+/// a clip `inside` has moved off one goes back on it where there is room, and
+/// an angle with no clip left goes, with the cuts on it showing the first
+/// angle.
 pub fn set_inside(
     draft: &mut Draft,
     material_id: &MaterialId,
@@ -602,8 +604,8 @@ pub fn set_inside(
     let mut inside = inside.clone();
     let new = length_of(&inside);
     inside.duration = Micros(new);
-    material.draft = Some(Box::new(inside));
-    super::multicam::keep_angles(draft, material_id);
+    let was = material.draft.replace(Box::new(inside));
+    super::multicam::keep_angles(draft, material_id, was.as_deref());
     for track_index in 0..draft.tracks.len() {
         let mut row = draft.tracks[track_index].clone();
         let mut changed = false;

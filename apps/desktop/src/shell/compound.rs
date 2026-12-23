@@ -14,6 +14,7 @@ use std::time::Instant;
 use cutlass_model::{Draft, MaterialId, MaterialRef, Micros, SegmentId};
 use cutlass_session::{EditError, Request, SavedHistory, Session};
 
+use super::multicam::inside_words;
 use super::{Shell, ShellError, locate};
 
 /// A level the window went into: the session it left, the compound clip
@@ -156,6 +157,7 @@ impl Shell {
         let (segment_id, material_id, inside) = self
             .selected_compound()
             .ok_or_else(|| ShellError::Unavailable("pick a compound clip".to_owned()))?;
+        let multicam = self.multicam().is_some();
         if self.unsaved() {
             self.save()?;
         }
@@ -176,6 +178,9 @@ impl Shell {
         self.session = Some(opened);
         self.saved = Some((opened_at, Instant::now()));
         self.swapped(Micros(0));
+        if multicam {
+            self.set_notice(inside_words::OPENED.to_owned());
+        }
         Ok(())
     }
 
@@ -191,13 +196,20 @@ impl Shell {
         self.session = Some(outer.session);
         self.saved = outer.saved;
         self.swapped(outer.playhead);
+        let mut said = None;
         if inside != outer.opened {
+            let before = self.session_draft()?.clone();
             self.apply(Request::SetInside {
-                material_id: outer.material_id,
-                inside: Box::new(inside),
+                material_id: outer.material_id.clone(),
+                inside: Box::new(inside.clone()),
             })?;
+            let after = self.session_draft()?;
+            said = inside_words::back(&before, &inside, after, &outer.material_id);
         }
         self.select(Some(outer.segment_id));
+        if let Some(said) = said {
+            self.set_notice(said);
+        }
         Ok(())
     }
 

@@ -15,6 +15,8 @@ use cutlass_speech::{LineUp, LineUpMiss, LineUpStage, Method, Take};
 use super::angle_files::FileTrouble;
 use super::{Shell, ShellError, locate};
 
+pub(super) mod inside_words;
+
 /// The angles a notice names before it counts the rest.
 const NAMED: usize = 3;
 /// A match this sure or less is called a guess.

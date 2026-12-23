@@ -22,6 +22,8 @@ use super::speed::{curve_points, map_timeline_to_source, timeline_speed};
 use super::{EditError, MAX_TIMELINE, ensure_unlocked, locate, seconds};
 use crate::request::Request;
 
+mod put_back;
+
 /// The most angles a multi-camera clip is made of.
 pub const MAX_ANGLES: usize = 64;
 /// The most cuts one request makes.
@@ -1741,9 +1743,10 @@ fn slide_in(
 }
 
 /// Bring the angles of `material_id` in line with an inside that was just
-/// stored: one whose row is gone goes, and the cuts on it show the first
-/// angle. With no angle left it is a plain compound clip.
-pub(super) fn keep_angles(draft: &mut Draft, material_id: &MaterialId) {
+/// stored in place of `old`: a clip dragged off its angle's row goes back on
+/// it, and an angle with no clip left goes, with the cuts on it showing the
+/// first angle. With no angle left it is a plain compound clip.
+pub(super) fn keep_angles(draft: &mut Draft, material_id: &MaterialId, old: Option<&Draft>) {
     let Some(material) = draft
         .materials
         .drafts
@@ -1757,7 +1760,11 @@ pub(super) fn keep_angles(draft: &mut Draft, material_id: &MaterialId) {
     else {
         return;
     };
-    let rows: HashSet<&TrackId> = inside.tracks.iter().map(|row| &row.id).collect();
+    if let Some(old) = old {
+        put_back::put_back(old, inside, multicam);
+    }
+    let full = inside.tracks.iter().filter(|row| !row.segments.is_empty());
+    let rows: HashSet<&TrackId> = full.map(|row| &row.id).collect();
     multicam.angles.retain(|angle| rows.contains(&angle.track));
     if multicam
         .sound

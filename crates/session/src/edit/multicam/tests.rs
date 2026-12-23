@@ -2,7 +2,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cutlass_model::{
-    LinkPair, MaterialAudio, MaterialTransition, MaterialVideo, TrackAttribute, VOLUME_KEY,
+    LinkPair, MaterialAudio, MaterialTransition, MaterialVideo, PlayedRows, TrackAttribute,
+    VOLUME_KEY,
 };
 use cutlass_store::{Folder, RepairNote, open};
 
@@ -1661,13 +1662,141 @@ fn an_inside_without_an_angles_row_drops_the_angle() {
     assert_eq!(bench.segment("cam-cut-2").angle.as_deref(), Some("c"));
     // One row is heard, and only one.
     assert_eq!(bench.muted().iter().filter(|(_, muted)| !muted).count(), 1);
-    // With no row left it is a plain compound clip.
+    // With none of their clips left it is a plain compound clip.
     for row in &mut inside.tracks {
         row.id = format!("new-{}", row.id).as_str().into();
+        for clip in &mut row.segments {
+            clip.id = format!("new-{}", clip.id).as_str().into();
+        }
     }
     bench.apply(store(inside));
     assert_eq!(bench.draft().materials.drafts[0].multicam, None);
     assert_eq!(bench.segment("cam").angle, None);
+}
+
+/// What Back stores after `edits` were made in the open clip.
+fn edited_inside(bench: &Bench, edits: &[Request]) -> Request {
+    let mut open = Session::open(bench.inside().clone());
+    open.apply(0, edits).unwrap();
+    Request::SetInside {
+        material_id: "cams".into(),
+        inside: Box::new(open.draft().clone()),
+    }
+}
+
+fn to_new_row(clip: &str, start: i64) -> Vec<Request> {
+    vec![
+        Request::InsertTrack {
+            track_id: "stray".into(),
+            kind: TrackType::Video,
+        },
+        Request::Move {
+            segment_id: clip.into(),
+            track_id: "stray".into(),
+            start: Micros(start),
+        },
+    ]
+}
+
+/// The clips cut `id` draws, and those it sounds.
+fn plays_of(bench: &Bench, id: &str) -> (Vec<String>, Vec<String>) {
+    let segment = bench.segment(id);
+    let rows = PlayedRows::of(&bench.draft().materials.drafts[0], segment);
+    let on = |played: &dyn Fn(&Track) -> bool| {
+        let rows = bench.inside().tracks.iter().filter(|row| played(row));
+        rows.flat_map(|row| &row.segments)
+            .map(|clip| clip.id.to_string())
+            .collect()
+    };
+    (on(&|row| rows.drawn(row)), on(&|row| rows.heard(row)))
+}
+
+#[test]
+fn a_clip_dragged_off_its_angles_row_inside_goes_back_on_it() {
+    // The third camera's row is the main one inside, which stays when it is
+    // empty; the others go with their last clip.
+    for (id, clip) in [("a", "one"), ("b", "two"), ("c", "three")] {
+        let mut bench = filmed();
+        bench.given(cut_list(
+            "cam",
+            vec![cut(4 * S, "b"), cut(8 * S, "c")],
+            false,
+        ));
+        let ids = ["cam", "cam-cut-1", "cam-cut-2"];
+        let before = ids.map(|cut| plays_of(&bench, cut));
+        let edits = to_new_row(clip, 4 * S);
+        bench.apply(edited_inside(&bench, &edits));
+        assert_eq!(bench.cams().angles.len(), 4, "{clip}");
+        assert_eq!(ids.map(|cut| plays_of(&bench, cut)), before, "{clip}");
+        let row = &bench.cams().angle(id).unwrap().track;
+        let row = bench.inside().tracks.iter().find(|r| r.id == *row).unwrap();
+        assert_eq!(row.segments[0].id.as_str(), clip);
+        // It keeps the time it was moved to.
+        assert_eq!(row.segments[0].target.start, Micros(4 * S));
+        assert_eq!(row.name, bench.cams().angle(id).unwrap().name);
+        assert_eq!(bench.inside().tracks.len(), 4, "{clip}");
+    }
+}
+
+#[test]
+fn a_clip_dragged_off_beside_something_else_leaves_that_on_every_angle() {
+    let mut bench = filmed();
+    let before = plays_of(&bench, "cam");
+    let mut edits = to_new_row("two", 4 * S);
+    let mut inside = bench.inside().clone();
+    let mut logo = clip("logo", 0, S);
+    logo.material_id = "m-one".into();
+    let mut row = Track::main("logos");
+    row.flag = TrackFlag::SubVideo;
+    row.segments.push(logo);
+    inside.tracks.insert(0, row);
+    bench.given(Request::SetInside {
+        material_id: "cams".into(),
+        inside: Box::new(inside),
+    });
+    edits.remove(0);
+    let Request::Move { track_id, .. } = &mut edits[0] else {
+        unreachable!()
+    };
+    *track_id = "logos".into();
+    bench.apply(edited_inside(&bench, &edits));
+    assert_eq!(bench.cams().angles.len(), 4);
+    assert_eq!(bench.inner("logos"), [span("logo", 0.0, 1.0)]);
+    let (drawn, sounds) = plays_of(&bench, "cam");
+    assert_eq!(drawn, [vec!["logo".to_owned()], before.0].concat());
+    assert_eq!(sounds, [vec!["logo".to_owned()], before.1].concat());
+}
+
+#[test]
+fn an_angle_whose_clip_was_deleted_inside_goes_with_it() {
+    for (id, clip) in [("a", "one"), ("c", "three")] {
+        let mut bench = filmed();
+        bench.given(cut_list("cam", vec![cut(4 * S, id)], false));
+        bench.apply(edited_inside(
+            &bench,
+            &[Request::Remove {
+                segment_id: clip.into(),
+            }],
+        ));
+        assert!(bench.cams().angle(id).is_none(), "{id}");
+        assert_eq!(bench.cams().angles.len(), 3);
+    }
+}
+
+#[test]
+fn a_clip_given_to_another_angle_inside_stays_there() {
+    let mut bench = filmed();
+    let row = bench.cams().angle("a").unwrap().track.clone();
+    bench.apply(edited_inside(
+        &bench,
+        &[Request::Move {
+            segment_id: "two".into(),
+            track_id: row.clone(),
+            start: Micros(20 * S),
+        }],
+    ));
+    assert!(bench.cams().angle("b").is_none());
+    assert_eq!(bench.inner(row.as_str()).len(), 2);
 }
 
 #[test]

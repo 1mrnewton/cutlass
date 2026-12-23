@@ -1671,6 +1671,27 @@ fn an_inside_without_an_angles_row_drops_the_angle() {
 }
 
 #[test]
+fn ungrouping_silences_the_shown_camera_whichever_name_its_volume_keys_have() {
+    for name in [VOLUME_KEY, "volume"] {
+        let mut group = volume_group(&[(0, 0.8)]);
+        name.clone_into(&mut group.property_type);
+        let mut bench = Bench::new(footage(true));
+        bench.given(Request::SetKeyframes {
+            segment_id: "one".into(),
+            keyframes: vec![group],
+        });
+        bench.given(create(all()));
+        bench.given(set("cam", "a"));
+        bench.apply(Request::Ungroup {
+            segment_id: "cam".into(),
+        });
+        let one = bench.segment("one");
+        assert!(one.volume.abs() < 1e-9);
+        assert!(volume_keys(one).is_empty(), "{name}");
+    }
+}
+
+#[test]
 fn ungrouping_keeps_the_picture_and_the_sound() {
     let mut bench = filmed();
     bench.given(set("cam", "b"));

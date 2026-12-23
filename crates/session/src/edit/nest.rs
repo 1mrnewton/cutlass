@@ -434,7 +434,7 @@ pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditErro
                     piece.volume = 0.0;
                     piece
                         .common_keyframes
-                        .retain(|group| group.property_type != cutlass_model::VOLUME_KEY);
+                        .retain(|group| !super::flatten::is_volume(group));
                 }
                 if taken(draft, &piece.id) {
                     let old = piece.id.clone();

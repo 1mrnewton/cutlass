@@ -5,8 +5,8 @@
 //! `floor(a + round)` is taken by rounding `a + round - 0.5` at 2^23,
 //! where a float's last place is 1 and the integer sits in its low bits;
 //! an exact half rounds to even. The vector kernel and its scalar twin do
-//! the same float operations on each coefficient, so their levels are
-//! the same; their sums differ only in the order they are added.
+//! the same float operations on each coefficient and add them in the same
+//! order, so their levels and sums are the same to the last bit.
 
 #[cfg(target_arch = "x86_64")]
 mod avx2;
@@ -61,11 +61,33 @@ pub fn dz(coef: &[f32], levels: &mut [i32], inv: f32, step: f32, round: f32) -> 
     dz_scalar(coef, levels, inv, step, round)
 }
 
-/// The scalar twin of [`dz`].
+/// The scalar twin of [`dz`]: the same levels and, as it adds in the same
+/// order (eight lanes, each in order, then the lanes), the same sums to the
+/// last bit, so an encoder makes one choice on every processor.
 pub fn dz_scalar(coef: &[f32], levels: &mut [i32], inv: f32, step: f32, round: f32) -> Sums {
-    let mut s = Sums::default();
+    let n = coef.len().min(levels.len());
+    let (coef, coef_tail) = coef[..n].as_chunks::<8>();
+    let (levels, levels_tail) = levels[..n].as_chunks_mut::<8>();
+    let (mut err, mut energy) = ([0.0f32; 8], [0.0f32; 8]);
+    let mut bits = [0; 8];
     let mut nz = 0;
-    for (l, &v) in levels.iter_mut().zip(coef) {
+    for (l, c) in levels.iter_mut().zip(coef) {
+        let found = c.map(|v| one(v, inv, step, round - 0.5));
+        *l = found.map(|(q, _, _)| q);
+        for i in 0..8 {
+            err[i] += found[i].1;
+            energy[i] += c[i] * c[i];
+            bits[i] += found[i].2;
+            nz |= found[i].0;
+        }
+    }
+    let mut s = Sums {
+        err: err.iter().sum(),
+        energy: energy.iter().sum(),
+        bits: bits.iter().sum(),
+        nonzero: false,
+    };
+    for (l, &v) in levels_tail.iter_mut().zip(coef_tail) {
         let (q, e, b) = one(v, inv, step, round - 0.5);
         *l = q;
         s.err += e;
@@ -161,8 +183,8 @@ fn scan_len(coef: &[f32], iscan: &[u16], sizes: &[f32], trial: Option<&Trial<'_>
     n / 8 * 8
 }
 
-/// The scalar twin of [`scan`]: the same values, and the same sums but
-/// for the order the gains are added in.
+/// The scalar twin of [`scan`]: the same values, and the same sums, added
+/// in the same order.
 pub fn scan_scalar(
     coef: &[f32],
     iscan: &[u16],
@@ -172,7 +194,7 @@ pub fn scan_scalar(
     mut trial: Option<&mut Trial<'_>>,
 ) -> Scan {
     let n = scan_len(coef, iscan, sizes, trial.as_deref());
-    let mut sums = [0.0f32; 8];
+    let (mut sums, mut gains) = ([0.0f32; 8], [0.0f32; 8]);
     let mut out = Scan::default();
     for i in 0..n {
         let v = coef[i];
@@ -190,10 +212,11 @@ pub fn scan_scalar(
             if l != 0 {
                 let (z, d) = (a * t.step, (a - l as f32) * t.step);
                 let g = z * z - d * d - t.band_cost[band_of(k, t.last_band)];
-                out.gain += g.max(0.0);
+                gains[i % 8] += g.max(0.0);
             }
         }
     }
     out.energy = sums.iter().sum();
+    out.gain = gains.iter().sum();
     out
 }

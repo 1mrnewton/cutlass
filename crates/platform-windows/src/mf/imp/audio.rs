@@ -183,8 +183,12 @@ impl Decoder for AudioDecoder {
         let samples = self
             .transform
             .drain(&mut |mft| next_pcm(mft, want_float, channels, &mut written))
-            .map_err(|_| malformed())?;
-        self.outputs(&samples, &written)
+            .map_err(|_| malformed());
+        // A change made before a failure still holds.
+        if let Some(last) = written.last() {
+            self.written = *last;
+        }
+        self.outputs(&samples?, &written)
     }
 
     fn reset(&mut self) {
@@ -195,16 +199,8 @@ impl Decoder for AudioDecoder {
 }
 
 impl AudioDecoder {
-    /// The sound in `samples`, each read by the type it came out under. The
-    /// last of `written` holds from here on.
-    fn outputs(
-        &mut self,
-        samples: &[Taken],
-        written: &[Written],
-    ) -> Result<Vec<Output>, CodecError> {
-        if let Some(last) = written.last() {
-            self.written = *last;
-        }
+    /// The sound in `samples`, each read by the type it came out under.
+    fn outputs(&self, samples: &[Taken], written: &[Written]) -> Result<Vec<Output>, CodecError> {
         let mut out = Vec::with_capacity(samples.len());
         for Taken { sample, changes } in samples {
             let written = written.get(*changes).ok_or_else(malformed)?;

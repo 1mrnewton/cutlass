@@ -451,6 +451,8 @@ impl Decoder for VideoDecoder {
             }
             Err(_) => {
                 self.failed = self.transform.hardware();
+                // A change made before the failure still holds.
+                self.keep(&slots);
                 return Err(malformed());
             }
         };
@@ -466,6 +468,7 @@ impl Decoder for VideoDecoder {
             .drain(&mut |mft| next_slot(mft, &mut slots))
             .map_err(|_| malformed());
         self.failed |= samples.is_err() && self.transform.hardware();
+        self.keep(&slots);
         self.pictures(&samples?, &slots)
     }
 
@@ -487,6 +490,13 @@ impl VideoDecoder {
     fn feed(&mut self, sample: &Com, slots: &mut Vec<PictureSlot>) -> Result<Vec<Taken>, Hresult> {
         self.transform
             .feed(sample, &mut |mft| next_slot(mft, slots))
+    }
+
+    /// The last of `slots` holds from here on.
+    fn keep(&mut self, slots: &[PictureSlot]) {
+        if let Some(last) = slots.last() {
+            self.picture = *last;
+        }
     }
 
     /// Swap a hardware decoder that refused its first unit, or failed later,
@@ -524,15 +534,12 @@ impl VideoDecoder {
     }
 
     /// The pictures in `samples`, each read by the slot it came out under.
-    /// The last of `slots` holds from here on.
     fn pictures(
         &mut self,
         samples: &[Taken],
         slots: &[PictureSlot],
     ) -> Result<Vec<Output>, CodecError> {
-        if let Some(last) = slots.last() {
-            self.picture = *last;
-        }
+        self.keep(slots);
         let mut out = Vec::with_capacity(samples.len());
         for taken in samples {
             let slot = slots.get(taken.changes).ok_or_else(malformed)?;

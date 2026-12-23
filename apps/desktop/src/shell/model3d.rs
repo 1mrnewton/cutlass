@@ -459,21 +459,45 @@ mod tests {
         );
     }
 
-    /// A device as the window's; `None` on a machine with no GPU.
+    /// A device as the window's; `None` on a machine with no GPU, which is a
+    /// failure where [`cutlass_render::REQUIRE_GPU`] is set.
     fn window_gpu() -> Option<eframe::egui_wgpu::RenderState> {
-        let instance = eframe::wgpu::Instance::new(
-            eframe::wgpu::InstanceDescriptor::new_without_display_handle(),
-        );
-        let opened = pollster::block_on(eframe::egui_wgpu::RenderState::create(
+        let required = std::env::var_os(cutlass_render::REQUIRE_GPU).is_some();
+        gpu_on(eframe::wgpu::Backends::all(), required)
+    }
+
+    fn gpu_on(
+        backends: eframe::wgpu::Backends,
+        required: bool,
+    ) -> Option<eframe::egui_wgpu::RenderState> {
+        let mut descriptor = eframe::wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = backends;
+        let instance = eframe::wgpu::Instance::new(descriptor);
+        match pollster::block_on(eframe::egui_wgpu::RenderState::create(
             &eframe::egui_wgpu::WgpuConfiguration::default(),
             &instance,
             None,
             eframe::egui_wgpu::RendererOptions::default(),
-        ));
-        if opened.is_err() {
-            eprintln!("skipped: no GPU");
+        )) {
+            Ok(state) => Some(state),
+            Err(error) if required => panic!("a GPU is required: {error}"),
+            Err(_) => {
+                eprintln!("skipped: no GPU");
+                None
+            }
         }
-        opened.ok()
+    }
+
+    #[test]
+    fn with_no_gpu_the_tests_of_the_window_are_skipped() {
+        assert!(gpu_on(eframe::wgpu::Backends::empty(), false).is_none());
+    }
+
+    /// They passed without running where CI says there is a GPU.
+    #[test]
+    #[should_panic(expected = "a GPU is required")]
+    fn with_no_gpu_the_tests_of_the_window_fail_where_one_is_required() {
+        gpu_on(eframe::wgpu::Backends::empty(), true);
     }
 
     /// The model's file by its full name, as the preview asks for it.

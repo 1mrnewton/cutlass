@@ -23,6 +23,6 @@ Line the clips up with sync.start and sync.poll, make them one multi-camera clip
 
 To line clips up on their own tracks without a multi-camera clip, send moves= from sync.poll as the requests of one draft.apply instead of step 3. When it says trimmed=, a recorder began before the timeline does and moves= cuts that much off its beginning.
 
-What is refused, with nothing changed: fewer than two clips or more than 64; photos, template clips, a clip that is a multi-camera clip already, and clips played in reverse or at another speed (set them back first); clips whose files are missing; an angle that is only sound as the picture; cuts out of order, outside the clip or inside a transition; flattening a clip with a speed curve or in reverse. Read the reason, fix that and send the request again.
+What is refused, with nothing changed: fewer than two clips or more than 64; photos, template clips, and clips played in reverse or at another speed (set them back first); clips whose files are missing; an angle that is only sound as the picture; cuts out of order, outside the clip or inside a transition; flattening a clip with a speed curve or in reverse. Read the reason, fix that and send the request again. sync.start also refuses a clip that is a multi-camera clip already; flatten it first to sync its cameras again.
 
 draft.query "ops create_multicam cut_angles join_cuts set_multicam_sound slide_angle roll_cut flatten_multicam" shows the exact JSON.

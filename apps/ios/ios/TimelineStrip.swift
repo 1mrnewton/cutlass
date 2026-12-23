@@ -142,6 +142,9 @@ struct TimelineStrip: View {
                     .frame(width: 2)
                     .offset(x: middle - 1)
                     .allowsHitTesting(false)
+                PlayheadAccess(model: model)
+                    .frame(width: 60, height: rulerHeight)
+                    .offset(x: middle - 30)
                 if let snapLine {
                     Rectangle()
                         .fill(Palette.accent)
@@ -477,6 +480,7 @@ struct TimelineStrip: View {
             waveLeft: cutLeft
         )
         .frame(width: max(width - 2, 2), height: height)
+        .modifier(ClipAccess(model: model, clip: clip, lane: lane, selected: selected || picked) { tap(clip) })
         // On a row of several lanes a thin ring of the strip's colour sets
         // each clip apart from one it starts over, as the reference does.
         .overlay {
@@ -507,6 +511,8 @@ struct TimelineStrip: View {
                     .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 3))
                     .padding(.leading, lane.locked ? 4 : 16)
                     .padding(.vertical, 4)
+                    // The clip says its length itself.
+                    .accessibilityHidden(true)
             }
         }
         .overlay(alignment: .top) {
@@ -567,17 +573,20 @@ struct TimelineStrip: View {
         .scaleEffect(x: 1, y: moving?.id == clip.id ? 1.04 : 1)
         .shadow(radius: moving?.id == clip.id ? 6 : 0)
         .offset(x: left + 1 + moved.width + (trimming?.id == clip.id ? 0 : pushed(at: clip.startUs, in: lane)), y: moved.height)
-        .onTapGesture {
-            model.stopCoast()
-            if model.picked != nil {
-                model.togglePicked(clip.id)
-            } else {
-                model.selectedClip = clip.id
-            }
-        }
+        .onTapGesture { tap(clip) }
         .highPriorityGesture(slipMode ? slipDrag(clip) : nil)
         .gesture(lane.locked ? nil : (lane.main ? reorder(clip) : nil))
         .gesture(lane.locked || lane.main ? nil : move(clip, row: index))
+    }
+
+    /// Select `clip`, or pick it while several are being picked.
+    private func tap(_ clip: Clip) {
+        model.stopCoast()
+        if model.picked != nil {
+            model.togglePicked(clip.id)
+        } else {
+            model.selectedClip = clip.id
+        }
     }
 
     /// The button on a cut between two main clips: white, marked when the
@@ -742,7 +751,7 @@ struct TimelineStrip: View {
                     }
                 }
         )
-        .accessibilityLabel(startEdge ? "Trim start" : "Trim end")
+        .modifier(GripAccess(model: model, clip: clip, startEdge: startEdge))
     }
 
     /// The pinned add button over the main row.

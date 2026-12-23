@@ -13,7 +13,10 @@ import SwiftUI
 /// it, is how long it stood waiting. It prints those, then
 /// `BENCH edits PASS` or `FAIL`, and quits. It also hands over a library
 /// video written into the project while an export has it: the file must go
-/// and the reason be told.
+/// and the reason be told. Last, it keeps a copy of the project open as a
+/// long job does and changes it from Home: the rename must be refused, and
+/// after the delete that copy must not be the one a project in its folder
+/// opens on.
 @MainActor
 enum EditBench {
     nonisolated static let project: String? = {
@@ -66,7 +69,10 @@ enum EditBench {
         }
         let left = await leftByExport(model)
         print("BENCH edits: a video written during an export left \(left)")
+        let held = await heldAtHome()
+        print("BENCH edits: a project a job holds, changed from Home: \(held)")
         let passed = edits.count == 20 && closes.count == 5 && left == "nothing, and said so"
+            && held == "rename refused, delete forgot it"
             && middle(edits) < most && middle(closes) < most
         print("BENCH edits: main waited ms, each edit then each undo: \(line(edits))")
         print("BENCH edits: main waited ms, each close: \(line(closes))")
@@ -91,6 +97,32 @@ enum EditBench {
         } catch {
             return FileManager.default.fileExists(atPath: path) ? "the file" : "nothing, and said so"
         }
+    }
+
+    /// What Home's rename and delete do to a project whose model a job
+    /// still holds, as this holds one.
+    private static func heldAtHome() async -> String {
+        guard let path = summary()?.path,
+              let copy = try? duplicateProject(root: Places.root, project: path),
+              let card = listProjects(root: Places.root).first(where: { $0.path == copy })
+        else { return "no copy" }
+        let job = EditorModel.of(project: copy)
+        while job.isOpening { try? await Task.sleep(for: .milliseconds(50)) }
+        guard EditorModel.of(project: copy) === job else { return "a second copy while it is held" }
+        var said: [String] = []
+        do {
+            try HeldProject.rename(card, to: "Renamed behind a job")
+            said.append("renamed")
+        } catch {
+            said.append("rename refused")
+        }
+        let name = listProjects(root: Places.root).first { $0.path == copy }?.name
+        if name != card.name { said.append("the name changed") }
+        do { try HeldProject.delete(card) } catch { return "not deleted" }
+        // The next new project may be given this folder.
+        said.append(EditorModel.of(project: copy) === job ? "delete kept it" : "delete forgot it")
+        EditorModel.deleted(project: copy)
+        return said.joined(separator: ", ")
     }
 
     private static func middle(_ values: [Double]) -> Double { values.sorted()[values.count / 2] }

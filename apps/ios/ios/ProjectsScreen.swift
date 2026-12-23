@@ -245,7 +245,7 @@ struct ProjectsScreen: View {
 
     private func rename(_ project: ProjectSummary) {
         let name = newName
-        change { try renameProject(root: Places.root, project: project.path, name: name) }
+        change { try HeldProject.rename(project, to: name) }
     }
 
     private func duplicate(_ project: ProjectSummary) {
@@ -253,7 +253,7 @@ struct ProjectsScreen: View {
     }
 
     private func delete(_ project: ProjectSummary) {
-        change { try deleteProject(root: Places.root, project: project.path) }
+        change { try HeldProject.delete(project) }
     }
 
     /// Read the projects again; the ones shown stay until that is done.
@@ -280,6 +280,28 @@ struct ProjectsScreen: View {
         } catch {
             failure = error.localizedDescription
         }
+    }
+}
+
+/// Home's changes to a project that a long job may still be working in,
+/// after its editor closed.
+enum HeldProject {
+    /// Rename `project`. One that a job still works in is not renamed
+    /// behind it: the job would save the old name back, and opening the
+    /// project again shows the job's copy of it.
+    static func rename(_ project: ProjectSummary, to name: String) throws {
+        guard EditorModel.held(project: project.path) == nil else {
+            throw EditorError.Failed(
+                message: "\(project.name) is still working. Rename it when that is done.")
+        }
+        try renameProject(root: Places.root, project: project.path, name: name)
+    }
+
+    /// Delete `project`, and never show the copy a job still holds of it:
+    /// the next new project is given the same folder.
+    static func delete(_ project: ProjectSummary) throws {
+        try deleteProject(root: Places.root, project: project.path)
+        EditorModel.deleted(project: project.path)
     }
 }
 

@@ -303,13 +303,32 @@ final class EditorModel {
     /// undo the other's work. A model whose project did not open is not
     /// used again.
     static func of(project: String) -> EditorModel {
-        if let model = alive[project]?.model, model.isOpening || model.opened != nil {
-            return model
-        }
+        if let model = held(project: project) { return model }
         let model = EditorModel(project: project)
         alive = alive.filter { $0.value.model != nil }
         alive[project] = Alive(model: model)
         return model
+    }
+
+    /// The model still alive for the project folder at `project`, as a
+    /// long job keeps one after its screen has closed. While there is one,
+    /// Home changes nothing in that folder behind its back: the model
+    /// would go on showing, and saving, what it read before.
+    static func held(project: String) -> EditorModel? {
+        guard let model = alive[project]?.model, model.isOpening || model.opened != nil else { return nil }
+        return model
+    }
+
+    /// The project folder at `project` was deleted. A model a job still
+    /// holds for it is never shown again, as the next new project is given
+    /// the same folder, and its jobs are told to stop. Rust refuses what
+    /// such a job saves.
+    static func deleted(project: String) {
+        guard let model = alive.removeValue(forKey: project)?.model else { return }
+        model.speechListener?.stop()
+        model.voiceListener?.stop()
+        model.steadyListener?.stop()
+        model.aiListener?.stop()
     }
 
     /// Open the project folder at `project`. Rust reads it off the main

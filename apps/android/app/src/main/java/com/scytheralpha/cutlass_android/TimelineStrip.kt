@@ -76,6 +76,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
@@ -244,6 +245,9 @@ private class StripState(val scope: CoroutineScope) {
 
     /** The held clip's or edge's snapping, asked on every move. */
     var snapper: DragSnap? = null
+
+    /** The drag whose snapping was asked for last, gone once its finger lifts, as the answer can come after that. */
+    var snapDrag: Any? = null
 
     /** How far snapping pulls the held clip or edge from the finger, in dp. */
     var snapShift by mutableFloatStateOf(0f)
@@ -535,6 +539,7 @@ private fun SnapLine(model: EditorModel, state: StripState, middle: Float) {
     if (line == null) return
     Box(
         Modifier
+            .testTag("snapLine")
             .padding(top = RULER_HEIGHT.dp)
             .offset { IntOffset((middle + model.stripX(line - model.playheadUs) - 0.75f).dp.roundToPx(), 0) }
             .width(1.5.dp)
@@ -549,9 +554,12 @@ private fun startSnap(model: EditorModel, state: StripState, clip: String, edge:
     state.snapper = null
     state.snapShift = 0f
     state.snapLine = null
+    val drag = Any()
+    state.snapDrag = drag
     model.dragSnap(clip, edge, model.micros(SNAP)) { snap ->
-        // Only for the drag still going on.
-        if (state.trimming?.id == clip || state.moving?.id == clip) {
+        // Only for the drag still going on. `trimming` and `moving` stay set
+        // after the finger lifts, until the edit is read back.
+        if (state.snapDrag === drag) {
             state.snapper?.close()
             state.snapper = snap
             updateSnap(model, state)
@@ -585,6 +593,7 @@ private fun updateSnap(model: EditorModel, state: StripState) {
 
 /** The finger lifted: stop asking and hide the line. The shift stays until the clip is read back where it landed. */
 private fun liftSnap(state: StripState) {
+    state.snapDrag = null
     state.snapper?.close()
     state.snapper = null
     state.snapLine = null

@@ -1,19 +1,25 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
-   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+   What Android keeps in the person's Google backup, and what it carries to
+   a new phone, from Android 12. backup_rules.xml says the same for older
+   ones: change both together.
+
+   Cloud: only settings and presets. Projects, templates and imported
+   stickers hold copies of the person's photos and videos, which we say
+   stay on the phone. Naming what goes in keeps out any folder added later,
+   and stays far under the 25 MB past which nothing is backed up at all.
+
+   A new phone gets everything but the cache, which holds what this phone's
+   GPU could not do, and the logs.
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <include domain="file" path="Cutlass/settings.json" />
+        <include domain="file" path="Cutlass/Presets/" />
+        <include domain="sharedpref" path="hints.xml" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="file" path="Cutlass/Cache/" />
+        <exclude domain="file" path="Cutlass/Logs/" />
     </device-transfer>
-    -->
 </data-extraction-rules>

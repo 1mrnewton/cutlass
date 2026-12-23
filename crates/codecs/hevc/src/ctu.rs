@@ -415,8 +415,13 @@ impl<'a, 'p, P: Pixel> SliceDecoder<'a, 'p, P> {
             self.ctb_x = col * ctb_size;
             self.ctb_y = (rs / ctb_w) * ctb_size;
             if self.out.row() != rs / ctb_w {
+                // The row done is let go first: the filters may need it to
+                // free the buffer of the next one.
+                self.out = self.work.no_band();
+                if !self.pipe.wait_slot(rs / ctb_w) {
+                    return Err(malformed("a CTB row above failed"));
+                }
                 self.out = self.work.band(rs / ctb_w);
-                self.pipe.nudge(Some(rs / ctb_w));
             }
             self.pic.ctb_slice[rs].store(self.slice as u16, Relaxed);
             self.pic.ctb_slice_addr[rs].store(slice_addr, Relaxed);

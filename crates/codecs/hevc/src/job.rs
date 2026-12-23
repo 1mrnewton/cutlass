@@ -469,7 +469,7 @@ fn decode_slice<P: Pixel>(
         }
     };
     let results = in_parallel(rows, threads, idle, |r| {
-        let _done = RowDone(&gates[r]);
+        let _done = RowDone(&gates[r], pipe);
         let wave = Wave {
             row: first_row + r,
             above: r.checked_sub(1).map(|above| &gates[above]),
@@ -477,7 +477,10 @@ fn decode_slice<P: Pixel>(
             row_only: r + 1 < rows,
         };
         let start = (r > 0).then_some((first_row + r) * ctb_w);
-        pipe.wait_slot(first_row + r);
+        if !pipe.wait_slot(first_row + r) {
+            // The row that failed holds the error.
+            return Ok(());
+        }
         let result = job
             .decoder(
                 pic,
@@ -542,11 +545,15 @@ fn in_parallel<T: Send>(
 }
 
 /// Marks a row worker's row finished however it stops, so the row below
-/// never waits for a worker that has returned.
-struct RowDone<'a>(&'a Rows);
+/// never waits for a worker that has returned, nor a row further down for
+/// samples a worker that panicked did not make.
+struct RowDone<'a, 'p, P: Pixel>(&'a Rows, &'a Pipeline<'p, P>);
 
-impl Drop for RowDone<'_> {
+impl<P: Pixel> Drop for RowDone<'_, '_, P> {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.1.row_failed();
+        }
         self.0.report_through(u32::MAX);
     }
 }
@@ -632,7 +639,7 @@ pub struct Pipeline<'p, P> {
     counts: Vec<AtomicU32>,
     dirty: AtomicBool,
     /// A row worker failed: rows below it may never be filtered, so
-    /// nothing waits for them.
+    /// nothing waits for them, and no row takes the buffer of one.
     failed: AtomicBool,
     state: Mutex<PipeState<P>>,
 }
@@ -742,18 +749,24 @@ impl<'p, P: Pixel> Pipeline<'p, P> {
     /// samples of the row that used it last, and of the row below that
     /// one, whose filters read it, are out. With the rows on as many
     /// threads as the ring has room for, they are by the time `row`
-    /// starts; this holds the order if a thread is late.
-    pub fn wait_slot(&self, row: usize) {
+    /// starts; this holds the order if a thread is late. The caller holds
+    /// no row buffer, so whoever filters is never kept waiting by it.
+    ///
+    /// False when a row worker failed and the buffer will not come free:
+    /// its row still waits for the filters, which would find another row
+    /// in it, or block on it for good. `row` must then not be decoded.
+    #[must_use]
+    pub fn wait_slot(&self, row: usize) -> bool {
+        self.nudge(None);
         let slots = self.work.rows.len();
         if slots >= self.work.count || row < slots {
-            return;
+            return true;
         }
         let ctb = 1usize << self.work.log2_ctb;
-        self.nudge(None);
         // The band of the row below the one that used the buffer last
         // reads it; that band ends `HOLD` lines short of its row.
         let upto = ((row + 2 - slots) * ctb).saturating_sub(crate::filter::HOLD);
-        self.frame.wait_rows_or(upto, &self.failed);
+        self.frame.wait_rows_or(upto, &self.failed)
     }
 
     /// A row worker failed: release whoever waits for a row buffer.

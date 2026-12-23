@@ -2,7 +2,9 @@
 //! every call, whatever it answers.
 //!
 //! `wavefront-slices.hevc` is one 64x320 picture of FFmpeg's `testsrc2` from
-//! libx265 with 16x16 CTBs, wavefronts and four slices.
+//! libx265 with 16x16 CTBs, wavefronts and four slices, and
+//! `wavefront-broken-row.hevc` one of 416x240 with one slice and one bit of
+//! its data flipped.
 
 // Test-only code, so the helpers may unwrap and panic like the tests.
 #[cfg(test)]
@@ -105,6 +107,24 @@ mod hostile {
                 }
             }
         }
+    }
+
+    #[test]
+    fn rows_after_a_broken_wavefront_row_do_not_block_the_filters() {
+        // The rows take turns with few buffers, so a row that took one too
+        // early blocked the filters only when the threads met: within 120
+        // decodes in every run seen.
+        let packet = include_bytes!("fixtures/wavefront-broken-row.hevc").to_vec();
+        in_time("broken row", move || {
+            for _ in 0..1000 {
+                let (pictures, errors) = decode(std::slice::from_ref(&packet), 1, Some((1, 4)));
+                assert!(pictures.is_empty());
+                assert!(
+                    matches!(errors[..], [CodecError::Malformed { .. }]),
+                    "{errors:?}"
+                );
+            }
+        });
     }
 
     #[test]

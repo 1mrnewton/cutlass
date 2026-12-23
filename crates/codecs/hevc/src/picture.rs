@@ -286,6 +286,8 @@ impl Sao {
 pub struct Work<P> {
     pub rows: Vec<Mutex<[Vec<P>; 3]>>,
     pub lines: Vec<Mutex<[Vec<P>; 3]>>,
+    /// Holds no samples: see [`Self::no_band`].
+    none: Mutex<[Vec<P>; 3]>,
     pub width: usize,
     pub height: usize,
     pub log2_ctb: u32,
@@ -347,6 +349,7 @@ impl<P: Pixel> Work<P> {
         Self {
             rows,
             lines,
+            none: Mutex::default(),
             width,
             height,
             log2_ctb,
@@ -385,6 +388,18 @@ impl<P: Pixel> Work<P> {
         Samples {
             band: lock(&self.rows[self.slot(row)]),
             top: row << self.log2_ctb,
+            width: self.width,
+            work: self,
+        }
+    }
+
+    /// The samples of no row, for a decoder between two CTB rows: it holds
+    /// no row buffer while it waits for the next one. One decoder of a
+    /// slice segment at a time goes from row to row.
+    pub fn no_band(&self) -> Samples<'_, P> {
+        Samples {
+            band: lock(&self.none),
+            top: 0,
             width: self.width,
             work: self,
         }

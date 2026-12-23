@@ -270,9 +270,12 @@ impl Frame {
     }
 
     /// Block until luma rows `0..rows` are final, or `stop` is set (and
-    /// [`Self::notify`] called).
-    pub fn wait_rows_or(&self, rows: usize, stop: &AtomicBool) {
+    /// [`Self::notify`] called). Whether the rows are final.
+    pub fn wait_rows_or(&self, rows: usize, stop: &AtomicBool) -> bool {
         let need = rows.min(self.height);
+        if self.rows.published() >= need {
+            return true;
+        }
         let mut gate = lock(&self.gate);
         while self.rows.published() < need && !stop.load(SeqCst) && !self.abandoned.load(SeqCst) {
             gate = self
@@ -280,6 +283,7 @@ impl Frame {
                 .wait(gate)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
+        self.rows.published() >= need
     }
 
     /// Luma rows of samples published so far (`usize::MAX`: all).

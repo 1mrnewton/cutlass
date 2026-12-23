@@ -25,13 +25,33 @@ pub fn plain(path: PathBuf) -> PathBuf {
     }
 }
 
+/// Whether Windows takes `name` for a device, such as `nul` or `Aux.mp4`:
+/// <https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file>.
+fn device(name: &str) -> bool {
+    let base = name.split('.').next().unwrap_or(name).trim_end();
+    let numbered = |kind: &str| {
+        base.get(..3)
+            .is_some_and(|start| start.eq_ignore_ascii_case(kind))
+            && base.get(3..).is_some_and(|rest| {
+                let mut rest = rest.chars();
+                matches!(rest.next(), Some('0'..='9' | '¹' | '²' | '³')) && rest.next().is_none()
+            })
+    };
+    ["con", "prn", "aux", "nul"]
+        .iter()
+        .any(|known| base.eq_ignore_ascii_case(known))
+        || numbered("com")
+        || numbered("lpt")
+}
+
 /// `text` without its `\\?\`, or `None` when it has none, or needs it: a name
-/// ending in a dot or a space is only reached with it.
+/// ending in a dot or a space, or the name of a device, is only reached with
+/// it.
 fn without_prefix(text: &str) -> Option<String> {
     let rest = text.strip_prefix(r"\\?\")?;
     if rest
         .split('\\')
-        .any(|name| name.ends_with('.') || name.ends_with(' '))
+        .any(|name| name.ends_with('.') || name.ends_with(' ') || device(name))
     {
         return None;
     }
@@ -68,6 +88,10 @@ mod tests {
             without_prefix(r"\\?\UNC\nas\films\a.mp4").as_deref(),
             Some(r"\\nas\films\a.mp4")
         );
+        assert_eq!(
+            without_prefix(r"\\?\C:\Console\com10.auxé.mp4").as_deref(),
+            Some(r"C:\Console\com10.auxé.mp4")
+        );
     }
 
     #[test]
@@ -78,6 +102,10 @@ mod tests {
             r"\\?\Volume{0f2c}\a.mp4",
             r"\\?\C:\Clips.\a.mp4",
             r"\\?\C:\Clips\a ",
+            r"\\?\C:\Clips\Aux.mp4",
+            r"\\?\C:\nul\a.mp4",
+            r"\\?\C:\Clips\com1 .mp4",
+            r"\\?\C:\Clips\LPT².mp4",
             "/home/ama/a.mp4",
         ] {
             assert_eq!(without_prefix(kept), None, "{kept}");

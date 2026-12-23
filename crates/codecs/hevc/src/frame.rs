@@ -186,11 +186,14 @@ impl Frame {
     }
 
     /// A picture the stream named and did not send (clause 8.3.3):
-    /// mid-grey, with no motion, every row published.
+    /// mid-grey, with no motion, every row published. `like`: an earlier
+    /// one of the same size, chroma layout and depth, whose samples and
+    /// motion this one shares, as a stream may name many at once.
     pub fn missing(
         (width, height, chroma): (usize, usize, Chroma),
         bit_depth: u8,
         poc: i32,
+        like: Option<&Self>,
     ) -> Arc<Self> {
         let grey = 1i32 << (bit_depth - 1);
         fn grey_rows<P: Pixel>(w: usize, h: usize, chroma: Chroma, v: i32) -> RowsWriter<P> {
@@ -203,33 +206,44 @@ impl Frame {
             writer.publish(usize::MAX);
             writer
         }
-        let rows = if bit_depth == 8 {
-            AnyRows::Eight(
-                grey_rows::<u8>(width, height, chroma, grey)
-                    .shared()
-                    .clone(),
-            )
-        } else {
-            AnyRows::Deep(
-                grey_rows::<u16>(width, height, chroma, grey)
-                    .shared()
-                    .clone(),
-            )
+        let (rows, col) = match like {
+            Some(like) => {
+                let rows = match &like.rows {
+                    AnyRows::Eight(rows) => AnyRows::Eight(rows.clone()),
+                    AnyRows::Deep(rows) => AnyRows::Deep(rows.clone()),
+                };
+                (rows, like.col.clone())
+            }
+            None => {
+                let rows = if bit_depth == 8 {
+                    AnyRows::Eight(
+                        grey_rows::<u8>(width, height, chroma, grey)
+                            .shared()
+                            .clone(),
+                    )
+                } else {
+                    AnyRows::Deep(
+                        grey_rows::<u16>(width, height, chroma, grey)
+                            .shared()
+                            .clone(),
+                    )
+                };
+                let mut col = RowsWriter::new(
+                    [width.div_ceil(16), 0, 0],
+                    [height.div_ceil(16), 0, 0],
+                    [4, 0, 0],
+                    None,
+                );
+                col.publish(usize::MAX);
+                (rows, col.shared().clone())
+            }
         };
-        let col_stride = width.div_ceil(16);
-        let mut col = RowsWriter::new(
-            [col_stride, 0, 0],
-            [height.div_ceil(16), 0, 0],
-            [4, 0, 0],
-            None,
-        );
-        col.publish(usize::MAX);
         Arc::new(Self {
             poc,
             width,
             height,
             rows,
-            col: col.shared().clone(),
+            col,
             _apart: [],
             gate: Mutex::new(()),
             moved: Condvar::new(),

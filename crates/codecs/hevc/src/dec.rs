@@ -11,7 +11,7 @@
 //! its job and every job before it in output order have ended.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 
 use cutlass_decode::{
     ChromaSamplePosition, CodecError, CodecId, CodecParams, DecodeFactory, Decoder, ItuT35, Output,
@@ -36,6 +36,11 @@ const MAX_THREADS: usize = 16;
 /// 16,888 samples a stream may have.
 const MAX_PLANAR_EDGE: u32 = 16_880;
 
+/// Most bytes of decoded pictures kept: eight of the largest picture
+/// in 4:4:4 above 8 bits. Clause A.4.2 allows six pictures of a level's
+/// largest size, and more only of smaller ones, up to the same total; one
+/// more may wait for output here, and one is being decoded.
+const MAX_DPB_BYTES: u64 = 8 * ps::MAX_LUMA_SAMPLES * 6;
 /// Most pictures one packet may hold, and most luma samples they may add
 /// up to: two of the largest picture. A packet is one access unit, which
 /// is one picture; a few in one packet are decoded all the same. All of
@@ -46,6 +51,14 @@ const MAX_PACKET_LUMA: u64 = 2 * ps::MAX_LUMA_SAMPLES;
 /// are dropped: each call reports one failed picture, and a packet may
 /// hold many.
 const MAX_WAITING: usize = 2 * MAX_THREADS;
+
+/// Bytes of a decoded picture's samples.
+fn picture_bytes(sps: &Sps) -> u64 {
+    let luma = u64::from(sps.width) * u64::from(sps.height);
+    let chroma = sps.chroma();
+    let samples = luma + 2 * (luma >> (chroma.sub_w + chroma.sub_h));
+    samples * if sps.bit_depth > 8 { 2 } else { 1 }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Marking {
@@ -113,6 +126,10 @@ struct State {
     /// An end of sequence came before the next picture.
     after_eos: bool,
     next_uid: u64,
+    /// The last picture made for a missing reference, by size, chroma
+    /// layout and depth, while anything still holds it: the next one of
+    /// the same format shares its samples.
+    grey: Option<(Format, Weak<Frame>)>,
     /// The layout of the last parameter sets a picture used.
     layout: Option<(Arc<Sps>, Arc<Pps>, Arc<Layout>)>,
     /// What the SEI messages of the coded video sequence have said so far.
@@ -121,6 +138,9 @@ struct State {
     /// that does not say otherwise.
     extra_hdr: Hdr,
 }
+
+/// Width, height, chroma layout and bits per sample of a picture.
+type Format = (usize, usize, Chroma, u8);
 
 /// A picture chosen for output, in output order.
 type Bumped = (Arc<Frame>, Arc<Meta>);
@@ -136,6 +156,7 @@ impl State {
             no_rasl_output: true,
             after_eos: false,
             next_uid: 1,
+            grey: None,
             layout: None,
             hdr: Hdr::default(),
             extra_hdr: Hdr::default(),
@@ -146,6 +167,20 @@ impl State {
         let uid = self.next_uid;
         self.next_uid += 1;
         uid
+    }
+
+    /// The picture that stands for a missing reference at order count
+    /// `poc` (clause 8.3.3).
+    fn missing(&mut self, format: Format, poc: i32) -> Arc<Frame> {
+        let like = self
+            .grey
+            .as_ref()
+            .filter(|(f, _)| *f == format)
+            .and_then(|(_, frame)| frame.upgrade());
+        let (width, height, chroma, bit_depth) = format;
+        let frame = Frame::missing((width, height, chroma), bit_depth, poc, like.as_deref());
+        self.grey = Some((format, Arc::downgrade(&frame)));
+        frame
     }
 
     fn store_param(&mut self, nal: &Nal) -> Result<(), CodecError> {
@@ -713,12 +748,10 @@ impl HevcDecoder {
                     .map(|(value, found)| {
                         let index = found.unwrap_or_else(|| {
                             let uid = state.uid();
+                            let format = (width, height, sps.chroma(), sps.bit_depth);
+                            let frame = state.missing(format, value);
                             state.dpb.push(DpbPic {
-                                frame: Frame::missing(
-                                    (width, height, sps.chroma()),
-                                    sps.bit_depth,
-                                    value,
-                                ),
+                                frame,
                                 poc: value,
                                 marking: if long { Marking::Long } else { Marking::Short },
                                 output: false,
@@ -744,6 +777,15 @@ impl HevcDecoder {
         state
             .dpb
             .retain(|p| p.output || p.marking != Marking::Unused);
+        // The pictures kept, this one among them, hold no more bytes than
+        // the largest buffer a level allows. Missing references share one
+        // picture's samples and do not count.
+        let kept = 1 + state.dpb.iter().filter(|p| p.meta.is_some()).count() as u64;
+        if kept * picture_bytes(&sps) > MAX_DPB_BYTES {
+            return Err(CodecError::Limit {
+                what: "decoded picture buffer",
+            });
+        }
 
         let layout = match &state.layout {
             Some((s, p, l)) if Arc::ptr_eq(s, &sps) && Arc::ptr_eq(p, &pps) => l.clone(),
@@ -1508,8 +1550,30 @@ fn _assert_send() {
 
 #[cfg(test)]
 mod tests {
-    use super::{HevcDecoder, MAX_WAITING};
+    use super::{Chroma, HevcDecoder, MAX_WAITING, State};
     use cutlass_decode::{CodecId, CodecParams, Packet};
+    use std::sync::Arc;
+
+    #[test]
+    fn missing_references_of_one_format_share_their_samples() {
+        let mut state = State::new();
+        let format = (64, 48, Chroma::YUV420, 8);
+        let a = state.missing(format, -1);
+        let b = state.missing(format, -2);
+        assert_eq!((a.poc, b.poc), (-1, -2));
+        assert!(Arc::ptr_eq(&a.col, &b.col));
+        assert_eq!(a.rows_published(), usize::MAX);
+        // Another depth has samples of its own, and nothing is kept once
+        // no picture holds it.
+        let deep = state.missing((64, 48, Chroma::YUV420, 10), -3);
+        assert!(!Arc::ptr_eq(&a.col, &deep.col));
+        drop((a, b, deep));
+        assert!(
+            state
+                .grey
+                .is_some_and(|(_, frame)| frame.upgrade().is_none())
+        );
+    }
 
     #[test]
     fn failed_pictures_do_not_pile_up() {

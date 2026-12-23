@@ -285,20 +285,28 @@ fn a_gap_between_words_is_eguis_own_space() {
             "שמירת הקובץ now",
         ] {
             let (galley, _) = drawn(&ctx, &simple(text, f32::INFINITY));
-            let row = &galley.rows[0];
-            let wide: Vec<_> = row
-                .glyphs
-                .iter()
-                .filter(|glyph| glyph.advance_width > 0.0)
-                .collect();
-            let mut gaps = 0;
-            for near in wide.windows(3) {
-                if near[1].chr == ' ' {
-                    let gap = near[2].pos.x - (near[0].pos.x + near[0].advance_width);
-                    assert!((gap - space).abs() * pixels <= 0.5 + 0.5, "{text}: {gap}");
-                    assert!((near[1].advance_width - space).abs() < 1e-3);
+            // egui draws a letter to the nearest quarter of a pixel: `pos` has
+            // the whole pixel and the picture of the letter has the rest. So
+            // a letter after a gap is where the widths before it end, the
+            // gap's own among them, to an eighth of a pixel.
+            let (mut end, mut gaps, mut after_space) = (0.0, 0, false);
+            for glyph in &galley.rows[0].glyphs {
+                if after_space {
+                    let whole = |place: f32| (place * 4.0).round().div_euclid(4.0);
+                    let (seen, place) = (glyph.pos.x * pixels, end * pixels);
+                    assert!(
+                        [-0.02, 0.02]
+                            .iter()
+                            .any(|slack| { (seen - whole(place + slack)).abs() < 1e-2 }),
+                        "{text} at {pixels}: {seen} for {place}"
+                    );
+                }
+                after_space = glyph.chr == ' ';
+                if after_space {
+                    assert!((glyph.advance_width - space).abs() < 1e-3);
                     gaps += 1;
                 }
+                end += glyph.advance_width;
             }
             assert_eq!(gaps, text.matches(' ').count());
         }
@@ -879,4 +887,30 @@ fn a_word_of_two_colors_is_still_read_from_the_right() {
     };
     let (galley, _) = drawn(&context(), &job);
     assert_eq!(rows(&galley), ["(a) ديدجفلم"]);
+}
+
+/// What looking through a frame of 1,000 texts costs, for
+/// `/usr/bin/time -l`: run it with and without `CUTLASS_UNORDERED` set.
+#[test]
+#[ignore = "a measurement"]
+fn frames_of_a_thousand_texts() {
+    let ctx = context();
+    if std::env::var_os("CUTLASS_UNORDERED").is_none() {
+        install(&ctx);
+    }
+    let font = FontId::proportional(SIZE);
+    let texts: Vec<String> = (0..1_000)
+        .map(|index| format!("Clip {index}.mp4"))
+        .collect();
+    for _ in 0..2_000 {
+        let _ = frame(&ctx, |ui| {
+            for text in &texts {
+                let galley = ui.fonts_mut(|fonts| {
+                    fonts.layout_no_wrap(text.clone(), font.clone(), Color32::WHITE)
+                });
+                ui.painter()
+                    .galley(egui::Pos2::ZERO, galley, Color32::WHITE);
+            }
+        });
+    }
 }

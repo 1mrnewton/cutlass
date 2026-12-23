@@ -40,6 +40,7 @@ mod look;
 mod mask;
 mod mastering;
 mod media;
+mod missing;
 mod move_blur;
 mod picks;
 mod place;
@@ -1111,7 +1112,9 @@ impl PhoneHost {
     }
 
     /// Write the whole cut to `destination` as `options` asks: its size,
-    /// frame rate and quality. Otherwise as [`Self::export`].
+    /// frame rate and quality. Otherwise as [`Self::export`]. Refused while
+    /// a clip's file is missing, or something the clip plays from is still
+    /// to be made.
     pub fn export_with(
         &mut self,
         destination: &Path,
@@ -1121,6 +1124,7 @@ impl PhoneHost {
         self.pause();
         // The whole project is the movie, not an inside open for editing.
         self.close_all_compounds()?;
+        self.refuse_missing()?;
         self.refuse_uncleaned()?;
         self.refuse_uncut()?;
         // The export opens every clip again at full size, and no picture is

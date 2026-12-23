@@ -6010,110 +6010,6 @@ mod tests {
             assert!(opens() > 0, "a clip left out is opened again");
         }
 
-        /// A draft of `count` clips of 100 microseconds, one after another,
-        /// each showing the fixture photo.
-        fn cuts(count: usize) -> Draft {
-            let path =
-                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../engine/fixtures/pattern.png");
-            let mut draft = Draft::empty("cuts");
-            let mut video = MaterialVideo::new("still");
-            video.path = path.display().to_string();
-            draft.materials.videos.push(video);
-            for place in 0..count {
-                let start = i64::try_from(place).expect("place") * 100;
-                let mut segment =
-                    Segment::new(format!("cut{place}"), "still", TimeRange::new(start, 100));
-                segment.source_range = Some(TimeRange::new(0, 100));
-                draft.tracks[0].segments.push(segment);
-            }
-            draft
-        }
-
-        fn counted_media() -> ReaderFactory {
-            let mut media = ReaderFactory::new();
-            media.register_container(probe_still, open_counted);
-            media.decoders_mut().register(CodecId::Png, open_png);
-            media
-        }
-
-        #[test]
-        fn a_long_run_of_cuts_keeps_few_clips_open_and_every_clip_opens() {
-            use super::super::MAX_OPEN;
-
-            let media = counted_media();
-            let draft = cuts(300);
-            let mut clips = OpenClips::new();
-            let mut most = 0;
-            // One revision from end to end, as an export draws it.
-            for place in 0..300 {
-                clips.prepare(&draft, 0);
-                let id = SegmentId::new(format!("cut{place}"));
-                assert!(clips.ensure_clip(&media, &draft, &id), "clip {place}");
-                most = most.max(clips.open_count());
-            }
-            assert_eq!(most, MAX_OPEN, "clips behind the playhead are closed");
-            assert!(clips.take_failed().is_empty());
-            // The latest clips are the ones still open, and one closed
-            // long ago opens again when a time shows it.
-            opens();
-            clips.prepare(&draft, 0);
-            assert!(clips.ensure_clip(&media, &draft, &SegmentId::new("cut299")));
-            assert_eq!(opens(), 0, "the clip just drawn is still open");
-            assert!(clips.ensure_clip(&media, &draft, &SegmentId::new("cut0")));
-            assert!(opens() > 0, "a closed clip opens again");
-            assert_eq!(clips.open_count(), MAX_OPEN);
-        }
-
-        #[test]
-        fn a_frame_keeps_every_clip_it_asks_for_past_the_most_kept_open() {
-            use super::super::MAX_OPEN;
-
-            let media = counted_media();
-            let draft = cuts(MAX_OPEN * 2);
-            let mut clips = OpenClips::new();
-            // One frame that draws them all: none is closed under it.
-            clips.prepare(&draft, 0);
-            for place in 0..MAX_OPEN * 2 {
-                let id = SegmentId::new(format!("cut{place}"));
-                assert!(clips.ensure_clip(&media, &draft, &id));
-            }
-            assert_eq!(clips.open_count(), MAX_OPEN * 2);
-            for place in 0..MAX_OPEN * 2 {
-                assert!(
-                    clips
-                        .sources
-                        .contains_key(&SegmentId::new(format!("cut{place}")))
-                );
-            }
-            // The next frame asks for one more: the frame before's go.
-            clips.prepare(&draft, 0);
-            let mut more = cuts(MAX_OPEN * 2 + 1);
-            more.id = draft.id.clone();
-            let last = SegmentId::new(format!("cut{}", MAX_OPEN * 2));
-            assert!(clips.ensure_clip(&media, &more, &last));
-            assert_eq!(clips.open_count(), MAX_OPEN);
-            assert!(clips.sources.contains_key(&last));
-            opens();
-        }
-
-        #[test]
-        fn opening_ahead_closes_no_clip() {
-            use super::super::MAX_OPEN;
-            use cutlass_model::Micros;
-
-            let media = counted_media();
-            let draft = cuts(MAX_OPEN * 3);
-            let mut clips = OpenClips::new();
-            clips.prepare(&draft, 1);
-            let first = SegmentId::new("cut0");
-            assert!(clips.ensure_clip(&media, &draft, &first));
-            // Every later cut starts within the horizon.
-            clips.preroll(&media, &draft, 1, Micros(0), Micros(1_000_000));
-            assert_eq!(clips.open_count(), MAX_OPEN);
-            assert!(clips.sources.contains_key(&first), "the clip on screen");
-            opens();
-        }
-
         /// A movie of `count` photos, one second each, on one row.
         fn slideshow(count: i64) -> Draft {
             let path =
@@ -6239,9 +6135,6 @@ mod tests {
             opens();
         }
 
-        /// Play with no edit and no caller that closes clips, as the
-        /// desktop plays: each frame is drawn, then the next second is
-        /// opened ahead.
         #[test]
         fn a_long_run_of_cuts_is_opened_ahead_to_its_end() {
             use cutlass_model::Micros;
@@ -6263,6 +6156,110 @@ mod tests {
                 }
                 assert!(clips.open_count() <= MAX_OPEN);
             }
+            opens();
+        }
+
+        /// A draft of `count` clips of 100 microseconds, one after another,
+        /// each showing the fixture photo.
+        fn cuts(count: usize) -> Draft {
+            let path =
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../engine/fixtures/pattern.png");
+            let mut draft = Draft::empty("cuts");
+            let mut video = MaterialVideo::new("still");
+            video.path = path.display().to_string();
+            draft.materials.videos.push(video);
+            for place in 0..count {
+                let start = i64::try_from(place).expect("place") * 100;
+                let mut segment =
+                    Segment::new(format!("cut{place}"), "still", TimeRange::new(start, 100));
+                segment.source_range = Some(TimeRange::new(0, 100));
+                draft.tracks[0].segments.push(segment);
+            }
+            draft
+        }
+
+        fn counted_media() -> ReaderFactory {
+            let mut media = ReaderFactory::new();
+            media.register_container(probe_still, open_counted);
+            media.decoders_mut().register(CodecId::Png, open_png);
+            media
+        }
+
+        #[test]
+        fn a_long_run_of_cuts_keeps_few_clips_open_and_every_clip_opens() {
+            use super::super::MAX_OPEN;
+
+            let media = counted_media();
+            let draft = cuts(300);
+            let mut clips = OpenClips::new();
+            let mut most = 0;
+            // One revision from end to end, as an export draws it.
+            for place in 0..300 {
+                clips.prepare(&draft, 0);
+                let id = SegmentId::new(format!("cut{place}"));
+                assert!(clips.ensure_clip(&media, &draft, &id), "clip {place}");
+                most = most.max(clips.open_count());
+            }
+            assert_eq!(most, MAX_OPEN, "clips behind the playhead are closed");
+            assert!(clips.take_failed().is_empty());
+            // The latest clips are the ones still open, and one closed
+            // long ago opens again when a time shows it.
+            opens();
+            clips.prepare(&draft, 0);
+            assert!(clips.ensure_clip(&media, &draft, &SegmentId::new("cut299")));
+            assert_eq!(opens(), 0, "the clip just drawn is still open");
+            assert!(clips.ensure_clip(&media, &draft, &SegmentId::new("cut0")));
+            assert!(opens() > 0, "a closed clip opens again");
+            assert_eq!(clips.open_count(), MAX_OPEN);
+        }
+
+        #[test]
+        fn a_frame_keeps_every_clip_it_asks_for_past_the_most_kept_open() {
+            use super::super::MAX_OPEN;
+
+            let media = counted_media();
+            let draft = cuts(MAX_OPEN * 2);
+            let mut clips = OpenClips::new();
+            // One frame that draws them all: none is closed under it.
+            clips.prepare(&draft, 0);
+            for place in 0..MAX_OPEN * 2 {
+                let id = SegmentId::new(format!("cut{place}"));
+                assert!(clips.ensure_clip(&media, &draft, &id));
+            }
+            assert_eq!(clips.open_count(), MAX_OPEN * 2);
+            for place in 0..MAX_OPEN * 2 {
+                assert!(
+                    clips
+                        .sources
+                        .contains_key(&SegmentId::new(format!("cut{place}")))
+                );
+            }
+            // The next frame asks for one more: the frame before's go.
+            clips.prepare(&draft, 0);
+            let mut more = cuts(MAX_OPEN * 2 + 1);
+            more.id = draft.id.clone();
+            let last = SegmentId::new(format!("cut{}", MAX_OPEN * 2));
+            assert!(clips.ensure_clip(&media, &more, &last));
+            assert_eq!(clips.open_count(), MAX_OPEN);
+            assert!(clips.sources.contains_key(&last));
+            opens();
+        }
+
+        #[test]
+        fn opening_ahead_closes_no_clip() {
+            use super::super::MAX_OPEN;
+            use cutlass_model::Micros;
+
+            let media = counted_media();
+            let draft = cuts(MAX_OPEN * 3);
+            let mut clips = OpenClips::new();
+            clips.prepare(&draft, 1);
+            let first = SegmentId::new("cut0");
+            assert!(clips.ensure_clip(&media, &draft, &first));
+            // Every later cut starts within the horizon.
+            clips.preroll(&media, &draft, 1, Micros(0), Micros(1_000_000));
+            assert_eq!(clips.open_count(), MAX_OPEN);
+            assert!(clips.sources.contains_key(&first), "the clip on screen");
             opens();
         }
 

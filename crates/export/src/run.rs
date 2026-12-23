@@ -1952,28 +1952,44 @@ mod tests {
         }
     }
 
-    fn counted_still_readers() -> ReaderFactory {
+    /// The photo's file at `path`.
+    fn open_still(
+        path: &std::path::Path,
+    ) -> Result<Box<dyn cutlass_container::Demux>, cutlass_container::OpenError> {
+        let source = |error: std::io::Error| cutlass_container::OpenError::Source {
+            message: error.to_string(),
+        };
+        let file = std::fs::File::open(path).map_err(source)?;
+        let len = file.metadata().map_err(source)?.len();
+        let still = cutlass_still::StillDemux::open(cutlass_container::Input::random(
+            file,
+            len,
+            cutlass_still::still_limits(),
+        ))?;
+        Ok(Box::new(still))
+    }
+
+    /// The same, counted.
+    fn open_counted(
+        path: &std::path::Path,
+    ) -> Result<Box<dyn cutlass_container::Demux>, cutlass_container::OpenError> {
+        let still = open_still(path)?;
+        let live = LIVE.fetch_add(1, Ordering::SeqCst) + 1;
+        MOST.fetch_max(live, Ordering::SeqCst);
+        Ok(Box::new(CountedStill(still)))
+    }
+
+    type OpenStill = fn(
+        &std::path::Path,
+    )
+        -> Result<Box<dyn cutlass_container::Demux>, cutlass_container::OpenError>;
+
+    /// Readers of PNG photos whose files `open` opens.
+    fn still_readers(open: OpenStill) -> ReaderFactory {
         use cutlass_container::Probe as _;
 
         fn probe(header: &[u8]) -> cutlass_container::ProbeResult {
             cutlass_still::StillProbe.probe(header)
-        }
-        fn open(
-            path: &std::path::Path,
-        ) -> Result<Box<dyn cutlass_container::Demux>, cutlass_container::OpenError> {
-            let source = |error: std::io::Error| cutlass_container::OpenError::Source {
-                message: error.to_string(),
-            };
-            let file = std::fs::File::open(path).map_err(source)?;
-            let len = file.metadata().map_err(source)?.len();
-            let still = cutlass_still::StillDemux::open(cutlass_container::Input::random(
-                file,
-                len,
-                cutlass_still::still_limits(),
-            ))?;
-            let live = LIVE.fetch_add(1, Ordering::SeqCst) + 1;
-            MOST.fetch_max(live, Ordering::SeqCst);
-            Ok(Box::new(CountedStill(Box::new(still))))
         }
         fn open_png(params: &CodecParams) -> Result<Box<dyn cutlass_decode::Decoder>, CodecError> {
             Ok(Box::new(cutlass_png::PngDecoder::open(params)?))
@@ -2012,7 +2028,7 @@ mod tests {
             numerator: 4,
             denominator: 1,
         };
-        let readers = counted_still_readers();
+        let readers = still_readers(open_counted);
         let mut mux = MuxDraft::new(
             ContainerId::Isobmff,
             MuxMode::Progressive,

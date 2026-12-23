@@ -674,6 +674,14 @@ internal fun Bottom(
     // draws from what it was shown for, never from the newest values: drawn
     // from those, the leaving copy became a second copy of the new panel,
     // and its leaving undid what the real one had set up (Slip's drag).
+    // Slip's drag goes with what was asked for, not with the page: the page
+    // that leaves stays for the length of its fade, and a drag begun then
+    // moves the clip again and no longer slides its footage.
+    val slipping = selection?.id?.takeIf { panel == Panel.Slip }
+    DisposableEffect(slipping) {
+        model.slipClip = slipping
+        onDispose {}
+    }
     val now = BottomShown(
         key, panel, openBar, clipBar, selectionBar, selection,
         picked = model.picked != null,

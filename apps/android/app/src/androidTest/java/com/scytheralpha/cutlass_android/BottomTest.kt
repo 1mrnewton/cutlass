@@ -101,8 +101,15 @@ class BottomTest {
         assertEquals("one Slip page", 1, pages())
         assertEquals("the drag that slides the footage was switched off", clip, model.slipClip)
 
-        // Closing it switches the drag back.
+        // Closing it switches the drag back at once, while the page still fades out.
+        compose.mainClock.autoAdvance = false
         compose.runOnUiThread { panel = null }
+        compose.mainClock.advanceTimeByFrame()
+        compose.mainClock.advanceTimeBy(60)
+        assertEquals("the page is still fading out", 1, pages())
+        assertEquals("a drag begun while the page fades still slides the footage", null, model.slipClip)
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.mainClock.autoAdvance = true
         compose.waitForIdle()
         assertEquals(0, pages())
         assertEquals(null, model.slipClip)

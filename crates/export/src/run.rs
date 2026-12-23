@@ -779,9 +779,16 @@ where
     let mut frames = Vec::with_capacity(indexes.len());
     let mut clips = OpenClips::new();
     let total = u64::try_from(indexes.len()).map_err(|_| ExportError::Limit)?;
+    // The file's clock starts at the range's first frame, as its sound does.
+    let origin = indexes.first().copied().unwrap_or(0);
     for index in indexes {
         frames.push(encode_picture(
-            run, video, tracks, *index, output, &mut clips,
+            run,
+            video,
+            tracks,
+            (*index, origin),
+            output,
+            &mut clips,
         )?);
         encode_audio_window(run, audio_encoder, tracks, *index, audio)?;
         if let Some(progress) = run.progress.as_mut() {
@@ -798,7 +805,7 @@ fn encode_picture<D, M>(
     run: &mut ExportRun<'_, D, M>,
     video: &mut dyn Encoder,
     tracks: &mut TrackTicks,
-    index: i64,
+    (index, origin): (i64, i64),
     output: (u32, u32),
     clips: &mut OpenClips,
 ) -> Result<ExportedFrame, ExportError>
@@ -835,7 +842,8 @@ where
         output.1,
     )?;
     drop(evaluated.rgba);
-    let timing = video_time(run.request.frame_rate, index)?;
+    let shown = index.checked_sub(origin).ok_or(ExportError::Limit)?;
+    let timing = video_time(run.request.frame_rate, shown)?;
     let picture = CpuFrame::new(output.0, output.1, PixelFormat::Rgba8, bytes, timing)
         .map_err(ExportError::Encoder)?;
     let packets = video
@@ -1005,6 +1013,7 @@ fn map_eval<E: std::fmt::Display>(error: EvalError<E>) -> ExportError {
     }
 }
 
+/// The time of the file's frame `index`, counted from the file's first.
 pub(crate) fn video_time(rate: FrameRate, index: i64) -> Result<FrameTime, ExportError> {
     let duration = i64::from(rate.denominator);
     let pts = index.checked_mul(duration).ok_or(ExportError::Limit)?;
@@ -1820,6 +1829,65 @@ mod tests {
         let (stopped, status) = run(&mut |done, _| done < 2);
         assert_eq!(stopped, Err(ExportError::Cancelled));
         assert_ne!(status, MuxStatus::Finished);
+    }
+
+    /// A range that starts past 0 is a file that starts at 0: its pictures
+    /// and its sound begin together, and it is as long as the range.
+    #[test]
+    fn a_range_past_the_start_begins_its_picture_with_its_sound() {
+        let draft = sound_draft(&["voice"], 1.0, 4);
+        // Frames 60 to 62 of the timeline, at 30 a second.
+        let mut request = mastered_request(1, None, None);
+        request.range = TimeRange::new(2_000_000, 100_000);
+        let mut mux = MuxDraft::new(
+            ContainerId::Isobmff,
+            MuxMode::Progressive,
+            IndexPlace::End,
+            Limits::standard(),
+        );
+        let mut device = SoftwareDevice::new();
+        let factory = factory();
+        let result = export(
+            ExportRun {
+                draft: &draft,
+                device: &mut device,
+                request: &request,
+                factory: &factory,
+                readers: readers(),
+                mux: &mut mux,
+                destination: None,
+                root: None,
+                fonts: &cutlass_eval::NoFonts,
+                renderer: None,
+                progress: None,
+            },
+            |_, _, frames, rate| {
+                let frames = usize::try_from(frames).unwrap();
+                Ok(ClipPcm::Ready(
+                    Pcm::from_f32(rate, ChannelLayout::mono(), vec![0.25; frames]).unwrap(),
+                ))
+            },
+        )
+        .expect("ranged export");
+        let drawn: Vec<Micros> = result.frames.iter().map(|frame| frame.time).collect();
+        assert_eq!(
+            drawn,
+            [Micros(2_000_000), Micros(2_033_334), Micros(2_066_667)],
+            "the timeline's own frames are drawn"
+        );
+        let starts = |stream: u32| -> Vec<i64> {
+            result
+                .finished
+                .packets()
+                .iter()
+                .filter(|packet| packet.stream() == stream)
+                .map(|packet| packet.timestamp().presentation().unwrap())
+                .collect()
+        };
+        assert_eq!(starts(0), [0, 1, 2], "the picture starts with the file");
+        assert_eq!(starts(1).first(), Some(&0), "and so does the sound");
+        let durations = result.finished.durations();
+        assert_eq!(durations[0].ticks, 3, "three frames long, not sixty-three");
     }
 
     fn gpu() -> Option<cutlass_render::Renderer> {

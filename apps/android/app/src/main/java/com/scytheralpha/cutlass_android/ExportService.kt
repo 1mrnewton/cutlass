@@ -1,5 +1,6 @@
 package com.scytheralpha.cutlass_android
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -35,6 +36,28 @@ class ExportService : Service() {
             return START_NOT_STICKY
         }
         channel(this)
+        try {
+            hold()
+        } catch (refused: RuntimeException) {
+            // ForegroundServiceStartNotAllowedException: Android's time for
+            // the service was used up and the app is not in front.
+            Log.w(TAG, "the export runs without its foreground service: $refused")
+            running = false
+            letSleep()
+        }
+        asked = false
+        // The export ended before this start arrived. Android ends an app
+        // whose service is stopped between the ask and the call above, so
+        // the stop waited for it.
+        if (!running) {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+        return START_NOT_STICKY
+    }
+
+    /** Become a foreground service, of the type this Android has for the work. */
+    private fun hold() {
         if (Build.VERSION.SDK_INT >= 35) {
             // Straight to the system: ServiceCompat keeps only the types it
             // knows, and as of core 1.19.0 media processing is not one. It
@@ -52,15 +75,23 @@ class ExportService : Service() {
             }
             ServiceCompat.startForeground(this, NOTIFICATION, notification(this, share), type)
         }
-        asked = false
-        // The export ended before this start arrived. Android ends an app
-        // whose service is stopped between the ask and the call above, so
-        // the stop waited for it.
-        if (!running) {
-            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-            stopSelf()
-        }
-        return START_NOT_STICKY
+    }
+
+    /**
+     * Android 15 and later give media processing six hours in a day out of
+     * sight, then ask the service to go and end the app if it has not in a
+     * few seconds. The export is not stopped: it goes on as one without a
+     * service does, while the app is in front or Android lets it run, and a
+     * notification asks for the app to be opened.
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "the time for exporting out of sight is used up")
+        val exporting = running
+        running = false
+        letSleep()
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
+        if (exporting) show(this, WAITING, waiting(this))
     }
 
     override fun onDestroy() {
@@ -71,6 +102,7 @@ class ExportService : Service() {
     companion object {
         private const val CHANNEL = "export"
         private const val NOTIFICATION = 1
+        private const val WAITING = 2
         internal const val STOP = "com.scytheralpha.cutlass_android.STOP_EXPORT"
 
         private const val TAG = "cutlass-export"
@@ -155,9 +187,13 @@ class ExportService : Service() {
         fun progress(context: Context, fraction: Double) {
             share = fraction
             if (!running) return
+            show(context, NOTIFICATION, notification(context, fraction))
+        }
+
+        private fun show(context: Context, id: Int, notification: Notification) {
             val manager = NotificationManagerCompat.from(context)
             if (manager.areNotificationsEnabled()) {
-                runCatching { manager.notify(NOTIFICATION, notification(context, fraction)) }
+                runCatching { manager.notify(id, notification) }
             }
         }
 
@@ -166,6 +202,7 @@ class ExportService : Service() {
             onStop = null
             running = false
             letSleep()
+            NotificationManagerCompat.from(context).cancel(WAITING)
             // A service still on its way in stops itself once it has started.
             if (!asked) context.stopService(Intent(context, ExportService::class.java))
         }
@@ -180,6 +217,24 @@ class ExportService : Service() {
             )
         }
 
+        private fun openApp(context: Context) = PendingIntent.getActivity(
+            context,
+            0,
+            Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        /** Shown in place of the progress once Android's time for it is used up. */
+        private fun waiting(context: Context) =
+            NotificationCompat.Builder(context, CHANNEL)
+                .setSmallIcon(R.drawable.icon_export)
+                .setContentTitle("Exporting ${title.ifEmpty { "movie" }}")
+                .setContentText("Open Cutlass to finish the export")
+                .setAutoCancel(true)
+                .setContentIntent(openApp(context))
+                .build()
+
         private fun notification(context: Context, fraction: Double) =
             NotificationCompat.Builder(context, CHANNEL)
                 .setSmallIcon(R.drawable.icon_export)
@@ -189,15 +244,7 @@ class ExportService : Service() {
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setSilent(true)
-                .setContentIntent(
-                    PendingIntent.getActivity(
-                        context,
-                        0,
-                        Intent(context, MainActivity::class.java)
-                            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
-                        PendingIntent.FLAG_IMMUTABLE,
-                    ),
-                )
+                .setContentIntent(openApp(context))
                 .addAction(
                     0,
                     "Stop",

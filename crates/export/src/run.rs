@@ -20,8 +20,8 @@ use cutlass_encode::{
     FrameTime, Packet as AccessPacket, Pcm, PixelFormat,
 };
 use cutlass_eval::{
-    AudioError, ClipPcm, ClockKind, Device, EvalError, Fonts, Frame, MixWindow, OpenClips,
-    ReaderFactory, Snapshot, audio_slice, frame_in, layers_in, wait_export_frame,
+    AudioError, ClipPcm, ClockKind, Device, EvalError, Fonts, Frame, MixWindow, Nests, OpenClips,
+    ReaderFactory, Snapshot, audio_slice_kept, frame_in, layers_in, wait_export_frame,
 };
 use cutlass_gpu::Extent;
 use cutlass_model::{Draft, FrameRate, Micros, SegmentId, TimeRange};
@@ -232,6 +232,7 @@ where
             Some(AudioOut {
                 encoder,
                 master: Master::new(settings, gain)?,
+                nests: Nests::new(),
             })
         }
         None => None,
@@ -316,13 +317,14 @@ where
     let stream = add_audio(mux, settings)?;
     let mut ticks = 0;
     let total = u64::try_from(indexes.len()).map_err(|_| ExportError::Limit)?;
+    let mut nests = Nests::new();
     let written = (|| {
         for (done, index) in indexes.iter().enumerate() {
             let time = request
                 .frame_rate
                 .frame_start(*index)
                 .ok_or(ExportError::FrameRate)?;
-            let mixed = mix_window(draft, settings, request, time, &mut audio)?;
+            let mixed = mix_window(draft, settings, request, time, &mut nests, &mut audio)?;
             let samples = master.run(mixed)?;
             push_sound(
                 &mut *encoder,
@@ -398,11 +400,12 @@ where
         },
     )?;
     let measured = measured_part(settings, MEASURED_OF_SOUND);
+    let mut nests = Nests::new();
     let levels = measure_mastered(
         request,
         settings,
         gain_db,
-        &mut |_, time| mix_window(draft, settings, request, time, &mut audio),
+        &mut |_, time| mix_window(draft, settings, request, time, &mut nests, &mut audio),
         &mut |done, total| {
             let told = written_share(measured, done, total);
             progress.as_mut().is_none_or(|report| report(told, total))
@@ -547,8 +550,12 @@ where
     };
     let read = |levels: cutlass_audio::Levels| levels.integrated.filter(|value| value.is_finite());
     let mut kept = KeptMix::new(KEPT_MIX_BYTES);
-    let mut window =
-        |at, time| kept.window(at, || mix_window(draft, settings, request, time, audio));
+    let mut nests = Nests::new();
+    let mut window = |at, time| {
+        kept.window(at, || {
+            mix_window(draft, settings, request, time, &mut nests, audio)
+        })
+    };
     let summed = measure_mastered(request, &raw, 0.0, &mut window, &mut |done, total| {
         progress(0, done, total)
     })?;
@@ -672,6 +679,9 @@ impl Master {
 struct AudioOut {
     encoder: Box<dyn Encoder>,
     master: Master,
+    /// The compound clips at another speed, followed from one video
+    /// frame's sound to the next.
+    nests: Nests,
 }
 
 /// Code `pcm` and write its packets; an empty piece, as the limiter's first
@@ -1040,7 +1050,14 @@ where
         .frame_rate
         .frame_start(index)
         .ok_or(ExportError::FrameRate)?;
-    let mixed = mix_window(run.draft, settings, run.request, time, audio)?;
+    let mixed = mix_window(
+        run.draft,
+        settings,
+        run.request,
+        time,
+        &mut out.nests,
+        audio,
+    )?;
     let samples = out.master.run(mixed)?;
     push_sound(
         &mut *out.encoder,
@@ -1214,6 +1231,7 @@ fn mix_window<F>(
     settings: &AudioExport,
     request: &ExportRequest,
     time: Micros,
+    nests: &mut Nests,
     audio: &mut F,
 ) -> Result<Pcm, ExportError>
 where
@@ -1242,7 +1260,7 @@ where
         return Err(ExportError::Limit);
     }
     let mut source_error = None;
-    let mixed = audio_slice(
+    let mixed = audio_slice_kept(
         &Snapshot::new(draft),
         time,
         // The export's limiter is its master's, run across the windows.
@@ -1252,6 +1270,8 @@ where
             frames,
         },
         ClockKind::Export,
+        // A compound clip at another speed runs on from the frame before.
+        nests,
         |segment, when, count, rate| match audio(segment, when, count, rate) {
             Ok(pcm) => Ok(pcm),
             Err(error) => {
@@ -3127,6 +3147,144 @@ mod tests {
         bytes.extend_from_slice(&data.to_le_bytes());
         bytes.extend_from_slice(&payload);
         std::fs::write(path, bytes).expect("wav");
+    }
+
+    /// How far `samples` are from the best 1 kHz sine laid over them, in dB
+    /// under that sine.
+    fn off_the_tone(samples: &[f32]) -> f64 {
+        let (mut ss, mut sc, mut cc, mut ys, mut yc) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        let turn = |n: usize| std::f64::consts::TAU * 1_000.0 * n as f64 / 48_000.0;
+        for (n, y) in samples.iter().enumerate() {
+            let (s, c) = turn(n).sin_cos();
+            ss += s * s;
+            sc += s * c;
+            cc += c * c;
+            ys += f64::from(*y) * s;
+            yc += f64::from(*y) * c;
+        }
+        let det = ss * cc - sc * sc;
+        let (a, b) = ((ys * cc - yc * sc) / det, (yc * ss - ys * sc) / det);
+        let (mut signal, mut error) = (0.0, 0.0);
+        for (n, y) in samples.iter().enumerate() {
+            let (s, c) = turn(n).sin_cos();
+            let fit = a * s + b * c;
+            signal += fit * fit;
+            error += (f64::from(*y) - fit).powi(2);
+        }
+        10.0 * (error.max(1.0e-30) / signal).log10()
+    }
+
+    /// A compound clip at 1.5x with its pitch kept was stretched anew in
+    /// every video frame of an export, 30 jumps a second, after a file
+    /// clip's sound no longer was. A sound export and a movie export both
+    /// follow it from frame to frame now, through the passes of a loudness
+    /// target too.
+    #[test]
+    fn an_export_of_a_compound_clip_at_another_speed_has_no_seam_at_its_frames() {
+        let root =
+            std::env::temp_dir().join(format!("cutlass-export-group-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("root");
+        write_sine_wav(&root.join("sine.wav"));
+        // The sine for its two seconds, inside a compound clip that plays
+        // a second and a half of it in a second.
+        let mut inner = Draft::empty("inner");
+        inner.duration = Micros(2_000_000);
+        inner.materials.audios.push(cutlass_model::MaterialAudio {
+            id: MaterialId::new("sine"),
+            path: "sine.wav".to_owned(),
+            duration: Micros(2_000_000),
+            ..cutlass_model::MaterialAudio::default()
+        });
+        push_sound(&mut inner, "sine", 0.5, 0, false);
+        {
+            let segment = &mut inner.tracks.last_mut().expect("audio").segments[0];
+            segment.target = TimeRange::new(0, 2_000_000);
+            segment.source_range = Some(TimeRange::new(0, 2_000_000));
+        }
+        let mut draft = color_draft(240, 135, 1_000_000);
+        draft.materials.drafts.push(cutlass_model::MaterialDraft {
+            id: MaterialId::new("inside"),
+            draft: Some(Box::new(inner)),
+            ..cutlass_model::MaterialDraft::default()
+        });
+        let mut row = Track::main("groups");
+        row.kind = TrackType::Audio;
+        let mut group = Segment::new("group", "inside", TimeRange::new(0, 1_000_000));
+        group.source_range = Some(TimeRange::new(0, 1_500_000));
+        group.speed = 1.5;
+        row.segments.push(group);
+        draft.tracks.push(row);
+        let readers = wav_readers();
+        let mut request = gif_request(TimeRange::new(0, 1_000_000));
+        for loudness in [None, Some(-23.0)] {
+            request.audio = Some(AudioExport {
+                sample_rate: 48_000,
+                loudness,
+                ..audio_settings()
+            });
+            let mut mux = MuxDraft::new(
+                ContainerId::Isobmff,
+                MuxMode::Progressive,
+                IndexPlace::End,
+                Limits::standard(),
+            );
+            let sound: Vec<f32> = export_sound(
+                &draft,
+                &request,
+                &factory(),
+                &mut mux,
+                crate::file_audio(&readers, &draft, Some(&root)),
+                None,
+            )
+            .expect("exported")
+            .packets()
+            .iter()
+            .flat_map(samples_of)
+            .collect();
+            assert_eq!(sound.len(), 48_000);
+            let off = off_the_tone(&sound[4_800..43_200]);
+            assert!(off < -60.0, "sound, {loudness:?}: {off:.1} dB off the tone");
+        }
+        // A movie mixes each frame's sound as it draws the frame.
+        request.audio = Some(AudioExport {
+            sample_rate: 48_000,
+            ..audio_settings()
+        });
+        let mut mux = MuxDraft::new(
+            ContainerId::Isobmff,
+            MuxMode::Progressive,
+            IndexPlace::End,
+            Limits::standard(),
+        );
+        let mut device = SoftwareDevice::new();
+        let factory = factory();
+        let movie: Vec<f32> = export(
+            ExportRun {
+                draft: &draft,
+                device: &mut device,
+                request: &request,
+                factory: &factory,
+                readers: &readers,
+                mux: &mut mux,
+                destination: None,
+                root: Some(&root),
+                fonts: &cutlass_eval::NoFonts,
+                renderer: None,
+                progress: None,
+            },
+            crate::file_audio(&readers, &draft, Some(&root)),
+        )
+        .expect("export")
+        .finished
+        .packets()
+        .iter()
+        .filter(|packet| packet.stream() == 1)
+        .flat_map(samples_of)
+        .collect();
+        assert_eq!(movie.len(), 48_000);
+        let off = off_the_tone(&movie[4_800..43_200]);
+        assert!(off < -60.0, "movie: {off:.1} dB off the tone");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// v24 and ten more of the film remakes: a hot mix played louder than

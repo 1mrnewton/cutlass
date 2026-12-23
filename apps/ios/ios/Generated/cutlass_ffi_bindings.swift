@@ -24322,7 +24322,8 @@ nonisolated public func aiModelQuestion(model: AiModelKind) -> String  {
 })
 }
 /**
- * The model `model` is in the Cutlass folder at `root`.
+ * The model `model` is in the Cutlass folder at `root`. It looks at the
+ * model's files only and waits for nothing, so the main thread may ask.
  */
 nonisolated public func aiModelReady(root: String, model: AiModelKind) -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
@@ -25348,7 +25349,7 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_ai_model_question() != 28249) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_func_ai_model_ready() != 26011) {
+    if (uniffi_cutlass_ffi_bindings_checksum_func_ai_model_ready() != 6662) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_ai_processor() != 36602) {

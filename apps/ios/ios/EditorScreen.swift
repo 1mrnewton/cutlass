@@ -124,6 +124,7 @@ struct EditorScreen: View {
         #if DEBUG
             .task {
                 if StepBench.project != nil { await StepBench.run(model) }
+                if EditBench.project != nil { await EditBench.run(model) }
                 if Bench.project != nil { await Bench.run(model) }
                 if AIBench.steps != nil { await AIBench.run(model) }
                 if GapsBench.steps != nil { await GapsBench.run(model) }

@@ -76,6 +76,7 @@ struct AppScreen: View {
         #if DEBUG
         .onAppear { if open == nil { open = Bench.summary().map { Opened(project: $0) } } }
         .onAppear { if open == nil { open = ExportBench.summary().map { Opened(project: $0) } } }
+        .onAppear { if open == nil { open = EditBench.summary().map { Opened(project: $0) } } }
         .task { await GapsBenchB.run() }
         .task { await CoreMLBench.run() }
         .task { await PreviewBench.run() }

@@ -1139,7 +1139,10 @@ struct Refuse;
 
 impl Approver for Refuse {
     fn decide(&mut self, action: &ApprovalAction) -> bool {
-        cutlass_logger::info!("mcp: refused {action:?}, as no one can allow it here");
+        cutlass_logger::info!(
+            "mcp: refused {}, as no one can allow it here",
+            action.name()
+        );
         false
     }
 }

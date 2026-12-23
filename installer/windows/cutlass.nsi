@@ -70,18 +70,24 @@ Section "Cutlass"
   ; An agent's "cutlass mcp" may still be running from this file. Windows
   ; does not let a running program be written over, and a silent install
   ; would skip it without a word and leave the old program with the new
-  ; models. It can be renamed, so it is moved aside.
-  Delete "$INSTDIR\cutlass.old.exe"
-  Rename "$INSTDIR\cutlass.exe" "$INSTDIR\cutlass.old.exe"
+  ; models. It can be renamed, so it is moved aside. One moved aside by an
+  ; earlier update may be running still and keep its name, so the first free
+  ; one is taken: cutlass.old.exe, cutlass.old1.exe and so on.
+  Delete "$INSTDIR\cutlass.old*.exe"
+  StrCpy $0 ""
+  ${While} ${FileExists} "$INSTDIR\cutlass.old$0.exe"
+    IntOp $0 $0 + 1
+  ${EndWhile}
+  Rename "$INSTDIR\cutlass.exe" "$INSTDIR\cutlass.old$0.exe"
   ClearErrors
   File "${SOURCE}\cutlass.exe"
   ${If} ${Errors}
     Delete "$INSTDIR\cutlass.exe"
-    Rename "$INSTDIR\cutlass.old.exe" "$INSTDIR\cutlass.exe"
+    Rename "$INSTDIR\cutlass.old$0.exe" "$INSTDIR\cutlass.exe"
     Abort "cutlass.exe could not be replaced. Close Cutlass and any agent using it, then try again."
   ${EndIf}
-  ; Stays until the next install when it is still running.
-  Delete "$INSTDIR\cutlass.old.exe"
+  ; One that is still running stays until an install after it has ended.
+  Delete "$INSTDIR\cutlass.old*.exe"
   File "${SOURCE}\cutlass.ico"
   ; The models the app carries, as scripts/bundled_models.py lays them out.
   ; An update replaces them whole.
@@ -129,7 +135,7 @@ SectionEnd
 Section "Uninstall"
   Delete "$SMPROGRAMS\Cutlass.lnk"
   Delete "$INSTDIR\cutlass.exe"
-  Delete "$INSTDIR\cutlass.old.exe"
+  Delete "$INSTDIR\cutlass.old*.exe"
   Delete "$INSTDIR\cutlass.ico"
   RMDir /r "$INSTDIR\models"
   Delete "$INSTDIR\uninstall.exe"

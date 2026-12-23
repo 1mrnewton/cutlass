@@ -8,7 +8,7 @@ use cutlass_model::{
 
 use super::locate;
 use super::{EditError, ensure_unlocked};
-use crate::request::ReplaceScope;
+use crate::request::{ReplaceKeep, ReplaceScope};
 
 /// Whether a material is a picture, and how long it plays; no length for a
 /// still. `None` for a material that plays no file.
@@ -25,13 +25,13 @@ pub(super) fn medium(draft: &Draft, material_id: &MaterialId) -> Option<(bool, O
 /// sound a sound. The new media must be as long as the part the clip
 /// plays; the clip keeps its source start when the new media reaches that
 /// far, and starts at the beginning otherwise. What the clip's own copy of
-/// the old media was cropped, frozen, steadied and enhanced to carries over,
-/// unless `plain`.
+/// the old media was cropped, frozen, steadied and enhanced to carries over
+/// as far as `keep` says.
 pub fn replace_media(
     draft: &mut Draft,
     segment_id: &SegmentId,
     material_id: &MaterialId,
-    plain: bool,
+    keep: ReplaceKeep,
 ) -> Result<(), EditError> {
     let (track_index, segment_index) = locate(draft, segment_id)?;
     ensure_unlocked(draft.tracks[track_index].attribute)?;
@@ -57,9 +57,9 @@ pub fn replace_media(
         (None, _) => None,
     };
     let edited = File::of(draft, &segment.material_id)
-        .filter(|_| !plain)
+        .filter(|_| keep != ReplaceKeep::Nothing)
         .zip(File::of(draft, material_id))
-        .and_then(|(old, new)| new.edited_as(&old))
+        .and_then(|(old, new)| new.edited_as(&old, keep == ReplaceKeep::All))
         .map(|edited| {
             // The held frame moves with the clip's start, and is the first
             // one when the new media ends before it.
@@ -126,12 +126,13 @@ impl File {
     }
 
     /// `self` with what a clip's own copy `old` was cut to and frozen at,
-    /// and its steadying, reframing and enhancing. The crop is the one that
+    /// and, when `measured`, its steadying, reframing and enhancing, which
+    /// the host is to work out again for this file. The crop is the one that
     /// shows the shape the old one showed, which on media of another shape
     /// is not the old crop's own fractions. What was worked out from the
     /// old file, such as its reversed copy, is not carried. `None` when
     /// `old` was changed in no such way.
-    fn edited_as(&self, old: &Self) -> Option<Self> {
+    fn edited_as(&self, old: &Self, measured: bool) -> Option<Self> {
         let (Self::Picture(new), Self::Picture(old)) = (self, old) else {
             return None;
         };
@@ -144,11 +145,13 @@ impl File {
         // A still is one frame already, and its range starts at 0. Nor is
         // there anything in it to steady, follow or fill in.
         if !new.is_still() {
-            made.stable = old.stable.clone().map(|stable| VideoStable {
-                matrix_path: String::new(),
-                ..stable
-            });
-            made.video_algorithm.clone_from(&old.video_algorithm);
+            if measured {
+                made.stable = old.stable.clone().map(|stable| VideoStable {
+                    matrix_path: String::new(),
+                    ..stable
+                });
+                made.video_algorithm.clone_from(&old.video_algorithm);
+            }
             made.freeze = old.freeze.clone().map(|freeze| FreezeInfo {
                 source_material_id: new.id.as_str().to_owned(),
                 source_material_path: new.path.clone(),
@@ -283,7 +286,7 @@ fn swap(draft: &mut Draft, old: &File, new: &File, group: Option<&str>) -> Resul
             }
             ensure_unlocked(track.attribute)?;
             let clip = segment.id.clone();
-            let edited = new.edited_as(&file);
+            let edited = new.edited_as(&file, true);
             let held = match &edited {
                 Some(File::Picture(video)) => video.freeze.as_ref().map(|freeze| freeze.timestamp),
                 _ => None,
@@ -392,7 +395,7 @@ mod tests {
     };
 
     use crate::edit::EditError;
-    use crate::request::{ImportedMedium, ReplaceScope, Request};
+    use crate::request::{ImportedMedium, ReplaceKeep, ReplaceScope, Request};
     use crate::session::Session;
 
     fn video(id: &str, kind: &str, length: i64) -> Request {
@@ -408,7 +411,7 @@ mod tests {
         Request::ReplaceMedia {
             segment_id: "a".into(),
             material_id: material.into(),
-            plain: false,
+            keep: ReplaceKeep::All,
         }
     }
 
@@ -650,14 +653,14 @@ mod tests {
             let replace = Request::ReplaceMedia {
                 segment_id: "a".into(),
                 material_id: media.into(),
-                plain: false,
+                keep: ReplaceKeep::All,
             };
             // Filled as wide footage, then replaced.
             let mut session = tall_project();
             session.apply(0, &[fill("a", focus)]).unwrap();
             let wide = crop_of(session.draft(), "a");
             assert!(wide[2] - wide[0] < 0.32, "a third of its width: {wide:?}");
-            session.apply(1, &[replace.clone()]).unwrap();
+            session.apply(1, &[replace]).unwrap();
             let replaced = crop_of(session.draft(), "a");
             // Replaced plain, then filled about the point the old fill had
             // in its middle: the same framing.
@@ -666,7 +669,7 @@ mod tests {
             let plain = Request::ReplaceMedia {
                 segment_id: "a".into(),
                 material_id: media.into(),
-                plain: true,
+                keep: ReplaceKeep::Nothing,
             };
             filled.apply(0, &[plain, fill("a", Some(middle))]).unwrap();
             let want = crop_of(filled.draft(), "a");
@@ -699,7 +702,7 @@ mod tests {
         let replace = |media: &str| Request::ReplaceMedia {
             segment_id: "a".into(),
             material_id: media.into(),
-            plain: false,
+            keep: ReplaceKeep::All,
         };
         // The same shape at another size: the very same fractions.
         let mut session = tall_project();
@@ -773,10 +776,57 @@ mod tests {
         let plain = Request::ReplaceMedia {
             segment_id: "a".into(),
             material_id: "new".into(),
-            plain: true,
+            keep: ReplaceKeep::Nothing,
         };
         session.apply(1, &[plain]).unwrap();
         assert_eq!(plays(session.draft(), "a").0, "new");
+    }
+
+    #[test]
+    fn a_host_that_measures_only_when_asked_keeps_the_crop_and_freeze_alone() {
+        let mut session = worked(3_400_000);
+        let old = shown(session.draft()).clone();
+        assert!(old.stable.is_some() && old.reframe().is_some() && old.enhance().is_some());
+        let framing = Request::ReplaceMedia {
+            segment_id: "a".into(),
+            material_id: "new".into(),
+            keep: ReplaceKeep::Framing,
+        };
+        session.apply(1, &[framing]).unwrap();
+        let new = shown(session.draft());
+        assert_eq!(new.duration, Micros(8_000_000), "it is the new media");
+        assert_eq!(new.crop, old.crop);
+        assert_eq!(new.freeze.as_ref().unwrap().timestamp, Micros(3_400_000));
+        // Nothing says the new file is steadied, reframed or enhanced: no
+        // camera path, subject or enhanced copy of it was ever made.
+        assert_eq!((&new.stable, &new.video_algorithm), (&None, &None));
+        assert!(new.reframe().is_none() && new.enhance().is_none());
+        // It is what a request names: all is what one says by default.
+        let said = |keep: &str| -> Request {
+            let keep = if keep.is_empty() {
+                String::new()
+            } else {
+                format!(r#","keep":"{keep}""#)
+            };
+            serde_json::from_str(&format!(
+                r#"{{"op":"replace_media","segment_id":"a","material_id":"new"{keep}}}"#
+            ))
+            .unwrap()
+        };
+        let keeps = [
+            ("", ReplaceKeep::All),
+            ("all", ReplaceKeep::All),
+            ("framing", ReplaceKeep::Framing),
+            ("nothing", ReplaceKeep::Nothing),
+        ];
+        for (word, keep) in keeps {
+            let wanted = Request::ReplaceMedia {
+                segment_id: "a".into(),
+                material_id: "new".into(),
+                keep,
+            };
+            assert_eq!(said(word), wanted, "{word}");
+        }
     }
 
     #[test]

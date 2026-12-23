@@ -2845,7 +2845,7 @@ impl Shell {
                     Request::ReplaceMedia {
                         segment_id,
                         material_id,
-                        plain: false,
+                        keep: cutlass_session::ReplaceKeep::All,
                     },
                 ])?;
                 copy.keep();

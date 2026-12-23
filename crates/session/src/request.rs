@@ -13,6 +13,26 @@ fn default_ceiling() -> Option<f32> {
     Some(cutlass_model::Mastering::DEFAULT_CEILING)
 }
 
+/// What a clip keeps, at [`Request::ReplaceMedia`], of how its old media
+/// was worked on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplaceKeep {
+    /// Its crop and freeze, and its steadying, reframing and enhancing.
+    /// Those three are kept as settings: what they need from the new file,
+    /// its camera path, its subject and its enhanced copy, the host works
+    /// out again, as the desktop does after every edit.
+    #[default]
+    All,
+    /// Its crop and freeze only, for a host that works those three out
+    /// only when the user turns one on: kept there, the clip would say it
+    /// is steadied and be drawn as it was shot.
+    Framing,
+    /// Nothing: the media as it was imported, as a template's place takes
+    /// it, which is framed for its new media.
+    Nothing,
+}
+
 /// Which clips [`Request::ReplaceMediaEverywhere`] reaches.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1536,13 +1556,13 @@ pub enum Request {
     /// Play `material_id` in `segment_id` in place of its media, keeping
     /// the clip's edits. A picture takes a picture, a sound a sound. What
     /// the old media was cropped, frozen, steadied, reframed and enhanced
-    /// to is kept too, unless `plain`, as a template's place is, which is
-    /// framed for its new media.
+    /// to is kept too, as far as `keep` says; a crop is the one that shows
+    /// the same shape on the new media.
     ReplaceMedia {
         segment_id: SegmentId,
         material_id: MaterialId,
         #[serde(default)]
-        plain: bool,
+        keep: ReplaceKeep,
     },
     /// Play `material_id` in every clip of `scope` that plays the same file
     /// as `segment_id`, in place of it. Each clip keeps its edits and its

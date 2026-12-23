@@ -294,7 +294,7 @@ pub fn template_fill_requests(
         requests.push(Request::ReplaceMedia {
             segment_id,
             material_id: music.id.clone(),
-            plain: true,
+            keep: cutlass_session::ReplaceKeep::Nothing,
         });
     }
     Ok(requests)
@@ -331,7 +331,7 @@ fn slot_fill_requests(
         segment_id: segment_id.clone(),
         material_id: material.id.clone(),
         // The place is framed for the new media below, not as the sample was.
-        plain: true,
+        keep: cutlass_session::ReplaceKeep::Nothing,
     }];
     let current = match draft.materials.get(segment.material_id.as_str()) {
         Some(MaterialRef::Video(video)) => Some(shown_size(video)),

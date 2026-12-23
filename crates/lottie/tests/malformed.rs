@@ -197,6 +197,35 @@ fn repeaters_inside_repeaters_stop_at_the_draw_limit() {
     );
 }
 
+/// One shape layer of `shapes`, in a file of its own.
+fn shape_layer(shapes: &str) -> String {
+    header(&format!(
+        r#"[{{"ty":4,"ip":0,"op":30,"ks":{{}},"shapes":[{shapes}]}}]"#
+    ))
+}
+
+fn frame(text: &str) -> Result<cutlass_lottie::Scene, LottieError> {
+    Animation::parse(text.as_bytes())?.scene(0.0, 64, 64)
+}
+
+#[test]
+fn repeaters_that_paint_nothing_stop_too() {
+    // Two repeaters of 1,000 copies are a million of what is above them.
+    let copies = r#"{"ty":"rp","c":{"k":1000},"tr":{}}"#;
+    let square = r#"{"ty":"rc","p":{"k":[8,8]},"s":{"k":[4,4]}}"#;
+    assert_eq!(
+        frame(&shape_layer(&format!("{square},{copies},{copies}"))),
+        Err(LottieError::Limit("curves in a frame"))
+    );
+    assert_eq!(
+        frame(&shape_layer(&format!("{copies},{copies},{copies}"))),
+        Err(LottieError::Limit("shape items in a frame"))
+    );
+    // One is not too many.
+    let scene = frame(&shape_layer(&format!("{square},{copies}"))).expect("scene");
+    assert!(scene.items.is_empty());
+}
+
 #[test]
 fn a_parent_loop_draws_without_hanging() {
     let text = header(

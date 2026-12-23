@@ -10,6 +10,7 @@
 //! a shape layer multiplies its paints.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use crate::LottieError;
 use crate::anim::{Animation, Layer, LayerKind, MaskKind, MaskSpec, MatteKind};
@@ -299,7 +300,7 @@ struct PathEntry {
 /// A paint waiting for the trims below it.
 struct Pending<'a> {
     paint: &'a PaintItem,
-    paths: Vec<usize>,
+    paths: Range<usize>,
     to_layer: Affine,
     opacity: f64,
 }
@@ -330,8 +331,8 @@ fn shape_layer(
     Ok(out)
 }
 
-/// Walk one list of shape items. Returns the paths it made, for the paints
-/// and trims below it in its parent's list.
+/// Walk one list of shape items. The paths it makes are the end of `paths`,
+/// for the paints and trims below it in its parent's list.
 #[allow(clippy::too_many_arguments)]
 fn shape_items<'a>(
     context: &mut Context<'_>,
@@ -342,22 +343,28 @@ fn shape_items<'a>(
     depth: usize,
     paths: &mut Vec<PathEntry>,
     pending: &mut Vec<Pending<'a>>,
-) -> Result<Vec<usize>, LottieError> {
+) -> Result<(), LottieError> {
     Limits::depth(depth)?;
-    let mut above = Vec::new();
-    let push = |paths: &mut Vec<PathEntry>, contour: Contour, above: &mut Vec<usize>| {
+    // Every path above an item in this list, those of the groups and the
+    // copies above it included, is one run from here to the end.
+    let first = paths.len();
+    // A repeater walks the list again for each copy, and an empty list or
+    // one that paints nothing is work all the same.
+    context.budget.shapes(list.len() + 1)?;
+    let push = |budget: &mut Budget, paths: &mut Vec<PathEntry>, contour: Contour| {
         if !contour.cubics.is_empty() {
-            above.push(paths.len());
+            budget.path(contour.cubics.len())?;
             paths.push(PathEntry {
                 contours: vec![contour],
                 to_layer,
             });
         }
+        Ok::<(), LottieError>(())
     };
     for item in list {
         match item {
             ShapeItem::Group { items, transform } => {
-                let inner = shape_items(
+                shape_items(
                     context,
                     items,
                     time,
@@ -367,11 +374,10 @@ fn shape_items<'a>(
                     paths,
                     pending,
                 )?;
-                above.extend(inner);
             }
             ShapeItem::Path { shape } => {
                 if let Some(contour) = shape.at(time).and_then(|shape| shape.contour()) {
-                    push(paths, contour, &mut above);
+                    push(&mut context.budget, paths, contour)?;
                 }
             }
             ShapeItem::Rect {
@@ -380,6 +386,7 @@ fn shape_items<'a>(
                 roundness,
                 reversed,
             } => push(
+                &mut context.budget,
                 paths,
                 rectangle(
                     position.point(time, Point::default()),
@@ -387,21 +394,20 @@ fn shape_items<'a>(
                     roundness.scalar(time, 0.0),
                     *reversed,
                 ),
-                &mut above,
-            ),
+            )?,
             ShapeItem::Ellipse {
                 position,
                 size,
                 reversed,
             } => push(
+                &mut context.budget,
                 paths,
                 ellipse(
                     position.point(time, Point::default()),
                     size.point(time, Point::default()),
                     *reversed,
                 ),
-                &mut above,
-            ),
+            )?,
             ShapeItem::Star {
                 polygon,
                 position,
@@ -413,6 +419,7 @@ fn shape_items<'a>(
                 inner_roundness,
                 reversed,
             } => push(
+                &mut context.budget,
                 paths,
                 star(&StarShape {
                     center: position.point(time, Point::default()),
@@ -430,13 +437,12 @@ fn shape_items<'a>(
                     }),
                     reversed: *reversed,
                 }),
-                &mut above,
-            ),
+            )?,
             ShapeItem::Paint(paint) => {
                 context.budget.draw()?;
                 pending.push(Pending {
                     paint,
-                    paths: above.clone(),
+                    paths: first..paths.len(),
                     to_layer,
                     opacity,
                 });
@@ -447,8 +453,7 @@ fn shape_items<'a>(
                 offset,
                 one_run,
             } => trim(
-                paths,
-                &above,
+                &mut paths[first..],
                 start.scalar(time, 0.0) / 100.0,
                 end.scalar(time, 100.0) / 100.0,
                 offset.scalar(time, 0.0) / 360.0,
@@ -476,7 +481,7 @@ fn shape_items<'a>(
                     };
                     let copy_opacity = (first + (last - first) * along).clamp(0.0, 1.0);
                     let map = repeated(&repeater.transform, time, offset + copy as f64);
-                    let inner = shape_items(
+                    shape_items(
                         context,
                         items,
                         time,
@@ -486,12 +491,11 @@ fn shape_items<'a>(
                         paths,
                         pending,
                     )?;
-                    above.extend(inner);
                 }
             }
         }
     }
-    Ok(above)
+    Ok(())
 }
 
 /// The repeater's transform applied `times` times.
@@ -511,41 +515,26 @@ fn repeated(transform: &Transform, time: f64, times: f64) -> Affine {
     }
 }
 
-fn trim(
-    paths: &mut [PathEntry],
-    above: &[usize],
-    start: f64,
-    end: f64,
-    offset: f64,
-    one_run: bool,
-) {
+/// Trim `paths`, every path above the trim in its list.
+fn trim(paths: &mut [PathEntry], start: f64, end: f64, offset: f64, one_run: bool) {
     let Some(ranges) = trim_ranges(start, end, offset) else {
         return;
     };
     if !one_run {
-        for &index in above {
-            if let Some(entry) = paths.get_mut(index) {
-                entry.contours = trim_run(&entry.contours, &ranges);
-            }
+        for entry in paths {
+            entry.contours = trim_run(&entry.contours, &ranges);
         }
         return;
     }
     // One run through every path in turn.
-    let lengths: Vec<f64> = above
+    let lengths: Vec<f64> = paths
         .iter()
-        .map(|&index| {
-            paths.get(index).map_or(0.0, |entry| {
-                entry.contours.iter().map(Contour::length).sum()
-            })
-        })
+        .map(|entry| entry.contours.iter().map(Contour::length).sum())
         .collect();
     let total: f64 = lengths.iter().sum();
     let mut from = 0.0;
-    for (&index, length) in above.iter().zip(&lengths) {
+    for (entry, length) in paths.iter_mut().zip(&lengths) {
         let to = from + length;
-        let Some(entry) = paths.get_mut(index) else {
-            continue;
-        };
         if *length <= 0.0 || total <= 0.0 {
             entry.contours.clear();
             from = to;
@@ -582,6 +571,7 @@ fn draw_paint(
     let Some(paint) = paint_of(&paint_item.style, time, paint_to_out, opacity) else {
         return Ok(());
     };
+    let drawn = paths.get(pending.paths.clone()).unwrap_or_default();
     match &paint_item.stroke {
         None => {
             let rule = if paint_item.even_odd {
@@ -590,14 +580,12 @@ fn draw_paint(
                 FillRule::NonZero
             };
             let mut edges = Vec::new();
-            for &index in &pending.paths {
-                if let Some(entry) = paths.get(index) {
-                    edges.extend(contour_edges(
-                        context,
-                        &entry.contours,
-                        to_out.then(entry.to_layer),
-                    )?);
-                }
+            for entry in drawn {
+                edges.extend(contour_edges(
+                    context,
+                    &entry.contours,
+                    to_out.then(entry.to_layer),
+                )?);
             }
             push_fill(context, edges, rule, paint, out);
         }
@@ -626,17 +614,15 @@ fn draw_paint(
             }
             let dashes = (!pattern.is_empty()).then_some((pattern.as_slice(), dash_offset));
             let mut edges = Vec::new();
-            for &index in &pending.paths {
-                if let Some(entry) = paths.get(index) {
-                    edges.extend(stroke_edges(
-                        context,
-                        &entry.contours,
-                        from_layer.then(entry.to_layer),
-                        paint_to_out,
-                        &pen,
-                        dashes,
-                    )?);
-                }
+            for entry in drawn {
+                edges.extend(stroke_edges(
+                    context,
+                    &entry.contours,
+                    from_layer.then(entry.to_layer),
+                    paint_to_out,
+                    &pen,
+                    dashes,
+                )?);
             }
             push_fill(context, edges, FillRule::NonZero, paint, out);
         }
@@ -871,4 +857,50 @@ fn gradient_of(
         stops,
         opacity: opacity as f32,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A paint keeps where its paths are, and not a copy of the list: a
+    /// file of 25,000 paths and as many paints held 4.8 GB of copies.
+    #[test]
+    fn a_paint_holds_the_run_of_paths_above_it() {
+        let square = r#"{"ty":"rc","p":{"k":[8,8]},"s":{"k":[4,4]}}"#;
+        let fill = r#"{"ty":"fl","c":{"k":[1,0,0,1]}}"#;
+        let copies = r#"{"ty":"rp","c":{"k":2},"tr":{}}"#;
+        let text = format!(
+            r#"{{"w":64,"h":64,"fr":30,"ip":0,"op":30,"layers":[{{"ty":4,"ks":{{}},"shapes":[
+                {square},{fill},{copies},
+                {{"ty":"gr","it":[{square},{square},{fill}]}},
+                {square},{fill}]}}]}}"#
+        );
+        let animation = Animation::parse(text.as_bytes()).expect("parse");
+        let LayerKind::Shapes(shapes) = &animation.layers[0].kind else {
+            panic!("a shape layer");
+        };
+        let mut context = Context {
+            animation: &animation,
+            width: 64,
+            height: 64,
+            budget: Budget::default(),
+        };
+        let (mut paths, mut pending) = (Vec::new(), Vec::new());
+        shape_items(
+            &mut context,
+            shapes,
+            0.0,
+            Affine::IDENTITY,
+            1.0,
+            0,
+            &mut paths,
+            &mut pending,
+        )
+        .expect("shapes");
+        assert_eq!(paths.len(), 5);
+        let runs: Vec<Range<usize>> = pending.iter().map(|paint| paint.paths.clone()).collect();
+        // Each copy's own square, the group's two, and then all of them.
+        assert_eq!(runs, [0..1, 1..2, 2..4, 0..5]);
+    }
 }

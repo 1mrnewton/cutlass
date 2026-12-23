@@ -28,6 +28,13 @@ pub const MAX_EDGE: f64 = 16_384.0;
 pub const MAX_FRAME_LAYERS: usize = 20_000;
 /// Fills and strokes drawn in one frame.
 pub const MAX_FRAME_DRAWS: usize = 50_000;
+/// Shape items walked in one frame, a repeated item once for each copy.
+pub const MAX_FRAME_SHAPES: usize = 1 << 20;
+/// Curves in the paths one frame makes, drawn or not. Each path counts as
+/// [`PATH_COST`] more, for what holds it.
+pub const MAX_FRAME_CURVES: usize = 1 << 21;
+/// See [`MAX_FRAME_CURVES`].
+pub(crate) const PATH_COST: usize = 3;
 /// Line edges in one frame.
 pub const MAX_FRAME_EDGES: usize = 1 << 20;
 
@@ -75,6 +82,8 @@ pub(crate) struct Budget {
     layers: usize,
     draws: usize,
     edges: usize,
+    shapes: usize,
+    curves: usize,
 }
 
 impl Budget {
@@ -86,6 +95,18 @@ impl Budget {
     pub(crate) fn draw(&mut self) -> Result<(), LottieError> {
         self.draws += 1;
         check(self.draws <= MAX_FRAME_DRAWS, "draws in a frame")
+    }
+
+    /// `count` shape items, whether or not they draw anything.
+    pub(crate) fn shapes(&mut self, count: usize) -> Result<(), LottieError> {
+        self.shapes = self.shapes.saturating_add(count);
+        check(self.shapes <= MAX_FRAME_SHAPES, "shape items in a frame")
+    }
+
+    /// A path of `curves` curves, kept for the paints below it.
+    pub(crate) fn path(&mut self, curves: usize) -> Result<(), LottieError> {
+        self.curves = self.curves.saturating_add(curves).saturating_add(PATH_COST);
+        check(self.curves <= MAX_FRAME_CURVES, "curves in a frame")
     }
 
     pub(crate) fn edges(&mut self, count: usize) -> Result<(), LottieError> {

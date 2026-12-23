@@ -692,6 +692,8 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     fun endExport() {
         exporting = false
+        // The app left during the export: what [rest] could not ask for then is asked for now.
+        if (rested) release()
         reload()
         // A look due while the export had the editor was not taken.
         saved(null)
@@ -1866,6 +1868,8 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         val rust = rust ?: return
         if (halfWidth <= 0) return
         lastHalfWidth = halfWidth
+        // At rest nothing is read: it would start again what was given back. [wake] reads.
+        if (rested) return
         if (stripReading) {
             stripAgain = true
             return
@@ -1953,17 +1957,29 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
      */
     fun rest() {
         rested = true
+        // Play ends first: Rust gives nothing back while it plays, and the
+        // picture a pause asks for is not drawn at rest.
+        if (isPlaying) pause()
         stripRetry?.cancel()
         trimThumbs(readFilm.values.flatten().map { it.key }, limit = 0)
+        release()
+    }
+
+    /** Ask Rust for what it holds. Nothing is asked while an export has the editor: [endExport] asks then. */
+    private fun release() {
         rust?.post { it.editor.releaseMemory() }
     }
 
-    /** The app is back in sight: read the strip again, as Rust dropped the pictures it had ready. */
+    /**
+     * The app is back in sight: read the strip again, as Rust dropped the
+     * pictures it had ready, and draw the picture not drawn at rest.
+     */
     fun wake() {
         if (!rested) return
         rested = false
         stripWindow = null
         refreshStrip(lastHalfWidth)
+        if (waiting != null) draw()
     }
 
     /** Drop the least recently shown pictures past `limit` bytes, never one of `shown`. */
@@ -2129,6 +2145,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
      */
     private fun draw() {
         waiting = playheadUs
+        // Out of sight nothing is drawn: a picture would open its clips
+        // again behind what [rest] gave back. [wake] draws it.
+        if (rested) return
         val editor = offMain ?: return
         if (drawing) return
         val time = waiting ?: return
@@ -2174,7 +2193,8 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
             }?.onFailure { show(it) }
             if (box.first == selectedClip) stage = box.second
             drawing = false
-            if (waiting != null) draw()
+            // A picture already on its way when the app left opened its clips after they were given back.
+            if (rested) release() else if (waiting != null) draw()
         }
     }
 

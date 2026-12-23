@@ -233,9 +233,14 @@ private fun EditorScreenLaidOut(project: ProjectSummary, home: () -> Unit) {
     // Home, another app or a call over the editor stops play: the playhead
     // would go on moving unseen and the sound play over whatever is in
     // front. An export is not play, and goes on.
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (model.isPlaying) model.pause() }
+    // Out of sight, the editor also gives back what it holds. The stop is
+    // the cue for that, not Android's word that the app is hidden: on most
+    // presses of Home that word comes a moment before the stop, with the
+    // editor still counted as in sight, and is not said again after it.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { model.rest() }
     val screen = LocalLifecycleOwner.current
-    // Asked late, the editor may be in sight again already.
+    // What Android asks for later, still out of sight, is given too. Asked
+    // late, the editor may be in sight again already.
     OnMemoryAsked { if (!screen.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) model.rest() }
     LifecycleEventEffect(Lifecycle.Event.ON_START) { model.wake() }
     if (PicksBench.on) {

@@ -1,5 +1,6 @@
 package com.scytheralpha.cutlass_android
 
+import android.accessibilityservice.AccessibilityService
 import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -8,6 +9,7 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
 import android.os.Debug
+import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -25,6 +27,8 @@ import kotlinx.coroutines.cancel
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -145,12 +149,7 @@ class MemoryTest {
         assertEquals(what, count, readers())
     }
 
-    /**
-     * The editor's own screen hears it. Android does not tell an app under
-     * test that it is hidden, so the test does.
-     */
-    @Test
-    fun the_editor_gives_back_when_the_app_leaves_the_screen() {
+    private fun editorInSight(): Int {
         compose.runOnUiThread { model.close() }
         val closed = CountDownLatch(1)
         EditorDoor.shared.leave { closed.countDown() }
@@ -159,20 +158,150 @@ class MemoryTest {
         val summary = listProjects(Places.root).first { it.path == project }
         compose.setContent { EditorScreen(summary) {} }
         waitForReaders("the strip is read", before + 1)
+        return before
+    }
 
-        // Come late, with the editor in sight, it changes nothing.
-        compose.runOnUiThread { Places.app.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) }
+    private fun hidden() = compose.runOnUiThread { Places.app.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) }
+
+    /**
+     * The editor's own screen gives back when the app leaves the screen.
+     * Android does not tell an app under test that it is hidden, so the
+     * test does, in the order a press of Home mostly has it: the word
+     * first, with the editor still counted as in sight, then the stop, and
+     * no word after it.
+     */
+    @Test
+    fun the_editor_gives_back_when_android_says_hidden_before_the_stop() {
+        val before = editorInSight()
+
+        hidden()
         Thread.sleep(500)
-        assertEquals(before + 1, readers())
+        assertEquals("given back in sight", before + 1, readers())
 
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
-        compose.runOnUiThread { Places.app.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) }
         waitForReaders("held out of sight", before)
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         waitForReaders("read again on return", before + 1)
     }
 
+    /** The other order, and what Android asks for later in the background. */
+    @Test
+    fun the_editor_gives_back_when_android_says_hidden_after_the_stop() {
+        val before = editorInSight()
+
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        hidden()
+        waitForReaders("held out of sight", before)
+        compose.runOnUiThread { Places.app.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) }
+        Thread.sleep(500)
+        assertEquals("read again out of sight", before, readers())
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        waitForReaders("read again on return", before + 1)
+
+        // Come late, with the editor in sight again, the word changes nothing.
+        hidden()
+        Thread.sleep(500)
+        assertEquals(before + 1, readers())
+    }
+
+    /** A real press of Home, which stops the screen whatever Android says and when. */
+    @Test
+    fun the_editor_gives_back_on_a_press_of_home() {
+        val before = editorInSight()
+
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        assertTrue(automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
+        try {
+            waitForReaders("held behind the home screen", before)
+        } finally {
+            comeBack()
+        }
+        waitForReaders("read again on return", before + 1)
+    }
+
+    /**
+     * Bring the test's screen back in front from behind the home screen.
+     * Android lets no app do that for itself there, the test's own way of
+     * moving a screen included, so the shell starts it.
+     */
+    private fun comeBack() {
+        val screen = "${target.packageName}/${ComponentActivity::class.java.name}"
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        ParcelFileDescriptor.AutoCloseInputStream(
+            automation.executeShellCommand("am start --activity-single-top -n $screen"),
+        ).use { it.readBytes() }
+        val deadline = System.currentTimeMillis() + 30_000
+        while (compose.activity.lifecycle.currentState != Lifecycle.State.RESUMED && System.currentTimeMillis() < deadline) {
+            Thread.sleep(50)
+        }
+        assertEquals("back in front", Lifecycle.State.RESUMED, compose.activity.lifecycle.currentState)
+    }
+
+    /** The clips the preview has open: each has a thread that decodes ahead for it. */
+    private fun clips(): Int =
+        File("/proc/self/task").listFiles().orEmpty().count { task ->
+            runCatching { File(task, "comm").readText().trim() }.getOrDefault("") == READ_AHEAD
+        }
+
+    private fun waitForClips(what: String, open: Boolean) {
+        val deadline = System.currentTimeMillis() + 30_000
+        while ((clips() > 0) != open && System.currentTimeMillis() < deadline) Thread.sleep(50)
+        assertEquals("$what: ${clips()} clips open", open, clips() > 0)
+    }
+
+    /**
+     * Left while playing, play ends, or Rust would give nothing back. The
+     * picture a pause asks for is not drawn then: it would open its clips
+     * again behind what was given back, and hold them until the return.
+     */
+    @Test
+    fun a_rest_that_ends_play_leaves_no_clip_open_behind_it() {
+        // A sheet with the still open draws without a surface, as the preview does with one.
+        compose.runOnUiThread { model.holdStill() }
+        waitForClips("the picture is drawn", open = true)
+        compose.runOnUiThread { model.play() }
+        compose.waitUntil(30_000) { model.isPlaying }
+        Thread.sleep(300)
+
+        act { model.rest() }
+        assertFalse("still playing at rest", model.isPlaying)
+        waitForClips("given back", open = false)
+        // A picture asked for at the pause has had its time by now.
+        Thread.sleep(1_500)
+        assertEquals("opened again at rest", 0, clips())
+
+        act { model.wake() }
+        waitForClips("drawn again on return", open = true)
+    }
+
+    /**
+     * An export has the editor, so a rest during it asks Rust for nothing.
+     * What it held is given back when the export ends with the app still
+     * out of sight, and not only at the next stop.
+     */
+    @Test
+    fun what_was_kept_for_an_export_is_given_back_when_it_ends_out_of_sight() {
+        val before = readers()
+        act { model.refreshStrip(400.0) }
+        waitForReaders("the strip is read", before + 1)
+
+        compose.runOnUiThread {
+            assertNotNull(model.beginExport())
+            model.rest()
+        }
+        Thread.sleep(500)
+        assertEquals("taken from under an export", before + 1, readers())
+
+        compose.runOnUiThread { model.endExport() }
+        waitForReaders("given back when the export ended", before)
+        act { model.wake() }
+        waitForReaders("read again on return", before + 1)
+    }
+
     private companion object {
         const val PHOTOS = 5
+
+        /** A thread's name as Linux keeps it, cut to fifteen letters. */
+        const val READ_AHEAD = "cutlass-read-ah"
     }
 }

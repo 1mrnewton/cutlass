@@ -364,6 +364,13 @@ impl Strip {
         waves
     }
 
+    /// Drop the pictures held and the worker with its open file. The next
+    /// [`Self::film`] starts it again, and it reads back from the folder of
+    /// kept thumbnails what was decoded before.
+    pub fn release_memory(&mut self) {
+        self.thumbnails = None;
+    }
+
     /// Stop decoding tiles and sound while playing, or carry on.
     pub fn set_paused(&self, paused: bool) {
         if let Some(thumbnails) = self.thumbnails.as_ref() {

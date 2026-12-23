@@ -326,6 +326,16 @@ pub fn pick_compute_name(root: String) -> Result<String, EditorError> {
 /// MobileSAM, loaded once for the process, with the folder it came from.
 static SELECT: Mutex<Option<(std::path::PathBuf, Compute, SelectModel)>> = Mutex::new(None);
 
+/// Let the selection model and the frame it read go, giving their memory
+/// back, when the system asks for it. The next tap loads them again. A tap
+/// being worked on keeps them.
+#[uniffi::export]
+pub fn release_select_model() {
+    if let Ok(mut held) = SELECT.try_lock() {
+        *held = None;
+    }
+}
+
 /// Run `use_model` with MobileSAM from `home`, loading it the first time.
 fn with_select_model<T>(
     home: &Home,
@@ -874,5 +884,16 @@ mod tests {
         // and the listener's stop is the job's.
         assert!(!part(1).fraction(7.0));
         assert_eq!(*heard.0.lock().unwrap(), [0.0, 0.5, 0.75, 1.0]);
+    }
+
+    /// The app asks on its way out of sight, while a tap may still be worked
+    /// on: it does not wait for it. (Loading the model needs its download.)
+    #[test]
+    fn letting_the_selection_model_go_does_not_wait_for_a_tap_in_work() {
+        let working = SELECT.lock().unwrap();
+        std::thread::spawn(release_select_model).join().unwrap();
+        drop(working);
+        release_select_model();
+        assert!(SELECT.lock().unwrap().is_none());
     }
 }

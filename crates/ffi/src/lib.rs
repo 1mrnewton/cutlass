@@ -1100,6 +1100,18 @@ impl PhoneHost {
         self.preview.show_at(width, height);
     }
 
+    /// Give back the memory the project does without while the app is out
+    /// of sight: the preview's open clips and pictures, and the filmstrips'.
+    /// Nothing else changes, and what is asked for next is read again. While
+    /// playing it does nothing.
+    pub fn release_memory(&mut self) {
+        if self.is_playing() {
+            return;
+        }
+        self.preview.release_memory();
+        self.strip.release_memory();
+    }
+
     /// Whether the last picture showed a clip at an earlier time than asked
     /// for, because play did not wait for it.
     #[must_use]
@@ -4595,6 +4607,45 @@ mod tests {
                 .is_empty()
         );
         assert!(host.film(Micros(0), Micros(1), 0.0, 40.0).is_empty());
+    }
+
+    #[test]
+    fn a_project_out_of_sight_gives_its_clips_and_pictures_back() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        two_stills(&mut host);
+        let before = host.frame(Micros(500_000)).unwrap();
+        assert!(host.preview.open_clips() > 0);
+        let stored = |host: &mut PhoneHost| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                let films = host.film(Micros(0), Micros(3_000_000), 0.000_05, 40.0);
+                let tile = films[0].tiles[0].clone();
+                if tile.ready || std::time::Instant::now() > deadline {
+                    let picture = host.thumb(&tile.key).expect("stored");
+                    return (tile.key, picture);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        let (key, tile) = stored(&mut host);
+
+        // Playing, the clips are in use.
+        host.play().unwrap();
+        host.release_memory();
+        assert!(host.preview.open_clips() > 0);
+        host.pause();
+
+        host.release_memory();
+        assert_eq!(host.preview.open_clips(), 0);
+        assert!(host.thumb(&key).is_none());
+        // Back in sight, the same picture, and the tile from the kept
+        // thumbnails, as when the project is opened again.
+        assert_eq!(host.frame(Micros(500_000)).unwrap(), before);
+        let (again, picture) = stored(&mut host);
+        assert_eq!(again, key);
+        assert_eq!((picture.width, picture.height), (tile.width, tile.height));
     }
 
     fn span(host: &PhoneHost, id: &cutlass_session::SegmentId) -> (i64, i64) {

@@ -104,6 +104,17 @@ impl Preview {
         self.shown = (width > 0 && height > 0).then_some((width, height));
     }
 
+    /// Close every open clip and drop the pictures drawn, the most memory a
+    /// preview holds, for an app out of sight. The view stays attached, and
+    /// the next picture opens again what it needs and is the same.
+    pub fn release_memory(&mut self) {
+        self.cache.clear();
+        self.last = None;
+        self.on_screen = None;
+        self.canvas = None;
+        self.screen_canvas = None;
+    }
+
     /// Read each retouched clip's faces from the project again, and draw
     /// the next picture anew: a face search landed.
     pub fn forget_faces(&mut self) {

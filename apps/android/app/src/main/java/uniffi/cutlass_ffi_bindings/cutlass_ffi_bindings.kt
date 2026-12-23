@@ -987,6 +987,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_pick_profile_auto(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_release_select_model(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_set_picks_on_cpu(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_place_scale_range(
@@ -1202,6 +1204,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_recover_audio(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_redo(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_release_memory(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_release_preview(
     ): Int
@@ -1851,6 +1855,8 @@ internal object UniffiLib {
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_recover_audio(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_redo(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_release_memory(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_release_preview(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
@@ -2548,6 +2554,8 @@ internal object UniffiLib {
     ): Byte
     external fun uniffi_cutlass_ffi_bindings_fn_func_pick_profile_auto(`root`: RustBuffer.ByValue,`side`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_release_select_model(uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_func_set_picks_on_cpu(`cpu`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_func_place_scale_range(uniffi_out_err: UniffiRustCallStatus, 
@@ -3014,6 +3022,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_pick_profile_auto() and 0xFFFF) != 54701) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_release_select_model() and 0xFFFF) != 40155) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_set_picks_on_cpu() and 0xFFFF) != 28395) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3336,6 +3347,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_redo() and 0xFFFF) != 49063) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_release_memory() and 0xFFFF) != 54277) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_release_preview() and 0xFFFF) != 30291) {
@@ -5639,6 +5653,14 @@ public interface EditorInterface {
     fun `recoverAudio`(`clipId`: kotlin.String)
     
     fun `redo`()
+    
+    /**
+     * Give back the memory the project does without while the app is out of
+     * sight: the preview's open clips and pictures, and the filmstrips'.
+     * What is asked for next is read again. Does not wait for the editor,
+     * and does nothing while playing.
+     */
+    fun `releaseMemory`()
     
     /**
      * [`Self::detach_preview`], returning once the view is let go and
@@ -8321,6 +8343,25 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
     callWithHandle {
     uniffiRustCallWithError(EditorException) { _status ->
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_redo(
+        it,
+        _status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Give back the memory the project does without while the app is out of
+     * sight: the preview's open clips and pictures, and the filmstrips'.
+     * What is asked for next is read again. Does not wait for the editor,
+     * and does nothing while playing.
+     */
+    @Throws(EditorException::class)override fun `releaseMemory`()
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_release_memory(
         it,
         _status)
 }
@@ -28599,6 +28640,20 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
 }
     )
     }
+    
+
+        /**
+         * Let the selection model and the frame it read go, giving their memory
+         * back, when the system asks for it. The next tap loads them again. A tap
+         * being worked on keeps them.
+         */ fun `releaseSelectModel`()
+        = 
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_release_select_model(
+    
+        _status)
+}
+    
     
 
         /**

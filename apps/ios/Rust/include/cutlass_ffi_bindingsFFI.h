@@ -725,6 +725,11 @@ void uniffi_cutlass_ffi_bindings_fn_method_editor_recover_audio(uint64_t ptr, Ru
 void uniffi_cutlass_ffi_bindings_fn_method_editor_redo(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_RELEASE_MEMORY
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_RELEASE_MEMORY
+void uniffi_cutlass_ffi_bindings_fn_method_editor_release_memory(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_RELEASE_PREVIEW
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_RELEASE_PREVIEW
 void uniffi_cutlass_ffi_bindings_fn_method_editor_release_preview(uint64_t ptr, RustCallStatus *_Nonnull out_status
@@ -2518,6 +2523,12 @@ int8_t uniffi_cutlass_ffi_bindings_fn_func_pick_models_ready(RustBuffer root, Ru
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_pick_profile_auto(RustBuffer root, uint32_t side, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_RELEASE_SELECT_MODEL
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_RELEASE_SELECT_MODEL
+void uniffi_cutlass_ffi_bindings_fn_func_release_select_model(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_SET_PICKS_ON_CPU
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_SET_PICKS_ON_CPU
 void uniffi_cutlass_ffi_bindings_fn_func_set_picks_on_cpu(int8_t cpu, RustCallStatus *_Nonnull out_status
@@ -3533,6 +3544,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_pick_profile_auto(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_RELEASE_SELECT_MODEL
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_RELEASE_SELECT_MODEL
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_release_select_model(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_SET_PICKS_ON_CPU
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_SET_PICKS_ON_CPU
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_set_picks_on_cpu(void
@@ -4190,6 +4207,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_recover_audio(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_REDO
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_REDO
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_redo(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_RELEASE_MEMORY
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_RELEASE_MEMORY
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_release_memory(void
     
 );
 #endif

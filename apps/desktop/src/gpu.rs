@@ -108,6 +108,14 @@ impl Preview {
         self.renderer.model_coming(model)
     }
 
+    /// Hold nothing of the last frame, as no frame follows it: neither its
+    /// layers nor what the GPU keeps between frames.
+    pub(crate) fn rest(&mut self) {
+        self.drawn = None;
+        self.frame = None;
+        self.renderer.rest();
+    }
+
     /// Draw `recipe` at `time` over `scene` on the card canvas egui shows.
     pub(crate) fn effect_frame(
         &mut self,

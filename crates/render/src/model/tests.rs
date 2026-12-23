@@ -968,6 +968,21 @@ fn a_model_refused_ahead_of_its_frame_is_the_frames_to_explain() {
 }
 
 #[test]
+fn a_renderer_at_rest_holds_no_pictures_and_no_model_nobody_has() {
+    let Some(renderer) = renderer() else { return };
+    let [kept, gone] = [0, 1].map(|_| textured((64, 64), &[90; 64 * 64 * 4], None, json!({})));
+    let wanted = front(&renderer, &kept);
+    let one = renderer.model_bytes();
+    front(&renderer, &gone);
+    drop(gone);
+    assert!(renderer.texture_bytes() > 0);
+    renderer.rest();
+    assert_eq!(renderer.texture_bytes(), 0);
+    assert_eq!(renderer.model_bytes(), one);
+    assert_eq!(front(&renderer, &kept).rgba, wanted.rgba);
+}
+
+#[test]
 fn a_copy_that_was_changed_is_a_model_of_its_own() {
     let Some(renderer) = renderer() else { return };
     let model = read(&squares(&[(0.0, plain([1.0, 0.0, 0.0, 1.0]))]));

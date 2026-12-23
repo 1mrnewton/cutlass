@@ -1395,6 +1395,15 @@ impl Renderer {
         self.models.coming(model)
     }
 
+    /// Give back what is kept from one frame to the next, and what is kept
+    /// of 3D models nobody holds any more: for when no frame follows, as
+    /// when a project is closed. The next frame makes what it needs again.
+    pub fn rest(&self) {
+        let _frame = self.frame();
+        self.pool.clear();
+        self.models.let_go();
+    }
+
     /// Bytes of the working textures kept from the last frame for the
     /// next: the pictures its layers, effects and blurs drew into.
     /// Canvases are the caller's and are not counted.
@@ -1405,7 +1414,7 @@ impl Renderer {
 
     /// Bytes of the buffers and textures kept for the 3D models drawn
     /// lately. A model's go at the end of the first frame drawn after the
-    /// last [`std::sync::Arc`] of it is dropped.
+    /// last [`std::sync::Arc`] of it is dropped, or at [`Self::rest`].
     #[must_use]
     pub fn model_bytes(&self) -> u64 {
         self.models.bytes()

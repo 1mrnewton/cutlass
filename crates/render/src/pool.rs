@@ -325,6 +325,13 @@ impl Pool {
         state.last_groups = std::mem::take(&mut state.groups);
     }
 
+    /// Lets go of everything kept for the next frame. Not during a frame.
+    pub(crate) fn clear(&self) {
+        // What the last frame used is spare by now, and then unused.
+        self.recycle();
+        self.recycle();
+    }
+
     /// Textures, buffers and bind groups created so far.
     #[cfg(test)]
     pub(crate) fn created(&self) -> u64 {

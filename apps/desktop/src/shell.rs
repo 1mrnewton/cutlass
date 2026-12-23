@@ -1882,6 +1882,7 @@ impl Shell {
         }
         self.session = None;
         self.close_proxies();
+        self.let_pictures_go();
         self.waiting_imports.clear();
         self.lanes_cache.replace(None);
         self.bars_cache.replace(None);
@@ -1910,6 +1911,18 @@ impl Shell {
         self.transport.forget_files();
         self.silence();
         Ok(())
+    }
+
+    /// Hold nothing of what the preview showed: the open files, the read 3D
+    /// models and what the GPU has of them, which can be a gigabyte.
+    fn let_pictures_go(&mut self) {
+        self.preview_cache.borrow_mut().clear();
+        self.renders.cache.borrow_mut().clear();
+        self.precompiled.forget();
+        self.forget_lent();
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.rest();
+        }
     }
 
     pub fn playing(&self) -> bool {
@@ -2059,6 +2072,9 @@ impl Shell {
             .draft
             .frame_rate()
             .unwrap_or(FrameRate::FPS_30);
+        if self.session.is_some() {
+            self.let_pictures_go();
+        }
         self.path = Some(path.to_path_buf());
         let has_pairs = draft_has_linkage(&opened.folder.draft);
         let linkage = linkage_from_biz(

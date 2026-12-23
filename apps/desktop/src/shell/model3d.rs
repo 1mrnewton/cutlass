@@ -538,6 +538,33 @@ mod tests {
     }
 
     #[test]
+    fn closing_a_project_lets_its_models_go() {
+        let Some(state) = window_gpu() else { return };
+        let temp = Temp::new();
+        let mut desktop = open(&temp);
+        desktop.attach_gpu(&state);
+        desktop.seek(Micros(150_000));
+        settle(&mut desktop);
+        let file = car(&temp);
+        let bytes = |desktop: &Shell| {
+            let renderer = desktop.gpu.as_ref().unwrap().renderer();
+            (renderer.model_bytes(), renderer.texture_bytes())
+        };
+        assert!(cutlass_eval::held_model(&file).is_some());
+        let (model, pictures) = bytes(&desktop);
+        assert!(model > 0 && pictures > 0);
+        desktop.close_project().unwrap();
+        // No frame is drawn at the projects.
+        assert!(cutlass_eval::held_model(&file).is_none());
+        assert_eq!(bytes(&desktop), (0, 0));
+        // Opened again it is all there.
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.seek(Micros(150_000));
+        settle(&mut desktop);
+        assert!(bytes(&desktop).0 > 0);
+    }
+
+    #[test]
     fn a_model_whose_file_cannot_be_read_is_named_and_the_rest_is_drawn() {
         let Some(state) = window_gpu() else { return };
         let temp = Temp::new();

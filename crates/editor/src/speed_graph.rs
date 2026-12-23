@@ -78,8 +78,10 @@ pub fn curve_line(points: &[(f64, f64)]) -> Vec<(f64, f64)> {
 }
 
 /// Move point `index` to `(x, y)`. The ends keep their `x`; a point between
-/// stays between its neighbours; the speed stays on the scale. `None` when
-/// there is no such point.
+/// stays between its neighbours; the speed stays on the scale. A point whose
+/// neighbours leave it no room (an assistant, another program or a project
+/// file may store points closer than a hand can put them) keeps its `x` and
+/// takes only the speed. `None` when there is no such point.
 #[must_use]
 pub fn drag_curve_point(
     points: &[(f64, f64)],
@@ -95,8 +97,16 @@ pub fn drag_curve_point(
     } else if index + 1 == points.len() {
         1.0
     } else {
-        x.clamp(points[index - 1].0 + GAP, points[index + 1].0 - GAP)
+        let (low, high) = (points[index - 1].0 + GAP, points[index + 1].0 - GAP);
+        // `clamp` panics on an empty range, and passes a `x` that is no
+        // number through.
+        if low <= high && !x.is_nan() {
+            x.clamp(low, high)
+        } else {
+            points[index].0
+        }
     };
+    let y = if y.is_nan() { points[index].1 } else { y };
     let mut moved = points.to_vec();
     moved[index] = (x, y.clamp(SLOWEST_CURVE_SPEED, FASTEST_CURVE_SPEED));
     Some(moved)
@@ -169,6 +179,72 @@ mod tests {
         assert!((moved[2].0 - 0.74).abs() < 1e-9);
         assert_eq!(moved[2].1, SLOWEST_CURVE_SPEED);
         assert!(drag_curve_point(&even, 5, 0.5, 1.0).is_none());
+    }
+
+    #[test]
+    fn a_point_with_no_room_keeps_its_place_and_takes_the_speed() {
+        // Closer than a hand can put them: stored by another program or a
+        // project file.
+        let tight = [
+            (0.0, 1.0),
+            (0.5, 1.0),
+            (0.505, 1.0),
+            (0.51, 1.0),
+            (1.0, 1.0),
+        ];
+        let moved = drag_curve_point(&tight, 2, 0.9, 3.0).unwrap();
+        assert_eq!(moved[2], (0.505, 3.0));
+        assert_eq!(drag_curve_point(&tight, 2, -4.0, 0.2).unwrap()[2].0, 0.505);
+        // Points out of order, or on top of each other.
+        let crossed = [(0.0, 1.0), (0.8, 1.0), (0.5, 1.0), (0.2, 1.0), (1.0, 1.0)];
+        assert_eq!(
+            drag_curve_point(&crossed, 2, 0.1, 2.0).unwrap()[2],
+            (0.5, 2.0)
+        );
+        let stacked = [(0.0, 1.0), (0.5, 1.0), (0.5, 1.0), (0.5, 1.0), (1.0, 1.0)];
+        assert_eq!(
+            drag_curve_point(&stacked, 2, 0.7, 2.0).unwrap()[2],
+            (0.5, 2.0)
+        );
+        // Neighbours and a pointer that are no number.
+        let broken = [
+            (0.0, 1.0),
+            (f64::NAN, 1.0),
+            (0.5, 1.0),
+            (0.6, 1.0),
+            (1.0, 1.0),
+        ];
+        assert_eq!(
+            drag_curve_point(&broken, 2, 0.3, 2.0).unwrap()[2],
+            (0.5, 2.0)
+        );
+        let moved = drag_curve_point(&EVEN_CURVE, 2, f64::NAN, f64::NAN).unwrap();
+        assert_eq!(moved[2], (0.5, 1.0));
+    }
+
+    #[test]
+    fn neighbours_pressed_against_a_point_never_stop_the_drag() {
+        // By hand on a graph `width` pixels wide: add a point, press both
+        // neighbours against it, then drag it. Rounding can put the low
+        // edge one step above the high one.
+        for width in [240_u32, 280, 320, 375, 1000] {
+            for pixel in width / 5..width - width / 5 {
+                let x = f64::from(pixel) / f64::from(width);
+                let points = [
+                    (0.0, 1.0),
+                    (x - 0.1, 1.0),
+                    (x, 1.0),
+                    (x + 0.1, 1.0),
+                    (1.0, 1.0),
+                ];
+                let points = drag_curve_point(&points, 1, 1.0, 1.0).unwrap();
+                let points = drag_curve_point(&points, 3, 0.0, 1.0).unwrap();
+                let moved = drag_curve_point(&points, 2, x + 0.3, 2.0).unwrap();
+                assert!(moved[1].0 < moved[2].0 && moved[2].0 < moved[3].0);
+                assert!((moved[2].0 - x).abs() < 1e-9);
+                assert!((moved[2].1 - 2.0).abs() < 1e-9);
+            }
+        }
     }
 
     #[test]

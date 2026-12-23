@@ -10,15 +10,32 @@ use crate::limits::{Cap, Limits};
 /// become is within the limits.
 pub(crate) fn parse(text: &[u8], limits: &Limits) -> Result<Value, GlbError> {
     Cap::JsonBytes.hold(text.len(), limits.json_bytes)?;
-    let (values, objects) = count(text);
-    Cap::JsonValues.hold(values, limits.json_values)?;
-    Cap::JsonValues.hold(objects, limits.json_objects)?;
+    parse_any_length(text, limits)
+}
+
+/// As [`parse`], for text that may be long because files are written into
+/// it.
+pub(crate) fn parse_any_length(text: &[u8], limits: &Limits) -> Result<Value, GlbError> {
+    hold_values(text, limits)?;
     let root: Value =
         serde_json::from_slice(text).map_err(|error| GlbError::Json(error.to_string()))?;
     if !root.is_object() {
         return Err(GlbError::Damaged("its scene description is empty"));
     }
     Ok(root)
+}
+
+/// Refuses what [`parse`] would for its size.
+pub(crate) fn hold(text: &[u8], limits: &Limits) -> Result<(), GlbError> {
+    Cap::JsonBytes.hold(text.len(), limits.json_bytes)?;
+    hold_values(text, limits)
+}
+
+fn hold_values(text: &[u8], limits: &Limits) -> Result<(), GlbError> {
+    let (values, objects) = count(text);
+    Cap::JsonValues.hold(values, limits.json_values)?;
+    Cap::JsonValues.hold(objects, limits.json_objects)?;
+    Ok(())
 }
 
 /// At least as many values and objects as `text` holds: every value but the

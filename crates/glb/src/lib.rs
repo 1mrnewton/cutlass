@@ -22,10 +22,13 @@
 //!
 //! [`Model::pose`] says where everything stands at a moment of an animation.
 //!
+//! [`pack`] puts a `.gltf` and the files beside it into one GLB file.
+//!
 //! Skipped: points and lines, cameras, lights, and any other extension the
 //! file says it can do without. Refused by name: compressed geometry (Draco
 //! and meshopt) and Basis textures with no plain copy beside them, any other
-//! extension the file requires, glTF 1.0, and parts kept in other files.
+//! extension the file requires, glTF 1.0, a GLB file with parts in other
+//! files, and a `.gltf` that names a file outside its own folder.
 
 #![forbid(unsafe_code)]
 
@@ -42,8 +45,10 @@ mod math;
 mod mesh;
 mod model;
 mod nodes;
+mod pack;
 mod pose;
 mod reach;
+mod side;
 mod tangent;
 #[cfg(feature = "test-support")]
 pub mod testing;
@@ -55,4 +60,5 @@ pub use model::{
     Material, Mesh, Model, Morph, Node, Primitive, Sampler, Skin, Target, Texture, TextureUse,
     Track, UvTransform, Wrap,
 };
+pub use pack::{pack, pack_text, pack_within};
 pub use pose::{Play, Pose, PosedDraw};

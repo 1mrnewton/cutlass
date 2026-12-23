@@ -12,7 +12,10 @@ use crate::limits::{Cap, Limits};
 use crate::material::Wanted;
 use crate::{GlbError, Image, json};
 
-const KTX2: &[u8] = b"\xabKTX 20\xbb";
+const PNG: &str = "image/png";
+const JPEG: &str = "image/jpeg";
+const WEBP: &str = "image/webp";
+const KTX2: &str = "image/ktx2";
 
 enum Kind {
     Png,
@@ -78,30 +81,45 @@ fn bytes<'a>(
     document.view(view).map(|(bytes, _)| bytes.into())
 }
 
+/// The media type of a picture by its first bytes.
+pub(crate) fn mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some(PNG)
+    } else if bytes.starts_with(b"\xff\xd8") {
+        Some(JPEG)
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some(WEBP)
+    } else {
+        bytes.starts_with(b"\xabKTX 20\xbb").then_some(KTX2)
+    }
+}
+
 /// The kind of picture by its first bytes, whatever the file calls it, and
 /// its width and height.
 fn header(bytes: &[u8]) -> Result<(Kind, u32, u32), GlbError> {
     let cut = || GlbError::Texture("it is cut short".to_owned());
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        let size = bytes.get(16..24).ok_or_else(cut)?;
-        let (width, height) = size.split_at(4);
-        let read = |part: &[u8]| {
-            part.iter()
-                .fold(0_u32, |sum, byte| sum << 8 | u32::from(*byte))
-        };
-        Ok((Kind::Png, read(width), read(height)))
-    } else if bytes.starts_with(b"\xff\xd8") {
-        let info = cutlass_jpeg::read_jpeg_info(bytes).map_err(texture)?;
-        Ok((Kind::Jpeg, info.width, info.height))
-    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        let (width, height) = webp_size(bytes).ok_or_else(cut)?;
-        Ok((Kind::Webp, width, height))
-    } else if bytes.starts_with(KTX2) {
-        Err(GlbError::BasisTextures)
-    } else {
-        Err(GlbError::Texture(
+    match mime(bytes) {
+        Some(PNG) => {
+            let size = bytes.get(16..24).ok_or_else(cut)?;
+            let (width, height) = size.split_at(4);
+            let read = |part: &[u8]| {
+                part.iter()
+                    .fold(0_u32, |sum, byte| sum << 8 | u32::from(*byte))
+            };
+            Ok((Kind::Png, read(width), read(height)))
+        }
+        Some(JPEG) => {
+            let info = cutlass_jpeg::read_jpeg_info(bytes).map_err(texture)?;
+            Ok((Kind::Jpeg, info.width, info.height))
+        }
+        Some(WEBP) => {
+            let (width, height) = webp_size(bytes).ok_or_else(cut)?;
+            Ok((Kind::Webp, width, height))
+        }
+        Some(KTX2) => Err(GlbError::BasisTextures),
+        _ => Err(GlbError::Texture(
             "it is not a PNG, JPEG or WebP picture".to_owned(),
-        ))
+        )),
     }
 }
 

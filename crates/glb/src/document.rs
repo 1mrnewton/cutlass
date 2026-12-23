@@ -139,7 +139,7 @@ fn word(bytes: &[u8], at: usize) -> Option<usize> {
     usize::try_from(u32::from_le_bytes(*word)).ok()
 }
 
-fn check_version(root: &Value) -> Result<(), GlbError> {
+pub(crate) fn check_version(root: &Value) -> Result<(), GlbError> {
     let asset = root.get("asset").ok_or(GlbError::Field("asset"))?;
     let major = |key| -> Result<Option<u32>, GlbError> {
         json::text(asset, key)?
@@ -161,7 +161,7 @@ fn check_version(root: &Value) -> Result<(), GlbError> {
     }
 }
 
-fn check_required(root: &Value) -> Result<(), GlbError> {
+pub(crate) fn check_required(root: &Value) -> Result<(), GlbError> {
     let mut unread = None;
     for item in json::list(root, "extensionsRequired")? {
         let name = item.as_str().ok_or(GlbError::Field("extensionsRequired"))?;

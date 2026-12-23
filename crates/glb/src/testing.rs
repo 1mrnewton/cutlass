@@ -127,6 +127,36 @@ impl Glb {
         self.push("textures", json!({"source": image}))
     }
 
+    /// The same model as a `.gltf`: its text, and the files that go beside
+    /// it by name. The buffer is `scene.bin`; each image kept in the buffer
+    /// becomes `textures/image N`, whatever it is.
+    #[must_use]
+    pub fn apart(&self) -> (Vec<u8>, Vec<(String, Vec<u8>)>) {
+        let mut json = self.json.clone();
+        let mut files = Vec::new();
+        if !self.bin.is_empty() {
+            json["buffers"] = json!([{"byteLength": self.bin.len(), "uri": "scene.bin"}]);
+            files.push(("scene.bin".to_owned(), self.bin.clone()));
+        }
+        let views = &self.json["bufferViews"];
+        let images = json.get_mut("images").and_then(Value::as_array_mut);
+        for (at, image) in images.into_iter().flatten().enumerate() {
+            let Some(view) = image["bufferView"].as_u64() else {
+                continue;
+            };
+            let view = &views[view as usize];
+            let part = |key| view[key].as_u64().unwrap_or(0) as usize;
+            let start = part("byteOffset");
+            let bytes = self.bin.get(start..start + part("byteLength"));
+            files.push((
+                format!("textures/image {at}"),
+                bytes.unwrap_or(&[]).to_vec(),
+            ));
+            *image = json!({"uri": format!("textures/image%20{at}")});
+        }
+        (json.to_string().into_bytes(), files)
+    }
+
     /// The file.
     #[must_use]
     pub fn bytes(&self) -> Vec<u8> {

@@ -38,8 +38,15 @@ pub enum GlbError {
     /// The file cannot be shown without an extension this crate does not
     /// read. The name is cut to printable characters.
     Extension(String),
-    /// Part of the model is in another file.
+    /// Part of a GLB file's model is in another file.
     SideFile,
+    /// A `.gltf` names a file outside its own folder, or an address on the
+    /// web. The address, cut to printable characters.
+    Outside(String),
+    /// A file a `.gltf` names is not there. As the `.gltf` calls it.
+    Missing(String),
+    /// A file, or one a `.gltf` names, could not be read: its name and why.
+    Unreadable(String, String),
     /// A texture this crate could not decode: why.
     Texture(String),
     /// No triangles are in the scene, or none has any size.
@@ -79,6 +86,19 @@ impl fmt::Display for GlbError {
             Self::SideFile => formatter.write_str(
                 "this model keeps part of itself in another file; export it again as one GLB file",
             ),
+            Self::Outside(name) => write!(
+                formatter,
+                "this model asks for {name:?}, which is outside its own folder; \
+                 export it again as one GLB file"
+            ),
+            Self::Missing(name) => write!(
+                formatter,
+                "this model needs {name:?}, which is missing; put it back beside the model, \
+                 or export the model again as one GLB file"
+            ),
+            Self::Unreadable(name, reason) => {
+                write!(formatter, "{name:?} cannot be read: {reason}")
+            }
             Self::Texture(reason) => {
                 write!(
                     formatter,

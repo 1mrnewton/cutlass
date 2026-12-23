@@ -765,6 +765,11 @@ impl Encoder for VideoEncoder {
         self.header = header;
         let packets = self.packets(&samples?);
         self.times.clear();
+        // Without its settings the file has nothing to open a decoder with
+        // and plays nowhere.
+        if packets.is_ok() && !self.attached {
+            return Err(refused());
+        }
         packets
     }
 
@@ -870,9 +875,8 @@ impl VideoEncoder {
         };
         if keyframe && !self.attached {
             // An encoder may name them in its output type only once it has
-            // encoded something, without a stream change. Without them the
-            // file has no decoder settings and plays nowhere, so it is not
-            // written.
+            // encoded something, without a stream change, or with a later
+            // keyframe. `drain` refuses a stream that never got them.
             let config = self
                 .kind
                 .write_config(&sets)
@@ -882,10 +886,11 @@ impl VideoEncoder {
                         com::output_current_type(self.transform.mft()).map_err(|_| refused())?;
                     self.kind
                         .write_config(&sequence_header(self.kind, &current))
-                })
-                .map_err(|_| refused())?;
-            packet.side.push(SideData::Config(config));
-            self.attached = true;
+                });
+            if let Ok(config) = config {
+                packet.side.push(SideData::Config(config));
+                self.attached = true;
+            }
         }
         Ok(Some(packet))
     }

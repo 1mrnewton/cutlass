@@ -1110,8 +1110,7 @@ where
     ) -> Result<String, ToolError> {
         let dry_run = input.mode == ApplyMode::DryRun;
         check_imports(&mut self.media, &mut input.requests, dry_run, wrote)?;
-        let draft = self.draft.session().draft();
-        check_motions(&mut self.media, draft, &input.requests)?;
+        check_motions(&mut self.media, self.draft.session(), &input.requests)?;
         let focus = self.focus_on_faces(&mut input);
         self.draft
             .apply(input)
@@ -2425,13 +2424,16 @@ fn whole_model(
 
 /// Refuse a `set_model` that names an animation its file does not have, and
 /// say which it has: the clip would play the first in its place, and nothing
-/// would say so. A clip that is not there, or whose file is not, is left to
+/// would say so. The file is the one the clip plays once the requests before
+/// it are made. A clip that is not there, or whose file is not, is left to
 /// the session and to the picture.
 fn check_motions(
     media: &mut impl Media,
-    draft: &Draft,
+    session: &cutlass_session::Session,
     requests: &[Request],
 ) -> Result<(), ToolError> {
+    let mut trial = None;
+    let mut applied = 0;
     for (index, request) in requests.iter().enumerate() {
         let Request::SetModel {
             segment_id,
@@ -2446,7 +2448,16 @@ fn check_motions(
         else {
             continue;
         };
-        let Some(path) = model_file(draft, &requests[..index], segment_id) else {
+        let trial = trial.get_or_insert_with(|| session.clone());
+        if trial
+            .apply(trial.revision(), &requests[applied..index])
+            .is_err()
+        {
+            // The session says which request it was, and why.
+            return Ok(());
+        }
+        applied = index;
+        let Some(path) = model_file(trial.draft(), segment_id) else {
             continue;
         };
         let Ok(info) = media.probe(path) else {
@@ -2470,42 +2481,16 @@ fn check_motions(
     Ok(())
 }
 
-/// The file of the 3D model the clip `id` shows, as `before` and the draft
-/// have it.
-fn model_file<'a>(draft: &'a Draft, before: &'a [Request], id: &SegmentId) -> Option<&'a str> {
-    let placed = before.iter().rev().find_map(|request| match request {
-        Request::Place { segment, .. } if segment.id == *id => Some(&segment.material_id),
-        _ => None,
-    });
-    let material = placed.or_else(|| {
-        draft
-            .tracks
-            .iter()
-            .flat_map(|track| &track.segments)
-            .find(|segment| segment.id == *id)
-            .map(|segment| &segment.material_id)
-    })?;
-    let imported = before.iter().rev().find_map(|request| match request {
-        Request::Import {
-            medium: cutlass_session::ImportedMedium::Video(video),
-        } if video.id == *material => Some((video.is_model(), video.path.as_str())),
-        Request::LinkMedia {
-            material_id, path, ..
-        } if material_id == material => {
-            let named = Path::new(path).extension();
-            Some((
-                named.is_some_and(|named| named.eq_ignore_ascii_case("glb")),
-                path.as_str(),
-            ))
-        }
-        _ => None,
-    });
-    let (model, path) = imported.or_else(|| {
-        let mut videos = draft.materials.videos.iter();
-        let video = videos.find(|video| video.id == *material)?;
-        Some((video.is_model(), video.path.as_str()))
-    })?;
-    model.then_some(path)
+/// The file of the 3D model the clip `id` shows in `draft`.
+fn model_file<'a>(draft: &'a Draft, id: &SegmentId) -> Option<&'a str> {
+    let segment = draft
+        .tracks
+        .iter()
+        .flat_map(|track| &track.segments)
+        .find(|segment| segment.id == *id)?;
+    let mut videos = draft.materials.videos.iter();
+    let video = videos.find(|video| video.id == segment.material_id)?;
+    video.is_model().then_some(video.path.as_str())
 }
 
 /// The most animations of one file a caller is told of.
@@ -4697,14 +4682,22 @@ mod tests {
     }
 
     impl Media for Models {
-        fn probe(&mut self, _: &str) -> Result<MediaInfo, String> {
+        fn probe(&mut self, path: &str) -> Result<MediaInfo, String> {
+            let mut animations = vec![("Walk".to_owned(), 1_200_000), ("Run".to_owned(), 700_000)];
+            if path.contains("many") {
+                animations.push(("Jump".to_owned(), 500_000));
+            }
             Ok(MediaInfo {
-                kind: "model".to_owned(),
+                kind: if path.contains("film") {
+                    "video".to_owned()
+                } else {
+                    "model".to_owned()
+                },
                 duration_us: 3_000_000,
                 width: 500,
                 height: 1000,
                 streams: Vec::new(),
-                animations: vec![("Walk".to_owned(), 1_200_000), ("Run".to_owned(), 700_000)],
+                animations,
             })
         }
 
@@ -4881,6 +4874,77 @@ mod tests {
         for right in [0.into(), 1.into(), "none".into()] {
             send(&mut registry, false, serde_json::json!([set(right)])).unwrap();
         }
+    }
+
+    /// Imports `path` as the material `id`.
+    fn bring(id: &str, path: &str) -> serde_json::Value {
+        serde_json::json!({"op": "import", "medium": {"video": {"id": id, "path": path}}})
+    }
+
+    /// Puts the material `id` on the timeline as a clip of the same name.
+    fn put(id: &str) -> serde_json::Value {
+        serde_json::json!({"op": "place", "track_id": "main", "segment": {
+            "id": id, "material_id": id,
+            "target_timerange": {"start": 0, "duration": 3_000_000}}})
+    }
+
+    fn play(id: &str, animation: u32) -> serde_json::Value {
+        serde_json::json!({"op": "set_model", "segment_id": id, "animation": animation})
+    }
+
+    #[test]
+    fn an_animation_is_looked_for_in_the_file_the_clip_plays_by_then() {
+        for replace in ["replace_media", "replace_media_everywhere"] {
+            let temp = Temp::new();
+            let mut registry = models(&temp);
+            let mut films = models(&temp);
+            let (few, many) = (
+                bring("few", "/media/few.glb"),
+                bring("many", "/media/many.glb"),
+            );
+            let film = bring("film", "/media/film.mp4");
+            let start = serde_json::json!([few, many, put("few")]);
+            send(&mut registry, false, start).unwrap();
+            let start = serde_json::json!([few, film, put("film")]);
+            send(&mut films, false, start).unwrap();
+            let swap = |clip: &str, to: &str| serde_json::json!({"op": replace, "segment_id": clip, "material_id": to});
+            // The file it goes to has the number, and the one it had does not.
+            let there = serde_json::json!([swap("few", "many"), play("few", 2)]);
+            send(&mut registry, true, there.clone()).unwrap();
+            send(&mut registry, false, there).unwrap();
+            // And the other way round.
+            let back = serde_json::json!([swap("few", "few"), play("few", 2)]);
+            let why = send(&mut registry, false, back).unwrap_err();
+            assert!(
+                why.contains("request 1 set_model: few.glb has no animation 2"),
+                "{why}"
+            );
+            // A clip that was a film until then.
+            let filmed = serde_json::json!([swap("film", "few"), play("film", 2)]);
+            let why = send(&mut films, false, filmed).unwrap_err();
+            assert!(why.contains("few.glb has no animation 2"), "{why}");
+        }
+    }
+
+    #[test]
+    fn an_animation_is_looked_for_behind_a_cut_and_a_new_link_of_the_same_call() {
+        let temp = Temp::new();
+        let mut registry = models(&temp);
+        let start = serde_json::json!([bring("few", "/media/few.glb"), put("few")]);
+        send(&mut registry, false, start).unwrap();
+        let split = serde_json::json!({
+            "op": "split", "segment_id": "few", "at": 1_000_000, "right_id": "late"});
+        let cut = |number: u32| serde_json::json!([split, play("late", number)]);
+        let why = send(&mut registry, false, cut(2)).unwrap_err();
+        assert!(why.contains("few.glb has no animation 2"), "{why}");
+        send(&mut registry, true, cut(1)).unwrap();
+        let link = serde_json::json!({"op": "link_media", "material_id": "few",
+            "path": "/media/many.glb", "width": 0, "height": 0, "duration": 3_000_000});
+        let linked = serde_json::json!([link, split, play("late", 2)]);
+        send(&mut registry, false, linked).unwrap();
+        // A clip that is not there is the session's to refuse.
+        let why = send(&mut registry, false, serde_json::json!([play("gone", 9)])).unwrap_err();
+        assert!(!why.contains("has no animation"), "{why}");
     }
 
     #[test]

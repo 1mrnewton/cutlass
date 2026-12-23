@@ -263,7 +263,7 @@ fn model_request(segment_id: SegmentId, now: &ModelLook, wanted: &ModelLook) -> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::path::Path;
 
     use cutlass_decode::CodecId;
@@ -301,7 +301,7 @@ mod tests {
         draft
     }
 
-    fn open(temp: &Temp) -> Shell {
+    pub(crate) fn open(temp: &Temp) -> Shell {
         Folder::new(draft()).save(&temp.path).unwrap();
         std::fs::write(temp.path.join("car.glb"), triangle().bytes()).unwrap();
         let mut desktop = shell();
@@ -461,7 +461,7 @@ mod tests {
 
     /// A device as the window's; `None` on a machine with no GPU, which is a
     /// failure where [`cutlass_render::REQUIRE_GPU`] is set.
-    fn window_gpu() -> Option<eframe::egui_wgpu::RenderState> {
+    pub(crate) fn window_gpu() -> Option<eframe::egui_wgpu::RenderState> {
         let required = std::env::var_os(cutlass_render::REQUIRE_GPU).is_some();
         gpu_on(eframe::wgpu::Backends::all(), required)
     }

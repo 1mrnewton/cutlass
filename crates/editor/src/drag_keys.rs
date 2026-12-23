@@ -1,6 +1,7 @@
 //! Keys held while dragging: Shift keeps a move on one axis, and the
 //! primary key (Command on a Mac, Control elsewhere) lets go of every snap
-//! for as long as it is held.
+//! for as long as it is held. Option (Alt elsewhere) makes the edge between
+//! two touching clips do the other of its two edits: roll or trim.
 
 /// What the keys held during a drag ask of it. Nothing held asks nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -9,6 +10,8 @@ pub struct DragKeys {
     pub lock_axis: bool,
     /// Snap to nothing.
     pub no_snap: bool,
+    /// Roll a cut that trims by itself, and trim one that rolls.
+    pub other_edge: bool,
 }
 
 impl DragKeys {

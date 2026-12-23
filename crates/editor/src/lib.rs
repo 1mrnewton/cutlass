@@ -42,11 +42,13 @@ mod lane;
 mod library;
 mod mask;
 mod media_place;
+mod multicam;
 mod other_names;
 mod pen;
 mod project_choices;
 mod reorder;
 mod ripple;
+mod roll_drag;
 mod row_group;
 mod ruler;
 mod saved_grade;
@@ -163,6 +165,10 @@ pub use mask::{
     mask_edit_requests, mask_handles, mask_pick, pen_art, text_box,
 };
 pub use media_place::{MediaPlace, extract_request, media_requests, sound_row};
+pub use multicam::{
+    AngleTake, MulticamMiss, MulticamPlan, PlacedTake, PlannedAngles, multicam_angles,
+    multicam_plan,
+};
 pub use other_names::{Shelved, font_rank, shelf_rank};
 pub use pen::{
     FREEHAND_TOLERANCE, PEN_DRAG_MIN, PenPath, PenPress, STROKE_COLORS, STROKE_WIDTHS, freehand,
@@ -175,6 +181,7 @@ pub use project_choices::{
 };
 pub use reorder::{place_of, reorder_start};
 pub use ripple::{close_gap, gap_at, ripple_delete};
+pub use roll_drag::{RollGesture, RollPlan, one_multicam, roll_gesture, touching};
 pub use row_group::{
     GroupedRow, KindLine, RowGroup, StackClip, focus_after_select, grouped_rows, kind_lines,
     merge_spans, off_bits, row_group, row_off, row_rank, stack_clips,

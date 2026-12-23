@@ -37,12 +37,23 @@ pub fn snap(
     threshold: Micros,
     ignore: Option<&SegmentId>,
 ) -> Option<SnapTarget> {
+    snap_past(draft, time, playhead, threshold, ignore.as_slice())
+}
+
+/// [`snap`], with every segment of `ignore` out of the search.
+pub(crate) fn snap_past(
+    draft: &Draft,
+    time: Micros,
+    playhead: Micros,
+    threshold: Micros,
+    ignore: &[&SegmentId],
+) -> Option<SnapTarget> {
     let limit = u64::try_from(threshold.0).ok()?;
     let mut best: Option<Best> = None;
     consider(&mut best, playhead, SnapKind::Playhead, time.0, limit);
     for track in &draft.tracks {
         for segment in &track.segments {
-            if ignore.is_some_and(|id| id == &segment.id) {
+            if ignore.contains(&&segment.id) {
                 continue;
             }
             collect_segment(draft, segment, &mut best, time.0, limit);

@@ -25,7 +25,7 @@ impl fmt::Display for ClipLoudnessError {
         match self {
             Self::NoClip => formatter.write_str("no clip on the timeline has that id"),
             Self::NoLoudness => formatter.write_str(
-                "the clip is too short or too quiet to measure, or has no sound of its own",
+                "the clip is too short or too quiet to measure, or nothing is heard while it plays",
             ),
             Self::Mix(error) => write!(formatter, "the clip's sound could not be read: {error}"),
         }

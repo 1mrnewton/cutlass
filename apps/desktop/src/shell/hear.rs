@@ -81,6 +81,9 @@ impl Shell {
         let end = start_us.saturating_add(duration_us);
         let draft = self.session_draft()?;
         let mut clips: Vec<(HeardClip, std::path::PathBuf)> = Vec::new();
+        // What the cuts of multi-camera clips sound, heard as one stretch
+        // where one file runs on under several of them.
+        let mut angles: Vec<HeardClip> = Vec::new();
         for track in &draft.tracks {
             if track.attribute.contains(TrackAttribute::MUTE) {
                 continue;
@@ -97,11 +100,20 @@ impl Shell {
                 if !segment.visible || to <= start_us || from >= end {
                     continue;
                 }
-                if let Ok(clip) = cutlass_transcription::heard_clip(draft, &segment.id)
-                    && let Ok(file) = self.sound_file(&clip.path)
-                {
-                    clips.push((clip, file));
+                let Ok(sound) = cutlass_transcription::heard_sound(draft, &segment.id) else {
+                    continue;
+                };
+                if sound.clip.path.is_empty() {
+                    angles.extend(sound.parts);
+                } else if let Ok(file) = self.sound_file(&sound.clip.path) {
+                    clips.push((sound.clip, file));
                 }
+            }
+        }
+        for part in cutlass_transcription::run_on(angles) {
+            let plays = part.target.start.0 < end && part.target.end().0 > start_us;
+            if plays && let Ok(file) = self.sound_file(&part.path) {
+                clips.push((part, file));
             }
         }
         if clips.is_empty() {

@@ -385,6 +385,15 @@ fn an_agent_syncs_cuts_and_exports_a_multi_camera_edit() {
         made.contains(&format!(" sound={sound} follow=false angles=4")),
         "{made}"
     );
+    // Its kept sound is heard, for its words and for its loudness. Where the
+    // speech model is not on this machine, the answer says that instead.
+    if let Err(why) = mcp.tool("speech_start", json!({"input":"0 9000000"})) {
+        assert!(!why.contains("nothing with sound"), "{why}");
+    }
+    let level = mcp.input("audio_normalize", "cam lufs=-20");
+    assert!(level.contains("cam lufs="), "{level}");
+    let revision = mcp.revision().to_string();
+    mcp.input("draft_undo", &revision);
     let track = word_after(&made, "track=");
     let uncut = mcp.input("draft_query", &format!("track {track}"));
 

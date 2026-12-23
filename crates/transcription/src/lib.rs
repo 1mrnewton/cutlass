@@ -16,6 +16,7 @@
 
 #![forbid(unsafe_code)]
 
+mod angles;
 mod captions;
 mod checkpoint;
 mod conformer;
@@ -52,6 +53,7 @@ pub fn weights_missing(what: &str) {
 }
 mod words;
 
+pub use angles::{HeardSound, heard_sound, run_on, words_of_parts};
 pub use captions::{
     HeardClip, HeardMiss, caption_requests, caption_row, caption_source, heard_clip, lines_on_clip,
     recaption_requests, rerun_requests, words_on_timeline,

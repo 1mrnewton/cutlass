@@ -6859,7 +6859,9 @@ const INSPECTED: &str = "inspector-clip";
 /// Whether a field's typing lands: it lost focus on the clip it was typed
 /// for, and not because Escape was pressed. A click on another clip moves
 /// the selection before the field reports losing focus, so the clip is
-/// remembered while the field has focus.
+/// remembered while the field has focus. egui says a field lost focus for
+/// two frames, and by the second the field shows what was stored before: it
+/// is forgotten at the first, so the typing lands once.
 fn commits(ui: &Ui, response: &egui::Response) -> bool {
     let clip: String = ui
         .ctx()
@@ -6875,7 +6877,7 @@ fn commits(ui: &Ui, response: &egui::Response) -> bool {
     }
     let typed_for: Option<String> = ui.ctx().data_mut(|data| data.remove_temp(owner));
     let escaped = ui.input(|input| input.key_pressed(egui::Key::Escape));
-    !escaped && typed_for.is_none_or(|typed_for| typed_for == clip)
+    !escaped && typed_for.is_some_and(|typed_for| typed_for == clip)
 }
 
 /// The label column of the project's details.

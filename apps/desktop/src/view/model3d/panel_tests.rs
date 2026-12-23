@@ -254,6 +254,41 @@ fn a_dial_is_sent_once_when_the_pointer_lets_go() {
     }
 }
 
+fn number_field<'a>(harness: &'a Window, name: &'a str) -> egui_kittest::Node<'a> {
+    harness.get_by_role_and_label(accesskit::Role::TextInput, name)
+}
+
+/// Type `text` into the box called `name`.
+fn type_in(harness: &mut Window, name: &str, text: &str) {
+    number_field(harness, name).click();
+    harness.run_steps(2);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run_steps(1);
+    number_field(harness, name).type_text(text);
+    harness.run_steps(1);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+}
+
+/// egui tells a field twice that it lost focus. The second time the box
+/// shows the number from before again, which must not be sent.
+#[test]
+fn a_typed_number_stays_and_an_escaped_one_is_left_out() {
+    let folder = project("typed", &[], false);
+    let mut harness = window(open(&folder), "robot", TALL);
+    type_in(&mut harness, "Light angle in degrees", "30");
+    assert_eq!(look(&harness).light_angle, 30.0);
+    undoes_in_one(&mut harness);
+
+    number_field(&harness, "Light angle in degrees").click();
+    harness.run_steps(2);
+    number_field(&harness, "Light angle in degrees").type_text("45");
+    harness.run_steps(1);
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(3);
+    assert_eq!(look(&harness), ModelLook::default());
+}
+
 #[test]
 fn the_sections_own_reset_puts_everything_back_in_one_step() {
     let folder = project("reset", &["Walk"], false);

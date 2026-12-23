@@ -125,7 +125,8 @@ impl EdgeField {
 }
 
 /// `segment`'s edge at `time` when it has one to draw: a video, photo or
-/// compound clip's. A frameless compound has no box, so no edge.
+/// compound clip's. A frameless compound and a 3D model have no box, so no
+/// edge.
 pub(crate) fn look(draft: &Draft, segment: &Segment, time: Micros) -> Option<ClipEdgeLook> {
     // Most clips have none: nothing more is looked up for them.
     let keyed = segment
@@ -139,6 +140,9 @@ pub(crate) fn look(draft: &Draft, segment: &Segment, time: Micros) -> Option<Cli
         draft.materials.get(segment.material_id.as_str()),
         Some(MaterialRef::Video(_) | MaterialRef::Draft(_))
     ) {
+        return None;
+    }
+    if crate::model3d::shows_model(draft, segment) {
         return None;
     }
     let look = cutlass_model::clip_edge_at(segment, &draft.keyframe_graph_list, time);

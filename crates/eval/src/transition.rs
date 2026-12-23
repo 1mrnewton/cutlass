@@ -21,7 +21,9 @@ use cutlass_compositor::{Device, crossfade};
 use cutlass_effects::{
     PackageKind, PackageStore, Transition, TransitionKind, entry, load_transition, mix_transition,
 };
-use cutlass_model::{Draft, MaterialRef, MaterialTransition, Micros, Segment, TrackAttribute};
+use cutlass_model::{
+    Draft, MaterialRef, MaterialTransition, Micros, Segment, TimeRange, TrackAttribute,
+};
 use cutlass_picture::CpuBytes;
 
 use crate::EvalError;
@@ -139,6 +141,13 @@ pub(crate) fn prepare<D: Device>(
             edges.insert((track, segment), edge);
         }
         let side = match draft.materials.get(partner.material_id.as_str()) {
+            Some(MaterialRef::Video(video)) if video.is_model() => {
+                if !pass.gpu {
+                    return Err(EvalError::Model(partner.id.clone()));
+                }
+                crate::model3d::placed_model(draft, partner, when, canvas, pass.clips)
+                    .map(|placed| Side::Gpu(placed.gpu()))
+            }
             Some(MaterialRef::Video(_)) if pass.gpu => {
                 video_side(draft, partner, pass.media, canvas, when, pass.clips).map(Side::Gpu)
             }
@@ -285,6 +294,16 @@ pub(crate) fn first_drawn(draft: &Draft, track: usize, place: usize) -> Option<M
         .and_then(|previous| window_from(draft, track, previous))
         .filter(|window| window.incoming == place);
     Some(into.map_or(start, |window| Micros(window.start)))
+}
+
+/// When segment `place` of track `track` is drawn: its own time, and what
+/// the transitions into it and out of it show of it past its ends.
+pub(crate) fn drawn_span(draft: &Draft, track: usize, place: usize) -> Option<TimeRange> {
+    let own = &draft.tracks.get(track)?.segments.get(place)?.target;
+    let start = first_drawn(draft, track, place)?;
+    let end = own.start.0.checked_add(own.duration.0)?;
+    let end = window_from(draft, track, place).map_or(end, |window| end.max(window.end));
+    Some(TimeRange::new(start.0, end.checked_sub(start.0)?))
 }
 
 struct Window {

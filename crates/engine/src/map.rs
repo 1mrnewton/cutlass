@@ -222,12 +222,15 @@ pub fn media_path<'a>(draft: &'a Draft, segment: &Segment) -> Option<&'a str> {
 
 /// Whether the mix should read this segment.
 ///
-/// A graphic is silent, and so is a deactivated clip. A picture whose own
+/// A graphic is silent, and so are a 3D model and a deactivated clip. A picture whose own
 /// sound has been taken off it is silent too: its material says so, or,
 /// in a draft from before that mark, its sound sits on a linked clip.
 #[must_use]
 pub fn contributes_sound(draft: &Draft, segment: &Segment) -> bool {
     if !segment.visible || is_graphic(draft, segment) {
+        return false;
+    }
+    if matches!(material(draft, segment), Some(MaterialRef::Video(video)) if video.is_model()) {
         return false;
     }
     !original_sound_is_separate(draft, segment)
@@ -308,8 +311,9 @@ fn material<'a>(draft: &'a Draft, segment: &Segment) -> Option<MaterialRef<'a>> 
 fn freeze_timestamp(draft: &Draft, segment: &Segment) -> Option<Micros> {
     match material(draft, segment) {
         // A still saved from a freeze keeps the hold as a record of its
-        // frame; the picture is already that frame.
-        Some(MaterialRef::Video(video)) if video.kind != "photo" => {
+        // frame; the picture is already that frame. A 3D model has no such
+        // picture: it is held at that moment of its animation.
+        Some(MaterialRef::Video(video)) if video.kind != "photo" || video.is_model() => {
             video.freeze.as_ref().map(|freeze| freeze.timestamp)
         }
         _ => None,

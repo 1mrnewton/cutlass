@@ -32,6 +32,7 @@ mod mask_art;
 mod matte;
 mod media;
 mod model3d;
+mod model_store;
 mod nest;
 mod nested;
 mod reframe;
@@ -87,7 +88,8 @@ pub use matte::{
     subject_matting,
 };
 pub use media::OpenClips;
-pub use model3d::model_layer;
+pub use model_store::model_problem;
+pub use model3d::{model_clips, model_layer, model_name, model_path, shows_model};
 pub use nested::{Missing, NestedClip, nested_clips};
 pub use reframe::{REFRAME_MODEL, REFRAME_RATE, ReframeAsk, reframe_ask};
 pub use relight::{RELIGHT_MODEL, RelightAsk, missing_depths, relight_ask};

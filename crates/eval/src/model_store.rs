@@ -1,0 +1,411 @@
+//! The 3D models this process has read, each file once.
+//!
+//! A model's file may be large and is read whole, so it is read off the
+//! thread that draws: a preview is told it is not here yet and draws again,
+//! an export waits. The store itself holds no model, only where one is while
+//! somebody does: [`Models`] keeps those of one open draft, across its
+//! revisions and shared with its compounds, so an edit elsewhere never reads
+//! a file again and closing the project lets them go. A file that did not
+//! read is remembered with why, until it changes on disk.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::time::SystemTime;
+
+use cutlass_glb::Model;
+use cutlass_glb::limits::Limits;
+use cutlass_model::{Draft, Micros, TimeRange};
+
+/// The most files read at once off the caller's thread. A model takes many
+/// times its file while it is read.
+const READERS: usize = 2;
+
+/// Why a file could not be tried at all, or a reader stopped short.
+const UNREADABLE: &str = "the file could not be read";
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Which file a path names now: a copy put in its place is another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stamp {
+    length: u64,
+    modified: Option<SystemTime>,
+}
+
+impl Stamp {
+    /// `None` when there is no file at `path`.
+    fn of(path: &Path) -> Option<Self> {
+        let about = std::fs::metadata(path).ok()?;
+        about.is_file().then(|| Self {
+            length: about.len(),
+            modified: about.modified().ok(),
+        })
+    }
+}
+
+type Made = Result<Arc<Model>, String>;
+
+/// One reading of a file, held by everyone who waits for it.
+#[derive(Default)]
+struct Job {
+    made: Mutex<Option<Made>>,
+    done: Condvar,
+}
+
+impl Job {
+    fn finish(&self, made: Made) {
+        locked(&self.made).get_or_insert(made);
+        self.done.notify_all();
+    }
+
+    fn made(&self) -> Option<Made> {
+        locked(&self.made).clone()
+    }
+
+    fn wait(&self) -> Made {
+        let mut made = locked(&self.made);
+        loop {
+            match made.as_ref() {
+                Some(made) => return made.clone(),
+                None => {
+                    made = self.done.wait(made).unwrap_or_else(PoisonError::into_inner);
+                }
+            }
+        }
+    }
+}
+
+/// Answers those who wait even if the reader never got to an answer.
+struct Answering(Arc<Job>);
+
+impl Drop for Answering {
+    fn drop(&mut self) {
+        self.0.finish(Err(UNREADABLE.to_owned()));
+    }
+}
+
+enum Entry {
+    Reading(Arc<Job>),
+    Read(Weak<Model>),
+    Failed(String),
+}
+
+#[derive(Default)]
+struct Store {
+    files: HashMap<PathBuf, (Stamp, Entry)>,
+    /// How often each file was read, for tests.
+    #[cfg(test)]
+    reads: HashMap<PathBuf, usize>,
+}
+
+fn store() -> &'static Mutex<Store> {
+    static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
+    STORE.get_or_init(Mutex::default)
+}
+
+/// Places for [`READERS`], taken while a file is read off its caller's
+/// thread.
+struct Places {
+    taken: Mutex<usize>,
+    freed: Condvar,
+}
+
+pub(crate) struct Place;
+
+static PLACES: Places = Places {
+    taken: Mutex::new(0),
+    freed: Condvar::new(),
+};
+
+impl Place {
+    fn take() -> Self {
+        let mut taken = locked(&PLACES.taken);
+        while *taken >= READERS {
+            taken = PLACES
+                .freed
+                .wait(taken)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        *taken += 1;
+        Self
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut taken = locked(&PLACES.taken);
+        *taken = taken.saturating_sub(1);
+        drop(taken);
+        PLACES.freed.notify_one();
+    }
+}
+
+/// The model in the file at `path`, no more of it read than a model may
+/// take.
+fn read(path: &Path) -> Made {
+    let most = Limits::default().file_bytes as u64;
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take(most.saturating_add(1)).read_to_end(&mut bytes))
+        .map_err(|error| format!("{UNREADABLE}: {error}"))?;
+    Model::parse(&bytes)
+        .map(Arc::new)
+        .map_err(|error| error.to_string())
+}
+
+/// Reads `path` for `job` and leaves in the store what came of it.
+fn work(path: &Path, stamp: Stamp, job: Arc<Job>) {
+    let answering = Answering(job);
+    let made = read(path);
+    let kept = match &made {
+        Ok(model) => Entry::Read(Arc::downgrade(model)),
+        Err(reason) => {
+            cutlass_logger::warn!("3d model: {}: {reason}", path.display());
+            Entry::Failed(reason.clone())
+        }
+    };
+    answering.0.finish(made);
+    let mut store = locked(store());
+    // Unless the file changed meanwhile and is being read again.
+    if let Some(entry) = store.files.get_mut(path)
+        && entry.0 == stamp
+    {
+        entry.1 = kept;
+    }
+}
+
+/// How the file at `path`, as `stamp` says it is, stands: read, failed, or
+/// a job to wait for. With `wait` a file nobody has read is read on this
+/// thread, else on one of its own.
+fn ask(path: &Path, stamp: Stamp, wait: bool) -> Asked {
+    let job = {
+        let mut store = locked(store());
+        if let Some((known, entry)) = store.files.get(path)
+            && *known == stamp
+        {
+            match entry {
+                Entry::Reading(job) => return Asked::Reading(Arc::clone(job)),
+                Entry::Failed(reason) => return Asked::Made(Err(reason.clone())),
+                Entry::Read(model) => {
+                    if let Some(model) = model.upgrade() {
+                        return Asked::Made(Ok(model));
+                    }
+                }
+            }
+        }
+        // Files nobody holds any more need no entry.
+        store.files.retain(
+            |_, (_, entry)| !matches!(entry, Entry::Read(model) if model.strong_count() == 0),
+        );
+        let job = Arc::new(Job::default());
+        store.files.insert(
+            path.to_path_buf(),
+            (stamp, Entry::Reading(Arc::clone(&job))),
+        );
+        #[cfg(test)]
+        {
+            *store.reads.entry(path.to_path_buf()).or_default() += 1;
+        }
+        job
+    };
+    if wait {
+        work(path, stamp, Arc::clone(&job));
+        return Asked::Reading(job);
+    }
+    let started = std::thread::Builder::new()
+        .name("cutlass-3d-model".to_owned())
+        .spawn({
+            let (path, job) = (path.to_path_buf(), Arc::clone(&job));
+            move || {
+                let _place = Place::take();
+                work(&path, stamp, job);
+            }
+        });
+    if let Err(error) = started {
+        // Tried again when it is next asked for.
+        job.finish(Err(format!("{UNREADABLE}: {error}")));
+        locked(store()).files.remove(path);
+    }
+    Asked::Reading(job)
+}
+
+enum Asked {
+    Made(Made),
+    Reading(Arc<Job>),
+}
+
+/// Why the 3D model at `path` does not show: its file is not there, or was
+/// read and refused. `None` for one that reads, or that nobody has asked
+/// for yet. Never reads the file.
+#[must_use]
+pub fn model_problem(path: &Path) -> Option<String> {
+    let Some(stamp) = Stamp::of(path) else {
+        return Some("the file is missing".to_owned());
+    };
+    match locked(store()).files.get(path) {
+        Some((known, Entry::Failed(reason))) if *known == stamp => Some(reason.clone()),
+        _ => None,
+    }
+}
+
+/// What one open draft has of a file.
+enum Held {
+    Reading(Arc<Job>),
+    Made(Made),
+}
+
+struct Kept {
+    held: Held,
+    stamp: Stamp,
+    /// The revision its stamp was last read in.
+    checked: u64,
+}
+
+/// The models of one open draft and of the compounds in it.
+#[derive(Default)]
+pub(crate) struct Models {
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    kept: HashMap<PathBuf, Kept>,
+    revision: u64,
+    /// A model was asked for that is still being read.
+    waiting: bool,
+}
+
+impl Models {
+    /// The model in the file at `path`. One that is being read is waited
+    /// for by a `patient` caller; another gets nothing, and
+    /// [`Self::take_waiting`] says so.
+    pub(crate) fn get(&self, path: &Path, patient: bool) -> Option<Arc<Model>> {
+        let job = {
+            let mut state = locked(&self.state);
+            match state.find(path, patient)? {
+                Ok(made) => return made.ok(),
+                Err(job) if !patient => {
+                    let _ = job;
+                    state.waiting = true;
+                    return None;
+                }
+                Err(job) => job,
+            }
+        };
+        let made = job.wait();
+        if let Some(kept) = locked(&self.state).kept.get_mut(path) {
+            kept.held = Held::Made(made.clone());
+        }
+        made.ok()
+    }
+
+    /// Whether a model was asked for and was not here yet, since the last
+    /// call.
+    pub(crate) fn take_waiting(&self) -> bool {
+        std::mem::take(&mut locked(&self.state).waiting)
+    }
+
+    /// Starts reading the models `draft`, in the project folder `root`,
+    /// draws between `from` and `until`, its compounds' too.
+    pub(crate) fn preroll(&self, root: Option<&Path>, draft: &Draft, from: Micros, until: Micros) {
+        if !has_model(draft) {
+            return;
+        }
+        let range = TimeRange::new(from.0, until.0.saturating_sub(from.0).max(1));
+        for clip in crate::nested::drawn_clips(draft, Some(&range)) {
+            let path = crate::model3d::model_video(clip.draft, clip.segment)
+                .and_then(|video| crate::media::stored_file(root, &video.path));
+            if let Some(path) = path {
+                let _ = locked(&self.state).find(&path, false);
+            }
+        }
+    }
+
+    /// `draft`, in the project folder `root`, has changed: the models it no
+    /// longer uses are let go, and the files of the rest looked at again.
+    pub(crate) fn next_revision(&self, root: Option<&Path>, draft: &Draft) {
+        let mut state = locked(&self.state);
+        state.revision = state.revision.wrapping_add(1);
+        if !state.kept.is_empty() {
+            let mut used = HashSet::new();
+            paths(draft, root, &mut used);
+            state.kept.retain(|path, _| used.contains(path));
+        }
+    }
+
+    pub(crate) fn clear(&self) {
+        locked(&self.state).kept.clear();
+    }
+}
+
+impl State {
+    /// What the file at `path` gave, or who is reading it. `None` when
+    /// there is no such file, which is looked for again each time.
+    fn find(&mut self, path: &Path, wait: bool) -> Option<Result<Made, Arc<Job>>> {
+        if let Some(kept) = self.kept.get_mut(path) {
+            let same = kept.checked == self.revision || {
+                kept.checked = self.revision;
+                Stamp::of(path) == Some(kept.stamp)
+            };
+            if same {
+                if let Held::Reading(job) = &kept.held
+                    && let Some(made) = job.made()
+                {
+                    kept.held = Held::Made(made);
+                }
+                return Some(match &kept.held {
+                    Held::Made(made) => Ok(made.clone()),
+                    Held::Reading(job) => Err(Arc::clone(job)),
+                });
+            }
+            self.kept.remove(path);
+        }
+        let stamp = Stamp::of(path)?;
+        let (held, found) = match ask(path, stamp, wait) {
+            Asked::Made(made) => (Held::Made(made.clone()), Ok(made)),
+            Asked::Reading(job) => (Held::Reading(Arc::clone(&job)), Err(job)),
+        };
+        self.kept.insert(
+            path.to_path_buf(),
+            Kept {
+                held,
+                stamp,
+                checked: self.revision,
+            },
+        );
+        Some(found)
+    }
+}
+
+/// Whether `draft` or a compound in it has a 3D model.
+fn has_model(draft: &Draft) -> bool {
+    draft.materials.videos.iter().any(|video| video.is_model())
+        || draft
+            .materials
+            .drafts
+            .iter()
+            .any(|material| material.draft.as_deref().is_some_and(has_model))
+}
+
+/// The files of the 3D models `draft` and the compounds in it name.
+fn paths(draft: &Draft, root: Option<&Path>, used: &mut HashSet<PathBuf>) {
+    let own = draft
+        .materials
+        .videos
+        .iter()
+        .filter(|video| video.is_model());
+    used.extend(own.filter_map(|video| crate::media::stored_file(root, &video.path)));
+    for material in &draft.materials.drafts {
+        if let Some(child) = material.draft.as_deref() {
+            paths(child, root, used);
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

@@ -1,0 +1,503 @@
+use std::path::Path;
+
+use cutlass_glb::testing::{Glb, triangle};
+use cutlass_model::{
+    CameraAt, MaterialCamera, MaterialDraft, MaterialSpeed, MaterialTransition, SpeedMode, Track,
+    TrackType,
+};
+use serde_json::json;
+
+use super::*;
+use crate::model_store::tests::{Folder, busy, reads};
+use crate::{EvalError, FrameLayers, Snapshot, frame_in, layers_in};
+
+const CANVAS: (i32, i32) = (320, 180);
+
+/// A triangle that slides along x by its own animation: by as many units
+/// as seconds have passed, up to 2. A second animation slides it the other
+/// way.
+fn slider() -> Vec<u8> {
+    let mut glb: Glb = triangle();
+    let times = glb.floats(&[[0.0], [2.0]]);
+    for way in [1.0_f32, -1.0] {
+        let moves = glb.floats(&[[0.0, 0.0, 0.0], [2.0 * way, 0.0, 0.0]]);
+        glb.push(
+            "animations",
+            json!({
+                "samplers": [{"input": times, "output": moves}],
+                "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}],
+            }),
+        );
+    }
+    glb.bytes()
+}
+
+/// A draft showing `path` from 1 s in for `seconds`.
+fn showing(path: &Path, seconds: i64) -> Draft {
+    let mut draft = Draft::empty("D");
+    (draft.canvas_config.width, draft.canvas_config.height) = CANVAS;
+    draft.duration = Micros((seconds + 1) * 1_000_000);
+    draft.materials.videos.push(model_material("model", path));
+    draft.tracks[0]
+        .segments
+        .push(clip("clip", "model", 1, seconds));
+    draft
+}
+
+fn model_material(id: &str, path: &Path) -> MaterialVideo {
+    MaterialVideo {
+        id: id.into(),
+        kind: MaterialVideo::MODEL.into(),
+        path: path.to_string_lossy().into_owned(),
+        width: 100,
+        height: 100,
+        duration: Micros(4_000_000),
+        ..MaterialVideo::default()
+    }
+}
+
+fn clip(id: &str, material: &str, start: i64, seconds: i64) -> Segment {
+    let mut segment = Segment::new(
+        id,
+        material,
+        TimeRange::new(start * 1_000_000, seconds * 1_000_000),
+    );
+    segment.source_range = Some(TimeRange::new(0, seconds * 1_000_000));
+    segment.clip.space.on = true;
+    segment
+}
+
+fn drawn_with(clips: &mut OpenClips, draft: &Draft, time: i64, revision: u64) -> FrameLayers {
+    let mut device = cutlass_renderer_software::SoftwareDevice::new();
+    let media = cutlass_engine::ReaderFactory::default();
+    layers_in(
+        &Snapshot::new(draft),
+        Micros(time),
+        &mut device,
+        &media,
+        clips,
+        revision,
+        None,
+    )
+    .expect("a frame")
+}
+
+fn drawn(draft: &Draft, time: i64) -> FrameLayers {
+    drawn_with(&mut OpenClips::new(), draft, time, 0)
+}
+
+/// The models in `frame`, bottom first, nested canvases and transitions
+/// gone into.
+fn models(frame: &FrameLayers) -> Vec<Arc<ModelFrame>> {
+    let mut found = Vec::new();
+    for layer in &frame.layers {
+        match &layer.source {
+            GpuSource::Model(model) => found.push(Arc::clone(model)),
+            GpuSource::Nested(inner) => found.extend(models(inner)),
+            GpuSource::Transition {
+                outgoing, incoming, ..
+            } => {
+                found.extend(models(outgoing));
+                found.extend(models(incoming));
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// How far the slider has slid at `time`, which is how many seconds of its
+/// animation have played.
+fn slid(draft: &Draft, time: i64) -> f32 {
+    let models = models(&drawn(draft, time));
+    let [model] = models.as_slice() else {
+        panic!("{} models at {time}", models.len());
+    };
+    model.pose.nodes[0][12]
+}
+
+fn close(got: f32, wanted: f32) {
+    assert!((got - wanted).abs() < 1e-3, "{got}, not {wanted}");
+}
+
+#[test]
+fn the_clips_own_time_plays_the_animation() {
+    let folder = Folder::new();
+    let path = folder.file("a.glb", &slider());
+    let mut draft = showing(&path, 7);
+    // From the clip's start, round and round.
+    for (time, wanted) in [
+        (1.0, 0.0),
+        (1.5, 0.5),
+        (2.75, 1.75),
+        (3.5, 0.5),
+        (7.25, 0.25),
+    ] {
+        close(slid(&draft, (time * 1e6) as i64), wanted);
+    }
+    // Past the end with the loop off it holds its last pose.
+    draft.tracks[0].segments[0].model = Some(ModelLook {
+        repeats: false,
+        ..ModelLook::default()
+    });
+    close(slid(&draft, 1_500_000), 0.5);
+    close(slid(&draft, 3_500_000), 2.0);
+    close(slid(&draft, 7_900_000), 2.0);
+    // Another animation, one the file lacks, and none.
+    for (animation, wanted) in [
+        (ModelAnimation::Number(1), -0.5),
+        (ModelAnimation::Number(9), 0.5),
+        (ModelAnimation::Still, 0.0),
+    ] {
+        draft.tracks[0].segments[0].model = Some(ModelLook {
+            animation,
+            ..ModelLook::default()
+        });
+        close(slid(&draft, 1_500_000), wanted);
+    }
+}
+
+#[test]
+fn speed_curves_reverse_and_a_trimmed_start_apply() {
+    let folder = Folder::new();
+    let path = folder.file("a.glb", &slider());
+    let mut draft = showing(&path, 2);
+    // Twice as fast.
+    draft.tracks[0].segments[0].speed = 2.0;
+    draft.tracks[0].segments[0].source_range = Some(TimeRange::new(0, 4_000_000));
+    close(slid(&draft, 1_500_000), 1.0);
+    close(slid(&draft, 2_250_000), 0.5);
+    // A curve that starts slow and ends fast.
+    let mut curved = showing(&path, 1);
+    curved.materials.speeds.push(MaterialSpeed {
+        id: "curve".into(),
+        mode: SpeedMode::Curve,
+        curve_speed: serde_json::from_value(json!({
+            "speed_points": [{"x": 0.0, "y": 0.5}, {"x": 1.0, "y": 1.5}],
+        }))
+        .unwrap(),
+        ..MaterialSpeed::default()
+    });
+    curved.tracks[0].segments[0]
+        .extra_material_refs
+        .push("curve".into());
+    let half = slid(&curved, 1_500_000);
+    close(half, 0.375);
+    // Backwards from its last moment.
+    let mut back = showing(&path, 1);
+    back.tracks[0].segments[0].reverse = true;
+    close(slid(&back, 1_250_000), 0.75);
+    // Started later in the animation.
+    let mut late = showing(&path, 1);
+    late.tracks[0].segments[0].source_range = Some(TimeRange::new(750_000, 1_000_000));
+    close(slid(&late, 1_500_000), 1.25);
+}
+
+#[test]
+fn a_frozen_model_holds_its_moment_and_still_answers_the_camera() {
+    let folder = Folder::new();
+    let path = folder.file("a.glb", &slider());
+    let mut draft = showing(&path, 3);
+    draft.materials.videos[0].freeze =
+        serde_json::from_value(json!({"timestamp": 1_250_000})).expect("a freeze");
+    let (early, late) = (drawn(&draft, 1_000_000), drawn(&draft, 3_900_000));
+    assert_eq!(models(&early)[0], models(&late)[0]);
+    close(slid(&draft, 2_000_000), 1.25);
+    // The camera goes round it, so it is seen another way.
+    let mut camera = Segment::new("camera", "cam", TimeRange::new(0, 9_000_000));
+    camera.clip.space.on = true;
+    camera.clip.space.rotation_y = 20.0;
+    let mut row = Track::main("camera");
+    row.kind = TrackType::Camera;
+    row.segments.push(camera);
+    draft.tracks.push(row);
+    draft.materials.cameras.push(MaterialCamera {
+        id: "cam".into(),
+        ..MaterialCamera::default()
+    });
+    assert_ne!(
+        cutlass_model::camera_at(&draft, Micros(2_000_000)),
+        None::<CameraAt>
+    );
+    let turned = models(&drawn(&draft, 2_000_000))[0].clone();
+    assert_ne!(turned.view, models(&early)[0].view);
+    assert_eq!(turned.pose, models(&early)[0].pose);
+}
+
+#[test]
+fn the_draft_need_not_say_a_model_is_in_3d_and_a_card_s_shape_is_ignored() {
+    let folder = Folder::new();
+    let path = folder.file("a.glb", &triangle().bytes());
+    let plain = showing(&path, 1);
+    let mut said = plain.clone();
+    let segment = &mut said.tracks[0].segments[0];
+    segment.clip.space.thickness = 0.4;
+    segment.clip.space.bend = 90.0;
+    segment.clip.space.hide_back = true;
+    segment.clip.space.on = false;
+    segment.edge = Some(cutlass_model::ClipEdge {
+        corners: 0.5,
+        ..cutlass_model::ClipEdge::default()
+    });
+    let (plain, said) = (drawn(&plain, 1_500_000), drawn(&said, 1_500_000));
+    assert_eq!(models(&plain)[0].view, models(&said)[0].view);
+    assert_eq!(plain.layers.len(), said.layers.len(), "no edge pass");
+}
+
+#[test]
+fn a_look_lights_the_model_by_name_angle_and_height() {
+    let studio = ModelLight::default();
+    assert_eq!(light_of(&ModelLook::default()), studio);
+    let look = |light: &str, light_angle: f64, light_height: f64| {
+        light_of(&ModelLook {
+            light: light.into(),
+            light_angle,
+            light_height,
+            ..ModelLook::default()
+        })
+    };
+    assert_eq!(look("neon", 0.0, 0.0), studio);
+    assert_eq!(look("studio", f64::NAN, f64::INFINITY), studio);
+    let flat = look("flat", 0.0, 0.0);
+    assert_eq!((flat.sun, flat.sky), (0.0, 1.0));
+    assert!(look("hard", 0.0, 0.0).sun > studio.sun);
+    assert!(look("soft", 0.0, 0.0).sun < studio.sun);
+    // Turned to the right it comes from farther right, raised from higher.
+    assert!(look("studio", 60.0, 0.0).from[0] > 0.3);
+    let round = look("studio", 180.0, 0.0).from;
+    assert!(round[2] < 0.0 && round[1] > 0.3, "{round:?}");
+    assert!(look("studio", 0.0, 90.0).from[1] > 0.999);
+    assert!(look("studio", 0.0, -90.0).from[1] < 0.0);
+}
+
+/// What `draft` draws at 1.5 s, bottom first.
+fn order(draft: &Draft) -> Vec<&'static str> {
+    drawn(draft, 1_500_000)
+        .layers
+        .iter()
+        .map(|layer| match &layer.source {
+            GpuSource::Model(_) => "model",
+            _ => "card",
+        })
+        .collect()
+}
+
+#[test]
+fn a_model_takes_its_place_in_the_depth_of_the_scene() {
+    let folder = Folder::new();
+    let path = folder.file("a.glb", &triangle().bytes());
+    let mut draft = showing(&path, 1);
+    // Two colour cards above the model's row, one before it and one behind.
+    for (id, z) in [("near", 0.5), ("far", -0.5)] {
+        draft
+            .materials
+            .material_colors
+            .push(cutlass_model::MaterialColorConfig {
+                id: id.into(),
+                is_color_clip: true,
+                solid_color: "0xFFFF0000".into(),
+                ..cutlass_model::MaterialColorConfig::default()
+            });
+        let mut card = Segment::new(id, id, TimeRange::new(0, 4_000_000));
+        card.clip.space.on = true;
+        card.clip.space.z = z;
+        let mut row = Track::main(id);
+        row.segments.push(card);
+        draft.tracks.insert(0, row);
+    }
+    assert_eq!(order(&draft), ["card", "model", "card"]);
+    draft.tracks[2].segments[0].clip.space.z = 0.9;
+    assert_eq!(order(&draft), ["card", "card", "model"]);
+    draft.tracks[2].segments[0].clip.space.z = -0.9;
+    assert_eq!(order(&draft), ["model", "card", "card"]);
+}
+
+#[test]
+fn an_edit_elsewhere_does_not_read_the_file_again() {
+    let folder = Folder::new();
+    let path = folder.file("a.glb", &triangle().bytes());
+    let mut draft = showing(&path, 1);
+    // The same model stands in a compound the playhead is not on.
+    let mut outer = Draft::empty("outer");
+    outer.canvas_config = draft.canvas_config.clone();
+    outer.materials.drafts.push(MaterialDraft {
+        id: "inside".into(),
+        draft: Some(Box::new(draft.clone())),
+        ..MaterialDraft::default()
+    });
+    outer.tracks[0].segments.push(clip("group", "inside", 0, 2));
+    let mut clips = OpenClips::new();
+    assert_eq!(
+        models(&drawn_with(&mut clips, &outer, 1_500_000, 0)).len(),
+        1
+    );
+    for revision in 1..6 {
+        outer.name = format!("edit {revision}");
+        assert!(models(&drawn_with(&mut clips, &outer, 9_000_000, revision)).is_empty());
+    }
+    drawn_with(&mut clips, &outer, 1_500_000, 6);
+    let mut own = OpenClips::new();
+    for revision in 0..4 {
+        draft.name = format!("edit {revision}");
+        assert_eq!(
+            models(&drawn_with(&mut own, &draft, 1_500_000, revision)).len(),
+            1
+        );
+    }
+    assert_eq!(reads(&path), 1);
+}
+
+#[test]
+fn a_preview_draws_the_rest_while_a_large_file_is_read_and_an_export_waits() {
+    let folder = Folder::new();
+    let path = folder.file("large.glb", &triangle().bytes());
+    let draft = showing(&path, 1);
+    let mut preview = OpenClips::new();
+    preview.set_patient(false);
+    let held = busy();
+    assert!(models(&drawn_with(&mut preview, &draft, 1_500_000, 0)).is_empty());
+    assert!(preview.take_stale(), "it is drawn again");
+    drop(held);
+    assert_eq!(models(&drawn(&draft, 1_500_000)).len(), 1, "the export's");
+    while {
+        drawn_with(&mut preview, &draft, 1_500_000, 0);
+        preview.take_stale()
+    } {
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        models(&drawn_with(&mut preview, &draft, 1_500_000, 0)).len(),
+        1
+    );
+    assert_eq!(reads(&path), 1);
+}
+
+#[test]
+fn a_missing_or_broken_file_leaves_the_clip_off_the_frame() {
+    let folder = Folder::new();
+    let mut whole = slider();
+    let broken = folder.file("broken.glb", b"glTF but not really");
+    whole.truncate(whole.len() / 2);
+    let cut = folder.file("cut.glb", &whole);
+    for path in &[folder.0.join("gone.glb"), broken, cut] {
+        let draft = showing(path, 1);
+        assert!(models(&drawn(&draft, 1_500_000)).is_empty());
+        assert!(crate::model_problem(path).is_some(), "{path:?}");
+        let mut clips = OpenClips::new();
+        clips.set_patient(false);
+        drawn_with(&mut clips, &draft, 1_500_000, 0);
+        assert!(!clips.take_stale(), "nothing is on its way");
+    }
+}
+
+fn composed(draft: &Draft, time: i64) -> Result<cutlass_compositor::Frame, String> {
+    let mut device = cutlass_renderer_software::SoftwareDevice::new();
+    let media = cutlass_engine::ReaderFactory::default();
+    let mut clips = OpenClips::new();
+    let snapshot = Snapshot::new(draft);
+    frame_in(
+        &snapshot,
+        Micros(time),
+        &mut device,
+        &media,
+        &mut clips,
+        0,
+        None,
+    )
+    .map_err(|error| {
+        assert!(matches!(error, EvalError::Model(_)));
+        error.to_string()
+    })
+}
+
+#[test]
+fn the_cpu_refuses_a_frame_with_a_model_and_names_the_clip() {
+    let folder = Folder::new();
+    let path = folder.file("a.glb", &triangle().bytes());
+    let mut draft = showing(&path, 1);
+    assert_eq!(
+        composed(&draft, 1_500_000).unwrap_err(),
+        "clip clip is a 3D model, which only a graphics processor (GPU) can draw"
+    );
+    // Before and after it, and with it hidden or faded out, nothing is
+    // missing from the frame.
+    assert!(composed(&draft, 500_000).is_ok());
+    assert!(composed(&draft, 2_500_000).is_ok());
+    draft.tracks[0].segments[0].clip.alpha = 0.0;
+    assert!(composed(&draft, 1_500_000).is_ok());
+    draft.tracks[0].segments[0].clip.alpha = 1.0;
+    let outer = crate::nested::grouped(draft.clone(), "outer");
+    assert!(composed(&outer, 2_000_000).is_ok());
+    draft.tracks[0].segments[0].visible = false;
+    assert!(composed(&draft, 1_500_000).is_ok());
+    assert_eq!(reads(&path), 0, "it is refused without reading the file");
+}
+
+#[test]
+fn the_models_of_a_range_are_named_compounds_and_transitions_too() {
+    let path = Path::new("/nowhere/a.glb");
+    let mut draft = showing(path, 1);
+    let named = |draft: &Draft, start: i64, length: i64| {
+        model_clips(draft, &TimeRange::new(start, length))
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(named(&draft, 0, 1_000_000), [""; 0]);
+    assert_eq!(named(&draft, 0, 1_000_001), ["clip"]);
+    assert_eq!(named(&draft, 2_000_000, 1_000_000), [""; 0]);
+    // Inside a compound, whichever part of it plays.
+    let outer = crate::nested::grouped(draft.clone(), "outer");
+    assert_eq!(named(&outer, 2_000_000, 100_000), ["clip"]);
+    assert_eq!(named(&outer, 0, 1_000_000), [""; 0]);
+    // A transition over the cut shows it before it starts.
+    let mut before = clip("before", "colour", 0, 1);
+    before.extra_material_refs.push("mix".into());
+    draft.tracks[0].segments.insert(0, before);
+    draft.materials.transitions.push(MaterialTransition {
+        id: "mix".into(),
+        duration: Micros(600_000),
+        is_overlap: true,
+        ..MaterialTransition::default()
+    });
+    assert_eq!(named(&draft, 0, 700_000), [""; 0]);
+    assert_eq!(named(&draft, 0, 800_000), ["clip"]);
+    // Hidden, it is shown nowhere.
+    draft.tracks[0].attribute = TrackAttribute(TrackAttribute::HIDE);
+    assert_eq!(named(&draft, 0, 9_000_000), [""; 0]);
+}
+
+#[test]
+fn no_tool_reads_a_model_as_footage() {
+    let folder = Folder::new();
+    let path = folder.file("car.glb", &slider());
+    let mut draft = showing(&path, 2);
+    let id = SegmentId::new("clip");
+    let refused = [
+        crate::stable_ask(&draft, None, &id)
+            .unwrap_err()
+            .to_string(),
+        crate::faces_ask(&draft, None, &id).unwrap_err().to_string(),
+        crate::relight_ask(&draft, None, &id)
+            .unwrap_err()
+            .to_string(),
+        crate::reframe_ask(&draft, None, &id)
+            .unwrap_err()
+            .to_string(),
+        crate::isolate_ask(&draft, None, &id, crate::VoiceClean::Rest)
+            .unwrap_err()
+            .to_string(),
+    ];
+    for why in &refused[..4] {
+        assert!(why.contains("only a video clip"), "{why}");
+    }
+    assert!(refused[4].contains("no sound"), "{}", refused[4]);
+    let segment = &draft.tracks[0].segments[0];
+    assert!(!cutlass_engine::contributes_sound(&draft, segment));
+    // Freeze is told the moment of the animation, reversed or not.
+    let point = crate::freeze_point(&draft, &id, Micros(1_500_000)).unwrap();
+    assert_eq!(point.freeze.timestamp, Micros(500_000));
+    draft.tracks[0].segments[0].reverse = true;
+    let point = crate::freeze_point(&draft, &id, Micros(1_500_000)).unwrap();
+    assert!((point.freeze.timestamp.0 - 1_500_000).abs() <= 1);
+}

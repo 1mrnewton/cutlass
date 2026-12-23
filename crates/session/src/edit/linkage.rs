@@ -329,7 +329,11 @@ pub(super) fn following(
         .collect()
 }
 
-fn follow_allows(draft: &Draft, dependent_id: &SegmentId, settings: &LinkageSettings) -> bool {
+pub(super) fn follow_allows(
+    draft: &Draft,
+    dependent_id: &SegmentId,
+    settings: &LinkageSettings,
+) -> bool {
     track_of(draft, dependent_id).is_some_and(|index| settings.follow.allows(&draft.tracks[index]))
 }
 
@@ -616,7 +620,7 @@ fn track_of(draft: &Draft, segment_id: &SegmentId) -> Option<usize> {
     })
 }
 
-fn pairs(draft: &Draft) -> Vec<LinkPair> {
+pub(super) fn pairs(draft: &Draft) -> Vec<LinkPair> {
     draft
         .relationships
         .iter()
@@ -633,7 +637,7 @@ fn dependent_ids(draft: &Draft, owner: &SegmentId) -> Vec<SegmentId> {
         .collect()
 }
 
-fn push_pair(draft: &mut Draft, pair: LinkPair) {
+pub(super) fn push_pair(draft: &mut Draft, pair: LinkPair) {
     if let Some(index) = draft
         .relationships
         .iter()

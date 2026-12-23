@@ -2079,6 +2079,7 @@ pub fn apply_all(
     for request in requests {
         let before = linkage::segments_of(draft);
         let named = name_record(draft, request);
+        let links = multicam::links_taken_in(draft, request);
         apply_request(draft, named.as_ref().unwrap_or(request))?;
         match request {
             // A cut between angles moves nothing and hands its links on
@@ -2089,6 +2090,10 @@ pub fn apply_all(
             Request::RollCut {
                 left_id, right_id, ..
             } => roll::follow(draft, &before, left_id, right_id, linkage)?,
+            Request::CreateMulticam { segment_id, .. } => {
+                linkage::after_request(draft, &before, linkage)?;
+                multicam::bring_along(draft, &before, segment_id, &links, linkage)?;
+            }
             _ => linkage::after_request(draft, &before, linkage)?,
         }
         magnet::pack(draft, linkage)?;

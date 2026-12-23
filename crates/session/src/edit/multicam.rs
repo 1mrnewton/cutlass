@@ -10,9 +10,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use cutlass_model::{
-    Angle, CommonKeyframe, CommonKeyframeGroup, Draft, MaterialAudioFade, MaterialDraft,
-    MaterialId, MaterialRef, Micros, Multicam, Segment, SegmentId, SpeedPoint, TimeRange, Track,
-    TrackFlag, TrackId, TrackType, VOLUME_KEY,
+    Angle, CommonKeyframe, CommonKeyframeGroup, Draft, LinkPair, LinkageSettings,
+    MaterialAudioFade, MaterialDraft, MaterialId, MaterialRef, Micros, Multicam, Segment,
+    SegmentId, SpeedPoint, TimeRange, Track, TrackFlag, TrackId, TrackType, VOLUME_KEY,
 };
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +20,7 @@ use super::flatten::{fade_of, is_volume, volume_keys};
 use super::nest::{self, end, ensure_apart, is_picture_row, length_of};
 use super::speed::{curve_points, map_timeline_to_source, timeline_speed};
 use super::{EditError, MAX_TIMELINE, ensure_unlocked, locate, seconds};
+use crate::request::Request;
 
 /// The most angles a multi-camera clip is made of.
 pub const MAX_ANGLES: usize = 64;
@@ -399,7 +400,8 @@ fn take_sounds_back(draft: &mut Draft, clips: &HashSet<SegmentId>) -> Result<(),
             })?
         };
         // What is linked to the sound, such as captions heard from it, stays
-        // on the timeline, as what is linked to the picture does.
+        // on the timeline, as what is linked to the picture does: see
+        // [`bring_along`].
         super::linkage::drop_pairs_where(draft, |other| other.owner == pair.dependent);
         super::extract::recover_audio(draft, &pair.owner)?;
         let (track, index) = locate(draft, &pair.owner)?;
@@ -664,10 +666,175 @@ fn best_sound(multicam: &Multicam, inside: &Draft, angles: &[NewAngle]) -> Optio
     best.map(|(angle, _)| angle.id.clone())
 }
 
+/// The links from a clip `request` makes an angle of to one that stays on
+/// the timeline, before it is made. None for any other request.
+pub(super) fn links_taken_in(draft: &Draft, request: &Request) -> Vec<LinkPair> {
+    let Request::CreateMulticam { angles, .. } = request else {
+        return Vec::new();
+    };
+    let taken: HashSet<&SegmentId> = angles
+        .iter()
+        .flat_map(|angle| &angle.clips)
+        .map(|clip| &clip.segment_id)
+        .collect();
+    let pairs = super::linkage::pairs(draft);
+    // A camera's own extracted sound goes in with it, and what is linked to
+    // that is linked to the camera.
+    let camera = |id: &SegmentId| {
+        let own = pairs.iter().find(|pair| &pair.dependent == id);
+        own.map_or(id, |pair| &pair.owner).clone()
+    };
+    pairs
+        .iter()
+        .filter(|pair| !taken.contains(&pair.dependent))
+        .map(|pair| LinkPair {
+            owner: if taken.contains(&pair.owner) {
+                pair.owner.clone()
+            } else {
+                camera(&pair.owner)
+            },
+            dependent: pair.dependent.clone(),
+        })
+        .filter(|pair| taken.contains(&pair.owner))
+        .collect()
+}
+
+/// Keep what was linked to the clips now inside the multi-camera clip
+/// `segment_id` with them: captions, titles and sounds move as far as the
+/// footage they were beside did, and are linked to the new clip.
+///
+/// `before` has the clips as they were and `links` is what
+/// [`links_taken_in`] gave for them.
+pub(super) fn bring_along(
+    draft: &mut Draft,
+    before: &super::linkage::Segments,
+    segment_id: &SegmentId,
+    links: &[LinkPair],
+    settings: &LinkageSettings,
+) -> Result<(), EditError> {
+    if links.is_empty() {
+        return Ok(());
+    }
+    let (track, index) = locate(draft, segment_id)?;
+    let clip = &draft.tracks[track].segments[index];
+    let from = clip.target.start.0;
+    let (_, _, inside) = cameras(draft, clip)?;
+    // How much later each angle's footage plays than it did.
+    let later: HashMap<SegmentId, i64> = inside
+        .tracks
+        .iter()
+        .flat_map(|row| &row.segments)
+        .filter_map(|inner| {
+            let was = before.get(&inner.id)?.target.start.0;
+            Some((inner.id.clone(), from + inner.target.start.0 - was))
+        })
+        .collect();
+    let mut moving = Vec::new();
+    for pair in links {
+        // A sound that went back into its camera is gone.
+        let Ok((track, index)) = locate(draft, &pair.dependent) else {
+            continue;
+        };
+        if settings.enabled && super::linkage::follow_allows(draft, &pair.dependent, settings) {
+            let by = later.get(&pair.owner).copied().unwrap_or_default();
+            let row = &draft.tracks[track];
+            let packed = super::magnet::packs(draft.config.maintrack_adsorb, row);
+            if by != 0 && !packed {
+                ensure_unlocked(row.attribute)?;
+                let mut segment = row.segments[index].clone();
+                let start = segment.target.start.0.saturating_add(by);
+                let to = end(&segment.target).saturating_add(by);
+                segment.target.start = Micros(start);
+                if start < 0 && to > 0 {
+                    segment = super::trim::reach(draft, &segment, Micros(0), Micros(to))?;
+                }
+                if to > 0 {
+                    moving.push((row.id.clone(), segment));
+                }
+            }
+        }
+        super::linkage::push_pair(
+            draft,
+            LinkPair {
+                owner: segment_id.clone(),
+                dependent: pair.dependent.clone(),
+            },
+        );
+    }
+    // Lifted together first: captions one after another make room for each
+    // other.
+    let ids: HashSet<SegmentId> = moving.iter().map(|(_, clip)| clip.id.clone()).collect();
+    for row in &mut draft.tracks {
+        row.segments.retain(|clip| !ids.contains(&clip.id));
+    }
+    moving.sort_by_key(|(_, clip)| clip.target.start.0);
+    for (home, clip) in moving {
+        settle(draft, &home, clip)?;
+    }
+    Ok(())
+}
+
+/// Put `segment` on the row `home`, or where another clip is in its way
+/// there, as the captions of two cameras that heard the same words are, on
+/// a copy of that row next to it.
+fn settle(draft: &mut Draft, home: &TrackId, segment: Segment) -> Result<(), EditError> {
+    let at = draft
+        .tracks
+        .iter()
+        .position(|row| &row.id == home)
+        .ok_or_else(|| EditError::missing_track(home))?;
+    let like = without_clips(&draft.tracks[at]);
+    let mut id = home.clone();
+    let mut n = 2;
+    loop {
+        match draft.tracks.iter_mut().find(|row| row.id == id) {
+            Some(row) => {
+                let alike = (&row.kind, row.attribute) == (&like.kind, like.attribute);
+                if alike && has_room(row, &segment) {
+                    row.segments.push(segment);
+                    row.segments.sort_by_key(|clip| clip.target.start.0);
+                    return Ok(());
+                }
+            }
+            None => {
+                let mut row = like;
+                row.id = id;
+                if row.is_main() {
+                    row.flag = TrackFlag::SubVideo;
+                }
+                row.segments = vec![segment];
+                draft.tracks.insert(at, row);
+                return Ok(());
+            }
+        }
+        id = TrackId::new(format!("{home}-{n}"));
+        n += 1;
+    }
+}
+
+/// Where a multi-camera clip goes on the row `host` for the footage there to
+/// keep its time: `ahead` before where the first of it started, which other
+/// angles play before it. When that is before the timeline or something is
+/// in the way, and on a row that packs, it takes the first one's place, and
+/// the footage plays later.
+fn place_for(draft: &Draft, host: usize, start: i64, ahead: i64, length: i64) -> i64 {
+    let row = &draft.tracks[host];
+    let early = start.saturating_sub(ahead);
+    let clear = row.segments.iter().all(|other| {
+        end(&other.target) <= early || early.saturating_add(length) <= other.target.start.0
+    });
+    if early >= 0 && clear && !super::magnet::packs(draft.config.maintrack_adsorb, row) {
+        early
+    } else {
+        start
+    }
+}
+
 /// Make one multi-camera clip of the clips `new` names, each at its place
 /// on the clock they share. It goes on the video row nearest the main one
-/// that any of them is on, where the first of them on that row started,
-/// and covers all of them from the first start to the last end.
+/// that any of them is on, with the first of them on that row where it was
+/// when there is room for what plays before it (see [`place_for`]), and
+/// covers all of them from the first start to the last end.
 pub fn create_multicam(draft: &mut Draft, new: &NewMulticam<'_>) -> Result<(), EditError> {
     let angles = new.angles;
     if !(2..=MAX_ANGLES).contains(&angles.len()) {
@@ -697,22 +864,23 @@ pub fn create_multicam(draft: &mut Draft, new: &NewMulticam<'_>) -> Result<(), E
         .flat_map(|angle| &angle.clips)
         .map(|clip| clip.segment_id.clone())
         .collect();
-    let starts: BTreeMap<usize, i64> = draft
+    let starts: BTreeMap<usize, (i64, SegmentId)> = draft
         .tracks
         .iter()
         .enumerate()
         .filter(|(_, track)| is_picture_row(track))
         .filter_map(|(index, track)| {
             let picked = track.segments.iter().filter(|s| clips.contains(&s.id));
-            Some((index, picked.map(|s| s.target.start.0).min()?))
+            let first = picked.min_by_key(|s| s.target.start.0)?;
+            Some((index, (first.target.start.0, first.id.clone())))
         })
         .collect();
-    let (host, start) = starts
-        .last_key_value()
-        .map(|(host, start)| (*host, *start))
-        .ok_or(MulticamError::NoPicture)?;
+    let (host, (start, first)) = starts.last_key_value().ok_or(MulticamError::NoPicture)?;
     let (mut inside, lifted) = nest::lift(draft, &order, new.segment_id, new.material_id)?;
     let (made, length) = lay_out(&mut inside, new.material_id, angles, &pictures)?;
+    let ahead =
+        locate(&inside, first).map(|(row, at)| inside.tracks[row].segments[at].target.start.0)?;
+    let start = place_for(draft, *host, *start, ahead, length);
     let mut multicam = Multicam {
         angles: made,
         sound: None,
@@ -742,7 +910,7 @@ pub fn create_multicam(draft: &mut Draft, new: &NewMulticam<'_>) -> Result<(), E
     let row = nest::put_in(
         draft,
         &lifted,
-        Some(host),
+        Some(*host),
         new.segment_id,
         material,
         (start, length),

@@ -18,6 +18,8 @@ use super::{Shell, ShellError, locate};
 const NAMED: usize = 3;
 /// A match this sure or less is called a guess.
 const UNSURE: f64 = 0.5;
+/// Shorter than this is what lining up is out by, not something to see.
+const LEAST_LATER: i64 = 100_000;
 /// Clocks that part by more than this from end to end are worth saying.
 const DRIFT_SAID: f64 = 10.0;
 
@@ -411,6 +413,7 @@ impl Shell {
         }
         let placed = placed(up);
         let made = cutlass_editor::multicam_angles(&plan, &placed).ok_or_else(changed)?;
+        let rows: Vec<Option<TrackId>> = ids.iter().map(|id| self.track_of(id).ok()).collect();
         let segment_id = SegmentId::new(self.fresh("multicam"));
         let material_id = MaterialId::new(self.fresh("inside"));
         self.apply(Request::CreateMulticam {
@@ -428,10 +431,47 @@ impl Shell {
             ),
             error => error,
         })?;
+        let row = self.track_of(&segment_id).ok();
         self.select(Some(segment_id));
-        let said = self.lined_up_words(&made, &placed, up, left_out);
+        let mut said = self.lined_up_words(&made, &placed, up, left_out);
+        // The first of the clips on the row the new one is on.
+        let first = picked
+            .iter()
+            .zip(&rows)
+            .filter(|(_, on)| **on == row)
+            .map(|(clip, _)| &clip.segment)
+            .min_by_key(|clip| clip.target.start);
+        if let Some(words) = first.and_then(|clip| self.later_words(clip)) {
+            said.push_str(&words);
+        }
         self.set_notice(said);
         Ok(())
+    }
+
+    /// That the footage of `was`, a clip now inside the picked multi-camera
+    /// clip, plays later than it did, because another angle began before it.
+    /// `None` when it does not, or nothing else is there to be out of step.
+    fn later_words(&self, was: &Segment) -> Option<String> {
+        let draft = self.draft()?;
+        let (clip, _) = locate(draft, self.selected()?)?;
+        let (_, multicam, inside) = cameras(draft, clip)?;
+        let row = inside
+            .tracks
+            .iter()
+            .find(|row| row.segments.iter().any(|inner| inner.id == was.id))?;
+        let inner = row.segments.iter().find(|inner| inner.id == was.id)?;
+        let later = clip.target.start.0 + inner.target.start.0 - was.target.start.0;
+        let alone = draft.tracks.iter().flat_map(|row| &row.segments).count() < 2;
+        if later < LEAST_LATER || alone {
+            return None;
+        }
+        let angle = multicam.angles.iter().find(|angle| angle.track == row.id)?;
+        #[allow(clippy::cast_precision_loss)]
+        let seconds = later as f64 / 1.0e6;
+        Some(format!(
+            "; {} plays {:.1} s later than it did, so check titles and music that are not linked to it",
+            angle.name, seconds
+        ))
     }
 
     /// How each angle of the clip just made was placed.

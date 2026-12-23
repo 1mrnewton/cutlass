@@ -1671,3 +1671,140 @@ fn a_cut_costs_no_more_in_a_long_list_than_in_a_short_one() {
     let (short, long) = (time_to_cut(500), time_to_cut(5_000));
     assert!(long < short * 25, "{short:?} for 500, {long:?} for 5000");
 }
+
+/// Half a second of words heard from the clip `of` at `start`, linked to it.
+fn caption(id: &str, of: &str, start: i64) -> Request {
+    Request::AddCaption {
+        source_id: of.into(),
+        track_id: "words".into(),
+        segment_id: id.into(),
+        material_id: format!("m-{id}").as_str().into(),
+        words: cutlass_model::WordColumns {
+            text: vec![id.to_owned()],
+            start_time: vec![0],
+            end_time: vec![500],
+            ..cutlass_model::WordColumns::default()
+        },
+        span: Some(Box::new(TimeRange::new(start, S / 2))),
+        face: String::new(),
+        heard: None,
+    }
+}
+
+/// [`footage`] with captions heard from cameras one, two and three.
+fn captioned(magnet: bool) -> Bench {
+    let mut bench = Bench::new(footage(magnet));
+    for (id, of, start) in [
+        ("hello", "one", S),
+        ("there", "one", 3 * S / 2),
+        ("over", "three", 2 * S),
+        ("later", "two", 12 * S),
+    ] {
+        bench.given(caption(id, of, start));
+    }
+    bench
+}
+
+fn owners(bench: &Bench) -> Vec<(String, String)> {
+    let mut pairs: Vec<_> = bench
+        .draft()
+        .relationships
+        .iter()
+        .flat_map(|relationship| &relationship.id_to_id)
+        .map(|pair| (pair.dependent.to_string(), pair.owner.to_string()))
+        .collect();
+    pairs.sort();
+    pairs
+}
+
+#[test]
+fn captions_stay_with_the_words_of_the_camera_they_were_heard_from() {
+    for magnet in [true, false] {
+        let mut bench = captioned(magnet);
+        if !magnet {
+            // Room for the clip, which starts where camera one did.
+            bench.given(Request::Remove {
+                segment_id: "shot".into(),
+            });
+        }
+        // The recorder started a second before camera one, at 0 on the
+        // timeline, so camera one plays a second later than it did.
+        bench.apply(create(all()));
+        assert_eq!(bench.segment("cam").target.start, Micros(0));
+        assert_eq!(bench.inner("cams-a"), [span("one", 1.0, 11.0)]);
+        // Two seconds into camera two, which plays from 3 s, and a second
+        // into camera three, from 4 s: both at 5 s, on two rows.
+        assert_eq!(
+            bench.row("words"),
+            [
+                span("hello", 2.0, 2.5),
+                span("there", 2.5, 3.0),
+                span("over", 5.0, 5.5)
+            ]
+        );
+        assert_eq!(bench.row("words-2"), [span("later", 5.0, 5.5)]);
+        let all: Vec<_> = ["hello", "later", "over", "there"]
+            .map(|id| (id.to_owned(), "cam".to_owned()))
+            .into();
+        assert_eq!(owners(&bench), all);
+    }
+}
+
+#[test]
+fn captions_do_not_move_while_links_are_off_and_are_linked_to_the_clip() {
+    let mut bench = captioned(true);
+    let mut settings = bench.session.linkage();
+    settings.enabled = false;
+    bench.session.set_linkage(settings);
+    let words = bench.row("words");
+    bench.apply(create(all()));
+    assert_eq!(bench.row("words"), words);
+    assert!(owners(&bench).iter().all(|(_, owner)| owner == "cam"));
+    assert_eq!(owners(&bench).len(), 4);
+}
+
+#[test]
+fn a_song_that_began_before_its_camera_keeps_step_from_the_timelines_start() {
+    let mut draft = footage(true);
+    draft.tracks[2].segments[0].target.start = Micros(8 * S);
+    let mut song = clip("song", 0, 12 * S);
+    song.material_id = "m-tape".into();
+    let mut row = Track::main("songs");
+    row.kind = TrackType::Audio;
+    row.segments.push(song);
+    draft.tracks.push(row);
+    let mut bench = Bench::new(draft);
+    bench.given(Request::Link {
+        owner: "two".into(),
+        dependent: "song".into(),
+    });
+    // Camera two goes from 10 s to 2 s, and the song 8 s back with it.
+    let angles = vec![angle("a", &[("one", 0)]), angle("b", &[("two", 2 * S)])];
+    bench.apply(create(angles));
+    assert_eq!(bench.row("songs"), [span("song", 0.0, 4.0)]);
+    let song = bench.segment("song");
+    assert_eq!(song.source_range, Some(TimeRange::new(8 * S, 4 * S)));
+}
+
+#[test]
+fn a_locked_row_of_captions_refuses_the_clip() {
+    let mut bench = captioned(true);
+    bench.given(lock("words"));
+    bench.refuse(create(all()), &EditError::LockedTrack);
+}
+
+#[test]
+fn the_picture_stays_where_it_was_when_there_is_room_before_it() {
+    let angles = |early: i64| vec![angle("c", &[("three", 0)]), angle("t", &[("tape", -early)])];
+    // Camera three is at 1 s with nothing on its row, so half a second of
+    // the recorder fits before it.
+    let mut bench = Bench::new(footage(true));
+    bench.apply(create(angles(S / 2)));
+    assert_eq!(bench.row("over"), [span("cam", 0.5, 12.5)]);
+    assert_eq!(bench.inner("cams-c"), [span("three", 0.5, 6.5)]);
+    // Two seconds do not.
+    let mut bench = Bench::new(footage(true));
+    bench.apply(create(angles(2 * S)));
+    assert_eq!(bench.row("over"), [span("cam", 1.0, 13.0)]);
+    assert_eq!(bench.inner("cams-c"), [span("three", 2.0, 8.0)]);
+}

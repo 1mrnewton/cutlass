@@ -944,3 +944,63 @@ fn a_transition_stops_a_rolled_cut_where_it_still_fits() {
 }
 
 mod real_edit;
+
+#[test]
+fn a_caption_goes_with_the_camera_it_was_heard_from() {
+    let temp = Temp::new();
+    cameras(&temp.path);
+    let mut desktop = opened(&temp, &["wide", "close"]);
+    if !desktop.linkage_enabled() {
+        desktop.toggle_linkage().unwrap();
+    }
+    desktop
+        .apply(Request::AddCaption {
+            source_id: "close".into(),
+            track_id: "words".into(),
+            segment_id: "hello".into(),
+            material_id: "m-hello".into(),
+            words: cutlass_model::WordColumns {
+                text: vec!["hello".to_owned()],
+                start_time: vec![0],
+                end_time: vec![500],
+                ..cutlass_model::WordColumns::default()
+            },
+            span: Some(Box::new(TimeRange::new(2 * SECOND, SECOND / 2))),
+            face: String::new(),
+            heard: None,
+        })
+        .unwrap();
+    one_step(&mut desktop, |desktop| {
+        desktop.start_multicam().unwrap();
+        land_job(desktop);
+    });
+    let clip = desktop.lanes();
+    let mut clips = clip.iter().flat_map(|lane| &lane.clips);
+    let clip = clips.find(|clip| clip.multicam).unwrap().id.clone();
+    desktop.select(Some(clip.clone()));
+    // Two seconds into the second camera, which starts 6.2 s into the clip.
+    let wanted = span(&desktop, &clip).0 + angle(&desktop, 1).starts.0 + 2 * SECOND;
+    assert_eq!(span(&desktop, &"hello".into()).0, wanted);
+    let draft = desktop.draft().unwrap();
+    let mut pairs = draft.relationships.iter().flat_map(|all| &all.id_to_id);
+    assert!(pairs.any(|pair| pair.owner == clip && pair.dependent.as_str() == "hello"));
+}
+
+#[test]
+fn a_camera_moved_later_by_a_recorder_that_began_first_is_said() {
+    let temp = Temp::new();
+    cameras(&temp.path);
+    // The camera is at 0, and the recorder began 4.2 s before it.
+    let mut desktop = opened(&temp, &["close", "mic"]);
+    desktop.start_multicam().unwrap();
+    land_job(&mut desktop);
+    let clip = desktop.selected().unwrap().clone();
+    assert_eq!(span(&desktop, &clip).0, 0);
+    let said = desktop.notice();
+    assert!(
+        said.ends_with(
+            "; Camera 1 plays 4.2 s later than it did, so check titles and music that are not linked to it"
+        ),
+        "{said}"
+    );
+}

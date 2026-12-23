@@ -34,10 +34,20 @@ import UIKit
 /// - `captions`: a subtitle file in Windows-1252 comes in with its letters.
 /// - `missing`: with the second clip's file gone, Export says which it is and
 ///   writes no movie.
+/// - `unsaved`: a movie Photos refuses, one spoiled on its way there, is not
+///   put down to Photos access. Needs `simctl privacy <device> grant photos-add`.
+/// - `noaccess`: with that access and `photos` revoked, the sheet does say it is off.
+/// - `refused`: leave to read a file from Files ends when Rust refuses the
+///   file, and when an export has the project.
+/// - `leave`, then `swept` in a second launch: copies of picked files and an
+///   export the first one leaves behind, as a killed app does, are gone.
+/// - `halfread`: a photo that fails to load leaves no copy behind. Needs
+///   a HEIC photo of the simulator's library spoiled on the Mac's disk, and
+///   another photo's file taken away there.
 /// - `sticker`: a small PNG file of 144 megapixels is refused as a sticker,
 ///   and one kept by an earlier build is not decoded for its tile.
 ///
-/// All but `replace`, `notice`, `twins`, `again`, `captions` and `sticker` read the accessibility tree, which the system builds only
+/// `export`, `panels`, `access`, `importing`, `broken`, `missing`, `unsaved` and `noaccess` read the accessibility tree, which the system builds only
 /// when asked. In the simulator, before the launch:
 /// `simctl spawn <device> defaults write com.apple.Accessibility
 /// ApplicationAccessibilityEnabled -bool true`.
@@ -122,6 +132,12 @@ enum ScreenBench {
             case "captions": await captions(model)
             case "sticker": await sticker(model)
             case "missing": await missing(hands)
+            case "unsaved": await unsaved(hands, says: "Photos did not take the movie")
+            case "noaccess": await unsaved(hands, says: "Photos access is off")
+            case "refused": await refused(model)
+            case "leave": leave()
+            case "swept": await swept()
+            case "halfread": await halfRead()
             default: expect(false, "a check named \(check ?? "")")
             }
         }
@@ -317,6 +333,105 @@ enum ScreenBench {
                "the sheet names the clip")
         expect(find { $0.accessibilityLabel == "Share" } == nil, "no movie is offered")
         await picture("missing")
+    }
+
+    // MARK: Files
+
+    /// The export's movie is about to go to Photos: spoil it for `unsaved`.
+    static func beforePhotos(_ file: URL) {
+        if check == "unsaved" { try? Data("not a movie".utf8).write(to: file) }
+    }
+
+    private static func unsaved(_ hands: Hands, says words: String) async {
+        hands.export(true)
+        await nap(2)
+        _ = find { $0.accessibilityLabel == "Export" && $0.accessibilityTraits.contains(.button) }?
+            .accessibilityActivate()
+        for _ in 0..<60 where find({ $0.accessibilityLabel == "Done" }) == nil { await nap(1) }
+        dump()
+        expect(find { $0.accessibilityLabel?.contains(words) == true } != nil, "the sheet says \"\(words)\"")
+        expect(find { $0.accessibilityLabel == "Share" } != nil, "the movie can be shared")
+        await picture(check ?? "")
+    }
+
+    private static func refused(_ model: EditorModel) async {
+        // A bookmark's URL needs leave to be read, as one from Files does.
+        let plain = URL.temporaryDirectory.appending(path: "bench bad.wav")
+        try? Data("not a sound".utf8).write(to: plain)
+        defer { try? FileManager.default.removeItem(at: plain) }
+        var stale = false
+        guard let mark = try? plain.bookmarkData(),
+              let bad = try? URL(resolvingBookmarkData: mark, bookmarkDataIsStale: &stale)
+        else { return expect(false, "a bookmark of the test file") }
+        let clip = clips(model)[0].id
+        let tries: [(String, () -> Void)] = [
+            ("a sound", { model.importSound(at: bad) }),
+            ("a replacement", { model.replace(clip, with: bad) }),
+            ("a template's music", { model.setTemplateMusic(clip, with: bad) }),
+            ("captions", { model.importCaptions(at: bad) }),
+            ("a sticker", { model.importOwnStickers([bad]) { _ in } }),
+        ]
+        for busy in [false, true] {
+            if busy { expect(model.beginExport() != nil, "an export takes the project") }
+            for (name, attempt) in tries {
+                (FileAccess.given, FileAccess.ended) = (0, 0)
+                attempt()
+                await nap(1)
+                say("\(name): given \(FileAccess.given), ended \(FileAccess.ended), said \(model.notice?.text ?? "nothing")")
+                expect(FileAccess.given == 1 && FileAccess.ended == 1,
+                       "leave to read \(name) ends once it is refused" + (busy ? " during an export" : ""))
+            }
+            if busy { model.endExport() }
+        }
+    }
+
+    /// Every file in the temporary folder, by its path there.
+    private static func temporary() -> Set<String> {
+        let folder = FileManager.default.temporaryDirectory.path(percentEncoded: false)
+        return Set(FileManager.default.enumerator(atPath: folder)?.compactMap { $0 as? String } ?? [])
+    }
+
+    private static func leave() {
+        let old = FileManager.default.temporaryDirectory
+        // As an import and an export leave them now, and as earlier versions did.
+        let folders = [try? scratchFolder(), old.appending(path: UUID().uuidString), old.appending(path: "Exports")]
+        for folder in folders.compactMap(\.self) {
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try? Data(count: 1_000_000).write(to: folder.appending(path: "left behind.mov"))
+        }
+        expect(temporary().count { $0.hasSuffix("left behind.mov") } == 3, "three files are left behind")
+    }
+
+    private static func swept() async {
+        let left = temporary().filter { $0.hasSuffix("left behind.mov") }
+        say("left \(left.sorted())")
+        expect(left.isEmpty, "nothing an earlier run left is there")
+        let file = try? scratchFolder().appending(path: "this run.mov")
+        if let file { try? Data("a copy".utf8).write(to: file) }
+        await nap(1)
+        expect(file.map { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) } == true,
+               "a copy made in this run stays")
+        if let file { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    }
+
+    private static func halfRead() async {
+        let photos = PHAsset.fetchAssets(with: .image, options: nil)
+        var (read, failed) = (0, 0)
+        for index in 0..<photos.count {
+            let before = temporary()
+            do {
+                let file = try await LibraryFile.load(photos[index])
+                try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+                read += 1
+            } catch {
+                failed += 1
+                let left = temporary().subtracting(before).filter { !$0.hasSuffix(".png") }
+                say("\(error.localizedDescription), left \(left.sorted())")
+                expect(left.isEmpty, "a photo that failed to load leaves nothing")
+            }
+        }
+        say("read \(read), failed \(failed)")
+        expect(failed > 0, "some photo failed to load")
     }
 
     /// Write a black 1-bit PNG `side` pixels square to `file`.

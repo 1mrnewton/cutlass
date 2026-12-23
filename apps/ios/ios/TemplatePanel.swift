@@ -25,11 +25,11 @@ extension EditorModel {
     }
 
     func setTemplateMusic(_ clip: String, with url: URL) {
-        let scoped = url.startAccessingSecurityScopedResource()
+        let access = FileAccess(url)
         let path = url.path(percentEncoded: false)
         // The file stays open to the app until Rust has read it.
         edit { try $0.setTemplateMusic(clipId: clip, path: path) } then: {
-            if scoped { url.stopAccessingSecurityScopedResource() }
+            access.end()
         }
     }
 

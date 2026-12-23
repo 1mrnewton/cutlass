@@ -47,6 +47,33 @@ nonisolated struct ImportFailure: LocalizedError {
     init(_ message: String) { errorDescription = message }
 }
 
+/// Leave to read a file picked in the Files app, from here to `end`. Each
+/// one left open holds a piece of the system's memory until the app quits.
+struct FileAccess {
+    private let url: URL
+    private let given: Bool
+    #if DEBUG
+    /// How many were given and how many of them ended, for the bench.
+    static var (given, ended) = (0, 0)
+    #endif
+
+    init(_ url: URL) {
+        self.url = url
+        given = url.startAccessingSecurityScopedResource()
+        #if DEBUG
+        if given { Self.given += 1 }
+        #endif
+    }
+
+    func end() {
+        guard given else { return }
+        url.stopAccessingSecurityScopedResource()
+        #if DEBUG
+        Self.ended += 1
+        #endif
+    }
+}
+
 /// A file picked in the Files app, copied into a scratch folder of its own
 /// so it keeps its name. The copy is read through a file coordinator, which
 /// downloads a file kept only in iCloud first.

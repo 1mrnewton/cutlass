@@ -524,6 +524,9 @@ struct ExportSheet: View {
     private static func saveToPhotos(_ file: URL) async -> Bool {
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else { return false }
+        #if DEBUG
+        ScreenBench.beforePhotos(file)
+        #endif
         do {
             try await PHPhotoLibrary.shared().performChanges {
                 PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: file, options: nil)

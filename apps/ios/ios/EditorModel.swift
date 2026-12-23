@@ -1037,13 +1037,13 @@ final class EditorModel {
 
     /// Bring in a sound file from Files at the end of the sound row.
     func importSound(at url: URL) {
-        let scoped = url.startAccessingSecurityScopedResource()
+        let access = FileAccess(url)
         let path = url.path(percentEncoded: false)
         // The file stays open to the app until Rust has copied it.
         edit {
             try $0.append(materialId: try $0.import(path: path))
         } then: {
-            if scoped { url.stopAccessingSecurityScopedResource() }
+            access.end()
             self.selectedClip = $0
         }
     }
@@ -1058,7 +1058,7 @@ final class EditorModel {
 
     /// Play the picked file in `clip` in place of its media.
     func replace(_ clip: String, with url: URL, libraryId: String? = nil) {
-        let scoped = url.startAccessingSecurityScopedResource()
+        let access = FileAccess(url)
         let path = url.path(percentEncoded: false)
         // The file stays open to the app until Rust has read it.
         edit {
@@ -1068,19 +1068,19 @@ final class EditorModel {
                 try $0.replaceFile(clipId: clip, path: path)
             }
         } then: {
-            if scoped { url.stopAccessingSecurityScopedResource() }
+            access.end()
         }
     }
 
     /// Bring in an SRT or LRC file from Files as captions.
     func importCaptions(at url: URL) {
-        let scoped = url.startAccessingSecurityScopedResource()
+        let access = FileAccess(url)
         let path = url.path(percentEncoded: false)
         // The file stays open to the app until Rust has read it.
         edit {
             try $0.importSubtitleFile(path: path)
         } read: {
-            if scoped { url.stopAccessingSecurityScopedResource() }
+            access.end()
         }
     }
 
@@ -1103,15 +1103,12 @@ final class EditorModel {
     /// Keep the picked files as your own stickers; one that does not read
     /// says why. `then` hears your stickers once they are kept.
     func importOwnStickers(_ urls: [URL], then: @escaping ([OwnStickerChoice]) -> Void) {
-        let files = urls.map { url in
-            (url: url, scoped: url.startAccessingSecurityScopedResource(),
-             path: url.path(percentEncoded: false))
-        }
-        let paths = files.map(\.path)
+        let accesses = urls.map(FileAccess.init)
+        let paths = urls.map { $0.path(percentEncoded: false) }
         ask({ editor in
             paths.map { path in Result { _ = try editor.importOwnSticker(path: path) } }
         }) { [weak self] kept in
-            for file in files where file.scoped { file.url.stopAccessingSecurityScopedResource() }
+            for access in accesses { access.end() }
             guard let self else { return }
             var added = 0
             for result in (try? kept.get()) ?? [] {

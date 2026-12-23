@@ -44,6 +44,7 @@ use crate::canvas::{Backdrop, cover, image_backdrop, over_backdrop, segment_back
 use crate::gpu::{GpuBackdrop, GpuLayer, GpuSource, YuvSamples};
 use crate::worked::{Work, WorkedPhotos};
 
+mod played;
 mod preroll;
 pub(crate) mod solid;
 
@@ -182,6 +183,8 @@ pub struct OpenClips {
     /// cannot be found yet.
     subjects: HashMap<SegmentId, Option<Subject>>,
     nests: HashMap<NestKey, OpenClips>,
+    /// The insides of multi-camera clips drawn this revision.
+    played: played::KeptInsides,
     images: HashMap<String, CpuBytes>,
     /// Title rasters by segment, with the density each was drawn at. A
     /// title does not change within a revision unless its scale is keyed.
@@ -247,6 +250,7 @@ impl OpenClips {
             mattes: HashMap::new(),
             subjects: HashMap::new(),
             nests: HashMap::new(),
+            played: played::KeptInsides::default(),
             images: HashMap::new(),
             texts: HashMap::new(),
             captions: HashMap::new(),
@@ -390,6 +394,7 @@ impl OpenClips {
         self.mattes.clear();
         self.subjects.clear();
         self.nests.clear();
+        self.played.clear();
         self.wanted.clear();
         self.images.clear();
         self.texts.clear();
@@ -673,6 +678,7 @@ impl OpenClips {
         self.relights.clear();
         self.mattes.clear();
         self.subjects.clear();
+        self.played.clear();
         self.images.clear();
         self.texts.clear();
         self.captions.clear();

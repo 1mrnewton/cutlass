@@ -792,3 +792,56 @@ fn a_spoiled_project_is_played_and_edited_without_a_crash() {
         }
     }
 }
+
+#[test]
+fn the_sound_is_mixed_from_the_inside_as_it_is_stored() {
+    let draft = multicam(&[(0, 4 * SECOND, 0, "a-green")]);
+    let stored = draft.materials.drafts[0].draft.as_deref().unwrap();
+    let mut asked = 0;
+    let window = MixWindow {
+        rate: 1_000,
+        limiter: 0,
+        frames: 20,
+    };
+    audio_slice(
+        &Snapshot::new(&draft),
+        Micros(0),
+        window,
+        ClockKind::Export,
+        |id, _, _, _| {
+            asked += 1;
+            let clips = stored.tracks.iter().flat_map(|row| &row.segments);
+            let mut ids = clips.map(|segment| &segment.id);
+            assert!(ids.any(|own| std::ptr::eq(own, id)), "{id} is of a copy");
+            Ok(ClipPcm::Missing)
+        },
+    )
+    .unwrap_err();
+    assert_eq!(asked, 1);
+}
+
+#[test]
+fn the_inside_is_copied_once_a_revision_for_each_angle_and_follows_an_edit() {
+    let draft = multicam(&[(0, SECOND, 0, "a-green"), (SECOND, SECOND, SECOND, "a-red")]);
+    let mut clips = OpenClips::new();
+    let copy = |clips: &mut OpenClips, draft: &Draft, cut: usize| {
+        let material = &draft.materials.drafts[0];
+        let inside = clips.played(material, &draft.tracks[0].segments[cut]);
+        std::ptr::from_ref::<Draft>(&inside.unwrap()).addr()
+    };
+    assert_eq!(picture_with(&draft, 0, &mut clips, 1), GREEN);
+    let green = copy(&mut clips, &draft, 0);
+    for step in 0..5 {
+        let time = step * SECOND / 3;
+        let shown = if time < SECOND { GREEN } else { RED };
+        assert_eq!(picture_with(&draft, time, &mut clips, 1), shown);
+        assert_eq!(copy(&mut clips, &draft, 0), green, "copied again");
+    }
+    assert_ne!(copy(&mut clips, &draft, 1), green);
+
+    // An edit inside is drawn at the next revision.
+    let mut changed = draft.clone();
+    let inside = changed.materials.drafts[0].draft.as_mut().unwrap();
+    inside.tracks[1].segments[0].material_id = "0xFF0000FF".into();
+    assert_eq!(picture_with(&changed, 0, &mut clips, 2), BLUE);
+}

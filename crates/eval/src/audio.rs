@@ -14,7 +14,7 @@ use cutlass_engine::{
     ClipPcm, ClockKind, Mix, MixResult, MixSpan, clip_part, contributes_sound, map_timeline,
     mix_inputs, placement_of, render,
 };
-use cutlass_model::{Draft, DraftId, MaterialRef, Micros, Segment, SegmentId};
+use cutlass_model::{Draft, DraftId, MaterialRef, Micros, PlayedRows, Segment, SegmentId, Track};
 
 use crate::nest::{descend, skips_child};
 
@@ -82,11 +82,14 @@ where
     if window.rate == 0 {
         return Err(AudioError::NoClock);
     }
-    mix_at(snapshot, time, window, clock, &mut fill, &[])
+    let rows = PlayedRows::plain();
+    mix_at(snapshot.draft(), &rows, time, window, clock, &mut fill, &[])
 }
 
+/// The mix of `draft`, sounding `rows` of it.
 fn mix_at<F>(
-    snapshot: &Snapshot<'_>,
+    draft: &Draft,
+    rows: &PlayedRows<'_>,
     time: Micros,
     window: MixWindow,
     clock: ClockKind,
@@ -96,7 +99,6 @@ fn mix_at<F>(
 where
     F: FnMut(&SegmentId, Micros, u32, u32) -> Result<ClipPcm, AudioError>,
 {
-    let draft = snapshot.draft();
     let span = MixSpan {
         time,
         frames: window.frames,
@@ -108,7 +110,8 @@ where
         return Err(AudioError::Mix);
     }
     let mut keep = Vec::with_capacity(clips.len());
-    for (clip, segment) in clips.iter_mut().zip(segments) {
+    for (clip, (row, segment)) in clips.iter_mut().zip(segments) {
+        clip.muted = !rows.heard(row);
         if clip.muted {
             keep.push(true);
             continue;
@@ -197,10 +200,9 @@ where
     else {
         return Ok(Compound::Media);
     };
-    let Some(child) = material.played(segment) else {
+    let Some(child) = material.draft.as_deref() else {
         return Ok(Compound::Drop);
     };
-    let child = child.as_ref();
     if skips_child(draft, child, ancestors) {
         return Ok(Compound::Drop);
     }
@@ -242,14 +244,10 @@ where
         ..nest.window
     };
     let chain = descend(ancestors, &draft.id);
-    let mut mixed = mix_at(
-        &Snapshot::new(child),
-        start,
-        child_window,
-        clock,
-        fill,
-        &chain,
-    )?;
+    // Which rows sound is asked, not marked on a copy of all that is inside:
+    // this runs for every few milliseconds of sound.
+    let rows = PlayedRows::of(material, segment);
+    let mut mixed = mix_at(child, &rows, start, child_window, clock, fill, &chain)?;
     if mixed.pcm.samples == 0 {
         return Ok(Compound::Drop);
     }
@@ -284,14 +282,15 @@ fn reversed(pcm: &Pcm) -> Option<Pcm> {
     Pcm::from_f32(pcm.rate, pcm.layout.clone(), flipped).ok()
 }
 
-/// The segments [`mix_inputs`] lists for `span`, in its order.
-fn audible(draft: &Draft, span: MixSpan) -> Vec<&Segment> {
+/// The segments [`mix_inputs`] lists for `span`, in its order, each with
+/// its row.
+fn audible(draft: &Draft, span: MixSpan) -> Vec<(&Track, &Segment)> {
     let mut segments = Vec::new();
     for track in &draft.tracks {
         for segment in &track.segments {
             // The window first, as the engine's list checks it.
             if clip_part(&segment.target, span).is_some() && contributes_sound(draft, segment) {
-                segments.push(segment);
+                segments.push((track, segment));
             }
         }
     }

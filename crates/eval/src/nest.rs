@@ -286,10 +286,10 @@ fn place_child<D: Device>(
         return Ok(None);
     };
     let crop = material.crop;
-    let Some(child) = material.played(segment) else {
+    let Some(child) = pass.clips.played(material, segment) else {
         return Ok(None);
     };
-    let child = child.as_ref();
+    let child = &*child;
     if skips_child(draft, child, pass.ancestors) {
         return Ok(None);
     }

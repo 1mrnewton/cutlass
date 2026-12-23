@@ -248,8 +248,13 @@ pub fn set_model(
         }
     }
     if let Some(animation) = change.animation {
-        look.animation =
-            ModelAnimation::from_value(animation).ok_or(EditError::Model(ANIMATION))?;
+        look.animation = match ModelAnimation::from_value(animation) {
+            // Told apart, they would keep a clip put back as it was from
+            // being as it was.
+            Some(ModelAnimation::Number(0)) => ModelAnimation::First,
+            Some(animation) => animation,
+            None => return Err(EditError::Model(ANIMATION)),
+        };
     }
     if let Some(repeats) = change.repeats {
         look.repeats = repeats;

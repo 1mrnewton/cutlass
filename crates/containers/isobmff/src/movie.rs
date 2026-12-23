@@ -35,6 +35,8 @@ pub struct BuiltTrack {
 pub struct Built {
     pub timescale: u32,
     pub duration: u64,
+    /// `mvhd`'s creation time as it is stored.
+    pub created: u64,
     pub matrix: [i32; 9],
     pub tracks: Vec<BuiltTrack>,
     /// Beside `tracks`: the packets of a constant-size audio track, whose
@@ -71,6 +73,7 @@ pub fn parse_moov(payload: &[u8], budget: &mut u32, depth: u32) -> Result<Built,
     let mut built = Built {
         timescale: 0,
         duration: 0,
+        created: 0,
         matrix: IDENTITY,
         tracks: Vec::new(),
         grouped: Vec::new(),
@@ -143,11 +146,13 @@ fn parse_mvhd(payload: &[u8], built: &mut Built) -> Result<(), Error> {
     let version = reader.u8()?;
     reader.skip(3)?;
     if version == 0 {
-        reader.skip(8)?;
+        built.created = u64::from(reader.u32()?);
+        reader.skip(4)?;
         built.timescale = reader.u32()?;
         built.duration = u64::from(reader.u32()?);
     } else {
-        reader.skip(16)?;
+        built.created = reader.u64()?;
+        reader.skip(8)?;
         built.timescale = reader.u32()?;
         built.duration = reader.u64()?;
     }

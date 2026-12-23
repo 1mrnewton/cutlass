@@ -37,6 +37,10 @@ const SOFT_RESAMPLE: c_int = 1;
 const LATENCY_US: c_uint = 40_000;
 /// Frames written at a time: 10 ms at 48 kHz.
 const PERIOD_FRAMES: usize = 480;
+/// Writes in a row that take no frame before the device counts as gone. A
+/// device can recover from every error and still fail every write, which
+/// would hold the thread, and whoever closes the queue, for ever.
+const STALLED_WRITES: u32 = 16;
 
 #[link(name = "dl")]
 unsafe extern "C" {
@@ -169,10 +173,11 @@ impl Pcm {
         u64::from(buffer)
     }
 
-    /// Write whole frames from `bytes`. Recovers an underrun once; false
-    /// when the device is gone.
+    /// Write whole frames from `bytes`. An underrun is recovered; false when
+    /// the device is gone, or takes nothing after [`STALLED_WRITES`] tries.
     fn write(&self, bytes: &[u8], frame: usize) -> bool {
         let mut start = 0;
+        let mut stalled = 0;
         while start + frame <= bytes.len() {
             let rest = &bytes[start..];
             let frames = c_ulong::try_from(rest.len() / frame).unwrap_or(0);
@@ -185,12 +190,17 @@ impl Pcm {
                 if unsafe { (self.alsa.recover)(self.handle, error, 1) } < 0 {
                     return false;
                 }
+            }
+            let taken = usize::try_from(wrote).unwrap_or(0);
+            if taken == 0 {
+                stalled += 1;
+                if stalled == STALLED_WRITES {
+                    return false;
+                }
                 continue;
             }
-            let Ok(wrote) = usize::try_from(wrote) else {
-                return false;
-            };
-            start += wrote * frame;
+            stalled = 0;
+            start += taken * frame;
         }
         true
     }
@@ -401,6 +411,54 @@ mod tests {
         // A trailing partial frame is not written.
         assert!(pcm.write(&period[..12], 8));
         drop(pcm);
+    }
+
+    #[test]
+    fn a_device_that_recovers_and_never_plays_is_given_up() {
+        unsafe extern "C" fn open(
+            _: *mut *mut c_void,
+            _: *const c_char,
+            _: c_int,
+            _: c_int,
+        ) -> c_int {
+            0
+        }
+        unsafe extern "C" fn set(
+            _: *mut c_void,
+            _: c_int,
+            _: c_int,
+            _: c_uint,
+            _: c_uint,
+            _: c_int,
+            _: c_uint,
+        ) -> c_int {
+            0
+        }
+        unsafe extern "C" fn broken_pipe(_: *mut c_void, _: *const c_void, _: c_ulong) -> c_long {
+            -32
+        }
+        unsafe extern "C" fn recovered(_: *mut c_void, _: c_int, _: c_int) -> c_int {
+            0
+        }
+        unsafe extern "C" fn done(_: *mut c_void) -> c_int {
+            0
+        }
+        // SAFETY: a null name opens the program itself, which Drop closes.
+        let library = unsafe { dlopen(ptr::null(), LOAD_NOW) };
+        let pcm = Pcm {
+            alsa: Alsa {
+                library,
+                open,
+                set_params: set,
+                writei: broken_pipe,
+                recover: recovered,
+                get_params: None,
+                drop: done,
+                close: done,
+            },
+            handle: ptr::null_mut(),
+        };
+        assert!(!pcm.write(&[0; 80], 8));
     }
 
     #[test]

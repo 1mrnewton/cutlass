@@ -9287,7 +9287,10 @@ impl Shell {
         {
             return Err(ShellError::Unavailable(why));
         }
-        let (width, height) = self.scaled_canvas(request.short_side)?;
+        // The size the export writes: a 16:9 canvas at 480 is 853 wide, and
+        // most codecs take only even edges.
+        let (width, height) =
+            cutlass_export::coded_size(request.codec, self.scaled_canvas(request.short_side)?);
         let mut params = CodecParams::with_format(
             request.codec,
             width,

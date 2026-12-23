@@ -88,8 +88,8 @@ settings-speech = 음성
 # en: 8180e4a7
 settings-speech-model = 모델
 
-# en: 553187b8
-settings-speech-language = 언어
+# en: 4367b666
+settings-speech-language = 음성 언어
 
 # en: 30488076
 settings-speech-detect = 음성으로 감지

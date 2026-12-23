@@ -732,8 +732,9 @@ fn every_arabic_text_of_the_menus_and_settings_is_read_in_order() {
     }
 }
 
+/// The spoken language's row is there for a model that hears several.
 #[test]
-fn the_speech_part_writes_its_size_as_the_language_does() {
+fn the_speech_part_writes_its_size_and_names_its_list_in_the_language() {
     let bench = Bench::new("speech");
     let mut harness = bench.window("de");
     harness.set_size(egui::vec2(1280.0, 1800.0));
@@ -749,6 +750,10 @@ fn the_speech_part_writes_its_size_as_the_language_does() {
         .into_iter()
         .find(|(text, _)| text.contains(whisper.license) && text.contains(&size));
     assert!(note.is_some(), "no {size}");
+    // Each of these finds one list and no more.
+    list(&harness);
+    let spoken = cutlass_i18n::t!("settings-speech-language");
+    harness.get_by_role_and_label(egui::accesskit::Role::ComboBox, spoken);
     picture(&mut harness, "language-speech");
 }
 

@@ -452,6 +452,20 @@ fn odd_numbers_do_not_panic() {
 }
 
 #[test]
+fn the_apps_language_and_the_spoken_one_have_names_of_their_own() {
+    for language in languages() {
+        within(*language, || {
+            assert_ne!(
+                t!("settings-language"),
+                t!("settings-speech-language"),
+                "{}",
+                language.tag()
+            );
+        });
+    }
+}
+
+#[test]
 fn an_arabic_proxy_is_no_agent() {
     // The word for an agent, which the assistant is, and its plural.
     let agent = |words: &str| words.contains("وكيل") || words.contains("وكلاء");

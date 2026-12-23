@@ -88,8 +88,8 @@ settings-speech = Parlato
 # en: 8180e4a7
 settings-speech-model = Modello
 
-# en: 553187b8
-settings-speech-language = Lingua
+# en: 4367b666
+settings-speech-language = Lingua parlata
 
 # en: 30488076
 settings-speech-detect = Riconosci dal parlato

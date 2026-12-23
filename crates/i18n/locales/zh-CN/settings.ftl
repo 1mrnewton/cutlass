@@ -88,8 +88,8 @@ settings-speech = 语音
 # en: 8180e4a7
 settings-speech-model = 模型
 
-# en: 553187b8
-settings-speech-language = 语言
+# en: 4367b666
+settings-speech-language = 语音语言
 
 # en: 30488076
 settings-speech-detect = 根据语音判断

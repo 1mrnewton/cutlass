@@ -88,8 +88,8 @@ settings-speech = الكلام
 # en: 8180e4a7
 settings-speech-model = النموذج
 
-# en: 553187b8
-settings-speech-language = اللغة
+# en: 4367b666
+settings-speech-language = لغة الكلام
 
 # en: 30488076
 settings-speech-detect = التعرّف من الكلام

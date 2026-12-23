@@ -88,8 +88,8 @@ settings-speech = Ucapan
 # en: 8180e4a7
 settings-speech-model = Model
 
-# en: 553187b8
-settings-speech-language = Bahasa
+# en: 4367b666
+settings-speech-language = Bahasa ucapan
 
 # en: 30488076
 settings-speech-detect = Kenali dari ucapan

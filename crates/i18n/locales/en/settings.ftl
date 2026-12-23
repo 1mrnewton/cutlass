@@ -72,8 +72,9 @@ settings-import-note = Off, the project points at each file where it is.
 settings-speech = Speech
 # The name of a row: which speech model is used. The names of the models follow.
 settings-speech-model = Model
-# The name of a row: the language spoken in the videos, not the app's own.
-settings-speech-language = Language
+# The name of a row: the language spoken in the videos, not the app's own, whose row is on
+# the same page. Unlike settings-language. Keep it short.
+settings-speech-language = Spoken language
 # The first choice in that list: the model finds out by itself which language is spoken.
 settings-speech-detect = Tell from the speech
 # What the speech model Parakeet is good at. It hears only English.

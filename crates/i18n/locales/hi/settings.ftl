@@ -88,8 +88,8 @@ settings-speech = बोली
 # en: 8180e4a7
 settings-speech-model = मॉडल
 
-# en: 553187b8
-settings-speech-language = भाषा
+# en: 4367b666
+settings-speech-language = बोली जाने वाली भाषा
 
 # en: 30488076
 settings-speech-detect = बोली से पहचानें

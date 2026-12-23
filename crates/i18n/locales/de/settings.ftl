@@ -88,8 +88,8 @@ settings-speech = Spracherkennung
 # en: 8180e4a7
 settings-speech-model = Modell
 
-# en: 553187b8
-settings-speech-language = Gesprochen
+# en: 4367b666
+settings-speech-language = Gesprochene Sprache
 
 # en: 30488076
 settings-speech-detect = Automatisch erkennen

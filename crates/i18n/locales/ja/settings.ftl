@@ -88,8 +88,8 @@ settings-speech = 音声認識
 # en: 8180e4a7
 settings-speech-model = モデル
 
-# en: 553187b8
-settings-speech-language = 言語
+# en: 4367b666
+settings-speech-language = 話されている言語
 
 # en: 30488076
 settings-speech-detect = 音声から判別

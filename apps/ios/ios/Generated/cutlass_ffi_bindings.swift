@@ -7935,9 +7935,20 @@ nonisolated public protocol TemplatePickProtocol: AnyObject, Sendable {
     func places()  -> [PickPlace]
     
     /**
+     * `tap` for an item picked where the places are not shown: it goes in
+     * the first empty place that takes it.
+     */
+    func putWhereItFits(id: String, video: Bool, lengthUs: Int64?)  -> PlaceTap
+    
+    /**
      * Give the places linked to the last one filled its item too.
      */
     func replaceLinked() 
+    
+    /**
+     * How many items fill every place, linked places sharing one.
+     */
+    func separate()  -> UInt32
     
     /**
      * Empty place `at` and choose it.
@@ -8081,6 +8092,22 @@ nonisolated open func places() -> [PickPlace]  {
 }
     
     /**
+     * `tap` for an item picked where the places are not shown: it goes in
+     * the first empty place that takes it.
+     */
+nonisolated open func putWhereItFits(id: String, video: Bool, lengthUs: Int64?) -> PlaceTap  {
+    return try!  FfiConverterTypePlaceTap_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_templatepick_put_where_it_fits(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),
+        FfiConverterBool.lower(video),
+        FfiConverterOptionInt64.lower(lengthUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Give the places linked to the last one filled its item too.
      */
 nonisolated open func replaceLinked()  {try! rustCall() {
@@ -8089,6 +8116,18 @@ nonisolated open func replaceLinked()  {try! rustCall() {
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * How many items fill every place, linked places sharing one.
+     */
+nonisolated open func separate() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_templatepick_separate(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -26574,7 +26613,13 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_templatepick_places() != 56637) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_templatepick_put_where_it_fits() != 1545) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_templatepick_replace_linked() != 17751) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_templatepick_separate() != 41447) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_templatepick_take_out() != 40589) {

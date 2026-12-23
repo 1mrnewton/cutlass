@@ -1050,9 +1050,8 @@ final class EditorModel {
         } then: { self.selectedClip = $0 }
     }
 
-    /// Play the picked file in the selected clip in place of its media.
-    func replaceSelected(with url: URL, libraryId: String? = nil) {
-        guard let clip = selectedClip else { return }
+    /// Play the picked file in `clip` in place of its media.
+    func replace(_ clip: String, with url: URL, libraryId: String? = nil) {
         let scoped = url.startAccessingSecurityScopedResource()
         let path = url.path(percentEncoded: false)
         // The file stays open to the app until Rust has read it.

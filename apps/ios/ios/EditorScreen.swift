@@ -27,6 +27,9 @@ struct EditorScreen: View {
     /// The picker for what replaces the selected clip is open.
     @State private var pickingReplace = false
     @State private var pickingReplaceSound = false
+    /// The clip Replace was tapped on. A pick from iCloud can take long to
+    /// come, and another clip may be selected by then.
+    @State private var replacing: String?
     /// The picker for a video whose sound comes in is open.
     @State private var pickingExtract = false
     /// The preview fills the screen.
@@ -270,7 +273,8 @@ struct EditorScreen: View {
                     allowsMultipleSelection: false
                 ) { result in
                     switch result {
-                    case let .success(urls): if let url = urls.first { model.replaceSelected(with: url) }
+                    case let .success(urls):
+                        if let url = urls.first, let clip = replacing { model.replace(clip, with: url) }
                     case let .failure(error): model.show(error)
                     }
                 }
@@ -828,6 +832,7 @@ struct EditorScreen: View {
             model.pause()
             panel = .textToSpeech
         case .replace:
+            replacing = model.selectedClip
             if model.selectionBar == .audioClip { pickingReplaceSound = true } else { pickingReplace = true }
         default: model.say("\(tool.label) is coming soon")
         }
@@ -859,7 +864,8 @@ struct EditorScreen: View {
 
     /// Put the pick in place of the media of the clip Replace was tapped on.
     private func replace(with picked: [PickedMedia]) {
-        importEach(picked) { model.replaceSelected(with: $0, libraryId: $1) }
+        guard let clip = replacing else { return }
+        importEach(picked) { model.replace(clip, with: $0, libraryId: $1) }
     }
 
     /// Write each picked item to a file and hand it to `use`, in pick

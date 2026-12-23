@@ -2171,12 +2171,13 @@ pub fn pending_approvals(current: &Settings, next: &Settings) -> Vec<ApprovalAct
 }
 
 /// The approvals a change the assistant (or another MCP client) asks for
-/// needs: [`pending_approvals`], and six more that the user's own
+/// needs: [`pending_approvals`], and eight more that the user's own
 /// Settings window does without, since there the user typed them. A new
 /// program to run as a local server, a local server or the local sandbox
 /// the user has off turned on, a new address for a remote server that is
-/// on, a new service for the cloud model's requests and key, and more
-/// rounds for a turn than the user set.
+/// on, a new service for the cloud model's requests and key, another
+/// cloud model for that key to pay for, more rounds for a turn than the
+/// user set, and update checks turned off.
 #[must_use]
 pub fn assistant_approvals(current: &Settings, next: &Settings) -> Vec<ApprovalAction> {
     let mut actions = pending_approvals(current, next);
@@ -2251,6 +2252,17 @@ pub fn assistant_approvals(current: &Settings, next: &Settings) -> Vec<ApprovalA
             crate::anthropic::ANTHROPIC_URL.to_owned()
         };
         actions.push(ApprovalAction::ChangeCloudAddress { address });
+    }
+    // Asked with the cloud off too: the question that turns it on does not
+    // name the model. With no name the cloud model does not run.
+    let name = now.cloud_name.trim();
+    if !name.is_empty() && name != then.cloud_name.trim() {
+        actions.push(ApprovalAction::ChangeCloudModel {
+            name: name.to_owned(),
+        });
+    }
+    if current.updates.check && !next.updates.check {
+        actions.push(ApprovalAction::StopUpdateChecks);
     }
     actions
 }
@@ -5660,11 +5672,40 @@ mod tests {
                     address: "https://two.example/v1/chat/completions".to_owned()
                 }
         ));
-        // The model's name on the same service does not ask.
+        // Another model of the same service is paid for by the same key.
         let named = set(&mut registry, &|next| {
             next.model.cloud_name = "another-model".to_owned();
         });
-        assert_eq!(named.unwrap(), "generation=2");
+        assert!(matches!(
+            named,
+            Err(ToolError::Approval(refused))
+                if refused.action == ApprovalAction::ChangeCloudModel {
+                    name: "another-model".to_owned()
+                }
+        ));
+        let unwatched = set(&mut registry, &|next| next.updates.check = false);
+        assert!(matches!(
+            unwatched,
+            Err(ToolError::Approval(refused))
+                if refused.action == ApprovalAction::StopUpdateChecks
+        ));
+        assert_eq!(registry.settings.generation(), 1);
+        assert_eq!(*registry.settings.settings(), initial);
+        // The same name with spaces round it, no name, and update checks
+        // turned on ask nothing, nor does the user's own Settings window.
+        let mut next = initial.clone();
+        next.model.cloud_name = format!(" {} ", initial.model.cloud_name);
+        assert!(super::assistant_approvals(&initial, &next).is_empty());
+        next.model.cloud_name.clear();
+        assert!(super::assistant_approvals(&initial, &next).is_empty());
+        next.model.cloud_name = "another-model".to_owned();
+        next.updates.check = false;
+        assert_eq!(super::assistant_approvals(&initial, &next).len(), 2);
+        assert!(super::pending_approvals(&initial, &next).is_empty());
+        let checks_on = initial.clone();
+        let mut checks_off = initial.clone();
+        checks_off.updates.check = false;
+        assert!(super::assistant_approvals(&checks_off, &checks_on).is_empty());
         let stored = registry.settings.settings();
         assert_eq!(stored.mcp_servers[0].url, "https://one.example/mcp");
         assert_eq!(

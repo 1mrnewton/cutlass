@@ -75,6 +75,14 @@ pub enum ApprovalAction {
         /// The rounds it would be allowed.
         to: u32,
     },
+    /// Send the cloud model's requests to another model of its service. The
+    /// user's key pays for each, and one model can cost many times another.
+    ChangeCloudModel {
+        /// The model's name, as the service takes it.
+        name: String,
+    },
+    /// Stop looking for newer releases, so a later fix goes unseen.
+    StopUpdateChecks,
     /// Forget every undo and redo step of the project, saved ones too.
     ClearUndoHistory,
 }
@@ -139,6 +147,14 @@ impl ApprovalAction {
                 "Let the assistant run up to {to} rounds a turn, up from {from}? Each round \
                  is a request to the model, and a cloud model charges for each."
             ),
+            Self::ChangeCloudModel { name } => format!(
+                "Use the cloud model {} from now on? Its service charges your key for each \
+                 request, and one model can cost many times another.",
+                shown(name.trim())
+            ),
+            Self::StopUpdateChecks => "Stop checking for updates? Cutlass will no longer tell \
+                 you about new versions and the fixes in them."
+                .to_owned(),
             Self::ClearUndoHistory => "Clear the undo history? Undo and Redo forget every \
                  step, the assistant's too, and what was deleted from the project leaves its \
                  folder. This cannot be undone."
@@ -164,6 +180,8 @@ impl ApprovalAction {
             Self::EnableLocalSandbox => "turning on Run code on this computer",
             Self::ChangeCloudAddress { .. } => "changing where the cloud model's requests go",
             Self::RaiseStepCap { .. } => "letting a turn run more rounds",
+            Self::ChangeCloudModel { .. } => "changing which cloud model is used",
+            Self::StopUpdateChecks => "turning off update checks",
             Self::ClearUndoHistory => "clearing the undo history",
         }
     }
@@ -321,6 +339,16 @@ mod tests {
             more.prompt()
         );
         assert!(more.prompt().contains("up from 32"), "{}", more.prompt());
+        let dearer = ApprovalAction::ChangeCloudModel {
+            name: "big\nmodel".to_owned(),
+        };
+        assert!(dearer.prompt().contains("big model"), "{}", dearer.prompt());
+        assert!(dearer.prompt().contains("charges your key"));
+        assert!(
+            ApprovalAction::StopUpdateChecks
+                .prompt()
+                .contains("new versions")
+        );
         let unset = ApprovalAction::EnableRemoteMcp {
             server: "far".to_owned(),
             url: "  ".to_owned(),

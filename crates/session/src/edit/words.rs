@@ -168,7 +168,7 @@ pub fn add_caption(
         Some(span)
             if span.duration.0 > 0
                 && span.start.0 >= whole.start.0
-                && span.start.0 + span.duration.0 <= whole.start.0 + whole.duration.0 =>
+                && span.end() <= whole.end() =>
         {
             TimeRange::new(span.start.0, span.duration.0)
         }

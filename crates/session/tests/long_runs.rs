@@ -100,3 +100,33 @@ fn no_trim_or_follow_starts_a_clip_before_the_timeline() {
     assert!(moved.is_err(), "{moved:?}");
     assert_eq!(session.draft(), &before);
 }
+
+#[test]
+fn a_caption_too_long_to_count_is_refused() {
+    let mut session = session();
+    apply(
+        &mut session,
+        &[place("over", "a", "film", 1_000_000, 3_000_000)],
+    )
+    .unwrap();
+    let words = cutlass_model::WordColumns {
+        start_time: vec![0],
+        end_time: vec![400],
+        text: vec!["word".to_owned()],
+        ..Default::default()
+    };
+    let added = apply(
+        &mut session,
+        &[Request::AddCaption {
+            source_id: "a".into(),
+            track_id: "captions".into(),
+            segment_id: "line".into(),
+            material_id: "line-text".into(),
+            words,
+            span: Some(Box::new(TimeRange::new(1_500_000, i64::MAX))),
+            face: String::new(),
+            heard: None,
+        }],
+    );
+    assert!(added.is_err(), "{added:?}");
+}

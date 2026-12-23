@@ -377,7 +377,7 @@ impl PhoneHost {
         }
         taken.extend(more.iter().map(|id| id.as_str().to_owned()));
         let id = media::fresh(&taken, "mat");
-        let (stored, copy) = media::copy_in(self.root(), source)?;
+        let (stored, copy) = self.bring_in(source)?;
         copied.push(copy);
         Ok(match media::imported(&id, stored, probed) {
             ImportedMedium::Video(material) => Read::Picture(material),

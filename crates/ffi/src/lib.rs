@@ -307,6 +307,10 @@ pub struct PhoneHost {
     /// The cleaned sounds whose sweep failed or was stopped, which the
     /// next sweep leaves until an export asks again.
     voices_held: std::collections::HashSet<String>,
+    /// The paths handed out by [`Self::library_destination`] and not taken
+    /// up yet: a file there is the phone's own new one, brought in with no
+    /// copy.
+    places: std::collections::HashSet<PathBuf>,
 }
 
 impl PhoneHost {
@@ -377,6 +381,7 @@ impl PhoneHost {
             visits: 0,
             play_gain: cutlass_export::PlayGain::default(),
             voices_held: std::collections::HashSet::new(),
+            places: std::collections::HashSet::new(),
         })
     }
 
@@ -580,9 +585,28 @@ impl PhoneHost {
 
     /// Where the phone may write a library item called `name` straight
     /// into the project, for [`Self::import_in_place`]: a free path in the
-    /// project's `Resources` folder. Nothing is written.
-    pub fn library_destination(&self, name: &str) -> Result<PathBuf, FfiError> {
-        media::reserve_in(self.root(), name).map(|(_, path)| path)
+    /// project's `Resources` folder. Nothing is written. A file the phone
+    /// puts there can also be handed to [`Self::replace_file`],
+    /// [`Self::import_sound_of`] and the template fills, which then use it
+    /// where it lies. When one of those refuses it, the phone removes it.
+    pub fn library_destination(&mut self, name: &str) -> Result<PathBuf, FfiError> {
+        let (_, path) = media::reserve_in(self.root(), name)?;
+        self.places.insert(path.clone());
+        Ok(path)
+    }
+
+    /// Bring the file at `source` into the project's `Resources` folder: by
+    /// copy, or as it lies when the phone put it at a path from
+    /// [`Self::library_destination`]. Every call to the phone's editor waits
+    /// behind this one, so a large video must not be copied here. Returns
+    /// the stored relative path and the file.
+    pub(crate) fn bring_in(&mut self, source: &Path) -> Result<(String, PathBuf), FfiError> {
+        if self.places.remove(source)
+            && let Some(stored) = media::stored_in(self.root(), source)
+        {
+            return Ok((stored, source.to_owned()));
+        }
+        media::copy_in(self.root(), source)
     }
 
     /// Import a library item the phone wrote at `file`, a path from
@@ -595,6 +619,7 @@ impl PhoneHost {
         let stored = media::stored_in(self.root(), file).ok_or_else(|| FfiError::Refused {
             reason: "the file is not in the project's Resources folder".to_owned(),
         })?;
+        self.places.remove(file);
         let result = self.import_placed(file, stored, library_id);
         if result.is_err() {
             let _ = std::fs::remove_file(file);
@@ -632,7 +657,7 @@ impl PhoneHost {
     ) -> Result<String, FfiError> {
         media::check(&probed)?;
         let id = media::fresh(&media::ids(self.draft()), "mat");
-        let (stored, copy) = media::copy_in(self.root(), source)?;
+        let (stored, copy) = self.bring_in(source)?;
         let request = Request::Import {
             medium: media::from_library(media::imported(&id, stored, probed), library_id),
         };
@@ -680,7 +705,7 @@ impl PhoneHost {
             });
         }
         let id = media::fresh(&media::ids(self.draft()), "mat");
-        let (stored, copy) = media::copy_in(self.root(), source)?;
+        let (stored, copy) = self.bring_in(source)?;
         let requests = [
             Request::Import {
                 medium: media::from_library(media::imported(&id, stored, probed), library_id),
@@ -725,7 +750,7 @@ impl PhoneHost {
             });
         }
         let id = media::fresh(&media::ids(self.draft()), "mat");
-        let (stored, copy) = media::copy_in(self.root(), source)?;
+        let (stored, copy) = self.bring_in(source)?;
         let mut medium = media::imported(&id, stored, Probed::Audio { duration });
         if let cutlass_session::ImportedMedium::Audio(audio) = &mut medium {
             cutlass_model::MetaType::ExtractMusic

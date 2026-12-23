@@ -6037,7 +6037,8 @@ impl Shell {
         ))
     }
 
-    /// The selected clip is a picture or a sound, so Reverse can flip it.
+    /// The selected clip is a picture, a sound or a compound clip, so
+    /// Reverse can flip it.
     #[must_use]
     pub fn reverse_enabled(&self) -> bool {
         let Some(draft) = self.draft() else {
@@ -6048,7 +6049,7 @@ impl Shell {
         };
         matches!(
             draft.materials.get(segment.material_id.as_str()),
-            Some(MaterialRef::Video(_) | MaterialRef::Audio(_))
+            Some(MaterialRef::Video(_) | MaterialRef::Audio(_) | MaterialRef::Draft(_))
         )
     }
 
@@ -6078,7 +6079,7 @@ impl Shell {
             })?;
             let reversible = matches!(
                 draft.materials.get(segment.material_id.as_str()),
-                Some(MaterialRef::Video(_) | MaterialRef::Audio(_))
+                Some(MaterialRef::Video(_) | MaterialRef::Audio(_) | MaterialRef::Draft(_))
             );
             if !reversible {
                 return Err(ShellError::Unavailable(
@@ -8222,7 +8223,7 @@ impl Shell {
     /// The selected clip is a picture or a sound, so its fade can change.
     #[must_use]
     pub fn fade_enabled(&self) -> bool {
-        self.reverse_enabled()
+        self.sound_segment().is_ok()
     }
 
     /// Fade the selected clip in. `seconds` is the duration, and the fade-out

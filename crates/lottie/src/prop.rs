@@ -127,63 +127,115 @@ impl<T: Lerp> Prop<T> {
         match self {
             Self::Static(value) => Some(value.clone()),
             Self::Animated(keys) => match locate(keys, time)? {
-                Located::Exact(value) => Some(value),
+                Located::Exact(value) => Some(value.clone()),
                 Located::Between {
                     key,
                     start,
                     end,
                     fraction,
-                } => Some(start.lerp(&end, &|dimension| key.progress(dimension, fraction))),
+                } => Some(start.lerp(end, &|dimension| key.progress(dimension, fraction))),
             },
         }
     }
 }
 
 impl Prop<Vec<f64>> {
-    /// The first number, or `fallback`.
-    pub(crate) fn scalar(&self, time: f64, fallback: f64) -> f64 {
-        self.at(time)
-            .and_then(|value| value.first().copied())
-            .filter(|value| value.is_finite())
-            .unwrap_or(fallback)
+    /// The first `most` numbers. A file's list may be a million long, and
+    /// is not copied to read a few of them.
+    pub(crate) fn first(&self, time: f64, most: usize) -> Option<Vec<f64>> {
+        let head = |list: &[f64]| list[..list.len().min(most)].to_vec();
+        match self {
+            Self::Static(value) => Some(head(value)),
+            Self::Animated(keys) => match locate(keys, time)? {
+                Located::Exact(value) => Some(head(value)),
+                Located::Between {
+                    key,
+                    start,
+                    end,
+                    fraction,
+                } => Some(
+                    start
+                        .iter()
+                        .take(most)
+                        .enumerate()
+                        .map(|(dimension, from)| {
+                            between(key, dimension, fraction, *from, end.get(dimension))
+                        })
+                        .collect(),
+                ),
+            },
+        }
     }
 
-    /// The first two numbers; a lone number is used for both. A key with
-    /// spatial tangents moves along its cubic.
-    pub(crate) fn point(&self, time: f64, fallback: Point) -> Point {
+    /// The first number, or `fallback`.
+    pub(crate) fn scalar(&self, time: f64, fallback: f64) -> f64 {
         let value = match self {
-            Self::Static(value) => Some(value.clone()),
+            Self::Static(value) => value.first().copied(),
             Self::Animated(keys) => match locate(keys, time) {
                 None => None,
-                Some(Located::Exact(value)) => Some(value),
+                Some(Located::Exact(value)) => value.first().copied(),
                 Some(Located::Between {
                     key,
                     start,
                     end,
                     fraction,
-                }) => match (key.spatial, two(&start), two(&end)) {
+                }) => start
+                    .first()
+                    .map(|from| between(key, 0, fraction, *from, end.first())),
+            },
+        };
+        value.filter(|value| value.is_finite()).unwrap_or(fallback)
+    }
+
+    /// The first two numbers; a lone number is used for both. A key with
+    /// spatial tangents moves along its cubic.
+    pub(crate) fn point(&self, time: f64, fallback: Point) -> Point {
+        let pair = |list: &[f64]| (list.first().copied(), list.get(1).copied());
+        let (x, y) = match self {
+            Self::Static(value) => pair(value),
+            Self::Animated(keys) => match locate(keys, time) {
+                None => return fallback,
+                Some(Located::Exact(value)) => pair(value),
+                Some(Located::Between {
+                    key,
+                    start,
+                    end,
+                    fraction,
+                }) => match (key.spatial, two(start), two(end)) {
                     (Some((out_tangent, in_tangent)), Some(from), Some(to))
                         if out_tangent != Point::default() || in_tangent != Point::default() =>
                     {
                         let cubic: Cubic = [from, from.add(out_tangent), to.add(in_tangent), to];
                         let point = point_at_length_fraction(&cubic, key.progress(0, fraction));
-                        Some(vec![point.x, point.y])
+                        (Some(point.x), Some(point.y))
                     }
-                    _ => Some(start.lerp(&end, &|dimension| key.progress(dimension, fraction))),
+                    _ => {
+                        let at = |dimension: usize| {
+                            start.get(dimension).map(|from| {
+                                between(key, dimension, fraction, *from, end.get(dimension))
+                            })
+                        };
+                        (at(0), at(1))
+                    }
                 },
             },
         };
-        let Some(value) = value else {
-            return fallback;
-        };
-        let x = value.first().copied().unwrap_or(fallback.x);
-        let y = value.get(1).copied().unwrap_or(x);
-        let point = Point::new(x, y);
+        let x = x.unwrap_or(fallback.x);
+        let point = Point::new(x, y.unwrap_or(x));
         if point.is_finite() { point } else { fallback }
     }
 
     pub(crate) fn constant(value: f64) -> Self {
         Self::Static(vec![value])
+    }
+}
+
+/// One number between a key's value and the next one's, as
+/// [`Lerp::lerp`] moves each.
+fn between<T>(key: &Key<T>, dimension: usize, fraction: f64, from: f64, to: Option<&f64>) -> f64 {
+    match to {
+        Some(to) => from + (to - from) * key.progress(dimension, fraction),
+        None => from,
     }
 }
 
@@ -201,22 +253,22 @@ impl<T> Key<T> {
 }
 
 enum Located<'a, T> {
-    Exact(T),
+    Exact(&'a T),
     Between {
         key: &'a Key<T>,
-        start: T,
-        end: T,
+        start: &'a T,
+        end: &'a T,
         fraction: f64,
     },
 }
 
-fn locate<T: Clone>(keys: &[Key<T>], time: f64) -> Option<Located<'_, T>> {
+fn locate<T>(keys: &[Key<T>], time: f64) -> Option<Located<'_, T>> {
     let first = keys.first()?;
     if time.is_nan() || time <= first.time {
         return first
             .start
-            .clone()
-            .or_else(|| first.end.clone())
+            .as_ref()
+            .or(first.end.as_ref())
             .map(Located::Exact);
     }
     // The last key at or before `time`.
@@ -228,19 +280,19 @@ fn locate<T: Clone>(keys: &[Key<T>], time: f64) -> Option<Located<'_, T>> {
         // After the last key: its start, or the end the key before it had.
         return key
             .start
-            .clone()
+            .as_ref()
             .or_else(|| {
                 index
                     .checked_sub(1)
-                    .and_then(|before| keys[before].end.clone())
+                    .and_then(|before| keys[before].end.as_ref())
             })
             .map(Located::Exact);
     };
-    let start = key.start.clone()?;
+    let start = key.start.as_ref()?;
     if key.hold {
         return Some(Located::Exact(start));
     }
-    let Some(end) = key.end.clone().or_else(|| next.start.clone()) else {
+    let Some(end) = key.end.as_ref().or(next.start.as_ref()) else {
         return Some(Located::Exact(start));
     };
     let span = next.time - key.time;
@@ -406,6 +458,34 @@ mod tests {
         number_prop(Some(value), &mut Limits::default())
             .unwrap()
             .unwrap()
+    }
+
+    #[test]
+    fn a_long_list_is_not_copied_to_read_its_first_numbers() {
+        // Ten thousand reads of a million numbers, copied, are 80 GB.
+        let long: Vec<f64> = (0..1_000_000).map(f64::from).collect();
+        let key = |time: f64| Key {
+            time,
+            start: Some(long.clone()),
+            end: None,
+            hold: false,
+            out_handle: Handle::default(),
+            in_handle: Handle::default(),
+            spatial: None,
+        };
+        let props = [
+            Prop::Static(long.clone()),
+            Prop::Animated(vec![key(0.0), key(10.0)]),
+        ];
+        let started = std::time::Instant::now();
+        for _ in 0..10_000 {
+            for prop in &props {
+                assert_eq!(prop.scalar(5.0, 9.0), 0.0);
+                assert_eq!(prop.point(5.0, Point::default()), Point::new(0.0, 1.0));
+                assert_eq!(prop.first(5.0, 3), Some(vec![0.0, 1.0, 2.0]));
+            }
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]

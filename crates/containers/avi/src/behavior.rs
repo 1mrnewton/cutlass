@@ -323,6 +323,29 @@ fn a_scan_reads_keyframes_from_the_bitstream_and_skips_rec_lists() {
 }
 
 #[test]
+fn an_index_that_names_the_same_chunks_again_and_again_falls_back_to_a_scan() {
+    let chunks = [
+        (b"00dc", vec![1; 5000], true),
+        (b"00dc", vec![2; 5000], true),
+    ];
+    let once = avi(&[mjpeg(1, 25)], &chunks, Idx1::Relative).bytes;
+    let rows = once.len() - 32;
+    // Each row again, in turn: a small file whose packets do not end.
+    let repeated = |times: usize| {
+        let mut bytes = once[..rows - 8].to_vec();
+        bytes.extend_from_slice(&chunk(b"idx1", &once[rows..].repeat(times)));
+        let size = le32(u32::try_from(bytes.len() - 8).unwrap());
+        bytes[4..8].copy_from_slice(&size);
+        bytes
+    };
+    assert_eq!(repeated(1), once);
+    let mut demux = open(&repeated(1000)).expect("open");
+    assert_eq!(demux.index_source(), IndexSource::Scan);
+    assert!(demux.fallbacks()[0].reason.contains("more bytes"));
+    assert_eq!(drain(&mut demux), drain(&mut open(&once).expect("open")));
+}
+
+#[test]
 fn an_idx1_pointing_outside_movi_falls_back_to_a_scan() {
     let mut file = interleaved_mjpeg_pcm(Idx1::Relative);
     let at = file.bytes.len() - 16 * 5 + 8;
@@ -378,6 +401,26 @@ fn garbage_between_chunks_is_skipped_by_a_resync() {
     let packets = drain(&mut demux);
     assert_eq!(packets.len(), 2);
     assert_eq!(packets[1].bytes(), jpeg(1).as_slice());
+}
+
+#[test]
+fn many_short_runs_of_garbage_read_the_file_once() {
+    // An empty chunk, then two junk bytes, and one real chunk at the end.
+    let mut body = b"00dc\0\0\0\0\x01\x01".repeat(30_000);
+    body.extend_from_slice(&chunk(b"00dc", &jpeg(7)));
+    let mut bytes = b"RIFF\0\0\0\0AVI ".to_vec();
+    bytes.extend_from_slice(&hdrl(&[mjpeg(1, 25)]));
+    bytes.extend_from_slice(&list(b"movi", &body));
+    let size = le32(u32::try_from(bytes.len() - 8).unwrap());
+    bytes[4..8].copy_from_slice(&size);
+    let mut demux = open(&bytes).expect("open");
+    assert_eq!(demux.resyncs(), 30_000);
+    let read = demux.consumed();
+    assert!(
+        read < 3 * u64::try_from(bytes.len()).unwrap(),
+        "{read} bytes read"
+    );
+    assert_eq!(drain(&mut demux)[0].bytes(), jpeg(7).as_slice());
 }
 
 #[test]
@@ -863,6 +906,34 @@ fn a_long_movie_spans_riff_segments_and_every_index_agrees() {
             right.bytes().len()
         );
     }
+}
+
+#[test]
+fn a_super_index_that_names_one_index_chunk_twice_is_dropped() {
+    let (bytes, _) = write_movie(300, 64 * 1024);
+    let plain = drain(&mut open(&bytes).expect("open"));
+    let indx = bytes
+        .windows(4)
+        .position(|window| window == b"indx")
+        .unwrap();
+    let rows = indx + 8 + 24;
+    // The second entry becomes the first; then one that points into the
+    // middle of the first chunk, at a made-up header there.
+    let mut twice = bytes.clone();
+    twice.copy_within(rows..rows + 16, rows + 16);
+    let mut inside = bytes.clone();
+    let first = u64::from_le_bytes(bytes[rows..rows + 8].try_into().unwrap());
+    let at = usize::try_from(first).unwrap() + 8 + 24;
+    inside[at..at + 4].copy_from_slice(b"ix00");
+    inside[at + 4..at + 8].copy_from_slice(&le32(24));
+    inside[rows + 16..rows + 24].copy_from_slice(&(first + 32).to_le_bytes());
+    inside[rows + 24..rows + 28].copy_from_slice(&le32(32));
+    assert_eq!(open(&bytes).unwrap().index_source(), IndexSource::OpenDml);
+    let mut demux = open(&twice).expect("open");
+    assert_ne!(demux.index_source(), IndexSource::OpenDml);
+    assert!(demux.fallbacks()[0].reason.contains("same bytes"));
+    assert_eq!(drain(&mut demux), plain);
+    assert_ne!(open(&inside).unwrap().index_source(), IndexSource::OpenDml);
 }
 
 #[test]

@@ -9,6 +9,8 @@
 //! clip is an error. Playback can pass [`ClockKind::Playback`] and skip that
 //! clip.
 
+use std::cell::Cell;
+
 use cutlass_codec::access::Pcm;
 use cutlass_engine::{
     ClipPcm, ClockKind, Mix, MixResult, MixSpan, clip_part, contributes_sound, map_timeline,
@@ -16,7 +18,7 @@ use cutlass_engine::{
 };
 use cutlass_model::{Draft, DraftId, MaterialRef, Micros, Segment, SegmentId};
 
-use crate::nest::{descend, skips_child};
+use crate::nest::{MAX_WALKED_COMPOUNDS, descend, skips_child};
 
 use crate::Snapshot;
 
@@ -82,7 +84,11 @@ where
     if window.rate == 0 {
         return Err(AudioError::NoClock);
     }
-    mix_at(snapshot, time, window, clock, &mut fill, &[])
+    let nesting = Nesting {
+        ancestors: &[],
+        left: &Cell::new(MAX_WALKED_COMPOUNDS),
+    };
+    mix_at(snapshot, time, window, clock, &mut fill, nesting)
 }
 
 fn mix_at<F>(
@@ -91,7 +97,7 @@ fn mix_at<F>(
     window: MixWindow,
     clock: ClockKind,
     fill: &mut F,
-    ancestors: &[DraftId],
+    nesting: Nesting<'_>,
 ) -> Result<MixResult, AudioError>
 where
     F: FnMut(&SegmentId, Micros, u32, u32) -> Result<ClipPcm, AudioError>,
@@ -125,7 +131,7 @@ where
             window: part,
             speed: clip.speed,
         };
-        match compound_pcm(draft, segment, nest, clock, fill, ancestors)? {
+        match compound_pcm(draft, segment, nest, clock, fill, nesting)? {
             Compound::Media => {
                 clip.pcm = fill(&segment.id, from, part.frames, part.rate)?;
                 keep.push(true);
@@ -153,6 +159,15 @@ where
         cutlass_engine::EngineError::NoClock => AudioError::NoClock,
         _ => AudioError::Mix,
     })
+}
+
+/// The compounds a mix is inside, and how many more this window may go
+/// into: one that plays the one inside it many times multiplies at every
+/// level.
+#[derive(Clone, Copy)]
+struct Nesting<'a> {
+    ancestors: &'a [DraftId],
+    left: &'a Cell<u32>,
 }
 
 enum Compound {
@@ -188,7 +203,7 @@ fn compound_pcm<F>(
     nest: Nest,
     clock: ClockKind,
     fill: &mut F,
-    ancestors: &[DraftId],
+    nesting: Nesting<'_>,
 ) -> Result<Compound, AudioError>
 where
     F: FnMut(&SegmentId, Micros, u32, u32) -> Result<ClipPcm, AudioError>,
@@ -200,7 +215,7 @@ where
     let Some(child) = material.draft.as_deref() else {
         return Ok(Compound::Drop);
     };
-    if skips_child(draft, child, ancestors) {
+    if skips_child(draft, child, nesting.ancestors) {
         return Ok(Compound::Drop);
     }
     let Ok(map) = placement_of(draft, segment) else {
@@ -240,14 +255,21 @@ where
         frames,
         ..nest.window
     };
-    let chain = descend(ancestors, &draft.id);
+    if nesting.left.get() == 0 {
+        return Ok(Compound::Drop);
+    }
+    nesting.left.set(nesting.left.get() - 1);
+    let chain = descend(nesting.ancestors, &draft.id);
     let mut mixed = mix_at(
         &Snapshot::new(child),
         start,
         child_window,
         clock,
         fill,
-        &chain,
+        Nesting {
+            ancestors: &chain,
+            ..nesting
+        },
     )?;
     if mixed.pcm.samples == 0 {
         return Ok(Compound::Drop);
@@ -325,6 +347,51 @@ mod tests {
         track.segments.push(segment);
         draft.tracks = vec![track];
         (draft, id)
+    }
+
+    #[test]
+    fn compounds_played_over_and_over_inside_each_other_are_mixed_a_number_of_times() {
+        use crate::nest::MAX_WALKED_COMPOUNDS;
+
+        let (mut draft, _) = draft_with(1.0, TrackAttribute::default());
+        for level in 0..20 {
+            let mut outer = Draft::empty(format!("level-{level}"));
+            outer.materials.drafts.push(MaterialDraft {
+                id: "nest".into(),
+                draft: Some(Box::new(draft)),
+                ..MaterialDraft::default()
+            });
+            let lane = outer.tracks[0].clone();
+            outer.tracks.clear();
+            for copy in 0..3 {
+                let mut lane = lane.clone();
+                lane.id = format!("lane-{copy}").into();
+                let mut segment =
+                    Segment::new(format!("nest-{copy}"), "nest", TimeRange::new(0, 1_000_000));
+                segment.source_range = Some(TimeRange::new(0, 1_000_000));
+                lane.segments.push(segment);
+                outer.tracks.push(lane);
+            }
+            draft = outer;
+        }
+        // 3.4 billion of the clip at the bottom, if all were mixed.
+        let mut asked = 0_u32;
+        audio_slice(
+            &Snapshot::new(&draft),
+            Micros(0),
+            MixWindow {
+                frames: 4,
+                rate: 4_000,
+                limiter: 0,
+            },
+            ClockKind::Export,
+            |_, _, _, _| {
+                asked += 1;
+                Ok(ClipPcm::Ready(tone(0.001)))
+            },
+        )
+        .expect("mix");
+        assert!(asked > 0 && asked <= MAX_WALKED_COMPOUNDS, "{asked}");
     }
 
     #[test]

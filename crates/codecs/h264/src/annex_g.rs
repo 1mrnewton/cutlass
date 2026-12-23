@@ -851,6 +851,101 @@ fn a_reference_crop_changes_the_scaled_vector() {
     }
 }
 
+/// A base picture of another size than its layer above joined the held
+/// pictures without marking any, so each access unit of 19 bytes held one
+/// more, and walking them made decoding slower with each.
+#[test]
+fn a_base_layer_keeps_only_as_many_references_as_it_asked_for() {
+    for commands in [false, true] {
+        let mut decoder = open();
+        let mut shown = push_pictures(&mut decoder, &motion_scale_idr()).len();
+        for unit in 1..40u32 {
+            let header = |referenced: bool| {
+                let mut w = Writer::new();
+                w.ue(0);
+                w.ue(0);
+                w.ue(0);
+                w.bits(unit % 16, 4);
+                w.bits(unit % 16, 4);
+                w.bit(false);
+                w.bit(false);
+                if referenced {
+                    w.bit(commands);
+                    if commands {
+                        // Drop the reference before this one, by number.
+                        w.ue(1);
+                        w.ue(0);
+                        w.ue(0);
+                    }
+                }
+                w.se(0);
+                w.ue(1);
+                w
+            };
+            let mut base = header(true);
+            base.ue(1);
+            base.trailing();
+            let mut above = header(false);
+            above.ue(0);
+            above.ue(1);
+            for bit in [false, false, false, true, false, false] {
+                above.bit(bit);
+            }
+            for _ in 0..4 {
+                above.ue(0);
+                above.ue(0);
+            }
+            above.trailing();
+            let mut annex = annex_b_nal(1, 1, &base.bytes);
+            annex.extend(annex_b_extension(0, 20, &[0x80, 0x10, 0x07], &above.bytes));
+            shown += push_pictures(&mut decoder, &annex).len();
+            let mut held = decoder.reference_sizes();
+            held.sort_unstable();
+            assert_eq!(held, [(16, 16), (32, 32)], "unit {unit}, {commands}");
+        }
+        shown += decoder.drain().expect("drain").len();
+        assert_eq!(shown, 40);
+    }
+}
+
+/// Offsets far past the standard's range overflowed the sums that place the
+/// scaled window. A subset SPS and a slice both carry them.
+#[test]
+fn window_offsets_out_of_range_are_malformed() {
+    let refused = |annex: Vec<u8>| {
+        let pushed = open().push(&Packet::video(annex, 0, 1, 30, true));
+        matches!(
+            pushed,
+            Err(CodecError::Malformed {
+                what: "scaled reference layer",
+                ..
+            })
+        )
+    };
+    let far = (1 << 30) - 1;
+    for at in 0..4 {
+        for value in [1 << 15, -(1 << 15) - 1, far, -far] {
+            let mut window = [0; 4];
+            window[at] = value;
+            window[(at + 2) % 4] = -value;
+            let mut annex = annex_b_nal(3, 7, &high_sps());
+            annex.extend(annex_b_nal(3, 15, &spatial_subset_window(window)));
+            annex.extend(annex_b_nal(3, 8, &pps()));
+            annex.extend(annex_b_nal(3, 5, &resample_pcm()));
+            annex.extend(annex_b_extension(3, 20, &ilp_header(), &resample_slice()));
+            assert!(refused(annex), "subset {window:?}");
+            assert!(refused(slice_window_idr(window)), "slice {window:?}");
+        }
+    }
+    // Both ends of the range are read.
+    let ends = [-(1 << 15), (1 << 15) - 1, -(1 << 15), (1 << 15) - 1];
+    let parsed = parse_subset_sps(&spatial_subset_window(ends)).expect("subset");
+    assert_eq!(
+        (parsed.svc_scale.left, parsed.svc_scale.top),
+        (ends[0], ends[1])
+    );
+}
+
 #[test]
 fn a_slice_crop_shifts_the_scaled_window() {
     let parsed = parse_subset_sps(&slice_crop_subset()).expect("subset");
@@ -6262,7 +6357,16 @@ fn paint_row(left: u8, right: u8) -> Vec<u8> {
     row
 }
 
+/// A subset SPS of a spatial layer, 32×32, as a NAL unit.
+pub(crate) fn subset_nal() -> Vec<u8> {
+    annex_b_nal(3, 15, &spatial_subset())
+}
+
 fn spatial_subset() -> Vec<u8> {
+    spatial_subset_window([0; 4])
+}
+
+fn spatial_subset_window(window: [i32; 4]) -> Vec<u8> {
     let mut w = Writer::new();
     w.bits(86, 8);
     high_body_size(&mut w, 1, 1);
@@ -6272,10 +6376,9 @@ fn spatial_subset() -> Vec<u8> {
     w.bits(1, 2);
     w.bit(true);
     w.bits(1, 2);
-    w.se(0);
-    w.se(0);
-    w.se(0);
-    w.se(0);
+    for offset in window {
+        w.se(offset);
+    }
     w.bit(false);
     w.bit(true);
     w.bit(false);
@@ -6554,12 +6657,15 @@ fn crop_change_reference(picture: &VideoOutput) -> bool {
 }
 
 fn slice_crop(w: &mut Writer) {
+    slice_window(w, [8, 0, -8, 0]);
+}
+
+fn slice_window(w: &mut Writer, window: [i32; 4]) {
     w.bit(true);
     w.bits(1, 2);
-    w.se(8);
-    w.se(0);
-    w.se(-8);
-    w.se(0);
+    for offset in window {
+        w.se(offset);
+    }
 }
 
 fn slice_crop_subset() -> Vec<u8> {
@@ -6578,21 +6684,30 @@ fn slice_crop_subset() -> Vec<u8> {
 }
 
 fn slice_crop_idr() -> Vec<u8> {
+    slice_window_idr([8, 0, -8, 0])
+}
+
+fn slice_window_idr(window: [i32; 4]) -> Vec<u8> {
     let mut out = annex_b_nal(3, 7, &high_sps());
     out.extend(annex_b_nal(3, 15, &slice_crop_subset()));
     out.extend(annex_b_nal(3, 8, &pps()));
     out.extend(annex_b_nal(3, 5, &resample_pcm()));
-    out.extend(annex_b_extension(3, 20, &ilp_header(), &slice_crop_intra()));
+    out.extend(annex_b_extension(
+        3,
+        20,
+        &ilp_header(),
+        &slice_window_intra(window),
+    ));
     out
 }
 
-fn slice_crop_intra() -> Vec<u8> {
+fn slice_window_intra(window: [i32; 4]) -> Vec<u8> {
     let mut w = Writer::new();
     i_header(&mut w);
     w.ue(0);
     w.ue(1);
     w.bit(false);
-    slice_crop(&mut w);
+    slice_window(&mut w, window);
     w.bit(false);
     w.bit(false);
     w.bit(true);

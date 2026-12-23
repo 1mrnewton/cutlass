@@ -215,6 +215,9 @@ ten.ivf 0 64x64 yuv420p10le 20d1bb0c79978616
 ten.ivf 1 64x64 yuv420p10le b81199a424e0cf92
 tg.obu 0 128x128 yuv420p b1a2c0fea4031499
 tg.obu 1 128x128 yuv420p c6536a11a9724b1c
+tile-rows.ivf 0 640x384 yuv420p d44a5480090822b9
+tile-rows.ivf 1 640x384 yuv420p 9c6b5b7cb20bb2be
+tiles-delta-lf.ivf 0 640x384 yuv420p 47f200387da744f5
 warp.obu 0 64x64 yuv420p e7c3cd2d808b176a
 warp.obu 1 64x64 yuv420p c8a797da0d6c3034
 warp.obu 2 64x64 yuv420p df9e20733cbd7890

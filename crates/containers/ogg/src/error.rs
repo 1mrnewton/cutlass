@@ -58,6 +58,8 @@ pub enum OggError {
         end: i64,
         pre_skip: i64,
     },
+    /// A page's granule position is too far from zero to be a time.
+    GranuleOutOfRange { serial: u32, granule: i64 },
     /// A page completes packets and its granule position is -1.
     MissingGranule { serial: u32 },
     /// A Vorbis identification or comment header is cut short or has a
@@ -150,6 +152,10 @@ impl fmt::Display for OggError {
             } => write!(
                 formatter,
                 "Ogg stream {serial:#010x} ends at {end}, inside its pre-skip of {pre_skip}"
+            ),
+            Self::GranuleOutOfRange { serial, granule } => write!(
+                formatter,
+                "Ogg stream {serial:#010x} granule {granule} is out of range"
             ),
             Self::MissingGranule { serial } => {
                 write!(

@@ -110,7 +110,12 @@ impl Codebook {
                 .ok_or(CodecError::Limit {
                     what: "codebook vector values",
                 })?;
-            book.values = Some(unpack_values(lookup, entries, dimensions));
+            let values = unpack_values(lookup, entries, dimensions);
+            // The stored exponent reaches past what an `f32` holds.
+            if !values.iter().all(|value| value.is_finite()) {
+                return Err(malformed(0, "codebook vector value"));
+            }
+            book.values = Some(values);
         }
         Ok(book)
     }
@@ -731,6 +736,43 @@ mod tests {
         let built = Codebook::build(&books[1], &mut Budget::default()).unwrap();
         let values = built.values.unwrap();
         assert_eq!(&values[3..6], &[1.25, 2.75, 4.5]);
+    }
+
+    #[test]
+    fn a_vector_value_past_the_float_range_is_refused() {
+        let book = |minimum: u32, delta: u32, sequence: bool| BookSpec {
+            dimensions: 2,
+            lengths: vec![1, 1],
+            lookup: Some(Lookup {
+                kind: 2,
+                minimum,
+                delta,
+                value_bits: 1,
+                sequence,
+                multiplicands: vec![1, 1, 1, 1],
+            }),
+        };
+        let build = |spec: &BookSpec| Codebook::build(spec, &mut Budget::default());
+        let one = float32_pack(1.0);
+        let huge = float32_pack(3.0e38);
+        // The largest exponent: 2^235 times the mantissa.
+        let past = (1023 << 21) | 1;
+        assert!(build(&book(one, one, true)).is_ok());
+        assert!(build(&book(huge, one, false)).is_ok());
+        for spec in [
+            book(past, one, false),
+            book(one, past, false),
+            // Infinity less infinity is not a number.
+            book(past | 0x8000_0000, past, false),
+            // Finite apart, past the range together.
+            book(huge, huge, false),
+            book(huge, one, true),
+        ] {
+            assert!(matches!(
+                build(&spec),
+                Err(cutlass_decode::CodecError::Malformed { .. })
+            ));
+        }
     }
 
     #[test]

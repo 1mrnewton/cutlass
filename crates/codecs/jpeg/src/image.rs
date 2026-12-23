@@ -11,7 +11,7 @@ use cutlass_decode::CodecError;
 use crate::bits::Cursor;
 use crate::dct::{idct_block, idct_dc};
 use crate::huffman::{HuffDecode, decode_symbol, decode_table};
-use crate::limits::{MAX_AL, MAX_INPUT, MAX_MARKERS, dimensions_ok};
+use crate::limits::{MAX_AL, MAX_INPUT, MAX_MARKERS, MAX_SCAN_BLOCKS, dimensions_ok};
 use crate::tables::{
     AC_CHROMA_COUNTS, AC_CHROMA_SYMBOLS, AC_LUMA_COUNTS, AC_LUMA_SYMBOLS, DC_CHROMA_COUNTS,
     DC_CHROMA_SYMBOLS, DC_LUMA_COUNTS, DC_LUMA_SYMBOLS, ZIGZAG,
@@ -180,7 +180,16 @@ pub(crate) struct Header {
 /// must keep its tables on failure passes a clone. Bytes after EOI are not
 /// read; [`Decoded::len`] says where they start.
 pub fn decode_image(bytes: &[u8], tables: &mut Tables) -> Result<Decoded, CodecError> {
-    match walk(bytes, tables, false)? {
+    decode_within(bytes, tables, MAX_SCAN_BLOCKS)
+}
+
+/// [`decode_image`] whose progressive scans may visit `scan_blocks` blocks.
+pub(crate) fn decode_within(
+    bytes: &[u8],
+    tables: &mut Tables,
+    scan_blocks: usize,
+) -> Result<Decoded, CodecError> {
+    match walk(bytes, tables, false, scan_blocks)? {
         Walked::Image(decoded) => Ok(decoded),
         Walked::Header(_) => Err(CodecError::Malformed {
             at_bit: 0,
@@ -230,7 +239,7 @@ pub fn read_tables(bytes: &[u8], tables: &mut Tables) -> Result<usize, CodecErro
 /// by a broken segment still reports its size.
 pub(crate) fn read_header(bytes: &[u8]) -> Result<Header, CodecError> {
     let mut tables = Tables::new();
-    match walk(bytes, &mut tables, true)? {
+    match walk(bytes, &mut tables, true, MAX_SCAN_BLOCKS)? {
         Walked::Header(header) => Ok(header),
         Walked::Image(decoded) => Ok(Header {
             width: decoded.image.width,
@@ -307,7 +316,12 @@ struct Scan {
     al: u8,
 }
 
-fn walk(bytes: &[u8], tables: &mut Tables, header_only: bool) -> Result<Walked, CodecError> {
+fn walk(
+    bytes: &[u8],
+    tables: &mut Tables,
+    header_only: bool,
+    mut scan_blocks: usize,
+) -> Result<Walked, CodecError> {
     if bytes.len() > MAX_INPUT {
         return Err(CodecError::Limit { what: "jpeg bytes" });
     }
@@ -371,9 +385,16 @@ fn walk(bytes: &[u8], tables: &mut Tables, header_only: bool) -> Result<Walked, 
                 if header_only {
                     return Ok(Walked::Header(header_of(Some(frame), &meta)));
                 }
-                allocate(frame)?;
                 let scan = parse_sos(frame, body, input.at())?;
+                if !frame.allocated {
+                    let left = bytes.len().saturating_sub(input.offset());
+                    enough_for_blocks(frame, left, input.at())?;
+                    allocate(frame)?;
+                }
                 if frame.progressive {
+                    scan_blocks = scan_blocks
+                        .checked_sub(blocks_visited(frame, &scan))
+                        .ok_or(CodecError::Limit { what: "jpeg scans" })?;
                     progressive_scan(&mut input, frame, &scan, tables, restart)?;
                 } else {
                     sequential_scan(&mut input, frame, &scan, tables, restart)?;
@@ -569,10 +590,22 @@ fn zeroed<T: Clone + Default>(len: usize) -> Result<Vec<T>, CodecError> {
     Ok(values)
 }
 
-fn allocate(frame: &mut Frame) -> Result<(), CodecError> {
-    if frame.allocated {
-        return Ok(());
+/// Refuse a picture with fewer than one bit of data left for each block. A
+/// Huffman code is at least one bit, and every block has a DC code, so such
+/// a file cannot decode, and its planes need not be allocated to say so.
+fn enough_for_blocks(frame: &Frame, left: usize, at: u64) -> Result<(), CodecError> {
+    let blocks: usize = frame
+        .comps
+        .iter()
+        .map(|comp| comp.blocks_w * comp.blocks_h)
+        .sum();
+    if left < blocks / 8 {
+        return Err(truncated(at, "scan data"));
     }
+    Ok(())
+}
+
+fn allocate(frame: &mut Frame) -> Result<(), CodecError> {
     for comp in &mut frame.comps {
         let blocks = comp
             .padded_w
@@ -734,7 +767,7 @@ fn exif_orientation(body: &[u8]) -> Option<u16> {
 }
 
 fn read_u16(bytes: &[u8], offset: usize, le: bool) -> Option<u16> {
-    let pair: [u8; 2] = bytes.get(offset..offset + 2)?.try_into().ok()?;
+    let pair: [u8; 2] = bytes.get(offset..)?.get(..2)?.try_into().ok()?;
     Some(if le {
         u16::from_le_bytes(pair)
     } else {
@@ -743,7 +776,7 @@ fn read_u16(bytes: &[u8], offset: usize, le: bool) -> Option<u16> {
 }
 
 fn read_u32(bytes: &[u8], offset: usize, le: bool) -> Option<u32> {
-    let word: [u8; 4] = bytes.get(offset..offset + 4)?.try_into().ok()?;
+    let word: [u8; 4] = bytes.get(offset..)?.get(..4)?.try_into().ok()?;
     Some(if le {
         u32::from_le_bytes(word)
     } else {
@@ -853,6 +886,21 @@ fn scan_grid(frame: &Frame, scan: &Scan) -> (usize, usize, bool) {
     }
     let comp = &frame.comps[scan.comps[0].index];
     (comp.blocks_w, comp.blocks_h, false)
+}
+
+/// The blocks `scan` visits, over all its components.
+fn blocks_visited(frame: &Frame, scan: &Scan) -> usize {
+    let (cols, rows, interleaved) = scan_grid(frame, scan);
+    let in_mcu: usize = if interleaved {
+        scan.comps
+            .iter()
+            .map(|spec| &frame.comps[spec.index])
+            .map(|comp| usize::from(comp.h) * usize::from(comp.v))
+            .sum()
+    } else {
+        1
+    };
+    cols * rows * in_mcu
 }
 
 /// Read the restart marker that must follow every `interval` MCUs.

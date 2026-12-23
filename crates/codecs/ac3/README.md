@@ -17,7 +17,7 @@ Decoder:
 | E-AC-3 substreams | dependent substreams (7.1), and a choice of independent program 0 to 7 |
 | Dynamic range | `DynamicRange::Off` (default), `Line { cut, boost }`, `Heavy` |
 | Downmix | `Downmix::None` (default), `LoRo`, `LtRt`, `Mono` |
-| Gapless | `SideData::Gapless` trims the encoder delay and the trailing padding |
+| Gapless | `SideData::Gapless` trims the encoder delay and the trailing padding, up to 12288 samples of it |
 
 One push is one access unit: one AC-3 syncframe, or an E-AC-3 independent frame with its dependent frames and the frames of other programs. Output is interleaved `f32` at full scale 1.0 in WAVEFORMATEXTENSIBLE speaker order. A/52 surrounds come out as side channels, a single surround as back center, and the rear pair of a 7.1 program as the back pair. The layout locks on the first decoded unit. Every syncframe's CRC is checked.
 

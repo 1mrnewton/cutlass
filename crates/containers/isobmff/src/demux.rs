@@ -2,13 +2,14 @@
 //! An edit list is exposed on the stream and is not applied to those timestamps.
 
 use crate::brand::{self, parse_ftyp};
-use crate::fragment::{self, SidxRef, Tfra};
+use crate::fragment::{self, RunAllowance, SidxRef, Tfra};
 use crate::heif;
-use crate::index::{Grouped, Samples};
+use crate::index::{Allowance, Grouped, Samples};
 use crate::legacy::{Demux, Error, Packet, SeekAt, Source, Stream, Timescale};
-use crate::limits::{MAX_ATOMS, MAX_METADATA_BYTES, MAX_SAMPLES};
+use crate::limits::{MAX_ATOMS, MAX_FILE_SAMPLES, MAX_METADATA_BYTES, MAX_SAMPLES, MAX_TABLE_ROWS};
 use crate::movie::{self, BuiltTrack, Trex};
-use crate::parse::{self, file_header};
+use crate::parse::{self, FileHeader, file_header};
+use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 
 struct Runtime {
@@ -22,12 +23,48 @@ struct Runtime {
 struct Fragments {
     first: u64,
     next: u64,
-    trex: Vec<Trex>,
+    trex: BTreeMap<u32, Trex>,
     sidx: Vec<SidxRef>,
     mfra: Option<Vec<Tfra>>,
     /// Built by walking every `moof` when the file has neither `sidx` nor `mfra`.
     walked: Option<Vec<Tfra>>,
     exhausted: bool,
+    /// Boxes passed since the last packet or seek.
+    passed: u32,
+    /// What the runs without rows may still claim, reading on from a seek.
+    allowance: RunAllowance,
+}
+
+/// Where the file keeps sample bytes: the payloads of `mdat` and `idat`, by
+/// their first byte. Top-level boxes do not overlap, so the last range that
+/// starts at or before an offset is the only one that can hold it.
+#[derive(Default)]
+struct Media {
+    ranges: BTreeMap<u64, u64>,
+}
+
+impl Media {
+    /// Keep the range of `header`'s payload. An empty one holds no sample.
+    fn add(&mut self, header: &FileHeader) {
+        if header.end > header.payload_start && !self.holds(header.payload_start, header.end) {
+            self.ranges.insert(header.payload_start, header.end);
+        }
+    }
+
+    fn holds(&self, start: u64, end: u64) -> bool {
+        self.ranges
+            .range(..=start)
+            .next_back()
+            .is_some_and(|(_, stop)| end <= *stop)
+    }
+
+    /// Whether a sample's bytes are media. A sample of no bytes reads none.
+    fn contains(&self, offset: u64, size: u32) -> bool {
+        size == 0
+            || offset
+                .checked_add(u64::from(size))
+                .is_some_and(|end| self.holds(offset, end))
+    }
 }
 
 /// A demuxer for MP4, QuickTime, M4A, M4V, 3GP, fragmented MP4, HEIC, and AVIF.
@@ -36,7 +73,7 @@ pub struct IsoBmff {
     brands: Vec<[u8; 4]>,
     streams: Vec<Stream>,
     tracks: Vec<Runtime>,
-    media: Vec<(u64, u64)>,
+    media: Media,
     fragments: Option<Fragments>,
     file_len: u64,
     index_entries_visited: u32,
@@ -61,12 +98,13 @@ impl IsoBmff {
         }
         let mut at = 0u64;
         let mut budget = 0u32;
+        let mut allowance = Allowance::new(file_len);
         let mut brands = Vec::new();
         let mut saw_ftyp = false;
         let mut movie = None;
         let mut first_moof = None;
         let mut sidx = Vec::new();
-        let mut media = Vec::new();
+        let mut media = Media::default();
         let mut meta: Option<(u64, Vec<u8>)> = None;
         let mut headerless = false;
 
@@ -74,6 +112,7 @@ impl IsoBmff {
             let Some(header) = file_header(source, at, file_len)? else {
                 break;
             };
+            parse::count_box(&mut budget)?;
             match &header.kind {
                 b"ftyp" => {
                     let payload = parse::load_payload(source, &header, MAX_METADATA_BYTES)?;
@@ -84,7 +123,10 @@ impl IsoBmff {
                 }
                 b"moov" => {
                     let payload = parse::load_payload(source, &header, MAX_METADATA_BYTES)?;
-                    movie = Some(movie::parse_moov(&payload, &mut budget, 0)?);
+                    // The last movie counts, so the one before it is let go first.
+                    drop(movie.take());
+                    let built = movie::parse_moov(&payload, &mut allowance, &mut budget, 0)?;
+                    movie = Some(built);
                 }
                 b"moof" if movie.is_some() => {
                     first_moof = Some(header.start);
@@ -93,12 +135,18 @@ impl IsoBmff {
                 b"sidx" => {
                     let payload = parse::load_payload(source, &header, MAX_METADATA_BYTES)?;
                     sidx.extend(fragment::parse_sidx(&payload, header.end)?);
+                    if sidx.len() > MAX_TABLE_ROWS {
+                        return Err(Error::Limit {
+                            what: "table rows",
+                            value: u64::try_from(sidx.len()).unwrap_or(u64::MAX),
+                        });
+                    }
                 }
                 b"meta" => {
                     let payload = parse::load_payload(source, &header, MAX_METADATA_BYTES)?;
                     meta = Some((header.payload_start, payload));
                 }
-                b"mdat" | b"idat" => media.push((header.payload_start, header.end)),
+                b"mdat" | b"idat" => media.add(&header),
                 kind if brand::headerless_quicktime(kind) => headerless = true,
                 _ => {}
             }
@@ -113,6 +161,7 @@ impl IsoBmff {
             if built.tracks.iter().any(|track| !track.self_contained) {
                 return Err(Error::ExternalReference);
             }
+            distinct_tracks(&built.tracks)?;
             let fragments = if built.fragmented {
                 Some(Fragments {
                     first: first_moof.unwrap_or(at),
@@ -122,6 +171,8 @@ impl IsoBmff {
                     mfra: None,
                     walked: None,
                     exhausted: first_moof.is_none(),
+                    passed: 0,
+                    allowance: RunAllowance::new(file_len),
                 })
             } else {
                 None
@@ -151,6 +202,7 @@ impl IsoBmff {
         if let Some((origin, payload)) = meta {
             let tracks = heif::parse_meta(&payload, origin, &mut budget, 0)?;
             if !tracks.is_empty() {
+                distinct_tracks(&tracks)?;
                 return Ok(from_tracks(
                     Timescale(1),
                     brands,
@@ -177,12 +229,28 @@ fn restore_fragment_cursor(fragments: &mut Option<Fragments>, saved: Option<(u64
     }
 }
 
+/// Packets and seeks name a track by its id, so two tracks cannot share one.
+/// There are at most [`crate::limits::MAX_TRACKS`].
+fn distinct_tracks(tracks: &[BuiltTrack]) -> Result<(), Error> {
+    for (index, track) in tracks.iter().enumerate() {
+        let id = track.stream.params.track_id;
+        if tracks
+            .iter()
+            .take(index)
+            .any(|earlier| earlier.stream.params.track_id == id)
+        {
+            return Err(Error::DuplicateTrack { id });
+        }
+    }
+    Ok(())
+}
+
 fn from_tracks(
     movie_timescale: Timescale,
     brands: Vec<[u8; 4]>,
     built: Vec<BuiltTrack>,
     grouped: Vec<Option<Grouped>>,
-    media: Vec<(u64, u64)>,
+    media: Media,
     fragments: Option<Fragments>,
     file_len: u64,
 ) -> IsoBmff {
@@ -230,6 +298,9 @@ impl Demux for IsoBmff {
     }
 
     fn read_packet(&mut self, source: &mut dyn Source) -> Result<Option<Packet>, Error> {
+        if let Some(fragments) = &mut self.fragments {
+            fragments.passed = 0;
+        }
         loop {
             if let Some((track_index, sample_index)) = self.next_loaded() {
                 return self.emit(source, track_index, sample_index);
@@ -263,6 +334,10 @@ impl Demux for IsoBmff {
             });
         }
         if self.fragments.is_some() && !self.span_contains(index, ticks) {
+            if let Some(fragments) = &mut self.fragments {
+                fragments.passed = 0;
+                fragments.allowance = RunAllowance::new(self.file_len);
+            }
             let saved = self.snapshot();
             if let Err(err) = self.land_fragment(source, index, ticks) {
                 self.restore(saved);
@@ -456,7 +531,7 @@ impl IsoBmff {
             };
             (sample, stream.params.track_id, stream.params.timescale)
         };
-        if !contains_media(&self.media, sample.offset, sample.size) {
+        if !self.media.contains(sample.offset, sample.size) {
             return Err(Error::SampleExtendsPastMedia {
                 offset: sample.offset,
                 size: sample.size,
@@ -771,13 +846,10 @@ impl IsoBmff {
     /// Each fragment with a sync sample becomes a seek row at that sample's
     /// earliest presentation time. Returns the end of each track's last sample.
     fn walk_fragments(&mut self, source: &mut dyn Source) -> Result<Vec<(u32, i64)>, Error> {
-        let Some((mut at, trex)) = self
-            .fragments
-            .as_ref()
-            .map(|fragments| (fragments.first, fragments.trex.clone()))
-        else {
+        let Some(fragments) = &self.fragments else {
             return Ok(Vec::new());
         };
+        let mut at = fragments.first;
         let mut ends: Vec<(u32, i64)> = self
             .streams
             .iter()
@@ -785,6 +857,7 @@ impl IsoBmff {
             .collect();
         let mut rows = Vec::new();
         let mut seen = 0u32;
+        let mut allowance = RunAllowance::new(self.file_len);
         while at < self.file_len {
             seen = seen.saturating_add(1);
             if seen > MAX_ATOMS {
@@ -802,8 +875,14 @@ impl IsoBmff {
             if header.kind == *b"moof" {
                 let payload = parse::load_payload(source, &header, MAX_METADATA_BYTES)?;
                 let mut budget = 0u32;
-                let groups =
-                    fragment::parse_moof(&payload, header.start, &trex, &ends, &mut budget)?;
+                let groups = fragment::parse_moof(
+                    &payload,
+                    header.start,
+                    &fragments.trex,
+                    &ends,
+                    &mut allowance,
+                    &mut budget,
+                )?;
                 for group in groups {
                     if let Some(time) = group
                         .samples
@@ -838,36 +917,31 @@ impl IsoBmff {
     }
 
     fn load_fragment(&mut self, source: &mut dyn Source, append: bool) -> Result<bool, Error> {
-        let Some(mut at) = self.fragments.as_ref().map(|fragments| fragments.next) else {
+        let Some(fragments) = &mut self.fragments else {
             return Ok(false);
         };
-        if self.fragment_done() {
+        let mut at = fragments.next;
+        if fragments.exhausted {
             return Ok(false);
         }
         let moof = loop {
             let Some(header) = file_header(source, at, self.file_len)? else {
-                if let Some(fragments) = &mut self.fragments {
-                    fragments.exhausted = true;
-                }
+                fragments.exhausted = true;
                 return Ok(false);
             };
+            // One packet or seek may pass many boxes and empty fragments, but
+            // no more than a file may open with.
+            parse::count_box(&mut fragments.passed)?;
             if header.kind == *b"moof" {
                 break header;
             }
             if header.kind == *b"mfra" {
-                if let Some(fragments) = &mut self.fragments {
-                    fragments.exhausted = true;
-                }
+                fragments.exhausted = true;
                 return Ok(false);
             }
             at = header.end;
         };
         let payload = parse::load_payload(source, &moof, MAX_METADATA_BYTES)?;
-        let trex = self
-            .fragments
-            .as_ref()
-            .map(|fragments| fragments.trex.clone())
-            .unwrap_or_default();
         let next_dts: Vec<(u32, i64)> = self
             .streams
             .iter()
@@ -875,17 +949,32 @@ impl IsoBmff {
             .map(|(stream, track)| (stream.params.track_id, track.next_dts))
             .collect();
         let mut budget = 0u32;
-        let groups = fragment::parse_moof(&payload, moof.start, &trex, &next_dts, &mut budget)?;
+        let groups = fragment::parse_moof(
+            &payload,
+            moof.start,
+            &fragments.trex,
+            &next_dts,
+            &mut fragments.allowance,
+            &mut budget,
+        )?;
+        if append {
+            let held = self.tracks.iter().map(|track| track.samples.len());
+            let added = groups.iter().map(|group| group.samples.len());
+            let total = u64::try_from(held.chain(added).sum::<usize>()).unwrap_or(u64::MAX);
+            if total > MAX_FILE_SAMPLES {
+                return Err(Error::Limit {
+                    what: "samples",
+                    value: total,
+                });
+            }
+        }
         let mut scan = moof.end;
         for _ in 0..8 {
             let Some(header) = file_header(source, scan, self.file_len)? else {
                 break;
             };
             if header.kind == *b"mdat" || header.kind == *b"idat" {
-                let range = (header.payload_start, header.end);
-                if !self.media.contains(&range) {
-                    self.media.push(range);
-                }
+                self.media.add(&header);
                 scan = header.end;
                 break;
             }
@@ -1090,15 +1179,6 @@ fn locate_any(samples: &Samples, ticks: i64) -> usize {
     }
 }
 
-fn contains_media(ranges: &[(u64, u64)], offset: u64, size: u32) -> bool {
-    let Some(end) = offset.checked_add(u64::from(size)) else {
-        return false;
-    };
-    ranges
-        .iter()
-        .any(|(start, stop)| offset >= *start && end <= *stop)
-}
-
 fn scale_ticks(ticks: i64, from: u32, to: u32) -> i64 {
     if from == 0 || to == 0 {
         return 0;
@@ -1114,7 +1194,36 @@ mod grouped_audio;
 
 #[cfg(test)]
 mod tests {
-    use super::covering_offset;
+    use super::{Media, covering_offset};
+    use crate::parse::FileHeader;
+
+    #[test]
+    fn a_sample_is_media_only_inside_one_range_whatever_order_they_came_in() {
+        let mut media = Media::default();
+        for (payload_start, end) in [(500, 600), (100, 200), (300, 300), (100, 200), (120, 130)] {
+            media.add(&FileHeader {
+                kind: *b"mdat",
+                start: payload_start - 8,
+                end,
+                payload_start,
+            });
+        }
+        // The empty range and the one inside another are not kept.
+        assert_eq!(media.ranges.len(), 2);
+        for (offset, size) in [(100, 100), (150, 50), (500, 1), (599, 1), (0, 0)] {
+            assert!(media.contains(offset, size), "{offset} {size}");
+        }
+        for (offset, size) in [
+            (99, 1),
+            (150, 51),
+            (200, 1),
+            (300, 1),
+            (600, 1),
+            (u64::MAX, 1),
+        ] {
+            assert!(!media.contains(offset, size), "{offset} {size}");
+        }
+    }
 
     #[test]
     fn a_time_before_the_first_index_row_uses_that_row() {

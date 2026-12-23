@@ -11,7 +11,7 @@ use cutlass_model::{
     Draft, DraftId, MaterialRef, Segment, SegmentId, TimeRange, TrackAttribute, matte_sources,
 };
 
-use crate::nest::{descend, skips_child};
+use crate::nest::{MAX_WALKED_COMPOUNDS, descend, skips_child, take};
 
 /// A clip of a draft, or of a compound clip in it. A compound clip is not
 /// one itself: its clips are.
@@ -30,11 +30,13 @@ pub struct NestedClip<'a> {
 
 /// Every clip of `draft`, compound clips gone into all the way down. With
 /// `range` only the clips played there: of a compound clip played there,
-/// all. A compound played twice lists its clips twice.
+/// all. A compound played twice lists its clips twice, and no more of them
+/// are gone into than [`MAX_WALKED_COMPOUNDS`].
 #[must_use]
 pub fn nested_clips<'a>(draft: &'a Draft, range: Option<&TimeRange>) -> Vec<NestedClip<'a>> {
     let mut clips = Vec::new();
-    walk(draft, range, (true, true), &[], &mut clips);
+    let mut left = MAX_WALKED_COMPOUNDS;
+    walk(draft, range, (true, true), &[], &mut left, &mut clips);
     clips
 }
 
@@ -43,6 +45,7 @@ fn walk<'a>(
     range: Option<&TimeRange>,
     (drawn, heard): (bool, bool),
     ancestors: &[DraftId],
+    left: &mut u32,
     clips: &mut Vec<NestedClip<'a>>,
 ) {
     let sources = matte_sources(draft);
@@ -68,9 +71,10 @@ fn walk<'a>(
             };
             if let Some(child) = material.draft.as_deref()
                 && !skips_child(draft, child, ancestors)
+                && take(left)
             {
                 let chain = descend(ancestors, &draft.id);
-                walk(child, None, (drawn, heard), &chain, clips);
+                walk(child, None, (drawn, heard), &chain, left, clips);
             }
         }
     }

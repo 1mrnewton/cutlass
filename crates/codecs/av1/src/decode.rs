@@ -92,15 +92,16 @@ impl Av1Decoder {
     /// The outputs of frames from the packets tagged `frames`.
     fn outputs(&mut self, frames: Vec<(u64, DecodedFrame)>) -> Result<Vec<Output>, CodecError> {
         let mut out = Vec::with_capacity(frames.len());
-        for (tag, f) in &frames {
-            while self.timing.front().is_some_and(|t| t.0 < *tag) {
+        // Each frame is let go once it is packed.
+        for (tag, f) in frames {
+            while self.timing.front().is_some_and(|t| t.0 < tag) {
                 self.timing.pop_front();
             }
             let (pts, timescale) = match self.timing.front() {
-                Some(&(t, pts, ts)) if t == *tag => (pts, ts),
+                Some(&(t, pts, ts)) if t == tag => (pts, ts),
                 _ => (0, 1),
             };
-            out.push(Output::Picture(picture_output(f, pts, timescale)?));
+            out.push(Output::Picture(picture_output(&f, pts, timescale)?));
         }
         Ok(out)
     }
@@ -492,6 +493,34 @@ mod tests {
             a[0].as_video().expect("video").picture.y.samples(),
             b[0].as_video().expect("video").picture.y.samples()
         );
+    }
+
+    #[test]
+    fn a_packet_that_shows_one_frame_without_end_is_refused() {
+        use cutlass_decode::CodecError;
+        let params = CodecParams::video(CodecId::Av1, 32, 32);
+        let mut encoder = Av1Encoder::open(&params).expect("encoder");
+        encoder.set_gop(1);
+        let first = encoder
+            .push_picture(&input(solid(32, 32, 40), 0))
+            .expect("first");
+        // A frame header OBU of show_existing_frame for slot 0.
+        let shows = |n: usize| {
+            let mut packet = first[0].clone();
+            packet.data.extend([0x1a, 1, 0x88].repeat(n));
+            packet
+        };
+        for threads in [1, 4] {
+            let mut decoder = Av1Decoder::open(&params).expect("decoder");
+            decoder.set_threads(threads);
+            let few = push_now(&mut decoder, &shows(9)).expect("a few");
+            assert_eq!(few.len(), 10);
+            let error = decoder.push(&shows(5000)).expect_err("too many");
+            assert!(matches!(error, CodecError::Limit { .. }), "{error:?}");
+            assert!(decoder.drain().expect("drain").is_empty());
+            let after = push_now(&mut decoder, &shows(0)).expect("the next packet");
+            assert_eq!(after.len(), 1);
+        }
     }
 
     #[test]

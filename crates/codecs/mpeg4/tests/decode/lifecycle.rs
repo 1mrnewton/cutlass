@@ -73,6 +73,46 @@ fn display_order(types: &[u8]) -> Vec<i64> {
 }
 
 #[test]
+fn a_field_distance_at_the_end_of_its_range_decodes() {
+    // 16x16 interlaced, 65535 ticks a second: I, field P, a B-VOP one tick
+    // later that sets the frame period, a P-VOP after a GOV time code of
+    // 31:63:63, then a direct B-VOP whose field distance no longer fits.
+    let packets: [&[u8]; 5] = [
+        &[
+            0x00, 0x00, 0x01, 0x20, 0x00, 0x84, 0x7f, 0xff, 0xe8, 0x04, 0x20, 0x10, 0xe3, 0x1f,
+            0x00, 0x00, 0x01, 0xb6, 0x10, 0x00, 0x0c, 0x44, 0x8c, 0xdb, 0x7e,
+        ],
+        &[0x00, 0x00, 0x01, 0xb6, 0x50, 0x00, 0xac, 0x22, 0x17, 0x9e],
+        &[0x00, 0x00, 0x01, 0xb6, 0x90, 0x00, 0x1c, 0x44, 0x26],
+        &[
+            0x00, 0x00, 0x01, 0xb3, 0xff, 0xff, 0xc7, 0x00, 0x00, 0x01, 0xb6, 0x50, 0x00, 0xac,
+            0x22, 0x17, 0x9e,
+        ],
+        &[0x00, 0x00, 0x01, 0xb6, 0x90, 0x00, 0x5c, 0x44, 0x26],
+    ];
+    let shown = decode_all(&mut open(), &packets.map(<[u8]>::to_vec));
+    assert_eq!(shown.len(), 5);
+}
+
+#[test]
+fn failed_packets_keep_only_the_newest_pictures() {
+    // Each packet is a whole VOP and then one cut to its first byte, so it
+    // fails after a picture it did decode.
+    let vops = split(&fixture("partitioned.m4v"));
+    let mut bad = vops[0].clone();
+    bad.extend([0, 0, 1, 0xB6, 0xFF]);
+    let mut decoder = open();
+    decoder.push(&packet(vops[0].clone(), 0)).expect("I");
+    for n in 1..=20 {
+        assert!(decoder.push(&packet(bad.clone(), n)).is_err(), "{n}");
+    }
+    let shown = pictures(decoder.drain().expect("drain"));
+    // The layer is low delay, so no reference is still waiting for display.
+    let times: Vec<i64> = shown.iter().map(|p| p.2).collect();
+    assert_eq!(times, [17, 18, 19, 20]);
+}
+
+#[test]
 fn fixtures_decode_like_ffmpeg() {
     for name in ["asp", "partitioned", "interlaced"] {
         let packets = split(&fixture(&format!("{name}.m4v")));

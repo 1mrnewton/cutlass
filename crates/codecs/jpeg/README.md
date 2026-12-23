@@ -112,10 +112,11 @@ Limits, in `src/limits.rs` and `src/image.rs`:
 | Pixels in one picture | 67 108 864 (8192 by 8192) | `Limit` `jpeg size` |
 | Input bytes | 64 MiB | `Limit` `jpeg bytes` |
 | Marker segments in one image | 4 096 | `Limit` `jpeg markers` |
+| Blocks visited by the progressive scans of one image, over every scan and component | 67 108 864 | `Limit` `jpeg scans` |
 | Blocks in one MCU, baseline | 10 | `Malformed` `mcu` |
 | Successive-approximation low bit | 13 | `Malformed` `progressive scan` |
 
-The size check runs on the frame header, before any plane is allocated, and planes are reserved with `try_reserve_exact`. A progressive picture also keeps one `i32` per coefficient until the end of the image.
+The size check runs on the frame header, before any plane is allocated. A first scan with less than one bit of data left for each block of the picture is `Truncated` `scan data`, also before any plane is allocated. Planes are reserved with `try_reserve_exact`. A progressive picture also keeps one `i32` per coefficient until the end of the image.
 
 Gaps:
 

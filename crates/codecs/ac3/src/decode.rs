@@ -214,6 +214,12 @@ struct Slot {
     transients: [Option<Transient>; MAX_FBW],
 }
 
+/// Most samples held back for a stated trailing padding: eight full
+/// syncframes. An encoder pads less than one. A container can claim any
+/// number, and holding that many would keep the whole stream in memory and
+/// return nothing until the end.
+const MAX_HELD: u32 = 8 * 1536;
+
 /// Gapless trim from the container, in samples.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Gapless {
@@ -868,7 +874,7 @@ impl Decoder for Ac3Decoder {
         let mut combined = std::mem::take(&mut self.held);
         combined.extend_from_slice(&pcm);
         let total = combined.len() / channels;
-        let emit = total.saturating_sub(gapless.padding as usize);
+        let emit = total.saturating_sub(gapless.padding.min(MAX_HELD) as usize);
         self.held = combined.split_off(emit * channels);
         // `start` follows the packet's timestamp, which may sit at either
         // end of the range.

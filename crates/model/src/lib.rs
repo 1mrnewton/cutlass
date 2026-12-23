@@ -106,11 +106,11 @@ pub use materials::{
     TimeMarkItem, VideoAlgorithm, VideoStable, VisibleBeat, VisibleMark, WordColumns,
     beat_timeline_time, beats_to_mark, blades_read, blend_extents, blend_window, clip_mark_time,
     constant_target_duration, curve_mean_speed, curve_source_share, curve_speed_at,
-    curve_speed_factor, curve_target_duration, eased_curve, field_of_view, keywords_in_ranges,
-    lens_for_view, new_beats, new_time_mark, read_font_axes, read_font_features,
-    referenced_time_marks, segment_beats, segment_bloom, segment_speed_curve, segment_time_mark,
-    set_time_mark_items, set_user_beats, source_time_at, split_curve, time_mark_items,
-    track_holds_beats, user_beats, visible_beats, visible_marks, write_font_axes,
+    curve_speed_factor, curve_target_duration, eased_curve, factor_target_duration, field_of_view,
+    keywords_in_ranges, lens_for_view, new_beats, new_time_mark, read_font_axes,
+    read_font_features, referenced_time_marks, segment_beats, segment_bloom, segment_speed_curve,
+    segment_time_mark, set_time_mark_items, set_user_beats, source_time_at, split_curve,
+    time_mark_items, track_holds_beats, user_beats, visible_beats, visible_marks, write_font_axes,
     write_font_features,
 };
 pub use matte::{Matte, MatteMode, drop_mattes_from, is_matte_source, matte_of, matte_sources};
@@ -136,7 +136,7 @@ pub use text_keys::{
     glow_keyed, text_style_at,
 };
 pub use time::{FrameError, FrameRate, Micros, RangeError, TimeRange, TimecodeLabel};
-pub use track::Track;
+pub use track::{ClipStarts, Track};
 pub use tracking::{
     FollowWith, LOCK_OBJECT, LockWith, TrackMode, TrackPath, TrackSample, VIDEO_TRACKING,
 };

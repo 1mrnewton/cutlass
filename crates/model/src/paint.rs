@@ -303,7 +303,7 @@ fn back_to_front(run: &[(usize, DepthCard)]) -> Vec<usize> {
 
 fn covers(segment: &Segment, time: Micros) -> bool {
     let start = segment.target.start.0;
-    time.0 >= start && time.0 - start < segment.target.duration.0
+    time.0 >= start && time.0.saturating_sub(start) < segment.target.duration.0
 }
 
 #[cfg(test)]
@@ -320,6 +320,14 @@ mod tests {
     #[test]
     fn clips_on_one_row_keep_their_order_on_it() {
         assert!(paint_order(0, 3, 1) > paint_order(0, 3, 0));
+    }
+
+    #[test]
+    fn a_clip_starting_at_the_least_time_there_is_covers_nothing_now() {
+        // A file may hold any start; the time since this one is no number.
+        let segment = Segment::new("s", "m", TimeRange::new(i64::MIN, 1_000));
+        assert!(!super::covers(&segment, Micros(0)));
+        assert!(super::covers(&segment, Micros(i64::MIN + 999)));
     }
 
     /// Rows, top first, each with one clip named as the row's kind and

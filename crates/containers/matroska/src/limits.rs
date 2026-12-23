@@ -19,6 +19,13 @@ pub const MAX_TOP_LEVEL: u32 = 4_096;
 /// this is over three million points.
 pub const MAX_CUES_BYTES: u64 = 64 * 1024 * 1024;
 
+/// Cue entries kept in memory, 40 bytes each. More are thinned: this many
+/// already name every keyframe of 9 hours at 30 a second.
+pub const MAX_KEPT_CUES: usize = 1024 * 1024;
+
+/// Tracks whose cue entries are counted on their own when they are thinned.
+pub const MAX_COUNTED_TRACKS: usize = 64;
+
 /// Frames in one laced block: the frame count is one octet (RFC 9559, 10.3).
 pub const MAX_LACED_FRAMES: usize = 256;
 
@@ -38,9 +45,13 @@ pub const MAX_WALKED_BLOCKS: usize = 16 * 1024;
 /// Cluster headers a seek walks to build an index when the file has no Cues.
 pub const MAX_CLUSTER_SCAN: u32 = 4_000_000;
 
-/// Elements inside one Cluster that are not blocks and are skipped in a row
-/// (Void, CRC-32, an unknown ID). A file of nothing but those still ends.
-pub const MAX_SKIPPED_IN_A_ROW: u32 = 1_000_000;
+/// Elements that are not blocks (Void, CRC-32, an unknown ID, a child of a
+/// BlockGroup) one seek passes in all of its walks together. A walk past it
+/// ends as at the end of the file.
+pub const MAX_SEEK_SKIPS: u32 = 1_000_000;
+
+/// BlockMore elements read from one BlockGroup. Real blocks have one or two.
+pub const MAX_BLOCK_ADDITIONS: usize = 256;
 
 /// Header-stripping bytes kept per track (ContentCompSettings).
 pub const MAX_STRIPPED_HEADER: usize = 4 * 1024;

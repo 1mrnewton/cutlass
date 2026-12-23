@@ -17,8 +17,9 @@
 //! | Not supported | separate colour planes, odd-sized 4:0:0, range-extension tools, multilayer, 3D, screen content: refused as `Unsupported` |
 //!
 //! Limits: at most 16888 samples on an edge and 35 651 584 luma samples
-//! (level 6.2), 16 pictures in the buffer, 4096 NAL units per access unit.
-//! Larger pictures return `CodecError::Limit`.
+//! (level 6.2), 16 pictures in the buffer, 4096 NAL units per access unit,
+//! and 64 pictures in one packet, together no larger than two of the
+//! largest. Past them a packet returns `CodecError::Limit`.
 //!
 //! [`HevcDecoder::push_pictures`], and the decoder [`register_decoders`]
 //! gives the engine, return each picture as one buffer at the depth and in

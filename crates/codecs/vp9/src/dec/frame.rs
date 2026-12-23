@@ -67,6 +67,14 @@ impl Dims {
         }
     }
 
+    /// The bytes of the buffers a picture of `P` samples takes.
+    pub fn bytes<P>(&self) -> usize {
+        (0..3)
+            .map(|p| self.stride[p] * (self.rows[p] + EDGE_ROWS))
+            .sum::<usize>()
+            * size_of::<P>()
+    }
+
     pub fn shifts(&self) -> [u32; 3] {
         [0, self.ss_y as u32, self.ss_y as u32]
     }
@@ -103,9 +111,24 @@ pub const EDGE_ROWS: usize = 16;
 /// The most buffers [`writer`] keeps for later pictures.
 pub const SPARE: usize = 16;
 
+/// The most bytes of pictures in the making, of pictures waiting to go
+/// out, and of spare buffers, each: past it fewer are held, down to one
+/// (the eight reference slots are the stream's own to fill). It is above
+/// what 16 threads take at 4096x2304 in 10-bit 4:2:0 (17 pictures of 28.5 MB,
+/// 485 MB), so that only larger pictures get fewer threads than there are;
+/// the largest, 16-bit 4:4:4 at the size cap, take 214 MB each.
+pub const HELD_BYTES: usize = 512 << 20;
+
+/// Whether a spare list has room for a buffer of `dims` too.
+pub fn spare_room<P>(spare: &[(Dims, Arc<SharedFrame<P>>)], dims: &Dims, budget: usize) -> bool {
+    let held: usize = spare.iter().map(|(d, _)| d.bytes::<P>()).sum();
+    spare.len() < SPARE && held.saturating_add(dims.bytes::<P>()) <= budget
+}
+
 /// A buffer for a new picture: one of `spare` that fits and whose readers
 /// are gone, else a new one. Buffers still read stay in `spare` until
-/// they are free; ones of another size go when the list is full.
+/// they are free; ones of another size go when the list has no room for
+/// this one.
 pub fn writer<P: Copy + Default>(
     dims: &Dims,
     spare: &mut Vec<(Dims, Arc<SharedFrame<P>>)>,
@@ -120,10 +143,38 @@ pub fn writer<P: Copy + Default>(
             return w;
         }
     }
-    if spare.len() >= SPARE
+    while !spare_room(spare, dims, HELD_BYTES)
         && let Some(i) = spare.iter().position(|(d, _)| !fits(d))
     {
         spare.swap_remove(i);
     }
     FrameWriter::new(dims.stride, dims.rows.map(|r| r + EDGE_ROWS), dims.shifts())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Dims, SPARE, spare_room, writer};
+    use std::sync::Arc;
+
+    #[test]
+    fn the_spare_list_is_bounded_in_bytes_and_in_count() {
+        let dims = Dims::new(100, 60, 1, 1, 10);
+        let bytes = dims.bytes::<u16>();
+        assert_eq!(bytes, 128 * 80 * 2 + 2 * (64 * 48 * 2));
+        let mut spare = Vec::new();
+        while spare_room(&spare, &dims, 3 * bytes) {
+            spare.push((
+                dims,
+                Arc::clone(writer::<u16>(&dims, &mut Vec::new()).shared()),
+            ));
+        }
+        assert_eq!(spare.len(), 3);
+        while spare_room(&spare, &dims, usize::MAX) {
+            spare.push((
+                dims,
+                Arc::clone(writer::<u16>(&dims, &mut Vec::new()).shared()),
+            ));
+        }
+        assert_eq!(spare.len(), SPARE);
+    }
 }

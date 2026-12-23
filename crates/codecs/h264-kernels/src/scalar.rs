@@ -486,7 +486,7 @@ pub fn chroma_planes(
             return false;
         }
     }
-    if dst_stride < w || (h - 1) * dst_stride + w > dst_cb.len().min(dst_cr.len()) {
+    if !crate::mc_block::block_fits(dst_cb.len().min(dst_cr.len()), dst_stride, size) {
         return false;
     }
     for (dst, made) in [(dst_cb, &made[0]), (dst_cr, &made[1])] {
@@ -508,13 +508,7 @@ fn pair(
     predict: Predictor,
 ) -> bool {
     let (w, h) = first.0.size;
-    if w == 0
-        || h == 0
-        || w > 16
-        || h > 16
-        || dst_stride < w
-        || (h - 1) * dst_stride + w > dst.len()
-    {
+    if w == 0 || w > 16 || h > 16 || !crate::mc_block::block_fits(dst.len(), dst_stride, (w, h)) {
         return false;
     }
     let mut one = [0u8; 256];

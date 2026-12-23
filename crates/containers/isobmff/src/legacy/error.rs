@@ -18,6 +18,7 @@ pub enum Error {
     SampleExtendsPastMedia { offset: u64, size: u32 },
     SeekLimited { reason: &'static str },
     ExternalReference,
+    DuplicateTrack { id: u32 },
     CodecRejected { sample_entry: [u8; 4] },
     Incomplete,
     Io { at: u64, kind: std::io::ErrorKind },
@@ -46,6 +47,7 @@ impl fmt::Display for Error {
             }
             Self::SeekLimited { reason } => write!(f, "seek limited: {reason}"),
             Self::ExternalReference => write!(f, "media data is in another file"),
+            Self::DuplicateTrack { id } => write!(f, "two tracks have the id {id}"),
             Self::CodecRejected { sample_entry } => {
                 write!(f, "codec {} cannot be carried", fourcc(sample_entry))
             }

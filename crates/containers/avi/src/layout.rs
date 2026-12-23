@@ -31,20 +31,38 @@ impl Movi {
         self.list + 4
     }
 
+    /// The first payload position inside this list, after a chunk header.
+    const fn holds_from(&self) -> u64 {
+        self.data().saturating_add(8)
+    }
+
     /// The payload `[data, data + size)` is inside this list.
     pub(crate) fn holds(&self, data: u64, size: u64) -> bool {
-        data >= self.data().saturating_add(8)
-            && data.checked_add(size).is_some_and(|end| end <= self.end)
+        data >= self.holds_from() && data.checked_add(size).is_some_and(|end| end <= self.end)
     }
 }
 
 pub(crate) struct Layout {
     pub hdrl: Vec<u8>,
+    /// In file order; none overlaps another.
     pub movi: Vec<Movi>,
     /// `idx1` payload position and the whole entries inside the file.
     pub idx1: Option<(u64, u64)>,
     pub truncated: bool,
     pub riffs: u32,
+}
+
+impl Layout {
+    /// The payload `[data, data + size)` is inside one of the `movi` lists.
+    /// They come in file order, so only the last one that starts before
+    /// `data` can hold it.
+    pub(crate) fn holds(&self, data: u64, size: u64) -> bool {
+        self.movi
+            .partition_point(|movi| movi.holds_from() <= data)
+            .checked_sub(1)
+            .and_then(|last| self.movi.get(last))
+            .is_some_and(|movi| movi.holds(data, size))
+    }
 }
 
 pub(crate) fn read_layout<R: Read + Seek>(
@@ -200,7 +218,32 @@ fn skip_to(declared_end: u64, end: u64, layout: &mut Layout) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::Movi;
+    use super::{Layout, Movi};
+
+    #[test]
+    fn the_list_that_holds_a_payload_is_found_among_many() {
+        // Lists of 0 to 40 bytes, back to back, 12 bytes of headers apart.
+        let mut movi = Vec::new();
+        let mut at = 20;
+        for index in 0..200 {
+            let end = at + 4 + index * 7 % 41;
+            movi.push(Movi { list: at, end });
+            at = end + 8;
+        }
+        let layout = Layout {
+            hdrl: Vec::new(),
+            movi,
+            idx1: None,
+            truncated: false,
+            riffs: 1,
+        };
+        for data in 0..at + 20 {
+            for size in [1, 2, 9, 30, u64::MAX] {
+                let any = layout.movi.iter().any(|movi| movi.holds(data, size));
+                assert_eq!(layout.holds(data, size), any, "{size} bytes at {data}");
+            }
+        }
+    }
 
     #[test]
     fn a_payload_must_sit_after_a_chunk_header_inside_the_list() {

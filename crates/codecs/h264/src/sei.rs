@@ -12,6 +12,14 @@ use crate::bits::Bits;
 use crate::grain::{Component, FilmGrain, Interval};
 
 /// One SEI payload. `kind` is the payload type.
+/// `payloadType` of picture timing and of film grain characteristics.
+pub(crate) const PICTURE_TIMING: u32 = 1;
+pub(crate) const FILM_GRAIN: u32 = 19;
+/// The messages of those kinds one SEI unit may hold. A picture has one of
+/// each, or a few where a field pair or several layers bring their own.
+const MOST_USED: usize = 64;
+
+/// A message of a kind this decoder uses.
 #[derive(Clone, Debug)]
 pub(crate) struct Payload {
     pub(crate) kind: u32,
@@ -99,11 +107,24 @@ pub(crate) fn payloads(rbsp: &[u8]) -> Result<Vec<Payload>, CodecError> {
         if size > bits.rest().len() {
             return Err(mal());
         }
-        let mut data = Vec::with_capacity(size);
+        // A message can be two bytes, and one held is far more, so only
+        // those that are used are kept. The rest are read past.
+        let used = matches!(kind, PICTURE_TIMING | FILM_GRAIN);
+        let mut data = Vec::with_capacity(if used { size } else { 0 });
         for _ in 0..size {
-            data.push(take_byte(&mut bits)?);
+            let byte = take_byte(&mut bits)?;
+            if used {
+                data.push(byte);
+            }
         }
-        out.push(Payload { kind, data });
+        if used {
+            if out.len() == MOST_USED {
+                return Err(CodecError::Limit {
+                    what: "sei messages",
+                });
+            }
+            out.push(Payload { kind, data });
+        }
     }
     bits.rbsp_trailing().map_err(|_| mal())?;
     Ok(out)

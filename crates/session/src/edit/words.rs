@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, HashSet};
+
 use cutlass_model::{
     Draft, Kept, MaterialId, MaterialRef, MaterialText, Segment, SegmentId, TimeRange, TrackFlag,
     TrackId, TrackType, WordColumns,
@@ -35,6 +37,20 @@ pub fn set_words(
     material_id: &MaterialId,
     words: WordColumns,
 ) -> Result<(), EditError> {
+    check_words(&words)?;
+    let text = draft
+        .materials
+        .texts
+        .iter_mut()
+        .find(|text| &text.id == material_id)
+        .ok_or(EditError::MissingMaterial)?;
+    say(text, words);
+    Ok(())
+}
+
+/// Refuse word columns of different lengths, and a word that ends before
+/// it starts.
+fn check_words(words: &WordColumns) -> Result<(), EditError> {
     if words.start_time.len() != words.end_time.len() || words.start_time.len() != words.text.len()
     {
         return Err(EditError::WordShape);
@@ -44,13 +60,12 @@ pub fn set_words(
             return Err(EditError::WordShape);
         }
     }
+    Ok(())
+}
+
+/// Make `text` say `words`, which [`check_words`] passed.
+fn say(text: &mut MaterialText, words: WordColumns) {
     let content = caption_text(&words.text);
-    let text = draft
-        .materials
-        .texts
-        .iter_mut()
-        .find(|text| &text.id == material_id)
-        .ok_or(EditError::MissingMaterial)?;
     // A marked word stays marked where its start now falls.
     let marked_at: Vec<i64> = text
         .caption_keywords
@@ -74,7 +89,6 @@ pub fn set_words(
     text.current_words = words;
     text.content.clone_from(&content);
     text.base_content = content;
-    Ok(())
 }
 
 /// Material kind of a caption: a text clip that came from speech.
@@ -225,14 +239,58 @@ pub fn add_subtitles(
     if let Some(track) = draft.tracks.iter_mut().find(|track| &track.id == track_id) {
         track.flag = TrackFlag::TextSubtitle;
     }
+    // A file may bring thousands, so each cue is held against sets and its
+    // two neighbours in time, not against every clip and caption so far.
+    let mut materials: HashSet<String> = draft
+        .materials
+        .by_id()
+        .into_keys()
+        .map(str::to_owned)
+        .collect();
+    let mut segments: HashSet<SegmentId> = draft
+        .tracks
+        .iter()
+        .flat_map(|track| &track.segments)
+        .map(|segment| segment.id.clone())
+        .collect();
+    let mut placed: BTreeMap<i64, Segment> = BTreeMap::new();
     for cue in cues {
-        if draft.materials.get(cue.material_id.as_str()).is_some() {
+        if !cue.material_id.as_str().is_empty()
+            && !materials.insert(cue.material_id.as_str().to_owned())
+        {
             return Err(EditError::duplicate_material(cue.material_id.as_str()));
         }
+        if cue.target.duration.0 <= 0 {
+            return Err(EditError::Range(
+                cutlass_model::RangeError::NonPositiveDuration,
+            ));
+        }
+        if !segments.insert(cue.segment_id.clone()) {
+            return Err(EditError::duplicate_segment(cue.segment_id.as_str()));
+        }
+        let start = cue.target.start.0;
+        if start < 0 {
+            return Err(EditError::BeforeZero);
+        }
+        // Nothing placed overlaps, so only the clip that starts at or
+        // before this one and the next one after it can meet it.
+        let before = placed.range(..=start).next_back();
+        let after = placed.range(start..).next();
+        for (_, existing) in before.into_iter().chain(after) {
+            if cue
+                .target
+                .overlaps(&existing.target)
+                .map_err(EditError::Range)?
+            {
+                return Err(super::overlap(&cue.target, existing));
+            }
+        }
+        check_words(&cue.words)?;
         let mut text = MaterialText::new(cue.material_id.clone());
         text.kind = CAPTION_KIND.to_owned();
         text.font_size = super::text::NEW_TEXT_SIZE;
         text.font_path.clone_from(&face);
+        say(&mut text, cue.words.clone());
         draft.materials.texts.push(text);
         let mut segment = Segment::new(
             cue.segment_id.clone(),
@@ -241,8 +299,10 @@ pub fn add_subtitles(
         );
         segment.render_index = TrackType::Text.render_floor().unwrap_or(0);
         segment.clip.transform.y = CAPTION_Y;
-        super::place::place(draft, track_id, segment)?;
-        set_words(draft, &cue.material_id, cue.words.clone())?;
+        placed.insert(start, segment);
+    }
+    if let Some(track) = draft.tracks.iter_mut().find(|track| &track.id == track_id) {
+        track.segments = placed.into_values().collect();
     }
     Ok(())
 }
@@ -893,6 +953,35 @@ mod tests {
 
         session.undo().unwrap();
         assert_eq!(session.draft(), &before);
+    }
+
+    #[test]
+    fn a_file_of_thousands_of_cues_is_added_in_one_pass() {
+        let count = 20_000_i64;
+        // Out of order: every second cue, then the ones between.
+        let cues: Vec<SubtitleCue> = (0..count)
+            .step_by(2)
+            .chain((1..count).step_by(2))
+            .map(|index| {
+                let start = index * 1_000_000;
+                cue(&format!("cue-{index}"), start, 1_000_000, "some words")
+            })
+            .collect();
+        let mut draft = Draft::empty("D");
+        let started = std::time::Instant::now();
+        add_subtitles(&mut draft, &TrackId::new("subs"), &cues, "sample.ttf").unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(15));
+        let lane = draft
+            .tracks
+            .iter()
+            .find(|track| track.id.as_str() == "subs")
+            .unwrap();
+        assert_eq!(lane.segments.len(), cues.len());
+        assert!(
+            lane.segments
+                .windows(2)
+                .all(|pair| pair[0].target.end() == pair[1].target.start)
+        );
     }
 
     #[test]

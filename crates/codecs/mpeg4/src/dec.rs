@@ -70,6 +70,12 @@ fn narrow(v: i64) -> i32 {
     v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
 }
 
+/// A field distance that fits, with room for the one tick direct mode adds
+/// or takes away for the parity of the field.
+fn narrow_field(v: i64) -> i32 {
+    v.clamp(i64::from(i32::MIN) + 1, i64::from(i32::MAX) - 1) as i32
+}
+
 /// The coded size of the current layer and what it was signalled by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
@@ -484,8 +490,8 @@ impl Decoder {
         Some(Times {
             pp: narrow(c.pp),
             pb: narrow(pb),
-            pp_field: narrow(pp_field),
-            pb_field: narrow(pb_field),
+            pp_field: narrow_field(pp_field),
+            pb_field: narrow_field(pb_field),
         })
     }
 

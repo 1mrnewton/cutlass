@@ -11,7 +11,7 @@
 //! its job and every job before it in output order have ended.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 
 use cutlass_decode::{
     ChromaSamplePosition, CodecError, CodecId, CodecParams, DecodeFactory, Decoder, ItuT35, Output,
@@ -35,6 +35,35 @@ const MAX_THREADS: usize = 16;
 /// Longest edge of the planar pictures in a `VideoOutput`, below the
 /// 16,888 samples a stream may have.
 const MAX_PLANAR_EDGE: u32 = 16_880;
+
+/// Most bytes of decoded pictures kept: eight of the largest picture
+/// in 4:4:4 above 8 bits. Clause A.4.2 allows six pictures of a level's
+/// largest size, and more only of smaller ones, up to the same total; one
+/// more may wait for output here, and one is being decoded.
+const MAX_DPB_BYTES: u64 = 8 * ps::MAX_LUMA_SAMPLES * 6;
+/// Most pictures one packet may hold, and most luma samples they may add
+/// up to: two of the largest picture. A packet is one access unit, which
+/// is one picture; a few in one packet are decoded all the same. All of
+/// them hold their buffers at once.
+const MAX_PACKET_PICTURES: usize = 64;
+const MAX_PACKET_LUMA: u64 = 2 * ps::MAX_LUMA_SAMPLES;
+/// Pictures waiting to be handed out past which the failed ones among them
+/// are dropped but one: each call reports one failed picture, and a packet
+/// may hold many.
+const MAX_WAITING: usize = 2 * MAX_THREADS;
+/// Bytes of samples past which no more pictures are started at once, and
+/// past which the pictures chosen for output are waited for rather than
+/// left to pile up behind a slow one. Ten 8K pictures of 10-bit 4:2:0;
+/// 4K never gets there.
+const MAX_FLIGHT_BYTES: u64 = 1 << 30;
+
+/// Bytes of a decoded picture's samples.
+fn picture_bytes(sps: &Sps) -> u64 {
+    let luma = u64::from(sps.width) * u64::from(sps.height);
+    let chroma = sps.chroma();
+    let samples = luma + 2 * (luma >> (chroma.sub_w + chroma.sub_h));
+    samples * if sps.bit_depth > 8 { 2 } else { 1 }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Marking {
@@ -102,6 +131,10 @@ struct State {
     /// An end of sequence came before the next picture.
     after_eos: bool,
     next_uid: u64,
+    /// The last picture made for a missing reference, by size, chroma
+    /// layout and depth, while anything still holds it: the next one of
+    /// the same format shares its samples.
+    grey: Option<(Format, Weak<Frame>)>,
     /// The layout of the last parameter sets a picture used.
     layout: Option<(Arc<Sps>, Arc<Pps>, Arc<Layout>)>,
     /// What the SEI messages of the coded video sequence have said so far.
@@ -110,6 +143,9 @@ struct State {
     /// that does not say otherwise.
     extra_hdr: Hdr,
 }
+
+/// Width, height, chroma layout and bits per sample of a picture.
+type Format = (usize, usize, Chroma, u8);
 
 /// A picture chosen for output, in output order.
 type Bumped = (Arc<Frame>, Arc<Meta>);
@@ -125,6 +161,7 @@ impl State {
             no_rasl_output: true,
             after_eos: false,
             next_uid: 1,
+            grey: None,
             layout: None,
             hdr: Hdr::default(),
             extra_hdr: Hdr::default(),
@@ -135,6 +172,20 @@ impl State {
         let uid = self.next_uid;
         self.next_uid += 1;
         uid
+    }
+
+    /// The picture that stands for a missing reference at order count
+    /// `poc` (clause 8.3.3).
+    fn missing(&mut self, format: Format, poc: i32) -> Arc<Frame> {
+        let like = self
+            .grey
+            .as_ref()
+            .filter(|(f, _)| *f == format)
+            .and_then(|(_, frame)| frame.upgrade());
+        let (width, height, chroma, bit_depth) = format;
+        let frame = Frame::missing((width, height, chroma), bit_depth, poc, like.as_deref());
+        self.grey = Some((format, Arc::downgrade(&frame)));
+        frame
     }
 
     fn store_param(&mut self, nal: &Nal) -> Result<(), CodecError> {
@@ -225,6 +276,14 @@ impl Ready {
         match self {
             Self::Eight(j) => &j.frame,
             Self::Deep(j) => &j.frame,
+        }
+    }
+
+    /// Bytes of the picture's samples.
+    fn bytes(&self) -> u64 {
+        match self {
+            Self::Eight(j) => picture_bytes(&j.pic.sps),
+            Self::Deep(j) => picture_bytes(&j.pic.sps),
         }
     }
 
@@ -370,10 +429,15 @@ pub struct HevcDecoder {
     /// otherwise chosen per picture by [`Self::split`].
     split: Option<(usize, usize)>,
     form: OutForm,
+    /// Most luma samples of the pictures of one packet.
+    packet_luma: u64,
+    /// [`MAX_FLIGHT_BYTES`]; a test lowers it.
+    flight_bytes: u64,
     shared: Arc<Shared>,
     workers: Arc<Workers>,
-    /// Pictures whose jobs were started, oldest first, until they end.
-    running: VecDeque<Arc<Frame>>,
+    /// Pictures whose jobs were started, oldest first, until they end,
+    /// and the bytes of their samples.
+    running: VecDeque<(Arc<Frame>, u64)>,
     /// Pictures chosen for output whose samples are not handed out yet.
     queue: VecDeque<Bumped>,
 }
@@ -400,6 +464,8 @@ impl HevcDecoder {
             threads,
             split: None,
             form: OutForm::Planes,
+            packet_luma: MAX_PACKET_LUMA,
+            flight_bytes: MAX_FLIGHT_BYTES,
             shared: Arc::new(Shared::default()),
             workers: Arc::new(Workers::default()),
             running: VecDeque::new(),
@@ -416,6 +482,13 @@ impl HevcDecoder {
         let (frames, rows) = (frames.clamp(1, MAX_THREADS), rows.clamp(1, MAX_THREADS));
         self.threads = frames;
         self.split = Some((frames, rows));
+    }
+
+    /// Refuse a packet whose pictures add up to more than `luma` luma
+    /// samples, before their samples are decoded: for a caller that knows
+    /// how large a picture it can use, as a HEIC photo's tiles.
+    pub fn set_packet_limit(&mut self, luma: u64) {
+        self.packet_luma = luma.min(MAX_PACKET_LUMA);
     }
 
     /// Pictures decoding at once and threads for the rows of a wavefront
@@ -476,6 +549,7 @@ impl HevcDecoder {
         let mut out = Vec::new();
         let mut current: Option<Pending> = None;
         let mut skipping = false;
+        let (mut pictures, mut luma) = (0usize, 0u64);
         // The messages before the slices of the next picture.
         let mut sei = Sei::default();
         for nal in nals {
@@ -511,6 +585,13 @@ impl HevcDecoder {
                             self.start_picture(state, &nal, &header, (packet, before), &mut out)?;
                         skipping = current.is_none();
                         if let Some(pending) = current.as_mut() {
+                            pictures += 1;
+                            luma += (pending.pic.width * pending.pic.height) as u64;
+                            if pictures > MAX_PACKET_PICTURES || luma > self.packet_luma {
+                                return Err(CodecError::Limit {
+                                    what: "pictures in one packet",
+                                });
+                            }
                             add_slice(pending, Arc::new(nal), header)?;
                         }
                     } else if !skipping && let Some(pending) = current.as_mut() {
@@ -684,12 +765,10 @@ impl HevcDecoder {
                     .map(|(value, found)| {
                         let index = found.unwrap_or_else(|| {
                             let uid = state.uid();
+                            let format = (width, height, sps.chroma(), sps.bit_depth);
+                            let frame = state.missing(format, value);
                             state.dpb.push(DpbPic {
-                                frame: Frame::missing(
-                                    (width, height, sps.chroma()),
-                                    sps.bit_depth,
-                                    value,
-                                ),
+                                frame,
                                 poc: value,
                                 marking: if long { Marking::Long } else { Marking::Short },
                                 output: false,
@@ -715,6 +794,15 @@ impl HevcDecoder {
         state
             .dpb
             .retain(|p| p.output || p.marking != Marking::Unused);
+        // The pictures kept, this one among them, hold no more bytes than
+        // the largest buffer a level allows. Missing references share one
+        // picture's samples and do not count.
+        let kept = 1 + state.dpb.iter().filter(|p| p.meta.is_some()).count() as u64;
+        if kept * picture_bytes(&sps) > MAX_DPB_BYTES {
+            return Err(CodecError::Limit {
+                what: "decoded picture buffer",
+            });
+        }
 
         let layout = match &state.layout {
             Some((s, p, l)) if Arc::ptr_eq(s, &sps) && Arc::ptr_eq(p, &pps) => l.clone(),
@@ -815,6 +903,7 @@ impl HevcDecoder {
 
     /// Start the decode of a picture, on a worker or (one thread) here.
     fn start(&mut self, ready: Ready) {
+        let bytes = ready.bytes();
         // Keep at most so many pictures decoding. The next starts as soon
         // as any of them is released: done, or down to its last rows with
         // threads to spare.
@@ -838,8 +927,11 @@ impl HevcDecoder {
         };
         loop {
             let seen = self.shared.frames.released();
-            self.running.retain(|f| !f.is_released());
-            if self.running.len() < frames {
+            self.running.retain(|(f, _)| !f.is_released());
+            let held: u64 = self.running.iter().map(|(_, bytes)| bytes).sum();
+            if self.running.is_empty()
+                || (self.running.len() < frames && held + bytes <= self.flight_bytes)
+            {
                 break;
             }
             self.shared.frames.wait_released(seen);
@@ -861,18 +953,24 @@ impl HevcDecoder {
         if self.threads <= 1 {
             job();
         } else {
-            self.running.push_back(frame);
+            self.running.push_back((frame, bytes));
             self.workers.run(job);
         }
     }
 
+    /// Bytes of the pictures chosen for output and not yet handed out.
+    fn waiting_bytes(&self) -> u64 {
+        self.queue.iter().map(|(_, m)| picture_bytes(&m.sps)).sum()
+    }
+
     /// The pictures chosen for output whose jobs have ended, in output
-    /// order; with `wait`, every one. A failed picture ends the run: it is
+    /// order; with `wait`, every one. Those past [`MAX_FLIGHT_BYTES`] are
+    /// waited for in any case. A failed picture ends the run: it is
     /// reported alone, by this call when nothing came before it.
     fn collect(&mut self, wait: bool) -> Result<Vec<(OutSamples, Arc<Meta>)>, CodecError> {
         let mut out = Vec::new();
         while let Some((frame, _)) = self.queue.front() {
-            if !wait && !frame.is_done() {
+            if !wait && !frame.is_done() && self.waiting_bytes() <= self.flight_bytes {
                 break;
             }
             if !out.is_empty() && frame.failed() {
@@ -924,6 +1022,12 @@ impl HevcDecoder {
             }
         }
         self.queue.extend(bumped);
+        if self.queue.len() > MAX_WAITING || self.waiting_bytes() > self.flight_bytes {
+            // The first is kept, so that the failure is still reported.
+            let mut reported = false;
+            self.queue
+                .retain(|(frame, _)| !frame.failed() || !std::mem::replace(&mut reported, true));
+        }
         self.drained = false;
         self.collect(self.threads <= 1)
     }
@@ -937,7 +1041,7 @@ impl HevcDecoder {
         self.state.flush(&mut bumped);
         self.queue.extend(bumped);
         let out = self.collect(true)?;
-        self.running.retain(|f| !f.is_done());
+        self.running.retain(|(f, _)| !f.is_done());
         Ok(out)
     }
 
@@ -1182,9 +1286,10 @@ fn add_slice(pending: &mut Pending, nal: Arc<Nal>, header: SliceHeader) -> Resul
     let raw_start = nal.raw_of(start);
     let mut entries = Vec::with_capacity(header.entry_points.len());
     let mut raw = raw_start;
+    let mut before = 0;
     for &offset in &header.entry_points {
         raw = raw.saturating_add(offset as usize);
-        let at = nal.rbsp_of(raw).saturating_sub(start);
+        let at = nal.rbsp_of(raw, &mut before).saturating_sub(start);
         if at > data.len() {
             return Err(CodecError::Truncated {
                 at_bit: 0,
@@ -1471,4 +1576,86 @@ fn _assert_send() {
     fn send<T: Send>() {}
     send::<Job<u8>>();
     send::<Job<u16>>();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Chroma, HevcDecoder, MAX_WAITING, State};
+    use cutlass_decode::{CodecId, CodecParams, Packet};
+    use std::sync::Arc;
+
+    #[test]
+    fn missing_references_of_one_format_share_their_samples() {
+        let mut state = State::new();
+        let format = (64, 48, Chroma::YUV420, 8);
+        let a = state.missing(format, -1);
+        let b = state.missing(format, -2);
+        assert_eq!((a.poc, b.poc), (-1, -2));
+        assert!(Arc::ptr_eq(&a.col, &b.col));
+        assert_eq!(a.rows_published(), usize::MAX);
+        // Another depth has samples of its own, and nothing is kept once
+        // no picture holds it.
+        let deep = state.missing((64, 48, Chroma::YUV420, 10), -3);
+        assert!(!Arc::ptr_eq(&a.col, &deep.col));
+        drop((a, b, deep));
+        assert!(
+            state
+                .grey
+                .is_some_and(|(_, frame)| frame.upgrade().is_none())
+        );
+    }
+
+    #[test]
+    fn pictures_in_flight_hold_bounded_bytes() {
+        // One 8-bit 4:2:0 picture of 64x320, which stands for a large one:
+        // each is started and waited for by its bytes, not its number.
+        let data = include_bytes!("../tests/fixtures/wavefront-slices.hevc");
+        let picture = 64 * 320 * 3 / 2;
+        let params = CodecParams::video(CodecId::Hevc, 0, 0);
+        for limit in [0, picture, 3 * picture] {
+            let mut decoder = HevcDecoder::open_with_threads(&params, 16).unwrap();
+            decoder.flight_bytes = limit;
+            let mut got = 0;
+            for n in 0..60 {
+                let packet = Packet::video(data.to_vec(), n, 1, 30, true);
+                got += decoder.push_pictures(&packet).unwrap().len();
+                assert!(decoder.waiting_bytes() <= limit, "push {n}, limit {limit}");
+                let most = (limit / picture).max(1) as usize;
+                assert!(
+                    decoder.running.len() <= most,
+                    "push {n}, limit {limit}: {} running",
+                    decoder.running.len()
+                );
+            }
+            got += decoder.drain_pictures().unwrap().len();
+            assert_eq!(got, 60);
+        }
+    }
+
+    #[test]
+    fn a_failed_picture_is_reported_however_little_may_wait() {
+        let broken = include_bytes!("../tests/fixtures/wavefront-broken-row.hevc");
+        let params = CodecParams::video(CodecId::Hevc, 0, 0);
+        let mut decoder = HevcDecoder::open_with_threads(&params, 4).unwrap();
+        decoder.flight_bytes = 0;
+        for n in 0..20 {
+            let packet = Packet::video(broken.to_vec(), n, 1, 30, true);
+            assert!(decoder.push_pictures(&packet).is_err(), "push {n}");
+        }
+    }
+
+    #[test]
+    fn failed_pictures_do_not_pile_up() {
+        // Its headers are good and its slice data is broken.
+        let picture = include_bytes!("../tests/fixtures/wavefront-broken-row.hevc");
+        let packet = picture.repeat(20);
+        let params = CodecParams::video(CodecId::Hevc, 0, 0);
+        let mut decoder = HevcDecoder::open_with_threads(&params, 4).unwrap();
+        for n in 0..40 {
+            let packet = Packet::video(packet.clone(), n, 1, 30, true);
+            let _ = decoder.push_pictures(&packet);
+            // Those still decoding come on top.
+            assert!(decoder.queue.len() <= MAX_WAITING + 20, "push {n}");
+        }
+    }
 }

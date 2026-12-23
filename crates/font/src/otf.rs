@@ -7,6 +7,8 @@
 //! a blend, a default with a change for each region of the face's design
 //! space, which is how a face of these outlines varies.
 
+use std::collections::HashMap;
+
 use crate::vary::Store;
 use crate::{
     Contour, Directory, FontError, FontKind, Outline, Segment, bytes_at, i16_at, u16_at, u32_at,
@@ -23,6 +25,11 @@ const SUBR_DEPTH: u32 = 10;
 /// end.
 const STEP_LIMIT: u32 = 1 << 20;
 const TRANSIENT: usize = 32;
+/// How many times over a table's private dictionaries and the offsets of
+/// their subroutines may be read. Each is read once, and in a real table
+/// no two lie over one another, so all of them come to less than the
+/// table once.
+const PRIVATE_READS: usize = 4;
 
 #[derive(Clone)]
 pub(crate) struct Source<'a> {
@@ -226,6 +233,68 @@ fn outline2(cff: &Cff2<'_>, glyph_id: u16, places: &[i16]) -> Result<Outline, Fo
     Ok(pen.outline())
 }
 
+/// The private dictionaries of a table's font dictionaries, each read
+/// once however many of them name it: a table can have 65,536, and all
+/// may name one that is most of the table long.
+struct Privates<'a> {
+    data: &'a [u8],
+    /// The bytes that may still be read.
+    left: usize,
+    /// What a dictionary of a size, at a place, says: where its
+    /// subroutines are, and the group its blends are drawn for.
+    dicts: HashMap<(usize, usize), (Option<usize>, usize)>,
+    /// The subroutines at a place.
+    subrs: HashMap<usize, Index<'a>>,
+}
+
+impl<'a> Privates<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self {
+            data,
+            left: data.len().saturating_mul(PRIVATE_READS),
+            dicts: HashMap::new(),
+            subrs: HashMap::new(),
+        }
+    }
+
+    fn spend(&mut self, bytes: usize) -> Result<(), FontError> {
+        self.left = self.left.checked_sub(bytes).ok_or(FontError::BadTable)?;
+        Ok(())
+    }
+
+    /// The subroutines and the blend group of the dictionary of `size`
+    /// bytes at `at`. `dict` reads a dictionary and `index` an index, as
+    /// the table's version has them.
+    fn read(
+        &mut self,
+        (size, at): (usize, usize),
+        dict: impl Fn(&[u8]) -> Result<(Option<usize>, usize), FontError>,
+        index: impl Fn(&'a [u8], &mut usize) -> Result<Index<'a>, FontError>,
+    ) -> Result<(Index<'a>, usize), FontError> {
+        let (subrs, blended) = match self.dicts.get(&(size, at)) {
+            Some(known) => *known,
+            None => {
+                self.spend(size)?;
+                let read = dict(bytes_at(self.data, at, size)?)?;
+                self.dicts.insert((size, at), read);
+                read
+            }
+        };
+        let Some(relative) = subrs else {
+            return Ok((Index::empty(), blended));
+        };
+        let place = at.checked_add(relative).ok_or(FontError::BadTable)?;
+        if let Some(known) = self.subrs.get(&place) {
+            return Ok((known.clone(), blended));
+        }
+        let mut cursor = place;
+        let read = index(self.data, &mut cursor)?;
+        self.spend(read.data_start.saturating_sub(place))?;
+        self.subrs.insert(place, read.clone());
+        Ok((read, blended))
+    }
+}
+
 /// The offsets a `CFF2` dictionary holds that this reader follows.
 #[derive(Default)]
 struct Dict2 {
@@ -310,20 +379,15 @@ fn parse_cff2(data: &[u8]) -> Result<Cff2<'_>, FontError> {
         return Err(FontError::BadTable);
     }
     let mut groups = Vec::with_capacity(dicts.count);
+    let mut privates = Privates::new(data);
     for index in 0..dicts.count {
         let dict = parse_dict2(dicts.get(index)?)?;
         let (subrs, blended) = match dict.private {
-            Some((size, at)) if size > 0 => {
-                let private = parse_dict2(bytes_at(data, at, size)?)?;
-                let subrs = match private.subrs {
-                    Some(relative) => {
-                        let mut cursor = at.checked_add(relative).ok_or(FontError::BadTable)?;
-                        Index::parse_wide(data, &mut cursor)?
-                    }
-                    None => Index::empty(),
-                };
-                (subrs, private.blended)
-            }
+            Some(private) if private.0 > 0 => privates.read(
+                private,
+                |bytes| parse_dict2(bytes).map(|dict| (dict.subrs, dict.blended)),
+                Index::parse_wide,
+            )?,
             _ => (Index::empty(), 0),
         };
         groups.push((subrs, blended));
@@ -424,7 +488,7 @@ fn parse_cff(data: &[u8]) -> Result<Cff<'_>, FontError> {
     if charstrings.count == 0 {
         return Err(FontError::EmptyTable);
     }
-    let subrs = private_subrs(data, &top)?;
+    let subrs = private_subrs(&mut Privates::new(data), &top)?;
     let groups = if top.cid {
         Some(parse_groups(data, &top, charstrings.count)?)
     } else {
@@ -450,9 +514,10 @@ fn parse_groups<'a>(data: &'a [u8], top: &Dict, glyphs: usize) -> Result<Groups<
         return Err(FontError::BadTable);
     }
     let mut subrs = Vec::with_capacity(dicts.count);
+    let mut privates = Privates::new(data);
     for index in 0..dicts.count {
         let dict = parse_dict(dicts.get(index)?)?;
-        subrs.push(private_subrs(data, &dict)?);
+        subrs.push(private_subrs(&mut privates, &dict)?);
     }
     let table = data.get(select_at..).ok_or(FontError::Truncated)?;
     // A dictionary of this table is named by one byte.
@@ -515,21 +580,20 @@ impl Select<'_> {
     }
 }
 
-fn private_subrs<'a>(data: &'a [u8], top: &Dict) -> Result<Index<'a>, FontError> {
+fn private_subrs<'a>(privates: &mut Privates<'a>, top: &Dict) -> Result<Index<'a>, FontError> {
     let (Some(size), Some(at)) = (top.private_size, top.private_at) else {
         return Ok(Index::empty());
     };
     if size == 0 {
         return Ok(Index::empty());
     }
-    let bytes = bytes_at(data, at, size)?;
-    let private = parse_dict(bytes)?;
-    if let Some(relative) = private.subrs {
-        let mut cursor = at.checked_add(relative).ok_or(FontError::BadTable)?;
-        Index::parse(data, &mut cursor)
-    } else {
-        Ok(Index::empty())
-    }
+    privates
+        .read(
+            (size, at),
+            |bytes| parse_dict(bytes).map(|dict| (dict.subrs, 0)),
+            Index::parse,
+        )
+        .map(|(subrs, _)| subrs)
 }
 
 impl<'a> Index<'a> {

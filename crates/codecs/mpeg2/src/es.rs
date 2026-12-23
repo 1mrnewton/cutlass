@@ -59,6 +59,10 @@ impl Splitter {
     }
 
     /// Feeds bytes and returns the access units they completed.
+    ///
+    /// A unit that cannot be read is an error and is dropped. So is an access
+    /// unit over [`MAX_UNIT_BYTES`], with every byte held; the stream then
+    /// goes on from the next start code.
     pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<AccessUnit>, CodecError> {
         let mut pending = std::mem::take(&mut self.pending);
         pending.extend_from_slice(bytes);
@@ -79,6 +83,7 @@ impl Splitter {
             };
             self.scanned = 0;
             if let Err(error) = self.unit(&pending[first..next], &mut out) {
+                pos = next;
                 break Err(error);
             }
             pos = next;
@@ -86,13 +91,24 @@ impl Splitter {
         pending.drain(..pos);
         self.scanned = self.scanned.saturating_sub(pos);
         self.pending = pending;
-        result?;
         if self.pending.len() + self.current.len() > MAX_UNIT_BYTES {
+            self.discard();
             return Err(CodecError::Limit {
                 what: "MPEG-2 access unit size",
             });
         }
-        Ok(out)
+        result.map(|()| out)
+    }
+
+    /// Forgets the access unit in progress and frees its bytes.
+    fn discard(&mut self) {
+        self.pending = Vec::new();
+        self.scanned = 0;
+        self.current = Vec::new();
+        self.has_picture = false;
+        self.has_slices = false;
+        self.awaiting_second_field = false;
+        self.pictures = 0;
     }
 
     /// Ends the stream and returns the last access unit.

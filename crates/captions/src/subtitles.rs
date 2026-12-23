@@ -13,6 +13,11 @@ use cutlass_model::WordColumns;
 /// The most cues one file may bring in.
 pub const MAX_CUES: usize = 20_000;
 
+/// The most text the lines of a lyric file may come to, in bytes, a line
+/// counted once for each time it is sung. A real one is a few kilobytes,
+/// but a line of a few megabytes may name thousands of times.
+pub const MAX_LYRIC_BYTES: usize = 4 << 20;
+
 /// One caption a subtitle file brings in.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cue {
@@ -36,6 +41,8 @@ pub enum SubtitleError {
     Backwards { line: usize },
     /// More than [`MAX_CUES`] cues.
     TooMany,
+    /// More than [`MAX_LYRIC_BYTES`] of repeated lines.
+    TooLong,
 }
 
 impl fmt::Display for SubtitleError {
@@ -45,6 +52,7 @@ impl fmt::Display for SubtitleError {
             Self::BadTime { line } => write!(f, "line {line} is not a subtitle time"),
             Self::Backwards { line } => write!(f, "the cue on line {line} ends before it starts"),
             Self::TooMany => write!(f, "the subtitle file has more than {MAX_CUES} cues"),
+            Self::TooLong => write!(f, "the lyric file repeats too much text"),
         }
     }
 }
@@ -262,6 +270,7 @@ pub fn parse_lrc(text: &str) -> Result<Vec<Cue>, SubtitleError> {
     let mut stamps: Vec<(i64, usize, &str)> = Vec::new();
     let mut offset = 0_i64;
     let mut length = None;
+    let mut sung = 0_usize;
     for (index, line) in text.lines().enumerate() {
         let number = index + 1;
         let mut rest = line.trim();
@@ -295,6 +304,10 @@ pub fn parse_lrc(text: &str) -> Result<Vec<Cue>, SubtitleError> {
         for time in times {
             if stamps.len() > MAX_CUES * 2 {
                 return Err(SubtitleError::TooMany);
+            }
+            sung = sung.saturating_add(rest.len());
+            if sung > MAX_LYRIC_BYTES.max(text.len()) {
+                return Err(SubtitleError::TooLong);
             }
             stamps.push((time, number, rest));
         }
@@ -502,5 +515,20 @@ mod tests {
         );
         let many = "[00:00.00]x\n".repeat(MAX_CUES * 2 + 2);
         assert_eq!(parse_lrc(&many), Err(SubtitleError::TooMany));
+    }
+
+    #[test]
+    fn a_long_line_sung_many_times_is_refused() {
+        let line = |tags: usize, words: usize| {
+            let times: String = (0..tags)
+                .map(|index| format!("[{:02}:{:02}]", index / 60, index % 60))
+                .collect();
+            format!("{times}{}\n", "a b ".repeat(words))
+        };
+        assert_eq!(parse_lrc(&line(400, 200)).unwrap().len(), 400);
+        assert_eq!(parse_lrc(&line(4_000, 4_000)), Err(SubtitleError::TooLong));
+        // Even when every time is the same one, and no cue has a length.
+        let at_once = format!("{}{}\n", "[0:0]".repeat(4_000), "a b ".repeat(4_000));
+        assert_eq!(parse_lrc(&at_once), Err(SubtitleError::TooLong));
     }
 }

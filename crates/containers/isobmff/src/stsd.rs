@@ -528,7 +528,8 @@ fn esds(payload: &[u8]) -> Result<Option<EsInfo>, Error> {
         return Err(Error::Truncated { at: 0, needed: 4 });
     }
     let mut found = None;
-    for desc in descriptors(&payload[4..])? {
+    for desc in descriptors(&payload[4..]) {
+        let desc = desc?;
         if desc.tag != 0x03 {
             continue;
         }
@@ -542,39 +543,49 @@ struct Desc<'a> {
     body: &'a [u8],
 }
 
-fn descriptors(data: &[u8]) -> Result<Vec<Desc<'_>>, Error> {
+/// The descriptors in `data`, one at a time: the smallest is two bytes, so a
+/// list of them would be many times the size of the box.
+fn descriptors(data: &[u8]) -> impl Iterator<Item = Result<Desc<'_>, Error>> {
     let mut reader = Reader::new(data, 0);
-    let mut out = Vec::new();
-    while !reader.is_empty() {
-        let tag = reader.u8()?;
-        let mut size = 0usize;
-        let mut saw_end = false;
-        for _ in 0..4 {
-            let byte = reader.u8()?;
-            size = size
-                .checked_shl(7)
-                .and_then(|value| value.checked_add(usize::from(byte & 0x7f)))
-                .ok_or(Error::HostileSize {
-                    at: 0,
-                    claimed: u64::MAX,
-                })?;
-            if byte & 0x80 == 0 {
-                saw_end = true;
-                break;
-            }
+    let mut failed = false;
+    std::iter::from_fn(move || {
+        if failed || reader.is_empty() {
+            return None;
         }
-        if !saw_end {
-            return Err(Error::HostileSize {
+        let desc = descriptor(&mut reader);
+        failed = desc.is_err();
+        Some(desc)
+    })
+}
+
+fn descriptor<'a>(reader: &mut Reader<'a>) -> Result<Desc<'a>, Error> {
+    let tag = reader.u8()?;
+    let mut size = 0usize;
+    let mut saw_end = false;
+    for _ in 0..4 {
+        let byte = reader.u8()?;
+        size = size
+            .checked_shl(7)
+            .and_then(|value| value.checked_add(usize::from(byte & 0x7f)))
+            .ok_or(Error::HostileSize {
                 at: 0,
-                claimed: u64::try_from(size).unwrap_or(u64::MAX),
-            });
+                claimed: u64::MAX,
+            })?;
+        if byte & 0x80 == 0 {
+            saw_end = true;
+            break;
         }
-        out.push(Desc {
-            tag,
-            body: reader.take(size)?,
+    }
+    if !saw_end {
+        return Err(Error::HostileSize {
+            at: 0,
+            claimed: u64::try_from(size).unwrap_or(u64::MAX),
         });
     }
-    Ok(out)
+    Ok(Desc {
+        tag,
+        body: reader.take(size)?,
+    })
 }
 
 fn walk_es(body: &[u8]) -> Result<Option<EsInfo>, Error> {
@@ -603,7 +614,8 @@ fn walk_es(body: &[u8]) -> Result<Option<EsInfo>, Error> {
     };
     let mut oti = None;
     let mut specific = None;
-    for desc in descriptors(rest)? {
+    for desc in descriptors(rest) {
+        let desc = desc?;
         if desc.tag != 0x04 || desc.body.is_empty() {
             continue;
         }
@@ -611,7 +623,8 @@ fn walk_es(body: &[u8]) -> Result<Option<EsInfo>, Error> {
         let Some(nested) = desc.body.get(13..) else {
             continue;
         };
-        for inner in descriptors(nested)? {
+        for inner in descriptors(nested) {
+            let inner = inner?;
             if inner.tag == 0x05 {
                 specific = Some(inner.body.to_vec());
             }
@@ -879,6 +892,22 @@ mod tests {
         let desc = entries.remove(0);
         assert!(matches!(desc.kind, MediaKind::Video(video) if video.height == 486));
         (desc.codec, desc.extradata)
+    }
+
+    #[test]
+    fn descriptors_are_read_one_at_a_time() {
+        // The first is given before the ones after it are read, and a broken
+        // one ends the walk with its error.
+        let data = [0x03, 1, 9, 0x04, 0, 0x05, 4, 1];
+        let mut walk = descriptors(&data);
+        let first = walk.next().unwrap().unwrap();
+        assert_eq!((first.tag, first.body), (0x03, &[9][..]));
+        assert_eq!(walk.next().unwrap().unwrap().tag, 0x04);
+        assert!(walk.next().unwrap().is_err());
+        assert!(walk.next().is_none());
+        let mut payload = vec![0; 4];
+        payload.extend(data);
+        assert!(esds(&payload).is_err());
     }
 
     #[test]

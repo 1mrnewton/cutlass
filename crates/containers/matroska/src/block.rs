@@ -100,6 +100,11 @@ pub fn frames(body: &[u8], lacing: u8) -> Result<Vec<Range<usize>>> {
                     "fixed-size lacing does not divide the block evenly",
                 ));
             }
+            // The other lacings spend a byte on each frame's size. Here
+            // seven bytes would make 256 packets.
+            if rest == 0 && count > 1 {
+                return Err(Error::malformed("fixed-size lacing of empty frames"));
+            }
             sizes.extend(std::iter::repeat_n(rest / count, count - 1));
         }
         // EBML.
@@ -229,6 +234,9 @@ mod tests {
         assert!(frames(&body, 1).is_err());
         // Fixed lacing that does not divide.
         assert!(frames(&[2, 1, 2, 3, 4], 2).is_err());
+        // Fixed lacing of 256 frames with no byte among them.
+        assert!(frames(&[255], 2).is_err());
+        assert_eq!(frames(&[0], 2).expect("one empty frame"), vec![1..1; 1]);
         // An EBML difference that makes a size negative.
         let mut ebml = vec![2];
         put_size_width(&mut ebml, 1, 1);

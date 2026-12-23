@@ -2,7 +2,7 @@
 //! CTB row behind reconstruction, and the final rows and motion published
 //! to the pictures that reference this one as they become final.
 
-use std::sync::atomic::Ordering::SeqCst;
+use std::sync::atomic::Ordering::{Relaxed, SeqCst};
 use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::{Arc, Mutex};
 
@@ -158,6 +158,11 @@ impl<P: Pixel> Job<P> {
         let mut result = Ok(());
         for (i, slice) in slices.iter().enumerate() {
             let last = i + 1 == slices.len();
+            let before = i.checked_sub(1).map(|b| slices[b].segment);
+            if let Err(e) = pipe.pass_missing(before, slice.segment) {
+                result = Err(e);
+                break;
+            }
             if let Err(e) = decode_slice(&pic, &work, &pipe, slice, (row_threads, last)) {
                 result = Err(e);
                 break;
@@ -464,7 +469,7 @@ fn decode_slice<P: Pixel>(
         }
     };
     let results = in_parallel(rows, threads, idle, |r| {
-        let _done = RowDone(&gates[r]);
+        let _done = RowDone(&gates[r], pipe);
         let wave = Wave {
             row: first_row + r,
             above: r.checked_sub(1).map(|above| &gates[above]),
@@ -472,7 +477,10 @@ fn decode_slice<P: Pixel>(
             row_only: r + 1 < rows,
         };
         let start = (r > 0).then_some((first_row + r) * ctb_w);
-        pipe.wait_slot(first_row + r);
+        if !pipe.wait_slot(first_row + r) {
+            // The row that failed holds the error.
+            return Ok(());
+        }
         let result = job
             .decoder(
                 pic,
@@ -537,11 +545,15 @@ fn in_parallel<T: Send>(
 }
 
 /// Marks a row worker's row finished however it stops, so the row below
-/// never waits for a worker that has returned.
-struct RowDone<'a>(&'a Rows);
+/// never waits for a worker that has returned, nor a row further down for
+/// samples a worker that panicked did not make.
+struct RowDone<'a, 'p, P: Pixel>(&'a Rows, &'a Pipeline<'p, P>);
 
-impl Drop for RowDone<'_> {
+impl<P: Pixel> Drop for RowDone<'_, '_, P> {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.1.row_failed();
+        }
         self.0.report_through(u32::MAX);
     }
 }
@@ -627,7 +639,7 @@ pub struct Pipeline<'p, P> {
     counts: Vec<AtomicU32>,
     dirty: AtomicBool,
     /// A row worker failed: rows below it may never be filtered, so
-    /// nothing waits for them.
+    /// nothing waits for them, and no row takes the buffer of one.
     failed: AtomicBool,
     state: Mutex<PipeState<P>>,
 }
@@ -699,22 +711,62 @@ impl<'p, P: Pixel> Pipeline<'p, P> {
         self.nudge(Some(row));
     }
 
+    /// The CTBs between the slice segment that started at `before` and the
+    /// one about to start at `segment` that no slice segment brought (one
+    /// was lost) will not come: count them, so that the filters pass them
+    /// and no row waits for them. Slice segments come in decoding order
+    /// (clause 7.4.2.4.5); one that goes back is refused, as the rows it
+    /// names are filtered and their buffers in use again. Called between
+    /// slice segments, when no thread decodes a row.
+    fn pass_missing(&self, before: Option<usize>, segment: usize) -> Result<(), CodecError> {
+        let layout = &self.pic.layout;
+        let at = |rs: usize| layout.rs_to_ts.get(rs).copied();
+        if before.is_some_and(|b| at(segment) <= at(b)) {
+            return Err(CodecError::Malformed {
+                at_bit: 0,
+                what: "slice segments out of order",
+            });
+        }
+        // Tiles bring the CTBs of a row apart, and each row then has a
+        // buffer of its own.
+        if self.pic.pps.tiles {
+            return Ok(());
+        }
+        let mut missing = false;
+        for rs in before.unwrap_or(0)..segment {
+            if self.pic.ctb_slice[rs].load(Relaxed) == u16::MAX {
+                self.counts[rs / layout.ctb_width as usize].fetch_add(1, SeqCst);
+                missing = true;
+            }
+        }
+        if missing {
+            self.nudge(None);
+        }
+        Ok(())
+    }
+
     /// Wait until the row buffer of CTB row `row` is free: the final
     /// samples of the row that used it last, and of the row below that
     /// one, whose filters read it, are out. With the rows on as many
     /// threads as the ring has room for, they are by the time `row`
-    /// starts; this holds the order if a thread is late.
-    pub fn wait_slot(&self, row: usize) {
+    /// starts; this holds the order if a thread is late. The caller holds
+    /// no row buffer, so whoever filters is never kept waiting by it.
+    ///
+    /// False when a row worker failed and the buffer will not come free:
+    /// its row still waits for the filters, which would find another row
+    /// in it, or block on it for good. `row` must then not be decoded.
+    #[must_use]
+    pub fn wait_slot(&self, row: usize) -> bool {
+        self.nudge(None);
         let slots = self.work.rows.len();
         if slots >= self.work.count || row < slots {
-            return;
+            return true;
         }
         let ctb = 1usize << self.work.log2_ctb;
-        self.nudge(None);
         // The band of the row below the one that used the buffer last
         // reads it; that band ends `HOLD` lines short of its row.
         let upto = ((row + 2 - slots) * ctb).saturating_sub(crate::filter::HOLD);
-        self.frame.wait_rows_or(upto, &self.failed);
+        self.frame.wait_rows_or(upto, &self.failed)
     }
 
     /// A row worker failed: release whoever waits for a row buffer.

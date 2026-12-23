@@ -230,6 +230,23 @@ pub enum Item {
     Group(Group),
 }
 
+/// The pixels `items` may touch, which is all a group's canvas has to
+/// hold: outside them it is clear, and lands nothing.
+pub(crate) fn touched(items: &[Item]) -> Option<Bounds> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Fill(fill) => Some(fill.bounds),
+            Item::Group(group) => touched(&group.items),
+        })
+        .reduce(|a, b| Bounds {
+            x0: a.x0.min(b.x0),
+            y0: a.y0.min(b.y0),
+            x1: a.x1.max(b.x1),
+            y1: a.y1.max(b.y1),
+        })
+}
+
 /// One frame, bottom item first.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scene {
@@ -270,6 +287,28 @@ impl Scene {
         }
         let area = u64::from(self.width) * u64::from(self.height);
         cost(&self.items, area)
+    }
+
+    /// Pixels of the textures the GPU draws this frame's groups on: one
+    /// the size of the output for each, and one more for a matte.
+    #[must_use]
+    pub fn gpu_canvas_pixels(&self) -> u64 {
+        fn canvases(items: &[Item]) -> u64 {
+            items
+                .iter()
+                .map(|item| match item {
+                    Item::Fill(_) => 0,
+                    Item::Group(group) => {
+                        let matte = group
+                            .matte
+                            .as_ref()
+                            .map_or(0, |matte| 1 + canvases(&matte.items));
+                        1 + matte + canvases(&group.items)
+                    }
+                })
+                .sum()
+        }
+        (u64::from(self.width) * u64::from(self.height)).saturating_mul(canvases(&self.items))
     }
 
     /// Every edge in the frame, fills, masks and mattes counted.

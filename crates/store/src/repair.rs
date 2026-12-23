@@ -12,12 +12,12 @@
 //! A second main track is a bad order. Kinds outside those two lists are not
 //! given a side.
 
-use std::collections::BTreeSet;
+use std::collections::HashMap;
 
 use cutlass_model::{
-    ConstantSpeedError, Draft, MaterialId, MaterialRef, MaterialSpeed, MaterialTransition, Micros,
-    Segment, SegmentId, SpeedMode, SpeedPoint, Track, TrackId, TrackType, constant_target_duration,
-    curve_speed_factor,
+    ClipStarts, ConstantSpeedError, Draft, MaterialId, MaterialRef, MaterialSpeed,
+    MaterialTransition, Micros, Segment, SegmentId, SpeedMode, Track, TrackId, TrackType,
+    constant_target_duration, curve_speed_factor, factor_target_duration,
 };
 
 /// One problem found on open. The draft that was read is not changed.
@@ -77,10 +77,14 @@ pub fn repair(draft: &Draft) -> Vec<RepairNote> {
             }
         }
     }
+    // Looked up once: a clip may name a hundred thousand materials, and a
+    // lookup at a time goes through them all for each.
+    let materials = draft.materials.by_id();
+    let mut curves = Curves::new();
     for track in &draft.tracks {
         range_conflicts(track, &mut notes);
-        transition_windows(draft, track, &mut notes);
-        speed_durations(draft, track, &mut notes);
+        transition_windows(&materials, track, &mut notes);
+        speed_durations(&materials, &mut curves, track, &mut notes);
     }
     notes
 }
@@ -132,34 +136,35 @@ fn range_conflicts(track: &Track, notes: &mut Vec<RepairNote>) {
             .cmp(&track.segments[right].target.start)
             .then(left.cmp(&right))
     });
-    let mut reported = BTreeSet::new();
-    for (offset, &index) in positive.iter().enumerate() {
-        let end = track.segments[index].target.end().0;
-        for &other in positive.iter().skip(offset + 1) {
-            if track.segments[other].target.start.0 >= end {
-                break;
-            }
-            if reported.insert(other) {
-                notes.push(RepairNote::RangeConflict {
-                    track_id: track.id.clone(),
-                    segment_id: track.segments[other].id.clone(),
-                });
-            }
+    // In order of start, a clip meets one before it when it starts before
+    // the latest end so far.
+    let mut latest_end = i64::MIN;
+    for index in positive {
+        let segment = &track.segments[index];
+        if segment.target.start.0 < latest_end {
+            notes.push(RepairNote::RangeConflict {
+                track_id: track.id.clone(),
+                segment_id: segment.id.clone(),
+            });
         }
+        latest_end = latest_end.max(segment.target.end().0);
     }
 }
 
+/// A draft's materials by their ids.
+type ById<'a> = HashMap<&'a str, MaterialRef<'a>>;
+
 /// A transition is a material on the outgoing segment, not a segment of its own.
 /// The cut is that segment's target end. A duration of 0 is a hard cut.
-fn transition_windows(draft: &Draft, track: &Track, notes: &mut Vec<RepairNote>) {
+fn transition_windows(materials: &ById<'_>, track: &Track, notes: &mut Vec<RepairNote>) {
+    let starts = ClipStarts::of(track);
     for segment in &track.segments {
         for material_id in &segment.extra_material_refs {
-            let Some(MaterialRef::Transition(transition)) =
-                draft.materials.get(material_id.as_str())
+            let Some(MaterialRef::Transition(transition)) = materials.get(material_id.as_str())
             else {
                 continue;
             };
-            if window_overruns(track, segment, transition) {
+            if window_overruns(&starts, segment, transition) {
                 notes.push(RepairNote::TransitionWindow {
                     track_id: track.id.clone(),
                     segment_id: segment.id.clone(),
@@ -170,7 +175,11 @@ fn transition_windows(draft: &Draft, track: &Track, notes: &mut Vec<RepairNote>)
     }
 }
 
-fn window_overruns(track: &Track, segment: &Segment, transition: &MaterialTransition) -> bool {
+fn window_overruns(
+    starts: &ClipStarts<'_>,
+    segment: &Segment,
+    transition: &MaterialTransition,
+) -> bool {
     let duration = transition.duration.0;
     if duration < 0 {
         return true;
@@ -204,11 +213,7 @@ fn window_overruns(track: &Track, segment: &Segment, transition: &MaterialTransi
     let Some(window_end) = cut.checked_add(right) else {
         return true;
     };
-    let Some(incoming) = track
-        .segments
-        .iter()
-        .find(|other| other.id != segment.id && other.target.start.0 == cut)
-    else {
+    let Some(incoming) = starts.other_at(&segment.id, Micros(cut)) else {
         return true;
     };
     let Some(incoming_end) = incoming
@@ -222,32 +227,44 @@ fn window_overruns(track: &Track, segment: &Segment, transition: &MaterialTransi
     window_end > incoming_end
 }
 
+/// The speed factor of each curve looked at so far, by its material's id.
+type Curves<'a> = HashMap<&'a str, Result<f64, ConstantSpeedError>>;
+
 /// Names a duration the speed mapping does not produce. Points stay stored.
-fn speed_durations(draft: &Draft, track: &Track, notes: &mut Vec<RepairNote>) {
+fn speed_durations<'a>(
+    materials: &ById<'a>,
+    curves: &mut Curves<'a>,
+    track: &Track,
+    notes: &mut Vec<RepairNote>,
+) {
     for segment in &track.segments {
-        if let Some(speed) = curve_material(draft, segment) {
-            report_curve(track, segment, speed, notes);
+        if let Some(speed) = curve_material(materials, segment) {
+            // Clips may share a curve: it is read, and its points named,
+            // once.
+            let factor = *curves
+                .entry(speed.id.as_str())
+                .or_insert_with(|| report_curve(speed, notes));
+            report_curved(track, segment, factor, notes);
         } else if let Some(source) = &segment.source_range {
             report_constant(track, segment, source.duration, segment.speed, notes);
         }
     }
 }
 
-fn curve_material<'a>(draft: &'a Draft, segment: &Segment) -> Option<&'a MaterialSpeed> {
+fn curve_material<'a>(materials: &ById<'a>, segment: &Segment) -> Option<&'a MaterialSpeed> {
     segment.extra_material_refs.iter().find_map(|material_id| {
-        match draft.materials.get(material_id.as_str()) {
-            Some(MaterialRef::Speed(speed)) if speed.mode == SpeedMode::Curve => Some(speed),
+        match materials.get(material_id.as_str()) {
+            Some(MaterialRef::Speed(speed)) if speed.mode == SpeedMode::Curve => Some(*speed),
             _ => None,
         }
     })
 }
 
+/// The curve's factor, its bad points named.
 fn report_curve(
-    track: &Track,
-    segment: &Segment,
     speed: &MaterialSpeed,
     notes: &mut Vec<RepairNote>,
-) {
+) -> Result<f64, ConstantSpeedError> {
     let points = speed
         .curve_speed
         .as_ref()
@@ -260,7 +277,8 @@ fn report_curve(
             });
         }
     }
-    match curve_speed_factor(points) {
+    let factor = curve_speed_factor(points);
+    match factor {
         Err(ConstantSpeedError::TooFewPoints) => {
             notes.push(RepairNote::CurveUnused {
                 material_id: speed.id.clone(),
@@ -270,20 +288,27 @@ fn report_curve(
             notes.push(RepairNote::SpeedPoint {
                 material_id: speed.id.clone(),
             });
-            return;
         }
         Ok(_) | Err(ConstantSpeedError::NonPositiveDuration | ConstantSpeedError::Curve) => {}
     }
+    factor
+}
+
+fn report_curved(
+    track: &Track,
+    segment: &Segment,
+    factor: Result<f64, ConstantSpeedError>,
+    notes: &mut Vec<RepairNote>,
+) {
     let Some(source) = &segment.source_range else {
         return;
     };
-    let mapped = if matches!(
-        curve_speed_factor(points),
-        Err(ConstantSpeedError::TooFewPoints)
-    ) {
-        constant_target_duration(source.duration, segment.speed).ok()
-    } else {
-        curve_target_duration_ok(source.duration, points)
+    let mapped = match factor {
+        Ok(factor) => factor_target_duration(source.duration, factor).ok(),
+        Err(ConstantSpeedError::TooFewPoints) => {
+            constant_target_duration(source.duration, segment.speed).ok()
+        }
+        Err(_) => None,
     };
     if let Some(mapped) = mapped
         && mapped != segment.target.duration
@@ -293,10 +318,6 @@ fn report_curve(
             segment_id: segment.id.clone(),
         });
     }
-}
-
-fn curve_target_duration_ok(source: Micros, points: &[SpeedPoint]) -> Option<Micros> {
-    cutlass_model::curve_target_duration(source, points).ok()
 }
 
 fn report_constant(
@@ -675,5 +696,171 @@ mod tests {
                 .map(|curve| curve.speed_points.len()),
             Some(2)
         );
+    }
+
+    /// How long `repair` takes on `draft`, and the notes.
+    fn timed(draft: &Draft) -> (std::time::Duration, Vec<RepairNote>) {
+        let started = std::time::Instant::now();
+        let notes = repair(draft);
+        (started.elapsed(), notes)
+    }
+
+    #[test]
+    fn a_file_of_very_many_clips_and_materials_is_looked_through_once() {
+        // Each of these was one walk of a long list for each of another,
+        // and took minutes or hours.
+        const COUNT: i64 = 100_000;
+        const MOST: std::time::Duration = std::time::Duration::from_secs(15);
+        // One clip that names as many materials as there are.
+        let mut draft = Draft::empty("D");
+        let mut main = Track::main("main");
+        let mut names = clip("a", 0, 1_000);
+        for index in 0..COUNT {
+            let mut video = cutlass_model::MaterialVideo::new(format!("v{index}"));
+            video.kind = "video".to_owned();
+            draft.materials.videos.push(video);
+            names.extra_material_refs.push(MaterialId::new("gone"));
+        }
+        main.segments.push(names);
+        draft.tracks = vec![main];
+        let (took, notes) = timed(&draft);
+        assert!(took < MOST, "{took:?}");
+        assert!(notes.is_empty());
+
+        // Clips all in one place.
+        let mut draft = Draft::empty("D");
+        let mut main = Track::main("main");
+        main.segments = (0..COUNT)
+            .map(|index| clip(&format!("c{index}"), 0, 1_000))
+            .collect();
+        draft.tracks = vec![main];
+        let (took, notes) = timed(&draft);
+        assert!(took < MOST, "{took:?}");
+        assert_eq!(notes.len(), 99_999);
+        assert_eq!(notes[0], note_range("main", "c1"));
+
+        // Clips end to end, each with a transition into the next.
+        let mut draft = Draft::empty("D");
+        let mut main = Track::main("main");
+        main.segments = (0..COUNT)
+            .map(|index| {
+                let mut clip = clip(&format!("c{index}"), index * 1_000, 1_000);
+                clip.extra_material_refs.push(MaterialId::new("blend"));
+                clip
+            })
+            .collect();
+        draft.tracks = vec![main];
+        draft.materials.transitions.push(MaterialTransition {
+            id: MaterialId::new("blend"),
+            duration: Micros(1_000),
+            is_overlap: true,
+            ..MaterialTransition::default()
+        });
+        let (took, notes) = timed(&draft);
+        assert!(took < MOST, "{took:?}");
+        assert_eq!(notes, vec![note_window("main", "c99999", "blend")]);
+    }
+
+    #[test]
+    fn clips_on_one_curve_have_it_read_once() {
+        let mut draft = Draft::empty("D");
+        let mut main = Track::main("main");
+        main.segments = (0..20_000)
+            .map(|index| {
+                let mut clip = clip(&format!("c{index}"), index * 1_000, 1_000);
+                clip.source_range = Some(TimeRange::new(0, 1_000));
+                clip.extra_material_refs.push(MaterialId::new("curve"));
+                clip
+            })
+            .collect();
+        main.segments[7].source_range = Some(TimeRange::new(0, 5_000));
+        draft.tracks = vec![main];
+        let point = |x: f64| cutlass_model::SpeedPoint {
+            x,
+            y: 1.0,
+            rest: serde_json::Map::new(),
+        };
+        let mut points: Vec<_> = (0..20_000)
+            .map(|at| point(f64::from(at) / 20_000.0))
+            .collect();
+        points.push(point(2.0));
+        draft.materials.speeds.push(cutlass_model::MaterialSpeed {
+            id: MaterialId::new("curve"),
+            mode: cutlass_model::SpeedMode::Curve,
+            curve_speed: Some(cutlass_model::CurveSpeed {
+                speed_points: points,
+                ..cutlass_model::CurveSpeed::default()
+            }),
+            ..cutlass_model::MaterialSpeed::default()
+        });
+        let (took, notes) = timed(&draft);
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+        assert_eq!(
+            notes,
+            vec![
+                RepairNote::SpeedPointOutside {
+                    material_id: MaterialId::new("curve"),
+                },
+                RepairNote::SpeedDuration {
+                    track_id: TrackId::new("main"),
+                    segment_id: SegmentId::new("c7"),
+                },
+            ]
+        );
+    }
+
+    /// Notes are the same, and in the same order, as holding every clip
+    /// against every other finds.
+    #[test]
+    fn overlaps_and_windows_match_a_walk_of_every_clip() {
+        let mut seed = 9_u32;
+        let mut next = |most: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            i64::from((seed >> 16) % most)
+        };
+        let mut found = 0;
+        for _ in 0..300 {
+            let mut draft = Draft::empty("D");
+            let mut main = Track::main("main");
+            // Ids repeat, as a broken file's may.
+            main.segments = (0..8)
+                .map(|_| clip(&format!("c{}", next(5)), next(8), 1 + next(4)))
+                .collect();
+            let clips = main.segments.clone();
+            draft.tracks = vec![main];
+            draft.materials.transitions.push(MaterialTransition {
+                id: MaterialId::new("blend"),
+                duration: Micros(2),
+                is_overlap: true,
+                ..MaterialTransition::default()
+            });
+            draft.tracks[0].segments[0]
+                .extra_material_refs
+                .push(MaterialId::new("blend"));
+
+            let mut sorted: Vec<&Segment> = clips.iter().collect();
+            sorted.sort_by_key(|clip| clip.target.start.0);
+            let mut expected: Vec<RepairNote> = (0..sorted.len())
+                .filter(|&at| {
+                    let start = sorted[at].target.start.0;
+                    sorted[..at].iter().any(|a| a.target.end().0 > start)
+                })
+                .map(|at| note_range("main", sorted[at].id.as_str()))
+                .collect();
+            let first = &clips[0];
+            let end = first.target.end().0;
+            let (left, right) = cutlass_model::blend_extents(Micros(2), true).unwrap();
+            let incoming = clips
+                .iter()
+                .find(|other| other.id != first.id && other.target.start.0 == end);
+            let over = left.0 > first.target.duration.0
+                || (right.0 > 0 && incoming.is_none_or(|other| right.0 > other.target.duration.0));
+            if over {
+                expected.push(note_window("main", first.id.as_str(), "blend"));
+            }
+            found += expected.len();
+            assert_eq!(repair(&draft), expected);
+        }
+        assert!(found > 300, "{found}");
     }
 }

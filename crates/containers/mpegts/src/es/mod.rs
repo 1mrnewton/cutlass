@@ -64,8 +64,8 @@ pub enum FrameFault {
     TooManyUnits,
 }
 
-/// Frames an audio PES packet may split into. A real packet holds a few
-/// dozen at most.
+/// Access units a PES packet may split into. A real packet holds a few
+/// dozen audio frames, or a few pictures, at most.
 pub const MAX_UNITS_PER_PES: usize = 16_384;
 
 /// What a stream's bitstream says about it, once enough of it was read.
@@ -245,6 +245,26 @@ impl Framer {
         }
     }
 
+    /// Whether [`Self::facts`] gives any. Cheap enough to ask at every
+    /// transport packet: a video stream's parameter sets, up to 1 MiB, are
+    /// not copied for it.
+    #[must_use]
+    pub fn has_facts(&self) -> bool {
+        match self {
+            Self::H264(framer) => framer.has_facts(),
+            Self::Hevc(framer) => framer.has_facts(),
+            Self::Mpeg2(framer) => framer.has_facts(),
+            Self::Mpeg4(framer) => framer.has_facts(),
+            // Audio parameters are a few bytes.
+            Self::Adts(_)
+            | Self::Ac3(_)
+            | Self::MpegAudio(_)
+            | Self::Latm(_)
+            | Self::Opus(_)
+            | Self::Whole => self.facts().is_some(),
+        }
+    }
+
     /// Whether this stream's parameters come from its bitstream at all.
     #[must_use]
     pub const fn learns_facts(&self) -> bool {
@@ -252,36 +272,125 @@ impl Framer {
     }
 }
 
-/// Whether the first picture that starts in `bytes`, the start of a video
-/// PES payload, is a keyframe, by the rules its framer uses. `None` when
-/// `bytes` end before that picture's header, or `kind` is not video.
-#[must_use]
-pub fn head_keyframe(kind: Kind, bytes: &[u8]) -> Option<bool> {
-    match kind {
-        Kind::H264 => head::<h264::H264>(bytes),
-        Kind::Hevc => head::<hevc::Hevc>(bytes),
-        Kind::Mpeg2Video => head::<mpeg2::Mpeg2>(bytes),
-        Kind::Mpeg4Video => head::<mpeg4::Mpeg4>(bytes),
-        _ => None,
+/// Tells whether the first picture of a video PES payload is a keyframe, by
+/// the rules its framer uses, from as few of its bytes as say so. The bytes
+/// come a transport packet at a time and each is searched once.
+#[derive(Default)]
+pub struct HeadScan {
+    data: Vec<u8>,
+    /// Start-code position of the unit not decided on yet.
+    unit: Option<usize>,
+    /// The start-code search resumes here.
+    searched: usize,
+    /// A unit before the first picture marked it as a keyframe.
+    key: bool,
+}
+
+impl HeadScan {
+    /// Bytes taken so far.
+    #[must_use]
+    pub const fn taken(&self) -> usize {
+        self.data.len()
+    }
+
+    /// Takes the next bytes of the payload. `None` while they end before
+    /// the first picture's header, or when `kind` is not video.
+    pub fn push(&mut self, kind: Kind, more: &[u8]) -> Option<bool> {
+        self.data.extend_from_slice(more);
+        match kind {
+            Kind::H264 => self.scan::<h264::H264>(),
+            Kind::Hevc => self.scan::<hevc::Hevc>(),
+            Kind::Mpeg2Video => self.scan::<mpeg2::Mpeg2>(),
+            Kind::Mpeg4Video => self.scan::<mpeg4::Mpeg4>(),
+            _ => None,
+        }
+    }
+
+    fn scan<S: video::Syntax>(&mut self) -> Option<bool> {
+        // Whether a unit is a keyframe does not depend on the units before
+        // it, so no syntax state is kept between calls.
+        let mut syntax = S::default();
+        loop {
+            let next = bits::find_start_code(&self.data, self.searched);
+            // The last two bytes may begin a start code.
+            let resume = self.data.len().saturating_sub(2).max(self.searched);
+            self.searched = next.unwrap_or(resume);
+            if let Some(at) = self.unit {
+                let body = at + 3;
+                let end = next.unwrap_or(self.data.len());
+                let complete = next.is_some() && end <= body + S::HEAD;
+                let head = self.data.get(body..end.min(body + S::HEAD))?;
+                match syntax.classify(head, complete) {
+                    video::Class::NeedMore => return None,
+                    video::Class::Opens { key, .. } => self.key |= key,
+                    video::Class::Picture { key, .. } => return Some(key || self.key),
+                    video::Class::Inside { .. } => {}
+                }
+            }
+            self.unit = Some(next?);
+            self.searched = next? + 3;
+        }
     }
 }
 
-fn head<S: video::Syntax>(bytes: &[u8]) -> Option<bool> {
-    let mut syntax = S::default();
-    let mut opened_key = false;
-    let mut at = bits::find_start_code(bytes, 0)?;
-    loop {
-        let body = at + 3;
-        let next = bits::find_start_code(bytes, body);
-        let end = next.unwrap_or(bytes.len());
-        let complete = next.is_some() && end <= body + S::HEAD;
-        let head = bytes.get(body..end.min(body + S::HEAD))?;
-        match syntax.classify(head, complete) {
-            video::Class::NeedMore => return None,
-            video::Class::Opens { key, .. } => opened_key |= key,
-            video::Class::Picture { key, .. } => return Some(key || opened_key),
-            video::Class::Inside { .. } => {}
+#[cfg(test)]
+mod tests {
+    use super::{Framer, HeadScan, Pes};
+    use crate::psi::Kind;
+
+    #[test]
+    fn a_framer_has_facts_exactly_when_it_gives_them() {
+        let h264_sps: &[u8] = &[
+            0, 0, 1, 0x67, 0x64, 0x00, 0x28, 0xAC, 0xD9, 0x40, 0x78, 0x02, 0x27, 0xE5, 0xC0, 0x44,
+            0x00, 0x00, 0x03, 0x00, 0x04, 0x00, 0x00, 0x03, 0x00, 0xC8, 0x3C, 0x60, 0xC6, 0x58,
+        ];
+        let hevc_sps: &[u8] = &[
+            0, 0, 1, 0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03,
+            0x00, 0x00, 0x03, 0x00, 0x78, 0xA0, 0x03, 0xC0, 0x80, 0x10, 0xE5, 0x96, 0x56, 0x69,
+            0x24, 0xCA, 0xF0, 0x16, 0x80, 0x80, 0x00, 0x00, 0x03, 0x00, 0x80, 0x00, 0x00, 0x0C,
+            0x84,
+        ];
+        let mpeg2_sequence: &[u8] = &[
+            0, 0, 1, 0xB3, 0x2D, 0x02, 0x40, 0x33, 0xFF, 0xFF, 0xE0, 0x18,
+        ];
+        let mpeg4_layer: &[u8] = &[
+            0, 0, 1, 0x20, 0x00, 0xC4, 0x8D, 0x88, 0x00, 0xCD, 0x03, 0x04, 0x08, 0x14, 0x43,
+        ];
+        for (kind, unit) in [
+            (Kind::H264, h264_sps),
+            (Kind::Hevc, hevc_sps),
+            (Kind::Mpeg2Video, mpeg2_sequence),
+            (Kind::Mpeg4Video, mpeg4_layer),
+        ] {
+            let mut framer = Framer::new(kind, None, 1 << 20);
+            assert!(!framer.has_facts() && framer.facts().is_none(), "{kind:?}");
+            let mut payload = unit.to_vec();
+            // The next start code ends the unit.
+            payload.extend_from_slice(&[0, 0, 1, 0x0C, 0, 0, 1, 0x0C, 0]);
+            let pes = Pes {
+                payload,
+                ..Pes::default()
+            };
+            framer.push(pes, &mut Vec::new()).expect("push");
+            assert!(framer.has_facts() && framer.facts().is_some(), "{kind:?}");
         }
-        at = next?;
+    }
+
+    #[test]
+    fn a_head_read_in_pieces_of_any_size_says_what_the_whole_does() {
+        // A delimiter, a filler unit, then an IDR slice or a plain one.
+        for (slice, key) in [(0x65, true), (0x41, false)] {
+            let mut head = vec![0, 0, 0, 1, 0x09, 0xF0, 0, 0, 1, 0x0C];
+            head.extend_from_slice(&[0xFF; 300]);
+            head.extend_from_slice(&[0, 0, 0, 1, slice, 0x88]);
+            head.extend_from_slice(&[0x55; 70]);
+            for piece in 1..head.len() {
+                let mut scan = HeadScan::default();
+                let found = head
+                    .chunks(piece)
+                    .find_map(|bytes| scan.push(Kind::H264, bytes));
+                assert_eq!(found, Some(key), "pieces of {piece}");
+            }
+        }
     }
 }

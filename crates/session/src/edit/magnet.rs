@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use cutlass_model::{Draft, LinkageSettings, Micros, Segment, SegmentId, Track, TrackAttribute};
 
 use super::{EditError, ensure_unlocked};
@@ -47,11 +49,12 @@ pub(super) fn pack(draft: &mut Draft, linkage: &LinkageSettings) -> Result<(), E
     if draft.tracks[index].attribute.contains(TrackAttribute::LOCK) {
         return Ok(());
     }
-    let before: Vec<(SegmentId, i64)> = draft.tracks[index]
-        .segments
-        .iter()
-        .map(|segment| (segment.id.clone(), segment.target.start.0))
-        .collect();
+    let mut before: HashMap<SegmentId, i64> = HashMap::new();
+    for segment in &draft.tracks[index].segments {
+        before
+            .entry(segment.id.clone())
+            .or_insert(segment.target.start.0);
+    }
     let mut ordered: Vec<Segment> = draft.tracks[index].segments.clone();
     ordered.sort_by_key(|segment| segment.target.start.0);
     let mut cursor = 0_i64;
@@ -62,20 +65,26 @@ pub(super) fn pack(draft: &mut Draft, linkage: &LinkageSettings) -> Result<(), E
             .ok_or(EditError::Range(cutlass_model::RangeError::EndOverflow))?;
     }
     draft.tracks[index].segments = ordered;
-    let shifts: Vec<(SegmentId, i64)> = draft.tracks[index]
+    let shifts: Vec<(SegmentId, String, i64)> = draft.tracks[index]
         .segments
         .iter()
-        .map(|segment| (segment.id.clone(), segment.target.start.0))
+        .map(|segment| {
+            (
+                segment.id.clone(),
+                segment.group_id.clone(),
+                segment.target.start.0,
+            )
+        })
         .collect();
     let mut moved = std::collections::BTreeSet::new();
-    for (id, start) in shifts {
-        let Some((_, old)) = before.iter().find(|(stored, _)| stored == &id) else {
+    for (id, group, start) in shifts {
+        let Some(old) = before.get(&id) else {
             continue;
         };
         let delta = start
             .checked_sub(*old)
             .ok_or(EditError::Range(cutlass_model::RangeError::EndOverflow))?;
-        super::linkage::follow_pack_shift(draft, &id, delta, linkage, &mut moved)?;
+        super::linkage::follow_pack_shift(draft, &id, &group, delta, linkage, &mut moved)?;
     }
     Ok(())
 }

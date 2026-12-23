@@ -167,11 +167,10 @@ fn mix_fits(dst: &[u8], dst_stride: usize, a: &[u8], b: &[u8], size: (usize, usi
     w > 0
         && w <= 16
         && w % 4 == 0
-        && h > 0
+        && crate::mc_block::block_fits(dst.len(), dst_stride, size)
+        // No overflow: the rows of `dst` are at least this many bytes.
         && a.len() >= w * h
         && b.len() >= w * h
-        && dst_stride >= w
-        && (h - 1) * dst_stride + w <= dst.len()
 }
 
 /// Four samples from `p` in the low lanes.

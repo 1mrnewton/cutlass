@@ -58,7 +58,14 @@ pub enum Probed {
 }
 
 /// Read the file at `path` without copying or decoding it.
+///
+/// Only a regular file, or a link to one, is opened. Opening a named pipe
+/// waits for a writer, which may never come.
 pub fn probe(path: &Path) -> Result<Probed, ProbeError> {
+    let about = std::fs::metadata(path).map_err(|error| io_error(path, error))?;
+    if !about.is_file() {
+        return Err(ProbeError::new(format!("{} is not a file", path.display())));
+    }
     let header = read_prefix(path, 4_096)?;
     if header.is_empty() {
         return Err(ProbeError::new("the file is empty"));
@@ -674,6 +681,27 @@ mod tests {
             let path = self.0.join(name);
             std::fs::write(&path, bytes).expect("write");
             path
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_named_pipe_and_a_folder_are_refused_at_once() {
+        let temp = Temp::new();
+        let pipe = temp.0.join("clip.mp4");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .expect("mkfifo");
+        assert!(made.success());
+        let link = temp.0.join("link.mp4");
+        std::os::unix::fs::symlink(&pipe, &link).expect("link");
+        for path in [pipe, link, temp.0.clone()] {
+            let (send, receive) = std::sync::mpsc::channel();
+            let asked = path.clone();
+            std::thread::spawn(move || send.send(probe(&asked).is_err()));
+            let refused = receive.recv_timeout(std::time::Duration::from_secs(20));
+            assert_eq!(refused, Ok(true), "{}", path.display());
         }
     }
 

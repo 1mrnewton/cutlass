@@ -10,6 +10,7 @@
 //! a shape layer multiplies its paints.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use crate::LottieError;
 use crate::anim::{Animation, Layer, LayerKind, MaskKind, MaskSpec, MatteKind};
@@ -18,7 +19,7 @@ use crate::limits::{Budget, Limits, MAX_COPIES};
 
 use crate::scene::{
     Bounds, Edge, Expansion, Fill, FillRule, Gradient, GradientKind, Group, Item, Mask, MaskMode,
-    Matte, MatteMode, Paint, Scene, Stop,
+    Matte, MatteMode, Paint, Scene, Stop, touched,
 };
 use crate::shape::{
     Cap, DashPart, GradientStyle, Item as ShapeItem, Join, PaintItem, PaintStyle, StarShape,
@@ -29,6 +30,11 @@ use crate::transform::Transform;
 
 /// How far a drawn line may stray from its curve, in output pixels.
 const TOLERANCE: f64 = 0.2;
+/// The points a trim costs for each curve it measures and cuts.
+const TRIM_POINTS: usize = 8;
+/// The points a stroke costs for each point of its line: the four of the
+/// piece from it to the next, and those of the join.
+const STROKE_POINTS: usize = 8;
 /// The longest parent chain followed.
 const MAX_PARENTS: usize = 64;
 /// The most gradient stops kept.
@@ -76,36 +82,39 @@ fn visible(layer: &Layer, time: f64) -> bool {
     time >= layer.in_point && time < layer.out_point
 }
 
-/// Each layer's transform to its composition, parents included.
-fn worlds(list: &[Layer], time: f64) -> Vec<Affine> {
-    let by_index: HashMap<i64, usize> = list
-        .iter()
+/// Where each index of `list` is, for the layers that have a parent.
+fn by_index(list: &[Layer]) -> HashMap<i64, usize> {
+    if list.iter().all(|layer| layer.parent.is_none()) {
+        return HashMap::new();
+    }
+    // The first layer of an index is the one a parent names.
+    list.iter()
         .enumerate()
         .rev()
         .filter_map(|(at, layer)| layer.index.map(|index| (index, at)))
-        .collect();
-    let local = |at: usize| list[at].transform.matrix(time - list[at].start);
-    (0..list.len())
-        .map(|at| {
-            let mut world = local(at);
-            let mut chain = vec![at];
-            while chain.len() <= MAX_PARENTS {
-                let Some(parent) = list[chain[chain.len() - 1]]
-                    .parent
-                    .and_then(|parent| by_index.get(&parent).copied())
-                else {
-                    break;
-                };
-                // A parent loop stops where it comes round again.
-                if chain.contains(&parent) {
-                    break;
-                }
-                world = local(parent).then(world);
-                chain.push(parent);
-            }
-            world
-        })
         .collect()
+}
+
+/// The transform of layer `at` to its composition, parents included.
+fn world(list: &[Layer], by_index: &HashMap<i64, usize>, at: usize, time: f64) -> Affine {
+    let local = |at: usize| list[at].transform.matrix(time - list[at].start);
+    let mut world = local(at);
+    let mut chain = vec![at];
+    while chain.len() <= MAX_PARENTS {
+        let Some(parent) = list[chain[chain.len() - 1]]
+            .parent
+            .and_then(|parent| by_index.get(&parent).copied())
+        else {
+            break;
+        };
+        // A parent loop stops where it comes round again.
+        if chain.contains(&parent) {
+            break;
+        }
+        world = local(parent).then(world);
+        chain.push(parent);
+    }
+    world
 }
 
 fn layers(
@@ -116,15 +125,18 @@ fn layers(
     depth: usize,
 ) -> Result<Vec<Item>, LottieError> {
     Limits::depth(depth)?;
-    let worlds = worlds(list, time);
+    context.budget.listed(list.len())?;
+    let by_index = by_index(list);
     let mut out = Vec::new();
     for at in (0..list.len()).rev() {
         let layer = &list[at];
         if layer.is_matte || layer.hidden || !visible(layer, time) {
             continue;
         }
-        let Some(mut drawn) = layer_items(context, layer, time, to_out.then(worlds[at]), depth)?
-        else {
+        // Worked out only for a layer that shows: a composition can be
+        // placed thousands of times and hold thousands that do not.
+        let placed = to_out.then(world(list, &by_index, at, time));
+        let Some(mut drawn) = layer_items(context, layer, time, placed, depth)? else {
             continue;
         };
         if let Some(kind) = layer.matte {
@@ -139,7 +151,7 @@ fn layers(
                         context,
                         matte_layer,
                         time,
-                        to_out.then(worlds[source]),
+                        to_out.then(world(list, &by_index, source, time)),
                         depth,
                     )?
                     .unwrap_or_default()
@@ -152,6 +164,7 @@ fn layers(
                     MatteKind::Luma => MatteMode::Luma,
                     MatteKind::LumaInverted => MatteMode::LumaInverted,
                 };
+                context.budget.group(pixels(&drawn), 1)?;
                 drawn = vec![Item::Group(Group {
                     opacity: 1.0,
                     masks: Vec::new(),
@@ -163,6 +176,11 @@ fn layers(
         out.extend(drawn);
     }
     Ok(out)
+}
+
+/// How many pixels a canvas for `items` has.
+fn pixels(items: &[Item]) -> u64 {
+    touched(items).map_or(0, Bounds::area)
 }
 
 /// One layer's items, wrapped in a group when it needs one. `None` when it
@@ -239,6 +257,11 @@ fn layer_items(
         return Ok(None);
     }
     if opacity < 1.0 || !masks.is_empty() {
+        let covers = masks
+            .iter()
+            .map(|mask| 1 + usize::from(mask.expansion.is_some()))
+            .sum();
+        context.budget.group(pixels(&items), covers)?;
         items = vec![Item::Group(Group {
             opacity: opacity as f32,
             masks,
@@ -299,7 +322,7 @@ struct PathEntry {
 /// A paint waiting for the trims below it.
 struct Pending<'a> {
     paint: &'a PaintItem,
-    paths: Vec<usize>,
+    paths: Range<usize>,
     to_layer: Affine,
     opacity: f64,
 }
@@ -330,8 +353,8 @@ fn shape_layer(
     Ok(out)
 }
 
-/// Walk one list of shape items. Returns the paths it made, for the paints
-/// and trims below it in its parent's list.
+/// Walk one list of shape items. The paths it makes are the end of `paths`,
+/// for the paints and trims below it in its parent's list.
 #[allow(clippy::too_many_arguments)]
 fn shape_items<'a>(
     context: &mut Context<'_>,
@@ -342,22 +365,28 @@ fn shape_items<'a>(
     depth: usize,
     paths: &mut Vec<PathEntry>,
     pending: &mut Vec<Pending<'a>>,
-) -> Result<Vec<usize>, LottieError> {
+) -> Result<(), LottieError> {
     Limits::depth(depth)?;
-    let mut above = Vec::new();
-    let push = |paths: &mut Vec<PathEntry>, contour: Contour, above: &mut Vec<usize>| {
+    // Every path above an item in this list, those of the groups and the
+    // copies above it included, is one run from here to the end.
+    let first = paths.len();
+    // A repeater walks the list again for each copy, and an empty list or
+    // one that paints nothing is work all the same.
+    context.budget.shapes(list.len() + 1)?;
+    let push = |budget: &mut Budget, paths: &mut Vec<PathEntry>, contour: Contour| {
         if !contour.cubics.is_empty() {
-            above.push(paths.len());
+            budget.path(contour.cubics.len())?;
             paths.push(PathEntry {
                 contours: vec![contour],
                 to_layer,
             });
         }
+        Ok::<(), LottieError>(())
     };
     for item in list {
         match item {
             ShapeItem::Group { items, transform } => {
-                let inner = shape_items(
+                shape_items(
                     context,
                     items,
                     time,
@@ -367,11 +396,10 @@ fn shape_items<'a>(
                     paths,
                     pending,
                 )?;
-                above.extend(inner);
             }
             ShapeItem::Path { shape } => {
                 if let Some(contour) = shape.at(time).and_then(|shape| shape.contour()) {
-                    push(paths, contour, &mut above);
+                    push(&mut context.budget, paths, contour)?;
                 }
             }
             ShapeItem::Rect {
@@ -380,6 +408,7 @@ fn shape_items<'a>(
                 roundness,
                 reversed,
             } => push(
+                &mut context.budget,
                 paths,
                 rectangle(
                     position.point(time, Point::default()),
@@ -387,21 +416,20 @@ fn shape_items<'a>(
                     roundness.scalar(time, 0.0),
                     *reversed,
                 ),
-                &mut above,
-            ),
+            )?,
             ShapeItem::Ellipse {
                 position,
                 size,
                 reversed,
             } => push(
+                &mut context.budget,
                 paths,
                 ellipse(
                     position.point(time, Point::default()),
                     size.point(time, Point::default()),
                     *reversed,
                 ),
-                &mut above,
-            ),
+            )?,
             ShapeItem::Star {
                 polygon,
                 position,
@@ -413,6 +441,7 @@ fn shape_items<'a>(
                 inner_roundness,
                 reversed,
             } => push(
+                &mut context.budget,
                 paths,
                 star(&StarShape {
                     center: position.point(time, Point::default()),
@@ -430,13 +459,12 @@ fn shape_items<'a>(
                     }),
                     reversed: *reversed,
                 }),
-                &mut above,
-            ),
+            )?,
             ShapeItem::Paint(paint) => {
                 context.budget.draw()?;
                 pending.push(Pending {
                     paint,
-                    paths: above.clone(),
+                    paths: first..paths.len(),
                     to_layer,
                     opacity,
                 });
@@ -447,13 +475,13 @@ fn shape_items<'a>(
                 offset,
                 one_run,
             } => trim(
-                paths,
-                &above,
+                &mut context.budget,
+                &mut paths[first..],
                 start.scalar(time, 0.0) / 100.0,
                 end.scalar(time, 100.0) / 100.0,
                 offset.scalar(time, 0.0) / 360.0,
                 *one_run,
-            ),
+            )?,
             ShapeItem::Repeat { items, repeater } => {
                 let copies = repeater.copies.scalar(time, 1.0).ceil();
                 if copies.is_nan() || copies < 1.0 {
@@ -476,7 +504,7 @@ fn shape_items<'a>(
                     };
                     let copy_opacity = (first + (last - first) * along).clamp(0.0, 1.0);
                     let map = repeated(&repeater.transform, time, offset + copy as f64);
-                    let inner = shape_items(
+                    shape_items(
                         context,
                         items,
                         time,
@@ -486,12 +514,11 @@ fn shape_items<'a>(
                         paths,
                         pending,
                     )?;
-                    above.extend(inner);
                 }
             }
         }
     }
-    Ok(above)
+    Ok(())
 }
 
 /// The repeater's transform applied `times` times.
@@ -511,41 +538,39 @@ fn repeated(transform: &Transform, time: f64, times: f64) -> Affine {
     }
 }
 
+/// Trim `paths`, every path above the trim in its list.
 fn trim(
+    budget: &mut Budget,
     paths: &mut [PathEntry],
-    above: &[usize],
     start: f64,
     end: f64,
     offset: f64,
     one_run: bool,
-) {
+) -> Result<(), LottieError> {
     let Some(ranges) = trim_ranges(start, end, offset) else {
-        return;
+        return Ok(());
     };
-    if !one_run {
-        for &index in above {
-            if let Some(entry) = paths.get_mut(index) {
-                entry.contours = trim_run(&entry.contours, &ranges);
-            }
+    for entry in &*paths {
+        budget.points(1)?;
+        for contour in &entry.contours {
+            budget.points(contour.cubics.len() * TRIM_POINTS)?;
         }
-        return;
+    }
+    if !one_run {
+        for entry in paths {
+            entry.contours = trim_run(&entry.contours, &ranges);
+        }
+        return Ok(());
     }
     // One run through every path in turn.
-    let lengths: Vec<f64> = above
+    let lengths: Vec<f64> = paths
         .iter()
-        .map(|&index| {
-            paths.get(index).map_or(0.0, |entry| {
-                entry.contours.iter().map(Contour::length).sum()
-            })
-        })
+        .map(|entry| entry.contours.iter().map(Contour::length).sum())
         .collect();
     let total: f64 = lengths.iter().sum();
     let mut from = 0.0;
-    for (&index, length) in above.iter().zip(&lengths) {
+    for (entry, length) in paths.iter_mut().zip(&lengths) {
         let to = from + length;
-        let Some(entry) = paths.get_mut(index) else {
-            continue;
-        };
         if *length <= 0.0 || total <= 0.0 {
             entry.contours.clear();
             from = to;
@@ -562,6 +587,7 @@ fn trim(
         entry.contours = trim_run(&entry.contours, &local);
         from = to;
     }
+    Ok(())
 }
 
 fn draw_paint(
@@ -579,9 +605,16 @@ fn draw_paint(
         return Ok(());
     }
     let paint_to_out = to_out.then(pending.to_layer);
+    if let PaintStyle::Gradient(gradient) = &paint_item.style {
+        // A colour stop and an opacity stop, each looked up in the other's.
+        context
+            .budget
+            .points(gradient.count.min(MAX_STOPS).saturating_mul(8))?;
+    }
     let Some(paint) = paint_of(&paint_item.style, time, paint_to_out, opacity) else {
         return Ok(());
     };
+    let drawn = paths.get(pending.paths.clone()).unwrap_or_default();
     match &paint_item.stroke {
         None => {
             let rule = if paint_item.even_odd {
@@ -590,16 +623,14 @@ fn draw_paint(
                 FillRule::NonZero
             };
             let mut edges = Vec::new();
-            for &index in &pending.paths {
-                if let Some(entry) = paths.get(index) {
-                    edges.extend(contour_edges(
-                        context,
-                        &entry.contours,
-                        to_out.then(entry.to_layer),
-                    )?);
-                }
+            for entry in drawn {
+                edges.extend(contour_edges(
+                    context,
+                    &entry.contours,
+                    to_out.then(entry.to_layer),
+                )?);
             }
-            push_fill(context, edges, rule, paint, out);
+            push_fill(context, edges, rule, paint, out)?;
         }
         Some(style) => {
             let width = style.width.scalar(time, 1.0);
@@ -626,32 +657,31 @@ fn draw_paint(
             }
             let dashes = (!pattern.is_empty()).then_some((pattern.as_slice(), dash_offset));
             let mut edges = Vec::new();
-            for &index in &pending.paths {
-                if let Some(entry) = paths.get(index) {
-                    edges.extend(stroke_edges(
-                        context,
-                        &entry.contours,
-                        from_layer.then(entry.to_layer),
-                        paint_to_out,
-                        &pen,
-                        dashes,
-                    )?);
-                }
+            for entry in drawn {
+                edges.extend(stroke_edges(
+                    context,
+                    &entry.contours,
+                    from_layer.then(entry.to_layer),
+                    paint_to_out,
+                    &pen,
+                    dashes,
+                )?);
             }
-            push_fill(context, edges, FillRule::NonZero, paint, out);
+            push_fill(context, edges, FillRule::NonZero, paint, out)?;
         }
     }
     Ok(())
 }
 
 fn push_fill(
-    context: &Context<'_>,
+    context: &mut Context<'_>,
     edges: Vec<Edge>,
     rule: FillRule,
     paint: Paint,
     out: &mut Vec<Item>,
-) {
+) -> Result<(), LottieError> {
     if let Some(bounds) = Bounds::of(&edges, context.width, context.height) {
+        context.budget.fill(bounds.area())?;
         out.push(Item::Fill(Fill {
             edges,
             rule,
@@ -659,6 +689,7 @@ fn push_fill(
             bounds,
         }));
     }
+    Ok(())
 }
 
 fn fill_item(
@@ -670,8 +701,7 @@ fn fill_item(
     out: &mut Vec<Item>,
 ) -> Result<(), LottieError> {
     let edges = contour_edges(context, contours, to_out)?;
-    push_fill(context, edges, rule, paint, out);
-    Ok(())
+    push_fill(context, edges, rule, paint, out)
 }
 
 /// Closed polygons as edges, each closed back to its start. Level edges
@@ -682,6 +712,8 @@ fn polygon_edges(
     map: Affine,
 ) -> Result<Vec<Edge>, LottieError> {
     let mut edges = Vec::new();
+    let mut rows = 0_u64;
+    let height = context.height as f32;
     for polygon in polygons {
         let mapped: Vec<(f32, f32)> = polygon
             .iter()
@@ -694,10 +726,13 @@ fn polygon_edges(
             let (x1, y1) = mapped[(index + 1) % mapped.len()];
             if y0 != y1 && x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite() {
                 edges.push(Edge { x0, y0, x1, y1 });
+                let top = y0.min(y1).clamp(0.0, height).floor();
+                let bottom = y0.max(y1).clamp(0.0, height).ceil();
+                rows += (bottom - top) as u64;
             }
         }
     }
-    context.budget.edges(edges.len())?;
+    context.budget.edges(edges.len(), rows)?;
     Ok(edges)
 }
 
@@ -706,10 +741,15 @@ fn contour_edges(
     contours: &[Contour],
     to_out: Affine,
 ) -> Result<Vec<Edge>, LottieError> {
-    let polygons = contours
-        .iter()
-        .map(|contour| flatten(contour, to_out, TOLERANCE).points);
-    let polygons: Vec<Vec<Point>> = polygons.collect();
+    // One more for the path: thousands with nothing left in them are
+    // work too. A contour counts before the next one is cut.
+    context.budget.points(1)?;
+    let mut polygons = Vec::with_capacity(contours.len());
+    for contour in contours {
+        let points = flatten(contour, to_out, TOLERANCE).points;
+        context.budget.points(points.len())?;
+        polygons.push(points);
+    }
     polygon_edges(context, polygons.into_iter(), Affine::IDENTITY)
 }
 
@@ -728,16 +768,30 @@ fn stroke_edges(
         return Ok(Vec::new());
     }
     let tolerance = TOLERANCE / stretch;
-    let mut lines: Vec<Polyline> = contours
-        .iter()
-        .map(|contour| flatten(contour, to_paint, tolerance))
-        .collect();
+    context.budget.points(1)?;
+    let mut lines: Vec<Polyline> = Vec::with_capacity(contours.len());
+    for contour in contours {
+        let line = flatten(contour, to_paint, tolerance);
+        context.budget.points(line.points.len())?;
+        lines.push(line);
+    }
     if let Some((pattern, offset)) = dashes {
+        // Each line looks through the pattern for where it starts.
+        context
+            .budget
+            .points(pattern.len().saturating_mul(lines.len() + 1))?;
         lines = dash(lines, pattern, offset);
     }
-    let mut polygons = Vec::new();
+    let mut polygons: Vec<Vec<Point>> = Vec::new();
     for line in &lines {
+        let before = polygons.len();
+        context
+            .budget
+            .points(line.points.len().saturating_mul(STROKE_POINTS))?;
         stroke(line, pen, tolerance, &mut polygons);
+        // Round joins and caps have as many points as the pen is wide.
+        let made: usize = polygons[before..].iter().map(Vec::len).sum();
+        context.budget.points(made)?;
     }
     polygon_edges(context, polygons.into_iter(), paint_to_out)
 }
@@ -768,7 +822,7 @@ fn color(value: &[f64]) -> [f64; 4] {
 fn paint_of(style: &PaintStyle, time: f64, paint_to_out: Affine, opacity: f64) -> Option<Paint> {
     match style {
         PaintStyle::Color(prop) => {
-            let [r, g, b, a] = color(&prop.at(time)?);
+            let [r, g, b, a] = color(&prop.first(time, 4)?);
             Some(Paint::Solid([
                 r as f32,
                 g as f32,
@@ -788,13 +842,12 @@ fn ramp(stops: &[(f64, Vec<f64>)], at: f64) -> Option<Vec<f64>> {
     if at <= first.0 {
         return Some(first.1.clone());
     }
-    for pair in stops.windows(2) {
-        let (a, b) = (&pair[0], &pair[1]);
-        if at <= b.0 {
-            let span = b.0 - a.0;
-            let t = if span > 0.0 { (at - a.0) / span } else { 1.0 };
-            return Some(a.1.iter().zip(&b.1).map(|(x, y)| x + (y - x) * t).collect());
-        }
+    // The first stop at or past `at`.
+    let past = stops.partition_point(|stop| stop.0 < at);
+    if let (Some(a), Some(b)) = (stops.get(past.wrapping_sub(1)), stops.get(past)) {
+        let span = b.0 - a.0;
+        let t = if span > 0.0 { (at - a.0) / span } else { 1.0 };
+        return Some(a.1.iter().zip(&b.1).map(|(x, y)| x + (y - x) * t).collect());
     }
     stops.last().map(|last| last.1.clone())
 }
@@ -805,7 +858,8 @@ fn gradient_of(
     paint_to_out: Affine,
     opacity: f64,
 ) -> Option<Gradient> {
-    let raw = style.stops.at(time)?;
+    // Four numbers for each colour stop, then two for each opacity stop.
+    let raw = style.stops.first(time, MAX_STOPS * 6)?;
     let count = style.count.min(raw.len() / 4).min(MAX_STOPS);
     if count == 0 {
         return None;
@@ -871,4 +925,50 @@ fn gradient_of(
         stops,
         opacity: opacity as f32,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A paint keeps where its paths are, and not a copy of the list: a
+    /// file of 25,000 paths and as many paints held 4.8 GB of copies.
+    #[test]
+    fn a_paint_holds_the_run_of_paths_above_it() {
+        let square = r#"{"ty":"rc","p":{"k":[8,8]},"s":{"k":[4,4]}}"#;
+        let fill = r#"{"ty":"fl","c":{"k":[1,0,0,1]}}"#;
+        let copies = r#"{"ty":"rp","c":{"k":2},"tr":{}}"#;
+        let text = format!(
+            r#"{{"w":64,"h":64,"fr":30,"ip":0,"op":30,"layers":[{{"ty":4,"ks":{{}},"shapes":[
+                {square},{fill},{copies},
+                {{"ty":"gr","it":[{square},{square},{fill}]}},
+                {square},{fill}]}}]}}"#
+        );
+        let animation = Animation::parse(text.as_bytes()).expect("parse");
+        let LayerKind::Shapes(shapes) = &animation.layers[0].kind else {
+            panic!("a shape layer");
+        };
+        let mut context = Context {
+            animation: &animation,
+            width: 64,
+            height: 64,
+            budget: Budget::default(),
+        };
+        let (mut paths, mut pending) = (Vec::new(), Vec::new());
+        shape_items(
+            &mut context,
+            shapes,
+            0.0,
+            Affine::IDENTITY,
+            1.0,
+            0,
+            &mut paths,
+            &mut pending,
+        )
+        .expect("shapes");
+        assert_eq!(paths.len(), 5);
+        let runs: Vec<Range<usize>> = pending.iter().map(|paint| paint.paths.clone()).collect();
+        // Each copy's own square, the group's two, and then all of them.
+        assert_eq!(runs, [0..1, 1..2, 2..4, 0..5]);
+    }
 }

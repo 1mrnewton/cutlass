@@ -824,6 +824,9 @@ fn with_layers<D: Device, T>(
     let draft = snapshot.draft();
     let extent = canvas_extent(draft).ok_or(EvalError::Canvas)?;
     clips.prepare(draft, revision);
+    if ancestors.is_empty() {
+        clips.start_frame();
+    }
     let mut pass = NestPass {
         media,
         width: extent.width,

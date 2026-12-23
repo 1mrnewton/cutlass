@@ -16,6 +16,12 @@ use crate::synth::{Synthesis, alias_reduce, hybrid};
 /// LAME, FFmpeg and mpg123 all add to the LAME tag's encoder delay.
 pub const DECODER_DELAY: u32 = 529;
 
+/// Most samples held back for a stated trailing padding: sixteen of the
+/// shortest frames. The LAME tag states at most 4095. A container can claim
+/// any number, and holding that many would keep the whole stream in memory
+/// and return nothing until the end.
+const MAX_HELD: u32 = 16 * 576;
+
 /// Most reservoir bytes a frame can reach back: 9-bit `main_data_begin`.
 const RESERVOIR_BYTES: usize = 511;
 
@@ -75,7 +81,8 @@ impl Default for Channel {
 /// Output timestamps then count from the first valid sample: `encoder_delay`
 /// plus [`DECODER_DELAY`] leading samples are `skip_leading` with a
 /// negative `pts`, and the last `padding - 529` samples are held back and
-/// returned by `drain` as `skip_trailing`. When the padding is shorter than
+/// returned by `drain` as `skip_trailing`. At most 9216 samples are held:
+/// a longer padding is trimmed only that far. When the padding is shorter than
 /// 529, `drain` releases the missing samples from the filterbank.
 pub struct Mp3Decoder {
     open_rate: u32,
@@ -535,7 +542,7 @@ impl Decoder for Mp3Decoder {
         let mut combined = std::mem::take(&mut self.held);
         combined.extend_from_slice(&frame.pcm);
         let total = combined.len() / channels;
-        let hold = gapless.padding.saturating_sub(DECODER_DELAY) as usize;
+        let hold = gapless.padding.saturating_sub(DECODER_DELAY).min(MAX_HELD) as usize;
         let emit = total.saturating_sub(hold);
         self.held = combined.split_off(emit * channels);
         self.held_start = start.saturating_add(emit as i64);

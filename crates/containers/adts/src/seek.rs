@@ -1,8 +1,8 @@
 //! A raw AAC file that can seek.
 //!
 //! ADTS stores no index and no duration. [`AdtsSeekFile::open`] walks every
-//! frame header once, without copying a payload, and keeps one index row per
-//! frame: its byte position and the sample its first raw block starts at.
+//! frame header once, without copying a payload, and keeps where each frame
+//! lies and the sample its first raw block starts at.
 //! A seek lands on the frame that holds the asked sample and the reader
 //! starts again from that frame's first byte.
 //!
@@ -18,14 +18,15 @@ use std::io::{Read, Seek};
 use cutlass_codec::access::{ChannelLayout, CodecError, CodecParams};
 use cutlass_codec::{CodecId, ContainerId, Packet};
 use cutlass_container::{
-    IndexEntry, Input, Limits, OpenError, ProbeResult, ReadError, SeekError, SeekLanding, SeekTo,
-    Stream, seek_with_index,
+    Input, Landing, Limits, OpenError, ProbeResult, ReadError, SeekError, SeekLanding, SeekTo,
+    Stream,
 };
 
+use crate::index::FrameIndex;
 use crate::shared::{map_streams, read_codec, read_source, to_shared};
 use crate::{
     AdtsDemuxer, Demuxer, Header, MAX_RESYNC, Sniff, StreamInfo, layout_of, named_profile, rate_of,
-    sniff,
+    raw_blocks, sniff,
 };
 
 /// Bytes read per pull, while indexing and while reading packets.
@@ -34,7 +35,7 @@ const CHUNK: usize = 64 * 1024;
 const ID3_HEADER: usize = 10;
 /// The flag that says a 10-byte footer follows the tag.
 const ID3_FOOTER: u8 = 0x10;
-/// Raw blocks are 1024 samples each.
+/// Samples in a raw block.
 const BLOCK: u64 = 1024;
 
 /// Raw AAC (ADTS) on a reader that can seek.
@@ -42,13 +43,9 @@ pub struct AdtsSeekFile<R> {
     demux: AdtsDemuxer,
     input: Input<R>,
     shared: Vec<Stream>,
-    index: Vec<IndexEntry>,
-    /// Byte just past the last whole frame.
-    end: u64,
+    index: FrameIndex,
     /// Next byte the reader takes.
     position: u64,
-    /// Samples in the whole stream.
-    samples: u64,
     cancelled: bool,
     ended: bool,
 }
@@ -73,9 +70,7 @@ impl<R: Read + Seek> AdtsSeekFile<R> {
             input,
             shared,
             index: frames.index,
-            end: frames.end,
             position: frames.first,
-            samples: frames.samples,
             cancelled: false,
             ended: false,
         })
@@ -86,23 +81,24 @@ impl<R> AdtsSeekFile<R> {
     /// Samples in the stream, on the sample-rate clock: 1024 per raw block.
     #[must_use]
     pub const fn samples(&self) -> u64 {
-        self.samples
+        self.index.samples()
     }
 
     /// Frames in the index, one per ADTS frame.
     #[must_use]
     pub fn frames(&self) -> usize {
-        self.index.len()
+        self.index.frames()
     }
 }
 
 impl<R: Read + Seek> AdtsSeekFile<R> {
     fn pull(&mut self) -> Result<(), ReadError> {
-        if self.position >= self.end {
+        let end = self.index.end();
+        if self.position >= end {
             self.ended = true;
             return self.demux.finish_bytes().map_err(read_codec);
         }
-        let left = usize::try_from(self.end - self.position).unwrap_or(CHUNK);
+        let left = usize::try_from(end - self.position).unwrap_or(CHUNK);
         let mut buf = vec![0u8; left.min(CHUNK)];
         let n = self.input.read(&mut buf).map_err(read_source)?;
         if n == 0 {
@@ -152,34 +148,33 @@ impl<R: Read + Seek + Send> cutlass_container::Demux for AdtsSeekFile<R> {
         if to.track != 0 {
             return Err(ReadError::Seek(SeekError::UnknownTrack));
         }
-        let total = i64::try_from(self.samples).unwrap_or(i64::MAX);
+        let total = i64::try_from(self.samples()).unwrap_or(i64::MAX);
         let end = to.end.map_or(total, |end| end.min(total));
-        let landing = seek_with_index(
-            &self.index,
-            SeekTo {
-                track: 0,
-                time: to.time,
-                end: Some(end),
-            },
-        )
-        .map_err(ReadError::Seek)?;
-        match landing.landing {
-            cutlass_container::Landing::Packet {
-                time,
-                byte_position,
-                ..
-            } => {
-                self.input.seek(byte_position).map_err(read_source)?;
-                self.position = byte_position;
-                self.demux.restart_at(u64::try_from(time).unwrap_or(0));
-            }
-            cutlass_container::Landing::End => {
-                self.position = self.end;
-                self.demux.restart_at(self.samples);
-            }
+        if to.time >= end {
+            self.position = self.index.end();
+            self.demux.restart_at(self.samples());
+            self.ended = false;
+            return Ok(landing(Landing::End, 0));
         }
+        let target = u64::try_from(to.time.max(0)).unwrap_or(0);
+        let Some(found) = self.index.find(target) else {
+            return Err(ReadError::Seek(SeekError::NoIndex));
+        };
+        let frame = found.frame;
+        self.input.seek(frame.position).map_err(read_source)?;
+        self.position = frame.position;
+        self.demux.restart_at(frame.samples);
         self.ended = false;
-        Ok(landing)
+        let time = i64::try_from(frame.samples).unwrap_or(i64::MAX);
+        let packet = Landing::Packet {
+            // Raw blocks before it, which is how many packets.
+            ordinal: u32::try_from(frame.samples / BLOCK).unwrap_or(u32::MAX),
+            time,
+            keyframe: true,
+            preroll: u32::from(time < to.time),
+            byte_position: frame.position,
+        };
+        Ok(landing(packet, found.rows))
     }
 
     fn cancel(&mut self) {
@@ -188,6 +183,15 @@ impl<R: Read + Seek + Send> cutlass_container::Demux for AdtsSeekFile<R> {
 
     fn consumed(&self) -> u64 {
         self.input.consumed()
+    }
+}
+
+fn landing(landing: Landing, rows: u32) -> SeekLanding {
+    SeekLanding {
+        landing,
+        index_used: true,
+        payload_scans: 0,
+        entries_visited: rows,
     }
 }
 
@@ -318,10 +322,8 @@ fn id3v2_end<R: Read + Seek>(input: &mut Input<R>, length: u64) -> Result<u64, O
 
 /// What one walk over the file found.
 struct Frames {
-    index: Vec<IndexEntry>,
+    index: FrameIndex,
     first: u64,
-    end: u64,
-    samples: u64,
     info: StreamInfo,
 }
 
@@ -332,11 +334,8 @@ fn walk<R: Read>(input: &mut Input<R>, start: u64, limits: &Limits) -> Result<Fr
     let mut at = 0usize;
     let mut eof = false;
     let mut skipped = 0usize;
-    let mut index = Vec::new();
-    let mut samples = 0u64;
-    let mut ordinal = 0u32;
+    let mut index = FrameIndex::default();
     let mut config: Option<(u32, ChannelLayout, bool)> = None;
-    let mut end = start;
     loop {
         let header = match sniff(&window[at..]) {
             Sniff::NeedMore => None,
@@ -371,27 +370,17 @@ fn walk<R: Read>(input: &mut Input<R>, start: u64, limits: &Limits) -> Result<Fr
         };
         let (rate, layout) = check(&header, config.as_ref())?;
         config = Some((rate, layout, header.mpeg2));
-        if u64::try_from(index.len()).unwrap_or(u64::MAX) >= u64::from(limits.max_index_entries) {
-            return Err(OpenError::HostileSize {
-                declared: u64::try_from(index.len())
-                    .unwrap_or(u64::MAX)
-                    .saturating_add(1),
-                limit: u64::from(limits.max_index_entries),
-            });
+        if header.blocks != 0 {
+            raw_blocks(&window[at..at + header.frame_len], &header).map_err(codec)?;
         }
         let position = base.saturating_add(u64::try_from(at).unwrap_or(0));
-        index.push(IndexEntry {
-            track: 0,
-            time: i64::try_from(samples).unwrap_or(i64::MAX),
-            ordinal,
-            keyframe: true,
-            byte_position: position,
-        });
-        let blocks = u32::from(header.blocks) + 1;
-        ordinal = ordinal.saturating_add(blocks);
-        samples = samples.saturating_add(BLOCK * u64::from(blocks));
+        index.push(
+            position,
+            header.frame_len,
+            header.blocks + 1,
+            limits.max_index_entries,
+        )?;
         at += header.frame_len;
-        end = position.saturating_add(u64::try_from(header.frame_len).unwrap_or(0));
         skipped = 0;
     }
     let (Some((rate, layout, _)), Some(first)) = (config, index.first()) else {
@@ -399,12 +388,9 @@ fn walk<R: Read>(input: &mut Input<R>, start: u64, limits: &Limits) -> Result<Fr
             family: ContainerId::Adts,
         });
     };
-    let first = first.byte_position;
     Ok(Frames {
         index,
         first,
-        end,
-        samples,
         info: StreamInfo {
             index: 0,
             timescale: rate,
@@ -449,7 +435,7 @@ impl AdtsDemuxer {
     /// `samples`, for a reader that has moved to the first byte of a frame.
     /// The stream and its configuration stay.
     fn restart_at(&mut self, samples: u64) {
-        self.buf.clear();
+        self.pending.clear();
         self.ready.clear();
         self.ended = false;
         self.skipped = 0;
@@ -552,6 +538,32 @@ mod tests {
         assert_eq!(next.bytes(), vec![2; 3].as_slice());
         assert_eq!(next.timestamp().presentation(), Some(2 * 1024));
         assert_eq!(read_all(&mut file).len(), 37);
+    }
+
+    #[test]
+    fn a_seek_finds_every_frame_past_junk_and_long_runs() {
+        let mut bytes = Vec::new();
+        for _ in 0..5 {
+            bytes.extend(frames(150, ChannelLayout::mono()));
+            bytes.extend([0; 9]);
+        }
+        let mut file = open(bytes).unwrap();
+        let all = read_all(&mut file);
+        assert_eq!(all.len(), 750);
+        for (n, packet) in all.iter().enumerate() {
+            let time = i64::try_from(n).unwrap() * 1024;
+            for offset in [0, 1023] {
+                let landing = file.seek(at(time + offset)).unwrap();
+                assert!(matches!(
+                    landing.landing,
+                    Landing::Packet { ordinal, time: landed, preroll, .. }
+                        if ordinal == u32::try_from(n).unwrap()
+                            && landed == time
+                            && preroll == u32::from(offset > 0)
+                ));
+                assert_eq!(file.read_packet().unwrap().as_ref(), Some(packet));
+            }
+        }
     }
 
     #[test]
@@ -682,6 +694,28 @@ mod tests {
         let next = file.read_packet().unwrap().unwrap();
         assert_eq!(next.bytes(), &[9; 4]);
         assert_eq!(next.timestamp().presentation(), Some(3 * 1024));
+    }
+
+    #[test]
+    fn a_frame_with_a_bad_block_position_refuses_the_file() {
+        use crate::tests::three_blocks;
+        let around = |middle: Vec<u8>| {
+            let mut bytes = frames(1, ChannelLayout::mono());
+            bytes.extend(middle);
+            bytes.extend(frames(2, ChannelLayout::mono()));
+            open(bytes)
+        };
+        let mut file = around(three_blocks([4, 8])).unwrap();
+        assert_eq!(file.samples(), 6 * 1024);
+        assert_eq!(read_all(&mut file).len(), 6);
+        let error = around(three_blocks([4, 40])).err().unwrap();
+        assert!(
+            matches!(&error, OpenError::Source { message } if message.contains("position")),
+            "{error:?}"
+        );
+        let mut damaged = three_blocks([4, 8]);
+        damaged[12] ^= 1;
+        assert!(around(damaged).is_err());
     }
 
     #[test]

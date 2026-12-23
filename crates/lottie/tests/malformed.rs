@@ -1,7 +1,7 @@
 //! Hostile and broken files fail closed: an error, never a panic, and no
 //! frame past the limits.
 
-use cutlass_lottie::limits::{MAX_BYTES, MAX_DEPTH, MAX_LAYERS, MAX_PATH_POINTS};
+use cutlass_lottie::limits::{MAX_BYTES, MAX_DEPTH, MAX_LAYERS, MAX_OBJECTS, MAX_PATH_POINTS};
 use cutlass_lottie::{Animation, LottieError, rasterize};
 
 const STICKER: &str = include_str!("fixtures/sticker.json");
@@ -85,6 +85,25 @@ fn wrong_types_everywhere_are_skipped_not_trusted() {
 fn a_file_past_the_byte_limit_is_refused_unread() {
     let big = vec![b' '; MAX_BYTES + 1];
     assert_eq!(Animation::parse(&big), Err(LottieError::Limit("file size")));
+}
+
+#[test]
+fn a_file_of_small_objects_is_refused_before_it_is_read() {
+    let file = |objects: usize, more: &str| {
+        format!(
+            r#"{{"w":10,"h":10,"fr":30,"ip":0,"op":30,"layers":[],"x":[{}{more}]}}"#,
+            vec![r#"{"":0}"#; objects].join(",")
+        )
+    };
+    // One more is the file's own.
+    assert!(Animation::parse(file(MAX_OBJECTS - 1, "").as_bytes()).is_ok());
+    assert_eq!(
+        Animation::parse(file(MAX_OBJECTS, "").as_bytes()),
+        Err(LottieError::Limit("objects"))
+    );
+    // Braces inside text are not objects, and a quote may be in one.
+    let text = format!(r#",0,"\"{}\\""#, "{".repeat(MAX_OBJECTS));
+    assert!(Animation::parse(file(1, &text).as_bytes()).is_ok());
 }
 
 #[test]
@@ -195,6 +214,253 @@ fn repeaters_inside_repeaters_stop_at_the_draw_limit() {
         animation.scene(0.0, 64, 64),
         Err(LottieError::Limit("draws in a frame"))
     );
+}
+
+/// One shape layer of `shapes`, in a file of its own.
+fn shape_layer(shapes: &str) -> String {
+    header(&format!(
+        r#"[{{"ty":4,"ip":0,"op":30,"ks":{{}},"shapes":[{shapes}]}}]"#
+    ))
+}
+
+fn frame(text: &str) -> Result<cutlass_lottie::Scene, LottieError> {
+    Animation::parse(text.as_bytes())?.scene(0.0, 64, 64)
+}
+
+#[test]
+fn repeaters_that_paint_nothing_stop_too() {
+    // Two repeaters of 1,000 copies are a million of what is above them.
+    let copies = r#"{"ty":"rp","c":{"k":1000},"tr":{}}"#;
+    let square = r#"{"ty":"rc","p":{"k":[8,8]},"s":{"k":[4,4]}}"#;
+    assert_eq!(
+        frame(&shape_layer(&format!("{square},{copies},{copies}"))),
+        Err(LottieError::Limit("curves in a frame"))
+    );
+    assert_eq!(
+        frame(&shape_layer(&format!("{copies},{copies},{copies}"))),
+        Err(LottieError::Limit("shape items in a frame"))
+    );
+    // One is not too many.
+    let scene = frame(&shape_layer(&format!("{square},{copies}"))).expect("scene");
+    assert!(scene.items.is_empty());
+}
+
+#[test]
+fn layers_that_never_show_are_not_worked_out_for_each_instance() {
+    // 3,800 null layers past their out points, parented in chains of 64,
+    // in a composition another one places 100 times.
+    let hidden: Vec<String> = (0..3_800)
+        .map(|index| {
+            let parent = if index % 64 == 0 {
+                String::new()
+            } else {
+                format!(r#""parent":{},"#, index - 1)
+            };
+            format!(r#"{{"ty":3,"ind":{index},{parent}"ip":0,"op":0,"ks":{{}}}}"#)
+        })
+        .collect();
+    let place = |comp: &str| format!(r#"{{"ty":0,"refId":"{comp}","ip":0,"op":30,"ks":{{}}}}"#);
+    let file = |times: usize| {
+        format!(
+            r#"{{"w":64,"h":64,"fr":30,"ip":0,"op":30,"assets":[
+                {{"id":"in","layers":[{}]}},{{"id":"mid","layers":[{}]}}],"layers":[{}]}}"#,
+            hidden.join(","),
+            vec![place("in"); 100].join(","),
+            vec![place("mid"); times].join(",")
+        )
+    };
+    let started = std::time::Instant::now();
+    assert!(frame(&file(2)).expect("scene").items.is_empty());
+    assert_eq!(
+        frame(&file(3)),
+        Err(LottieError::Limit("layers listed in a frame"))
+    );
+    // Every parent chain of every instance took minutes in a test build.
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+}
+
+/// A path of `count` points, each from `at`.
+fn path(count: usize, at: impl Fn(usize) -> (usize, usize)) -> String {
+    let points: Vec<String> = (0..count)
+        .map(|index| {
+            let (x, y) = at(index);
+            format!("[{x},{y}]")
+        })
+        .collect();
+    format!(
+        r#"{{"ty":"sh","ks":{{"k":{{"c":true,"v":[{}]}}}}}}"#,
+        points.join(",")
+    )
+}
+
+#[test]
+fn a_path_that_leaves_no_edges_is_still_counted() {
+    // Every line of it is level, so no edge is kept, however often it is
+    // filled; and trimmed to nothing it has no lines at all.
+    let level = path(20_000, |index| (index % 60, 32));
+    let fill = r#"{"ty":"fl","c":{"k":[1,0,0,1]}}"#;
+    let file = |fills: usize| shape_layer(&format!("{level},{}", vec![fill; fills].join(",")));
+    assert!(frame(&file(20)).expect("scene").items.is_empty());
+    assert_eq!(
+        frame(&file(600)),
+        Err(LottieError::Limit("points in a frame"))
+    );
+    let square = r#"{"ty":"rc","p":{"k":[8,8]},"s":{"k":[4,4]}}"#;
+    let nothing = r#"{"ty":"tm","s":{"k":50},"e":{"k":50}}"#;
+    let text = shape_layer(&format!(
+        "{},{nothing},{}",
+        vec![square; 5_000].join(","),
+        vec![fill; 5_000].join(",")
+    ));
+    assert_eq!(frame(&text), Err(LottieError::Limit("points in a frame")));
+}
+
+#[test]
+fn trims_are_counted_by_what_they_measure() {
+    let curve = path(20_000, |index| (index % 60, index % 59));
+    let trim = r#"{"ty":"tm","s":{"k":0.001},"e":{"k":99.999}}"#;
+    let file = |trims: usize| shape_layer(&format!("{curve},{}", vec![trim; trims].join(",")));
+    assert!(frame(&file(10)).expect("scene").items.is_empty());
+    assert_eq!(
+        frame(&file(100)),
+        Err(LottieError::Limit("points in a frame"))
+    );
+}
+
+#[test]
+fn a_dash_pattern_is_counted_for_each_line_it_cuts() {
+    // 1,000 paths under a stroke of 20,000 dashes, each of which looks
+    // through the whole pattern to find where it starts.
+    let square = r#"{"ty":"rc","p":{"k":[8,8]},"s":{"k":[4,4]}}"#;
+    let dash = r#"{"n":"d","v":{"k":1}}"#;
+    let text = shape_layer(&format!(
+        r#"{},{{"ty":"st","c":{{"k":[1,0,0,1]}},"w":{{"k":1}},"d":[{}]}}"#,
+        vec![square; 1_000].join(","),
+        vec![dash; 20_000].join(",")
+    ));
+    assert_eq!(frame(&text), Err(LottieError::Limit("points in a frame")));
+}
+
+/// The first frame at 1920 by 1080, where a full canvas is 2 million
+/// pixels.
+fn large(text: &str) -> Result<cutlass_lottie::Scene, LottieError> {
+    Animation::parse(text.as_bytes())?.scene(0.0, 1_920, 1_080)
+}
+
+const COVER: &str = r#"{"ty":"rc","p":{"k":[32,32]},"s":{"k":[64,64]}}"#;
+const RED: &str = r#"{"ty":"fl","c":{"k":[1,0,0,1]}}"#;
+
+#[test]
+fn masks_are_counted_by_the_pixels_they_cover() {
+    let mask = r#"{"mode":"a","pt":{"k":{"c":true,"v":[]}},"o":{"k":100}}"#;
+    let file = |masks: usize| {
+        header(&format!(
+            r#"[{{"ty":4,"ip":0,"op":30,"ks":{{}},"masksProperties":[{}],"shapes":[{COVER},{RED}]}}]"#,
+            vec![mask; masks].join(",")
+        ))
+    };
+    assert_eq!(large(&file(100)).expect("scene").items.len(), 1);
+    assert_eq!(
+        large(&file(2_000)),
+        Err(LottieError::Limit("groups and masks in a frame"))
+    );
+    // On a small canvas they are little work.
+    assert!(frame(&file(2_000)).is_ok());
+}
+
+#[test]
+fn groups_are_counted_by_the_pixels_they_are_drawn_on() {
+    let file = |groups: usize| {
+        let layer = r#"{"ty":0,"refId":"in","ip":0,"op":30,"ks":{"o":{"k":50}}}"#;
+        format!(
+            r#"{{"w":64,"h":64,"fr":30,"ip":0,"op":30,"assets":[{{"id":"in","layers":[
+                {{"ty":4,"ip":0,"op":30,"ks":{{}},"shapes":[{COVER},{RED}]}}]}}],"layers":[{}]}}"#,
+            vec![layer; groups].join(",")
+        )
+    };
+    assert_eq!(large(&file(100)).expect("scene").items.len(), 100);
+    assert_eq!(
+        large(&file(600)),
+        Err(LottieError::Limit("groups and masks in a frame"))
+    );
+    assert!(frame(&file(600)).is_ok());
+}
+
+#[test]
+fn fills_over_the_whole_canvas_are_counted() {
+    let file = |fills: usize| shape_layer(&format!("{COVER},{}", vec![RED; fills].join(",")));
+    assert_eq!(large(&file(200)).expect("scene").items.len(), 200);
+    assert_eq!(
+        large(&file(1_100)),
+        Err(LottieError::Limit("large fills in a frame"))
+    );
+}
+
+#[test]
+fn the_gpu_is_told_how_large_the_canvases_of_groups_are() {
+    let text = header(&format!(
+        r#"[{{"ty":4,"ip":0,"op":30,"ks":{{"o":{{"k":50}}}},"shapes":[{COVER},{RED}]}},
+            {{"ty":4,"ip":0,"op":30,"ks":{{}},"shapes":[{COVER},{RED}]}}]"#
+    ));
+    // One group of the two layers.
+    assert_eq!(frame(&text).expect("scene").gpu_canvas_pixels(), 64 * 64);
+}
+
+#[test]
+fn edges_as_tall_as_the_frame_are_counted_by_their_rows() {
+    // 20 fills of a zigzag of 2,000 straight edges, each over all of a
+    // 512 high frame: few edges, and each is looked at again
+    // for every row.
+    let fills = |count: usize| {
+        let points: Vec<(i64, i64)> = (0..2_000).map(|at| (at % 30, at % 2 * 63)).collect();
+        // Handles a third of the way along: a line that is not cut up.
+        let toward = |step: usize| {
+            let handles: Vec<String> = (0..points.len())
+                .map(|at| {
+                    let (x, y) = points[at];
+                    let (to_x, to_y) = points[(at + step) % points.len()];
+                    format!("[{},{}]", (to_x - x) as f64 / 3.0, (to_y - y) as f64 / 3.0)
+                })
+                .collect();
+            handles.join(",")
+        };
+        let corners: Vec<String> = points.iter().map(|(x, y)| format!("[{x},{y}]")).collect();
+        let path = format!(
+            r#"{{"ty":"sh","ks":{{"k":{{"c":true,"v":[{}],"i":[{}],"o":[{}]}}}}}}"#,
+            corners.join(","),
+            toward(points.len() - 1),
+            toward(1)
+        );
+        let text = shape_layer(&format!("{path},{}", vec![RED; count].join(",")));
+        Animation::parse(text.as_bytes())
+            .expect("a file")
+            .scene(0.0, 512, 512)
+    };
+    assert!(fills(2).is_ok());
+    assert_eq!(fills(20), Err(LottieError::Limit("tall edges in a frame")));
+}
+
+#[test]
+fn a_composition_is_found_among_many_at_once() {
+    // 4,000 layers that each name the last of 200,000 compositions.
+    let mut assets: Vec<String> = (0..200_000)
+        .map(|index| format!(r#"{{"id":"composition-{index}","layers":[]}}"#))
+        .collect();
+    // The first of two with one id is the one named.
+    assets.push(format!(
+        r#"{{"id":"last","layers":[{{"ty":4,"ip":0,"op":30,"ks":{{}},"shapes":[{COVER},{RED}]}}]}}"#
+    ));
+    assets.push(r#"{"id":"last","layers":[]}"#.to_owned());
+    let layer = r#"{"ty":0,"refId":"last","ip":0,"op":30,"ks":{}}"#;
+    let text = format!(
+        r#"{{"w":64,"h":64,"fr":30,"ip":0,"op":30,"assets":[{}],"layers":[{}]}}"#,
+        assets.join(","),
+        vec![layer; 4_000].join(",")
+    );
+    let started = std::time::Instant::now();
+    let scene = frame(&text).expect("scene");
+    assert_eq!(scene.items.len(), 4_000);
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }
 
 #[test]

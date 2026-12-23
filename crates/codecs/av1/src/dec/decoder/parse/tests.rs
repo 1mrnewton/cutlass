@@ -146,6 +146,27 @@ fn a_lone_column_sends_the_logs_of_the_next_row_at_once() {
 }
 
 #[test]
+fn logs_held_for_the_row_above_go_before_the_next_ones() {
+    let (tx, rx) = channel();
+    let mut s = sink(&tx, 1, None);
+    // The tile below starts while the one above has a row to end.
+    s.push(0, 16, &mut vec![log(3)], None);
+    s.push(0, 0, &mut vec![log(2)], Some(end(0, 16, 2, 1)));
+    s.push(0, 16, &mut vec![log(4)], None);
+    s.push(0, 16, &mut vec![log(5)], Some(end(16, 32, 2, 1)));
+    assert_eq!(
+        sent(&rx),
+        [
+            (2, Some((0, true))),
+            (3, None),
+            (4, None),
+            (5, Some((16, true)))
+        ]
+    );
+    assert!(s.held.is_empty());
+}
+
+#[test]
 fn a_whole_row_saves_its_motion_column_beside_column() {
     // 8 columns and 16 rows of 4x4 units: one band of 8 rows of 4.
     let rd = RefData::new(8, 16, 1, [0; 8]);

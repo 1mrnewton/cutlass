@@ -356,14 +356,16 @@ fn comment_length(bytes: &[u8]) -> Result<usize, CodecError> {
     let mut at = 7;
     let vendor = read_u32(bytes, at, "comment vendor")? as usize;
     at = at
-        .checked_add(4 + vendor)
+        .checked_add(4)
+        .and_then(|start| start.checked_add(vendor))
         .ok_or(malformed(56, "comment vendor"))?;
     let count = read_u32(bytes, at, "comment count")?;
     at += 4;
     for _ in 0..count {
         let len = read_u32(bytes, at, "comment field")? as usize;
         at = at
-            .checked_add(4 + len)
+            .checked_add(4)
+            .and_then(|start| start.checked_add(len))
             .filter(|end| *end <= bytes.len())
             .ok_or(CodecError::Truncated {
                 at_bit: at as u64 * 8,
@@ -461,6 +463,27 @@ mod tests {
             Comments::parse(&packet[..packet.len() - 1]),
             Err(CodecError::Truncated { .. })
         ));
+    }
+
+    /// On a 32-bit target four more than the largest lengths wraps to a
+    /// small number: the walk then stood still for every claimed field.
+    #[test]
+    fn a_comment_length_near_the_top_of_the_range_is_refused() {
+        for length in [u32::MAX, u32::MAX - 3, u32::MAX - 4] {
+            let mut field = id().write();
+            field.push(3);
+            field.extend_from_slice(b"vorbis");
+            let mut vendor = field.clone();
+            field.extend_from_slice(&0_u32.to_le_bytes());
+            field.extend_from_slice(&u32::MAX.to_le_bytes());
+            field.extend_from_slice(&length.to_le_bytes());
+            field.push(1);
+            vendor.extend_from_slice(&length.to_le_bytes());
+            vendor.extend_from_slice(&[0; 8]);
+            for config in [field, vendor] {
+                assert!(Headers::split(&config).is_err(), "{length}");
+            }
+        }
     }
 
     fn headers() -> Headers {

@@ -755,6 +755,8 @@ fn local_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../local-files")
 }
 
+/// A name that can hold video. Pictures are left out: the folder has over
+/// half a million, and none can be MPEG-4 Visual.
 fn is_media(path: &Path) -> bool {
     let ext = path
         .extension()
@@ -776,9 +778,6 @@ fn is_media(path: &Path) -> bool {
             | "m2ts"
             | "wmv"
             | "flv"
-            | "m4a"
-            | "png"
-            | "jpg"
     )
 }
 

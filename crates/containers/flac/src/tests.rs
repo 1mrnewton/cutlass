@@ -421,6 +421,135 @@ fn damaged_frames_never_panic_the_demuxer() {
     }
 }
 
+/// A header with no total and no frame sizes, then `count` frames whose
+/// CRC-16 is wrong. Every frame carries `number(index)`.
+fn wrong_checksums(count: u64, number: impl Fn(u64) -> u64) -> Vec<u8> {
+    let mut bytes = header_with(&[(0, info_body())]);
+    for index in 0..count {
+        let mut data = frame(number(index), 4096, false, 0);
+        let last = data.len() - 1;
+        data[last] ^= 0x55;
+        bytes.extend(data);
+    }
+    bytes
+}
+
+#[test]
+fn a_file_of_wrong_checksums_is_not_looked_through_once_for_each_frame() {
+    let count = 200_000;
+    let bytes = wrong_checksums(count, |index| index);
+    let mut demux = open(&bytes).expect("open");
+    let mut read = 0;
+    while let Some(packet) = demux.read_packet().expect("read") {
+        assert_eq!(packet.timestamp().presentation(), Some(read * 4096));
+        read += 1;
+    }
+    // The last frame has no header after it: its checksum fails, so it is
+    // cut.
+    assert_eq!(read as u64, count - 1);
+    assert!(demux.damaged_tail());
+    let bound = 16 * 1024 * 1024 + 12 * bytes.len() as u64;
+    assert!(demux.looked_at() < bound, "{}", demux.looked_at());
+}
+
+#[test]
+fn a_seek_through_false_frames_looks_at_a_bounded_number_of_bytes() {
+    // Every frame says it is the first, so none is followed by its next.
+    let mut bytes = wrong_checksums(60_000, |_| 0);
+    // A largest frame of 16 MiB does not let a candidate look further.
+    for largest in [[0; 3], [0xFF; 3]] {
+        bytes[15..18].copy_from_slice(&largest);
+        let mut demux = open(&bytes).expect("open");
+        for time in [1_000_000, 100_000_000, 200_000_000] {
+            let result = demux.seek(SeekTo {
+                track: 0,
+                time,
+                end: None,
+            });
+            assert!(result.is_err(), "{result:?}");
+        }
+        assert!(
+            demux.looked_at() < 24 * 1024 * 1024,
+            "{}",
+            demux.looked_at()
+        );
+    }
+}
+
+#[test]
+fn a_seek_past_wrong_checksums_walks_to_the_frame() {
+    let bytes = wrong_checksums(60_000, |index| index);
+    let mut demux = open(&bytes).expect("open");
+    let landing = demux
+        .seek(SeekTo {
+            track: 0,
+            time: 40_000 * 4096 + 7,
+            end: None,
+        })
+        .expect("seek");
+    assert!(matches!(
+        landing.landing,
+        Landing::Packet {
+            ordinal: 40_000,
+            ..
+        }
+    ));
+    let bound = 40 * 1024 * 1024 + 12 * bytes.len() as u64;
+    assert!(demux.looked_at() < bound, "{}", demux.looked_at());
+}
+
+/// A reader that fails once, at the `fail_at`th read.
+struct Flaky {
+    inner: Cursor<Vec<u8>>,
+    reads: usize,
+    fail_at: usize,
+}
+
+impl std::io::Read for Flaky {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.reads += 1;
+        if self.reads == self.fail_at {
+            return Err(std::io::Error::other("unplugged"));
+        }
+        self.inner.read(buf)
+    }
+}
+
+impl std::io::Seek for Flaky {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(to)
+    }
+}
+
+#[test]
+fn packets_after_a_failed_read_are_the_same_packets() {
+    let (bytes, packets) = file(&[4096; 12_000], false, 0);
+    let mut failed = 0;
+    for fail_at in 1..40 {
+        let flaky = Flaky {
+            inner: Cursor::new(bytes.clone()),
+            reads: 0,
+            fail_at,
+        };
+        let Ok(mut demux) = FlacDemux::open(flaky, bytes.len() as u64) else {
+            continue;
+        };
+        let mut read = Vec::new();
+        let mut errors = 0;
+        loop {
+            match demux.read_packet() {
+                Ok(Some(packet)) => read.push(packet),
+                Ok(None) => break,
+                Err(_) => errors += 1,
+            }
+            assert!(errors < 2);
+        }
+        failed += errors;
+        assert!(read == packets, "read {fail_at}");
+    }
+    assert!(failed > 0);
+}
+
 #[test]
 fn cancel_stops_reads_and_seeks() {
     let (bytes, _) = file(&[4096, 4096], false, 0);

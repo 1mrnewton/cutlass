@@ -7,7 +7,8 @@
 //! undo step.
 
 use cutlass_model::{
-    Draft, FillChannel, MaterialRef, Normalize, SegmentId, TrackAttribute, TrackType, VoiceChange,
+    Draft, FillChannel, MaterialRef, Normalize, SegmentId, Track, TrackAttribute, TrackType,
+    VoiceChange,
 };
 use cutlass_session::Request;
 
@@ -28,6 +29,14 @@ pub const NO_SOUND_CLIP: &str = "pick a clip with sound on a lane that is not lo
 /// Said when no clip asked about takes a voice.
 pub const NO_VOICE_CLIP: &str = "a voice goes on a clip with its own sound, not a compound";
 
+/// Whether the clips on `track` can hold a sound and it is not locked.
+fn takes_sound(track: &Track) -> bool {
+    matches!(
+        track.kind,
+        TrackType::Audio | TrackType::Video | TrackType::Mixed
+    ) && !track.attribute.contains(TrackAttribute::LOCK)
+}
+
 /// Whether clip `segment_id` of `draft` can hold a sound and is on a lane
 /// that is not locked: `Some(true)` for a compound clip, `Some(false)` for
 /// any other, `None` when it cannot or is not on the timeline.
@@ -38,16 +47,11 @@ pub fn sound_clip(draft: &Draft, segment_id: &SegmentId) -> Option<bool> {
             .segments
             .iter()
             .find(|segment| &segment.id == segment_id)?;
-        let sounds = matches!(
-            track.kind,
-            TrackType::Audio | TrackType::Video | TrackType::Mixed
-        );
-        let locked = track.attribute.contains(TrackAttribute::LOCK);
         let compound = matches!(
             draft.materials.get(segment.material_id.as_str()),
             Some(MaterialRef::Draft(_))
         );
-        (sounds && !locked).then_some(compound)
+        takes_sound(track).then_some(compound)
     })
 }
 
@@ -114,12 +118,19 @@ pub fn voice_requests(
 /// the Voice changer's Apply to all.
 #[must_use]
 pub fn voice_clips(draft: &Draft) -> Vec<SegmentId> {
+    let materials = draft.materials.by_id();
     draft
         .tracks
         .iter()
+        .filter(|track| takes_sound(track))
         .flat_map(|track| &track.segments)
+        .filter(|segment| {
+            !matches!(
+                materials.get(segment.material_id.as_str()),
+                Some(MaterialRef::Draft(_))
+            )
+        })
         .map(|segment| segment.id.clone())
-        .filter(|segment_id| sound_clip(draft, segment_id) == Some(false))
         .collect()
 }
 
@@ -238,5 +249,27 @@ mod tests {
             assert_eq!(voice_requests(draft, &clips, None), Err(NO_VOICE_CLIP));
         }
         assert!(normalize_requests(draft, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_very_long_row_is_gone_through_once_for_its_voices() {
+        // Looking each clip up from the start of the row took minutes.
+        let mut draft = open().draft().clone();
+        let track = draft
+            .tracks
+            .iter_mut()
+            .find(|track| track.segments.iter().any(|clip| clip.id == "a".into()))
+            .unwrap();
+        track.segments.extend((0..100_000).map(|at| {
+            Segment::new(
+                format!("c{at}"),
+                "song",
+                TimeRange::new(10_000_000 + at * 1_000, 1_000),
+            )
+        }));
+        let started = std::time::Instant::now();
+        assert_eq!(voice_clips(&draft).len(), 100_001);
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(15), "{took:?}");
     }
 }

@@ -730,7 +730,7 @@ pub(crate) fn decode_mbs<S: Sample>(
 ) -> Result<(), CodecError> {
     let total = pic.mb_w.saturating_mul(pic.h / 16);
     let mbaff = slice.sps.mbaff && !pic.field;
-    let next = slice.group_next.as_slice();
+    let next = &slice.group_next[..];
     if !next.is_empty() && next.len() != total {
         return Err(CodecError::Malformed {
             at_bit: 0,

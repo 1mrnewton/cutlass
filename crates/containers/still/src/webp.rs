@@ -26,7 +26,12 @@ pub(crate) fn parse(data: &[u8]) -> Result<Sequence, Fail> {
         return Err(hostile(declared, available));
     }
     let form_end = 8 + usize::try_from(declared).map_err(|_| hostile(declared, available))?;
+    // Only the first chunk and those of an animation are kept, and no more of
+    // them than are read below: an empty chunk is 8 bytes of the file.
     let mut chunks = Vec::new();
+    let mut picture = false;
+    let mut anims = 0_u32;
+    let mut frames = 0_u32;
     let mut cursor = 12usize;
     while cursor < form_end {
         let chunk = match next_chunk(data, cursor, form_end)? {
@@ -37,7 +42,24 @@ pub(crate) fn parse(data: &[u8]) -> Result<Sequence, Fail> {
             validate_frame_chunks(data, &chunk)?;
         }
         cursor = chunk.next;
-        chunks.push(chunk);
+        let keep = match &chunk.fourcc {
+            b"VP8 " | b"VP8L" => {
+                picture = true;
+                false
+            }
+            b"ANIM" => {
+                anims = anims.saturating_add(1);
+                anims <= 2
+            }
+            b"ANMF" => {
+                frames = frames.saturating_add(1);
+                frames <= MAX_FRAMES + 1
+            }
+            _ => false,
+        };
+        if keep || chunks.is_empty() {
+            chunks.push(chunk);
+        }
     }
     let Some(first) = chunks.first() else {
         return Err(Fail::Bad("webp picture"));
@@ -51,13 +73,10 @@ pub(crate) fn parse(data: &[u8]) -> Result<Sequence, Fail> {
     }
     let (animated, width, height) = vp8x(data, first)?;
     if !animated {
-        if chunks.iter().any(|chunk| chunk.fourcc == *b"ANMF") {
+        if frames > 0 {
             return Err(Fail::Bad("webp anmf"));
         }
-        if !chunks
-            .iter()
-            .any(|chunk| chunk.fourcc == *b"VP8 " || chunk.fourcc == *b"VP8L")
-        {
+        if !picture {
             return Err(Fail::Bad("webp picture"));
         }
         return still(data, width, height);
@@ -82,6 +101,7 @@ fn animated_frames(
     width: u32,
     height: u32,
 ) -> Result<Sequence, Fail> {
+    let count = count_anmf(chunks);
     let mut saw_anim = false;
     let mut loop_count = None;
     let mut frames: Vec<Frame> = Vec::new();
@@ -115,7 +135,7 @@ fn animated_frames(
             .checked_add(duration)
             .ok_or_else(|| hostile(as_u64(frames.len()) + 1, u64::from(MAX_FRAMES)))?;
         let start = frames.last().map(|frame| frame.end).unwrap_or(0);
-        let end = if frames.len() + 1 == count_anmf(chunks) {
+        let end = if frames.len() + 1 == count {
             data.len()
         } else {
             chunk.next

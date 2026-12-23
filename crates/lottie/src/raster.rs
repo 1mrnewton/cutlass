@@ -9,7 +9,7 @@
 //! premultiplied "over" and is rounded to bytes, as an 8-bit GPU target is.
 
 use crate::scene::{
-    Bounds, Edge, Fill, FillRule, Gradient, GradientKind, Group, Item, Paint, Scene,
+    Bounds, Edge, Fill, FillRule, Gradient, GradientKind, Group, Item, Mask, Paint, Scene, touched,
 };
 
 /// Samples per pixel edge; a pixel has this squared.
@@ -19,15 +19,38 @@ const SAMPLES: f32 = (GRID * GRID) as f32;
 /// The scene as premultiplied RGBA bytes, row by row.
 #[must_use]
 pub fn rasterize(scene: &Scene) -> Vec<u8> {
-    draw(&scene.items, scene.width, scene.height)
+    let area = Bounds {
+        x0: 0,
+        y0: 0,
+        x1: scene.width,
+        y1: scene.height,
+    };
+    draw(&scene.items, area)
 }
 
-fn draw(items: &[Item], width: u32, height: u32) -> Vec<u8> {
-    let mut canvas = vec![0_u8; width as usize * height as usize * 4];
+/// Where the pixel `(x, y)` of the output is in a canvas of `area`, row by
+/// row from its top.
+fn place(area: Bounds, x: u32, y: u32) -> usize {
+    (y - area.y0) as usize * (area.x1 - area.x0) as usize + (x - area.x0) as usize
+}
+
+fn within(a: Bounds, b: Bounds) -> Option<Bounds> {
+    let both = Bounds {
+        x0: a.x0.max(b.x0),
+        y0: a.y0.max(b.y0),
+        x1: a.x1.min(b.x1),
+        y1: a.y1.min(b.y1),
+    };
+    (both.x0 < both.x1 && both.y0 < both.y1).then_some(both)
+}
+
+/// The part of the output in `area`.
+fn draw(items: &[Item], area: Bounds) -> Vec<u8> {
+    let mut canvas = vec![0_u8; area.area() as usize * 4];
     for item in items {
         match item {
-            Item::Fill(fill) => draw_fill(&mut canvas, width, fill),
-            Item::Group(group) => draw_group(&mut canvas, width, height, group),
+            Item::Fill(fill) => draw_fill(&mut canvas, area, fill),
+            Item::Group(group) => draw_group(&mut canvas, area, group),
         }
     }
     canvas
@@ -44,10 +67,13 @@ fn over(slot: &mut [u8], source: [f32; 4]) {
     }
 }
 
-fn draw_fill(canvas: &mut [u8], width: u32, fill: &Fill) {
-    let stride = width as usize * 4;
+fn draw_fill(canvas: &mut [u8], area: Bounds, fill: &Fill) {
+    let Some(bounds) = within(fill.bounds, area) else {
+        return;
+    };
     let solid = matches!(fill.paint, Paint::Solid(_)).then(|| shade(&fill.paint, 0.0, 0.0));
-    sample_counts(&fill.edges, fill.rule, fill.bounds, |y, x0, counts| {
+    sample_counts(&fill.edges, fill.rule, bounds, |y, x0, counts| {
+        let row = place(area, x0, y);
         // One colour over pixels alike comes to the same bytes, and a
         // shape is mostly that: the last pixel's are written again.
         let mut last: Option<(u8, [u8; 4], [u8; 4])> = None;
@@ -56,7 +82,7 @@ fn draw_fill(canvas: &mut [u8], width: u32, fill: &Fill) {
                 continue;
             }
             let x = x0 + offset as u32;
-            let at = y as usize * stride + x as usize * 4;
+            let at = (row + offset) * 4;
             let Some(slot) = canvas.get_mut(at..at + 4) else {
                 continue;
             };
@@ -78,90 +104,114 @@ fn draw_fill(canvas: &mut [u8], width: u32, fill: &Fill) {
     });
 }
 
-/// Sample counts, 0 to 16, for every pixel of `edges` over the whole
-/// output.
 /// How much of each pixel of a `width` by `height` picture `edges` fill by
 /// the non-zero rule, 0 to 255, row by row from the top.
 #[must_use]
 pub fn coverage(edges: &[Edge], width: u32, height: u32) -> Vec<u8> {
-    let mut map = coverage_map(edges, width, height);
+    let area = Bounds {
+        x0: 0,
+        y0: 0,
+        x1: width,
+        y1: height,
+    };
+    let mut map = vec![0_u8; area.area() as usize];
+    coverage_map(edges, (width, height), area, &mut map);
     for value in &mut map {
         *value = to_byte(f32::from(*value) / SAMPLES);
     }
     map
 }
 
-fn coverage_map(edges: &[Edge], width: u32, height: u32) -> Vec<u8> {
-    let mut map = vec![0_u8; width as usize * height as usize];
-    if let Some(bounds) = Bounds::of(edges, width, height) {
+/// Sample counts, 0 to 16, for every pixel of `edges` over `area` of the
+/// output, into `map`, which holds that many.
+fn coverage_map(edges: &[Edge], (width, height): (u32, u32), area: Bounds, map: &mut [u8]) {
+    map.fill(0);
+    if let Some(bounds) = Bounds::of(edges, width, height).and_then(|bounds| within(bounds, area)) {
         sample_counts(edges, FillRule::NonZero, bounds, |y, x0, counts| {
-            let at = y as usize * width as usize + x0 as usize;
+            let at = place(area, x0, y);
             if let Some(row) = map.get_mut(at..at + counts.len()) {
                 row.copy_from_slice(counts);
             }
         });
     }
-    map
 }
 
-fn draw_group(canvas: &mut [u8], width: u32, height: u32, group: &Group) {
-    let child = draw(&group.items, width, height);
+/// How much `masks` show of each pixel of `area`, one mask after another:
+/// a layer may have thousands, and only the last one's cover is kept.
+fn masked(masks: &[Mask], start: f32, area: Bounds) -> Vec<f32> {
+    let pixels = area.area() as usize;
+    let mut shown = vec![start; pixels];
+    let mut map = vec![0_u8; pixels];
+    let mut grown = Vec::new();
+    // Bounds of the part drawn are all the output a mask's cover is read
+    // for, so it need not be cut to the rest.
+    let output = (area.x1, area.y1);
+    for mask in masks {
+        coverage_map(&mask.edges, output, area, &mut map);
+        if let Some(expansion) = &mask.expansion {
+            grown.resize(pixels, 0);
+            coverage_map(&expansion.edges, output, area, &mut grown);
+        }
+        for (pixel, (value, cover)) in shown.iter_mut().zip(&map).enumerate() {
+            let mut coverage = f32::from(*cover) / SAMPLES;
+            if let Some(expansion) = &mask.expansion {
+                let extra = f32::from(grown[pixel]) / SAMPLES;
+                coverage = if expansion.grow {
+                    coverage + extra - coverage * extra
+                } else {
+                    coverage * (1.0 - extra)
+                };
+            }
+            let covered = if mask.inverted {
+                1.0 - coverage
+            } else {
+                coverage
+            };
+            *value = mask.mode.combine(*value, covered * mask.opacity);
+        }
+    }
+    shown
+}
+
+fn draw_group(canvas: &mut [u8], area: Bounds, group: &Group) {
+    let Some(part) = touched(&group.items).and_then(|bounds| within(bounds, area)) else {
+        return;
+    };
+    let child = draw(&group.items, part);
     let matte = group
         .matte
         .as_ref()
-        .map(|matte| (matte.mode, draw(&matte.items, width, height)));
-    let masks: Vec<(Vec<u8>, Option<Vec<u8>>)> = group
-        .masks
-        .iter()
-        .map(|mask| {
-            (
-                coverage_map(&mask.edges, width, height),
-                mask.expansion
-                    .as_ref()
-                    .map(|expansion| coverage_map(&expansion.edges, width, height)),
-            )
-        })
-        .collect();
-    let start = group.mask_start();
-    for (pixel, (slot, own)) in canvas
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(child.as_chunks::<4>().0)
-        .enumerate()
-    {
-        let mut factor = group.opacity;
-        if !group.masks.is_empty() {
-            let mut value = start;
-            for (mask, (map, grown)) in group.masks.iter().zip(&masks) {
-                let mut coverage = f32::from(map[pixel]) / SAMPLES;
-                if let (Some(expansion), Some(grown)) = (&mask.expansion, grown) {
-                    let extra = f32::from(grown[pixel]) / SAMPLES;
-                    coverage = if expansion.grow {
-                        coverage + extra - coverage * extra
-                    } else {
-                        coverage * (1.0 - extra)
-                    };
-                }
-                let shown = if mask.inverted {
-                    1.0 - coverage
-                } else {
-                    coverage
-                };
-                value = mask.mode.combine(value, shown * mask.opacity);
-            }
-            factor *= value;
-        }
-        if let Some((mode, matte)) = &matte {
-            let at = pixel * 4;
-            let texel = [0, 1, 2, 3].map(|channel| f32::from(matte[at + channel]) / 255.0);
-            factor *= mode.factor(texel);
-        }
-        if own[3] == 0 && own[..3].iter().all(|channel| *channel == 0) {
+        .map(|matte| (matte.mode, draw(&matte.items, part)));
+    let masks = (!group.masks.is_empty()).then(|| masked(&group.masks, group.mask_start(), part));
+    let wide = (part.x1 - part.x0) as usize;
+    for (row, own) in child.chunks_exact(wide * 4).enumerate() {
+        let at = place(area, part.x0, part.y0 + row as u32) * 4;
+        let Some(slots) = canvas.get_mut(at..at + wide * 4) else {
             continue;
+        };
+        for (column, (slot, own)) in slots
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(own.as_chunks::<4>().0)
+            .enumerate()
+        {
+            if own[3] == 0 && own[..3].iter().all(|channel| *channel == 0) {
+                continue;
+            }
+            let pixel = row * wide + column;
+            let mut factor = group.opacity;
+            if let Some(masks) = &masks {
+                factor *= masks[pixel];
+            }
+            if let Some((mode, matte)) = &matte {
+                let at = pixel * 4;
+                let texel = [0, 1, 2, 3].map(|channel| f32::from(matte[at + channel]) / 255.0);
+                factor *= mode.factor(texel);
+            }
+            let source = [0, 1, 2, 3].map(|channel| f32::from(own[channel]) / 255.0 * factor);
+            over(slot, source);
         }
-        let source = [0, 1, 2, 3].map(|channel| f32::from(own[channel]) / 255.0 * factor);
-        over(slot, source);
     }
 }
 
@@ -319,26 +369,185 @@ fn ramp(gradient: &Gradient, t: f32) -> [f32; 4] {
     if t <= first.offset {
         return first.color;
     }
-    for pair in stops.windows(2) {
-        let (a, b) = (pair[0], pair[1]);
-        if t <= b.offset {
-            let span = b.offset - a.offset;
-            let k = if span > 0.0 {
-                (t - a.offset) / span
-            } else {
-                1.0
-            };
-            return [0, 1, 2, 3]
-                .map(|channel| a.color[channel] + (b.color[channel] - a.color[channel]) * k);
-        }
+    // The first stop at or past `t`; a pixel may have hundreds to pass.
+    let past = stops.partition_point(|stop| stop.offset < t);
+    if let (Some(a), Some(b)) = (stops.get(past.wrapping_sub(1)), stops.get(past)) {
+        let span = b.offset - a.offset;
+        let k = if span > 0.0 {
+            (t - a.offset) / span
+        } else {
+            1.0
+        };
+        return [0, 1, 2, 3]
+            .map(|channel| a.color[channel] + (b.color[channel] - a.color[channel]) * k);
     }
     stops.last().map_or([0.0; 4], |last| last.color)
 }
 
 #[cfg(test)]
 mod tests {
+    /// Every group and mask on a canvas of the whole output: what the
+    /// part of it a group touches has to come to.
+    fn whole(items: &[Item], width: u32, height: u32) -> Vec<u8> {
+        let area = Bounds {
+            x0: 0,
+            y0: 0,
+            x1: width,
+            y1: height,
+        };
+        let mut canvas = vec![0_u8; area.area() as usize * 4];
+        for item in items {
+            let group = match item {
+                Item::Fill(fill) => {
+                    draw_fill(&mut canvas, area, fill);
+                    continue;
+                }
+                Item::Group(group) => group,
+            };
+            let child = whole(&group.items, width, height);
+            let matte = group
+                .matte
+                .as_ref()
+                .map(|matte| (matte.mode, whole(&matte.items, width, height)));
+            let cover = |edges: &[Edge]| -> Vec<f32> {
+                let bytes = coverage(edges, width, height);
+                bytes.iter().map(|byte| f32::from(*byte) / 255.0).collect()
+            };
+            let covers: Vec<(Vec<f32>, Option<Vec<f32>>)> = group
+                .masks
+                .iter()
+                .map(|mask| {
+                    let grown = mask.expansion.as_ref().map(|grown| cover(&grown.edges));
+                    (cover(&mask.edges), grown)
+                })
+                .collect();
+            for (pixel, slot) in canvas.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let own = &child[pixel * 4..pixel * 4 + 4];
+                if own == [0; 4] {
+                    continue;
+                }
+                let mut value = group.mask_start();
+                for (mask, (cover, grown)) in group.masks.iter().zip(&covers) {
+                    let mut shown = cover[pixel];
+                    if let (Some(expansion), Some(grown)) = (&mask.expansion, grown) {
+                        let extra = grown[pixel];
+                        shown = if expansion.grow {
+                            shown + extra - shown * extra
+                        } else {
+                            shown * (1.0 - extra)
+                        };
+                    }
+                    let shown = if mask.inverted { 1.0 - shown } else { shown };
+                    value = mask.mode.combine(value, shown * mask.opacity);
+                }
+                let mut factor = group.opacity;
+                if !group.masks.is_empty() {
+                    factor *= value;
+                }
+                if let Some((mode, matte)) = &matte {
+                    factor *= mode.factor(
+                        [0, 1, 2, 3].map(|channel| f32::from(matte[pixel * 4 + channel]) / 255.0),
+                    );
+                }
+                over(
+                    slot,
+                    [0, 1, 2, 3].map(|channel| f32::from(own[channel]) / 255.0 * factor),
+                );
+            }
+        }
+        canvas
+    }
+
+    /// A group is drawn where its items are and nowhere else, its masks
+    /// one after another, and comes to what whole canvases would.
+    #[test]
+    fn a_group_drawn_in_part_is_the_group_drawn_whole() {
+        const SIZE: u32 = 24;
+        let mut seed = 5_u32;
+        let mut next = |most: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) % most
+        };
+        // Whole pixels, so a cover is 0 or 1 and its bytes are exact.
+        let some = |next: &mut dyn FnMut(u32) -> u32| {
+            let (x, y) = (next(20) as f32 - 4.0, next(20) as f32 - 4.0);
+            square(x, y, x + 2.0 + next(12) as f32, y + 2.0 + next(12) as f32)
+        };
+        let modes = [
+            MaskMode::Add,
+            MaskMode::Subtract,
+            MaskMode::Intersect,
+            MaskMode::Lighten,
+            MaskMode::Darken,
+            MaskMode::Difference,
+        ];
+        let mut drawn = 0;
+        for round in 0..200_u32 {
+            let color = [0.5, 0.25, 1.0, 0.25 + next(4) as f32 * 0.25];
+            let content = |edges: Vec<Edge>| {
+                Bounds::of(&edges, SIZE, SIZE).map(|bounds| {
+                    Item::Fill(Fill {
+                        edges,
+                        rule: FillRule::NonZero,
+                        paint: Paint::Solid(color),
+                        bounds,
+                    })
+                })
+            };
+            let masks = (0..round % 4)
+                .map(|_| Mask {
+                    mode: modes[next(6) as usize],
+                    inverted: next(2) == 0,
+                    opacity: 0.5 + next(2) as f32 * 0.5,
+                    edges: some(&mut next),
+                    expansion: (next(3) == 0).then(|| Expansion {
+                        grow: next(2) == 0,
+                        edges: some(&mut next),
+                    }),
+                })
+                .collect();
+            let matte = (round % 3 == 0).then(|| Matte {
+                mode: [
+                    MatteMode::Alpha,
+                    MatteMode::AlphaInverted,
+                    MatteMode::Luma,
+                    MatteMode::LumaInverted,
+                ][next(4) as usize],
+                items: content(some(&mut next)).into_iter().collect(),
+            });
+            let inner = Group {
+                opacity: 0.75,
+                masks,
+                matte,
+                items: (0..2).filter_map(|_| content(some(&mut next))).collect(),
+            };
+            let outer = Group {
+                opacity: 0.5,
+                masks: Vec::new(),
+                matte: None,
+                items: content(some(&mut next))
+                    .into_iter()
+                    .chain([Item::Group(inner.clone())])
+                    .collect(),
+            };
+            let items: Vec<Item> = content(some(&mut next))
+                .into_iter()
+                .chain([Item::Group(inner), Item::Group(outer)])
+                .collect();
+            let expected = whole(&items, SIZE, SIZE);
+            drawn += usize::from(expected.iter().any(|byte| *byte != 0));
+            let scene = Scene {
+                width: SIZE,
+                height: SIZE,
+                items,
+            };
+            assert!(rasterize(&scene) == expected, "round {round}");
+        }
+        assert!(drawn > 150, "{drawn}");
+    }
+
     use super::*;
-    use crate::scene::{Mask, MaskMode, Matte, MatteMode, Stop};
+    use crate::scene::{Expansion, MaskMode, Matte, MatteMode, Stop};
 
     fn square(x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<Edge> {
         vec![

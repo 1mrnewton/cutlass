@@ -430,7 +430,11 @@ Decoder:
 - No large-scale tile decoding.
 - A frame with super resolution is not pipelined: it is parsed and
   reconstructed on one thread.
-- At most 16 frames decode at once.
+- At most 16 frames decode at once, and fewer above 4K, where their bytes
+  decide (`src/dec/decoder/budget.rs`): about 2.5 GB of frames decoding and
+  512 MB of finished ones kept back.
+- A packet that shows more than one frame may show 256 MB of samples; past
+  that it is refused with `CodecError::Limit`.
 - The decoder model info is published but no decoder model is run.
 - Scalability and timecode metadata OBUs are not read.
 - `Av1Decoder` copies every shown picture into packed bytes, a row at a time,

@@ -708,6 +708,8 @@ struct Queued {
     /// The high dynamic range metadata in force when the frame was shown.
     hdr: HdrMetadata,
     t35: Arc<[ItuT35]>,
+    /// The bytes of the picture's samples.
+    bytes: u64,
 }
 
 /// The metadata that holds from where its OBU appears to the end of the
@@ -921,12 +923,10 @@ pub struct Av1Core {
     /// Shown frames not returned yet, in output order.
     queue: VecDeque<Queued>,
     /// Frames that may still be decoding.
-    /// With their weights (see [`Self::limit_in_flight`]).
-    in_flight: Vec<(Arc<FrameJob>, usize)>,
+    /// With their weights and costs (see [`Self::limit_in_flight`]).
+    in_flight: Vec<(Arc<FrameJob>, usize, u64)>,
     /// Told by each of them when it ends.
     ended: Arc<Ended>,
-    /// The weight of the frame being started.
-    weight: usize,
     /// Frames queued before the current call.
     unit_start: usize,
     /// What the frames the current call has shown count for (see
@@ -952,7 +952,8 @@ pub struct Av1Core {
     pub frames_at_once: bool,
     /// Shown frames [`Self::decode_delayed`] may keep back (it returns
     /// earlier ones as soon as they are done); `None` (the default) keeps
-    /// back as many as there are [`Self::threads`].
+    /// back as many as there are [`Self::threads`]. Large pictures are
+    /// kept back in smaller numbers (see [`budget::DELAYED_BYTES`]).
     pub frame_delay: Option<usize>,
     /// Operating point to decode (`choose_operating_point()`); 0 by default.
     /// Set it with [`Self::select_operating_point`].
@@ -995,7 +996,6 @@ impl Av1Core {
             queue: VecDeque::new(),
             in_flight: Vec::new(),
             ended: Arc::default(),
-            weight: 0,
             unit_start: 0,
             unit_shown: 0,
             unit_jobs: Vec::new(),
@@ -1191,11 +1191,12 @@ impl Av1Core {
     }
 
     /// Returns the queued frames in order: all that are done, waiting for
-    /// those past the first `keep`.
+    /// those past the first `keep` or past [`budget::DELAYED_BYTES`].
     fn take_outputs(&mut self, keep: usize) -> R<Vec<(u64, DecodedFrame)>> {
         let mut out = Vec::new();
+        let mut bytes: u64 = self.queue.iter().map(|q| q.bytes).sum();
         while let Some(q) = self.queue.front() {
-            let r = if self.queue.len() > keep {
+            let r = if self.queue.len() > keep || bytes > budget::DELAYED_BYTES {
                 Some(q.job.wait())
             } else {
                 q.job.poll()
@@ -1205,6 +1206,7 @@ impl Av1Core {
                 Some(Ok(pic)) => {
                     let f = self.output(q, &pic);
                     out.push((q.tag, f));
+                    bytes -= q.bytes;
                     self.queue.pop_front();
                 }
                 Some(Err(e)) => {
@@ -1441,6 +1443,7 @@ impl Av1Core {
             tag,
             hdr: self.hdr,
             t35: Arc::from(t35),
+            bytes,
         });
         if rh.frame_type == KEY_FRAME {
             // Reference frame loading process (7.21) then update all slots.
@@ -1540,7 +1543,9 @@ impl Av1Core {
             self.unit_t35 = t35;
             admitted?;
         }
-        self.limit_in_flight(if banded(seq, &hdr) { 4 } else { 3 });
+        let weight = if banded(seq, &hdr) { 4 } else { 3 };
+        let cost = budget::frame_cost(shown_bytes(seq, &hdr), hdr.upscaled_width, hdr.frame_height);
+        self.limit_in_flight(weight, cost);
         self.reclaim_pictures();
         // The parse waits for the motion fields of the references it
         // projects and the segment ids of the primary reference.
@@ -1595,7 +1600,7 @@ impl Av1Core {
         self.unit_jobs.retain(|j| !matches!(j.poll(), Some(Ok(_))));
         self.unit_jobs.push(job.clone());
         if !job.is_done() {
-            self.in_flight.push((job.clone(), self.weight));
+            self.in_flight.push((job.clone(), weight, cost));
         }
         self.store_frame(seq, &hdr, job, cdf_out, data_out, tag);
         Ok(())
@@ -1680,6 +1685,7 @@ impl Av1Core {
                 tag,
                 hdr: self.hdr,
                 t35: Arc::clone(&t35),
+                bytes: shown_bytes(seq, hdr),
             });
         }
         if hdr.refresh_frame_flags != 0 {
@@ -1753,15 +1759,17 @@ impl Av1Core {
         self.px16.collect();
     }
 
-    /// Waits until a frame of weight `w` (see [`IN_FLIGHT_WEIGHT`]) may
+    /// Waits until a frame of weight `w` (see [`IN_FLIGHT_WEIGHT`]) that
+    /// takes `cost` bytes (see [`budget::frame_cost`]) may
     /// start: until fewer frames are decoding than the threads allow (as
     /// many as the threads, at least 2, at most [`MAX_IN_FLIGHT`]), and
-    /// the weights of those decoding come to at most
-    /// `IN_FLIGHT_WEIGHT - w`.
-    fn limit_in_flight(&mut self, w: usize) {
-        let full = |f: &[(Arc<FrameJob>, usize)]| {
+    /// the weights and costs of those decoding leave room for its own in
+    /// `IN_FLIGHT_WEIGHT` and [`budget::IN_FLIGHT_BYTES`].
+    fn limit_in_flight(&mut self, w: usize, cost: u64) {
+        let full = |f: &[(Arc<FrameJob>, usize, u64)]| {
             f.len() >= self.threads.clamp(2, MAX_IN_FLIGHT)
-                || f.iter().map(|&(_, w)| w).sum::<usize>() + w > IN_FLIGHT_WEIGHT
+                || f.iter().map(|&(_, w, _)| w).sum::<usize>() + w > IN_FLIGHT_WEIGHT
+                || !budget::has_room(f.iter().map(|&(_, _, c)| c), cost)
         };
         // Whichever frame ends first makes room, not only the oldest: a
         // later one often ends before it.
@@ -1770,7 +1778,7 @@ impl Av1Core {
             // the look moves the count past it (a job counts once its
             // result is in).
             let seen = *lock(&self.ended.n);
-            self.in_flight.retain(|(j, _)| !j.is_done());
+            self.in_flight.retain(|(j, ..)| !j.is_done());
             if !full(&self.in_flight) {
                 break;
             }
@@ -1785,7 +1793,6 @@ impl Av1Core {
             }
             prof::add(prof::WAIT_OUT, t);
         }
-        self.weight = w;
     }
 }
 

@@ -24,7 +24,8 @@ use super::super::recon::Scratch;
 use super::super::tile::{ReconLog, lr_unit_span};
 use super::super::types::MiInfo;
 use super::{
-    PicturePixel, R, RefHeaderState, Spares, TileBufs, decode_tile, decode_tiles, lock, malformed,
+    PicturePixel, R, RefHeaderState, Spares, TileBufs, budget, decode_tile, decode_tiles, lock,
+    malformed, shown_bytes,
 };
 
 /// A frame state, a picture and tile buffers a helper decodes tiles into.
@@ -483,7 +484,8 @@ pub(super) fn decode_tiles_threaded<P: PicturePixel>(
 }
 
 /// Up to `want` shells for the frame of `fs`, within the decoder's
-/// budget of `threads - 1` lent at once.
+/// budget of `threads - 1` lent at once, or fewer large ones (see
+/// [`budget::shells`]).
 fn take_shells<P: Pixel>(
     seq: &SequenceHeader,
     hdr: &FrameHeader,
@@ -493,10 +495,15 @@ fn take_shells<P: Pixel>(
     want: usize,
     threads: usize,
 ) -> Vec<TileShell<P>> {
+    let most = threads.saturating_sub(1).min(budget::shells(
+        shown_bytes(seq, hdr),
+        hdr.upscaled_width,
+        hdr.frame_height,
+    ));
     let mut pooled = Vec::new();
     let n = {
         let mut sp = lock(spares);
-        let n = want.min(threads.saturating_sub(1).saturating_sub(sp.tile_shells_out));
+        let n = want.min(most.saturating_sub(sp.tile_shells_out));
         sp.tile_shells_out += n;
         while pooled.len() < n {
             let Some(sh) = sp.tile_shells.pop() else {

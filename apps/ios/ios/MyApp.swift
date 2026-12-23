@@ -10,6 +10,8 @@ import SwiftUI
         do {
             try start(root: Places.root)
             setAiDevice(device: AIDevice.name)
+            let root = Places.root
+            Task.detached(priority: .utility) { Places.keepRemadeOutOfBackups(root: root) }
         } catch {
             Logger(subsystem: "cutlass", category: "app").error("\(error.localizedDescription)")
         }

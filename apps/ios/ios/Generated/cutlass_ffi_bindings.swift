@@ -2225,6 +2225,16 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func makePicked(clipId: String, progress: JobProgress) throws 
     
     /**
+     * How many mattes an export has to make before its frames, and the
+     * features whose models to download first: Remove BG on clips inside
+     * a template or a compound clip, which have no panel to make them
+     * from. Before an export ask with `for_export` true, which closes a
+     * compound open for editing, as the export does; after a template's
+     * places are filled, with it false.
+     */
+    func mattesDue(forExport: Bool) throws  -> MattesDue
+    
+    /**
      * The clip's Remove BG; nil when it is not a video or a photo.
      */
     func removeBgState(clipId: String) throws  -> RemoveBgState?
@@ -2265,6 +2275,14 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
      * Stop the item following its track, one undo step.
      */
     func stopFollowing(itemId: String) throws 
+    
+    /**
+     * Make the mattes [`Self::mattes_due`] counts, one after another;
+     * none due does nothing. Slow, and it needs their models: call it off
+     * the main thread. Nothing in the draft changes: each clip is cut
+     * once its matte is made. Stopped or failed, it keeps those it made.
+     */
+    func sweepMattes(forExport: Bool, progress: JobProgress) throws 
     
     /**
      * The box around the object tapped at canvas `x`, `y` in the video
@@ -5638,6 +5656,24 @@ nonisolated open func makePicked(clipId: String, progress: JobProgress)throws   
 }
     
     /**
+     * How many mattes an export has to make before its frames, and the
+     * features whose models to download first: Remove BG on clips inside
+     * a template or a compound clip, which have no panel to make them
+     * from. Before an export ask with `for_export` true, which closes a
+     * compound open for editing, as the export does; after a template's
+     * places are filled, with it false.
+     */
+nonisolated open func mattesDue(forExport: Bool)throws  -> MattesDue  {
+    return try  FfiConverterTypeMattesDue_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_mattes_due(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(forExport),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The clip's Remove BG; nil when it is not a video or a photo.
      */
 nonisolated open func removeBgState(clipId: String)throws  -> RemoveBgState?  {
@@ -5737,6 +5773,22 @@ nonisolated open func stopFollowing(itemId: String)throws   {try rustCallWithErr
     uniffi_cutlass_ffi_bindings_fn_method_editor_stop_following(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(itemId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Make the mattes [`Self::mattes_due`] counts, one after another;
+     * none due does nothing. Slow, and it needs their models: call it off
+     * the main thread. Nothing in the draft changes: each clip is cut
+     * once its matte is made. Stopped or failed, it keeps those it made.
+     */
+nonisolated open func sweepMattes(forExport: Bool, progress: JobProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_sweep_mattes(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(forExport),
+        FfiConverterTypeJobProgress_lower(progress),uniffiCallStatus
     )
 }
 }
@@ -12597,6 +12649,75 @@ nonisolated public func FfiConverterTypeMastering_lift(_ buf: RustBuffer) throws
 #endif
 nonisolated public func FfiConverterTypeMastering_lower(_ value: Mastering) -> RustBuffer {
     return FfiConverterTypeMastering.lower(value)
+}
+
+
+/**
+ * What an export has to cut out before its frames.
+ */
+nonisolated public struct MattesDue: Equatable, Hashable {
+    /**
+     * The mattes the movie draws with that the project lacks.
+     */
+    public var count: UInt32
+    /**
+     * The features whose models are not on this phone yet.
+     */
+    public var needs: [PickFeature]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The mattes the movie draws with that the project lacks.
+         */count: UInt32, 
+        /**
+         * The features whose models are not on this phone yet.
+         */needs: [PickFeature]) {
+        self.count = count
+        self.needs = needs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension MattesDue: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeMattesDue: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MattesDue {
+        return
+            try MattesDue(
+                count: FfiConverterUInt32.read(from: &buf), 
+                needs: FfiConverterSequenceTypePickFeature.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MattesDue, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.count, into: &buf)
+        FfiConverterSequenceTypePickFeature.write(value.needs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeMattesDue_lift(_ buf: RustBuffer) throws -> MattesDue {
+    return try FfiConverterTypeMattesDue.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeMattesDue_lower(_ value: MattesDue) -> RustBuffer {
+    return FfiConverterTypeMattesDue.lower(value)
 }
 
 
@@ -23443,6 +23564,31 @@ nonisolated fileprivate struct FfiConverterSequenceTypeWave: FfiConverterRustBuf
         return seq
     }
 }
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterSequenceTypePickFeature: FfiConverterRustBuffer {
+    typealias SwiftType = [PickFeature]
+
+    public static func write(_ value: [PickFeature], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePickFeature.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PickFeature] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PickFeature]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePickFeature.read(from: &buf))
+        }
+        return seq
+    }
+}
 /**
  * What `side` offers a clip, in order after None; a `title` also takes
  * the animations that move its letters, and alone takes a loop.
@@ -23738,6 +23884,21 @@ nonisolated public func focusAfterSelect(lanes: [Lane], previous: RowGroup?, cli
         FfiConverterSequenceTypeLane.lower(lanes),
         FfiConverterOptionTypeRowGroup.lower(previous),
         FfiConverterOptionString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+/**
+ * The folders in the Cutlass folder at `root` whose files can be
+ * downloaded or made again: the cache, the models, the proxies, the logs
+ * and the downloaded content. A phone keeps them out of the person's
+ * backups, which are for the projects, templates, presets, stickers and
+ * settings: the models alone are gigabytes.
+ */
+nonisolated public func foldersMadeAgain(root: String) -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_folders_made_again(
+        FfiConverterString.lower(root),uniffiCallStatus
     )
 })
 }
@@ -25079,6 +25240,9 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_focus_after_select() != 38696) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_folders_made_again() != 8698) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_func_graph_curves() != 9398) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -25988,6 +26152,9 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_make_picked() != 16434) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_mattes_due() != 23026) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_remove_bg_state() != 65386) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -26007,6 +26174,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_stop_following() != 19851) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_sweep_mattes() != 6024) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_tap_track_box() != 41214) {

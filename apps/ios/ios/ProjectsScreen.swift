@@ -1,3 +1,4 @@
+import OSLog
 import SwiftUI
 
 /// The two paths the app hands to Rust. Rust lays out everything under the
@@ -10,6 +11,27 @@ enum Places {
     static let bundle = Bundle.main.resourceURL?.path(percentEncoded: false) ?? root
     /// Where the system keeps the faces text can be set in.
     nonisolated static let fontFolders = ["/System/Library/Fonts"]
+
+    /// Keep what can be downloaded or made again out of the person's
+    /// iCloud and computer backups: the models are gigabytes, and the
+    /// free iCloud tier holds five. Projects, templates, presets,
+    /// stickers and settings stay in. Rust names the folders. Done at
+    /// each launch, off the main thread, as the mark sits on the folder
+    /// and a folder made later has none yet.
+    nonisolated static func keepRemadeOutOfBackups(root: String) {
+        for path in foldersMadeAgain(root: root) {
+            guard FileManager.default.fileExists(atPath: path) else { continue }
+            var folder = URL(filePath: path, directoryHint: .isDirectory)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            do {
+                try folder.setResourceValues(values)
+            } catch {
+                Logger(subsystem: "cutlass", category: "app")
+                    .error("backup mark on \(folder.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
 }
 
 /// The whole app: the home screen, with one open project in the editor as a

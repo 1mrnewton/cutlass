@@ -1935,6 +1935,29 @@ pub fn start(root: String) -> Result<(), EditorError> {
     Ok(())
 }
 
+/// The folders in the Cutlass folder at `root` whose files can be
+/// downloaded or made again: the cache, the models, the proxies, the logs
+/// and the downloaded content. A phone keeps them out of the person's
+/// backups, which are for the projects, templates, presets, stickers and
+/// settings: the models alone are gigabytes.
+#[uniffi::export]
+#[must_use]
+pub fn folders_made_again(root: String) -> Vec<String> {
+    let Ok(home) = Home::at(root) else {
+        return Vec::new();
+    };
+    [
+        home.cache(),
+        home.models(),
+        home.proxies(),
+        home.logs(),
+        home.content(),
+    ]
+    .iter()
+    .map(|folder| folder.display().to_string())
+    .collect()
+}
+
 /// The pixels on a side of a picker tile [`draw_tiles`] draws.
 #[uniffi::export]
 #[must_use]
@@ -4077,6 +4100,50 @@ mod tests {
         Editor, LaneKind, create_project, delete_project, delete_template, duplicate_project,
         list_projects, list_templates, rename_project, save_as_template, start, use_template,
     };
+
+    #[test]
+    fn what_can_be_made_again_is_named_for_a_phone_to_keep_out_of_backups() {
+        let temp = Temp::new();
+        let root = PathBuf::from(temp.root());
+        let home = cutlass_ffi::Home::at(&root).unwrap();
+        let folders: Vec<PathBuf> = super::folders_made_again(temp.root())
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
+        // Model weights, thumbnails and renders, proxies, logs, sticker sets.
+        let names: Vec<_> = folders
+            .iter()
+            .map(|folder| folder.strip_prefix(&root).unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            names,
+            ["Cache", "Models", "Proxies", "Logs", "Content"].map(PathBuf::from)
+        );
+        assert!(folders.contains(&home.models()));
+        assert!(home.thumbnails().starts_with(&folders[0]));
+        // What a person made stays in the backup: none of it is in, or is,
+        // a folder left out.
+        for kept in [
+            home.projects(),
+            home.templates(),
+            home.stickers(),
+            home.fonts(),
+            home.settings_file(),
+            home.text_presets_file(),
+            home.colour_presets_file(),
+            home.effect_presets(),
+            home.downloads(),
+        ] {
+            assert!(
+                !folders.iter().any(|folder| kept.starts_with(folder)),
+                "{}",
+                kept.display()
+            );
+        }
+        assert_ne!(folders[0], root);
+        // A root that is not a whole path names nothing.
+        assert!(super::folders_made_again("Cutlass".to_owned()).is_empty());
+    }
 
     struct Temp(PathBuf);
 

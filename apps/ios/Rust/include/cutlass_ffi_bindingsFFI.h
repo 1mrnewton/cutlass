@@ -1370,6 +1370,11 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_following(uint64_t ptr, 
 void uniffi_cutlass_ffi_bindings_fn_method_editor_make_picked(uint64_t ptr, RustBuffer clip_id, uint64_t progress, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_MATTES_DUE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_MATTES_DUE
+RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_mattes_due(uint64_t ptr, int8_t for_export, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_REMOVE_BG_STATE
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_REMOVE_BG_STATE
 RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_remove_bg_state(uint64_t ptr, RustBuffer clip_id, RustCallStatus *_Nonnull out_status
@@ -1403,6 +1408,11 @@ void uniffi_cutlass_ffi_bindings_fn_method_editor_set_remove_bg_edge(uint64_t pt
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_STOP_FOLLOWING
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_STOP_FOLLOWING
 void uniffi_cutlass_ffi_bindings_fn_method_editor_stop_following(uint64_t ptr, RustBuffer item_id, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SWEEP_MATTES
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SWEEP_MATTES
+void uniffi_cutlass_ffi_bindings_fn_method_editor_sweep_mattes(uint64_t ptr, int8_t for_export, uint64_t progress, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_TAP_TRACK_BOX
@@ -2144,6 +2154,11 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_func_fling_step(double velocity, doubl
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_FOCUS_AFTER_SELECT
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_FOCUS_AFTER_SELECT
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_focus_after_select(RustBuffer lanes, RustBuffer previous, RustBuffer clip_id, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_FOLDERS_MADE_AGAIN
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_FOLDERS_MADE_AGAIN
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_folders_made_again(RustBuffer root, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_GRAPH_CURVES
@@ -3110,6 +3125,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_fling_step(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_FOCUS_AFTER_SELECT
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_FOCUS_AFTER_SELECT
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_focus_after_select(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_FOLDERS_MADE_AGAIN
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_FOLDERS_MADE_AGAIN
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_folders_made_again(void
     
 );
 #endif
@@ -4931,6 +4952,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_make_picked(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_MATTES_DUE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_MATTES_DUE
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_mattes_due(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_REMOVE_BG_STATE
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_REMOVE_BG_STATE
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_remove_bg_state(void
@@ -4970,6 +4997,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_remove_bg_edge(v
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_STOP_FOLLOWING
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_STOP_FOLLOWING
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_stop_following(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SWEEP_MATTES
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SWEEP_MATTES
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_sweep_mattes(void
     
 );
 #endif

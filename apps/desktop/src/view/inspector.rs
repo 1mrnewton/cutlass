@@ -533,10 +533,17 @@ fn speech_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, captio
     }
     let speed = f64::from(shell.speech_speed());
     let range = f64::from(crate::shell::SPEECH_SLOWEST)..=f64::from(crate::shell::SPEECH_FASTEST);
-    if let Some(value) = slider(ui, state, "speech speed", "Speed", speed, range, |value| {
+    let moved = slider(ui, state, "speech speed", "Speed", speed, range, |value| {
         format!("{value:.1}x")
-    }) {
-        shell.set_speech_speed(value as f32);
+    });
+    // The settings file is written when the slider is let go, not for
+    // every value a drag passes.
+    let held = ui.input(|input| input.pointer.any_down());
+    match moved {
+        Some(value) if held => shell.hold_speech_speed(value as f32),
+        Some(value) => shell.set_speech_speed(value as f32),
+        None if !held => shell.keep_speech_speed(),
+        None => {}
     }
     if preview {
         let id = shell.speech_voice().id;

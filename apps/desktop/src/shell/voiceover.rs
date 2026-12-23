@@ -168,7 +168,31 @@ impl Shell {
     /// Pick a speed and keep it for the next launch.
     pub fn set_speech_speed(&mut self, speed: f32) {
         let speed = speed.clamp(SLOWEST, FASTEST);
+        // A held speed is already in the settings and not yet in the file.
+        if std::mem::take(&mut self.speech_speed_held) && self.settings.voice.speed == speed {
+            self.save_settings();
+            return;
+        }
         self.update_settings(|settings| settings.voice.speed = speed);
+    }
+
+    /// Take a speed from a slider that is still held. It is used at once
+    /// and written to the settings file by [`Self::keep_speech_speed`] when
+    /// the slider is let go: each settings write waits for the disk, so a
+    /// drag is one write and not one for every value it passes.
+    pub fn hold_speech_speed(&mut self, speed: f32) {
+        let speed = speed.clamp(SLOWEST, FASTEST);
+        if self.settings.voice.speed != speed {
+            self.settings.voice.speed = speed;
+            self.speech_speed_held = true;
+        }
+    }
+
+    /// Write a held speed to the settings file. Nothing held writes nothing.
+    pub fn keep_speech_speed(&mut self) {
+        if std::mem::take(&mut self.speech_speed_held) {
+            self.save_settings();
+        }
     }
 
     /// What the selected clip would say: one line for a text clip, one per
@@ -420,6 +444,55 @@ mod tests {
         assert_eq!(desktop.settings.voice.voice, "af_heart");
         desktop.update_settings(|settings| settings.voice.speed = 0.0);
         assert_eq!(desktop.speech_speed(), SLOWEST);
+    }
+
+    #[test]
+    fn a_held_speed_slider_writes_the_settings_once_when_it_is_let_go() {
+        let folder =
+            std::env::temp_dir().join(format!("cutlass-held-speed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("settings.json");
+        let mut desktop = shell();
+        desktop.keep_settings_file(file.clone(), 0);
+        desktop.set_speech_speed(1.5);
+        let generation = |file: &std::path::Path| cutlass_settings::load(file).unwrap().generation;
+        assert_eq!(generation(&file), 1);
+        // Forty values pass under the pointer: each is the speed spoken at
+        // once, and none is a write.
+        for step in 0..40_u8 {
+            desktop.hold_speech_speed(0.6 + f32::from(step) * 0.01);
+            assert_eq!(generation(&file), 1);
+        }
+        assert_eq!(desktop.speech_speed(), 0.6 + 39.0 * 0.01);
+        // Let go: one write, with the last value. Nothing held, no write.
+        desktop.keep_speech_speed();
+        assert_eq!(generation(&file), 2);
+        let kept = cutlass_settings::load(&file).unwrap().settings;
+        assert_eq!(kept.voice.speed, 0.6 + 39.0 * 0.01);
+        desktop.keep_speech_speed();
+        assert_eq!(generation(&file), 2);
+        // A value typed while one is held, the same or another, is written.
+        desktop.hold_speech_speed(1.2);
+        desktop.set_speech_speed(1.2);
+        assert_eq!(generation(&file), 3);
+        desktop.hold_speech_speed(1.3);
+        desktop.set_speech_speed(1.4);
+        assert_eq!(generation(&file), 4);
+        desktop.keep_speech_speed();
+        assert_eq!(generation(&file), 4);
+        assert_eq!(
+            cutlass_settings::load(&file).unwrap().settings.voice.speed,
+            1.4
+        );
+        // Another setting saved during a drag carries the held speed.
+        desktop.hold_speech_speed(0.9);
+        desktop.update_settings(|settings| settings.step_cap = 9);
+        assert_eq!(
+            cutlass_settings::load(&file).unwrap().settings.voice.speed,
+            0.9
+        );
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// Half a second of silence as a sound file.

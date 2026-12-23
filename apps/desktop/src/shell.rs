@@ -968,6 +968,9 @@ pub struct Shell {
     settings: Settings,
     /// Where the settings are saved, and the generation on disk.
     settings_file: Option<(PathBuf, u64)>,
+    /// The speech speed in the settings is a held slider's, not yet in the
+    /// file.
+    speech_speed_held: bool,
     /// The looks saved with "Save as preset", and their file.
     saved_looks: cutlass_editor::LookShelf,
     /// Where the colour presets are kept, and the ones read from it.
@@ -1240,6 +1243,7 @@ impl Shell {
             bars_cache: RefCell::new(None),
             settings,
             settings_file: None,
+            speech_speed_held: false,
             saved_looks: cutlass_editor::LookShelf::default(),
             grades_file: None,
             saved_grades: Vec::new(),
@@ -1590,10 +1594,6 @@ impl Shell {
         self.settings_file = Some((path, generation));
     }
 
-    /// Read and save the looks kept with "Save as preset" at `path` from
-    /// now on. A file that is not there yet holds none.
-    pub fn keep_presets_file(&mut self, path: PathBuf) {
-        self.saved_looks = cutlass_editor::LookShelf::open(path);
     /// Where a settings file that did not read was moved to, for the
     /// window to say once. Whichever program found the file wrote the place
     /// into the settings; it is taken out here, and out of the file.
@@ -1603,6 +1603,10 @@ impl Shell {
         Some(aside)
     }
 
+    /// Read and save the looks kept with "Save as preset" at `path` from
+    /// now on. A file that is not there yet holds none.
+    pub fn keep_presets_file(&mut self, path: PathBuf) {
+        self.saved_looks = cutlass_editor::LookShelf::open(path);
     }
 
     /// Read and save the colour presets at `path` from now on. A file that
@@ -2418,6 +2422,8 @@ impl Shell {
     /// The app is ending: write what is not saved. When that fails, `retry`
     /// is given the reason and says whether to try once more.
     pub fn save_at_exit(&mut self, mut retry: impl FnMut(&str) -> bool) {
+        // A slider still held when the app ends.
+        self.keep_speech_speed();
         while self.unsaved() {
             let Err(error) = self.save() else {
                 return;
@@ -13326,12 +13332,6 @@ mod tests {
     }
 
     #[test]
-    fn opening_a_project_notes_it_as_recent_and_says_when_the_last_app_did_not_close() {
-        let temp = Temp::new();
-        let elsewhere = temp.path.join("elsewhere");
-        std::fs::create_dir_all(&elsewhere).unwrap();
-        draft_only(&elsewhere);
-    #[test]
     fn a_window_says_once_that_another_program_moved_a_damaged_settings_file() {
         let temp = Temp::new();
         let file = temp.path.join("settings.json");
@@ -13362,6 +13362,12 @@ mod tests {
         assert!(aside.is_file());
     }
 
+    #[test]
+    fn opening_a_project_notes_it_as_recent_and_says_when_the_last_app_did_not_close() {
+        let temp = Temp::new();
+        let elsewhere = temp.path.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        draft_only(&elsewhere);
         let settings_file = temp.path.join("settings").join("settings.json");
         let mut desktop = shell();
         desktop.keep_settings_file(settings_file.clone(), 0);

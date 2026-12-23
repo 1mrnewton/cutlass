@@ -64,9 +64,16 @@ pub struct AudioDecoder {
     layout: ChannelLayout,
     format: SampleFormat,
     /// What the transform writes, which may differ from `format`.
-    float_out: bool,
-    rate: u32,
+    written: Written,
     timescale: u32,
+}
+
+/// The PCM a decoder transform writes.
+#[derive(Clone, Copy)]
+struct Written {
+    /// `f32` samples, else 16-bit.
+    float: bool,
+    rate: u32,
 }
 
 pub struct AudioEncoder {
@@ -97,19 +104,19 @@ pub fn open_decoder(params: &CodecParams) -> Result<Box<dyn Decoder>, CodecError
     let mut transform = Transform::new(mft, false, None).map_err(|_| decline())?;
     let input = aac_type(params.sample_rate, layout.len(), &config, None).map_err(|_| decline())?;
     com::set_input_type(transform.mft(), &input).map_err(|_| decline())?;
-    let float_out =
-        choose_pcm(transform.mft(), format == SampleFormat::F32).map_err(|_| decline())?;
-    let rate = com::output_current_type(transform.mft())
-        .ok()
-        .and_then(|current| com::get_u32(&current, &com::MF_MT_AUDIO_SAMPLES_PER_SECOND))
-        .unwrap_or(params.sample_rate);
+    let written = choose_pcm(
+        transform.mft(),
+        format == SampleFormat::F32,
+        params.sample_rate,
+        layout.len(),
+    )
+    .map_err(|_| decline())?;
     transform.start().map_err(|_| decline())?;
     Ok(Box::new(AudioDecoder {
         transform,
         layout,
         format,
-        float_out,
-        rate,
+        written,
         timescale: params.sample_rate,
     }))
 }
@@ -156,20 +163,28 @@ impl Decoder for AudioDecoder {
             to_hns(packet.duration, self.timescale),
         )
         .map_err(|_| malformed())?;
+        let mut written = vec![self.written];
+        let want_float = self.format == SampleFormat::F32;
+        let channels = self.layout.len();
         let samples = self
             .transform
-            .feed(&sample, &mut no_change)
+            .feed(&sample, &mut |mft| {
+                next_pcm(mft, want_float, channels, &mut written)
+            })
             .map_err(|_| malformed())?;
-        self.outputs(&samples)
+        self.outputs(&samples, &written)
     }
 
     fn drain(&mut self) -> Result<Vec<Output>, CodecError> {
         com::enter()?;
+        let mut written = vec![self.written];
+        let want_float = self.format == SampleFormat::F32;
+        let channels = self.layout.len();
         let samples = self
             .transform
-            .drain(&mut no_change)
+            .drain(&mut |mft| next_pcm(mft, want_float, channels, &mut written))
             .map_err(|_| malformed())?;
-        self.outputs(&samples)
+        self.outputs(&samples, &written)
     }
 
     fn reset(&mut self) {
@@ -180,14 +195,24 @@ impl Decoder for AudioDecoder {
 }
 
 impl AudioDecoder {
-    fn outputs(&self, samples: &[Taken]) -> Result<Vec<Output>, CodecError> {
+    /// The sound in `samples`, each read by the type it came out under. The
+    /// last of `written` holds from here on.
+    fn outputs(
+        &mut self,
+        samples: &[Taken],
+        written: &[Written],
+    ) -> Result<Vec<Output>, CodecError> {
+        if let Some(last) = written.last() {
+            self.written = *last;
+        }
         let mut out = Vec::with_capacity(samples.len());
-        for Taken { sample, .. } in samples {
+        for Taken { sample, changes } in samples {
+            let written = written.get(*changes).ok_or_else(malformed)?;
             let bytes = com::sample_bytes(sample).map_err(|_| malformed())?;
             if bytes.is_empty() {
                 continue;
             }
-            let pcm = self.pcm(&bytes)?;
+            let pcm = self.pcm(&bytes, *written)?;
             let pts = com::sample_time(sample).map_or(0, |time| from_hns(time, self.timescale));
             out.push(Output::Audio(AudioOutput {
                 pcm,
@@ -201,8 +226,8 @@ impl AudioDecoder {
         Ok(out)
     }
 
-    fn pcm(&self, bytes: &[u8]) -> Result<Pcm, CodecError> {
-        let floats: Vec<f32> = if self.float_out {
+    fn pcm(&self, bytes: &[u8], written: Written) -> Result<Pcm, CodecError> {
+        let floats: Vec<f32> = if written.float {
             bytes
                 .as_chunks::<4>()
                 .0
@@ -222,10 +247,10 @@ impl AudioDecoder {
                 if floats.iter().any(|sample| !sample.is_finite()) {
                     return Err(malformed());
                 }
-                Pcm::from_f32(self.rate, self.layout.clone(), floats)
+                Pcm::from_f32(written.rate, self.layout.clone(), floats)
             }
             SampleFormat::I16 => Pcm::from_i16(
-                self.rate,
+                written.rate,
                 self.layout.clone(),
                 floats.into_iter().map(to_i16).collect(),
             ),
@@ -428,16 +453,42 @@ fn pcm_type(rate: u32, channels: u32) -> Result<Com, Hresult> {
     Ok(kind)
 }
 
+/// Answer a stream change: what is written from here on goes at the end of
+/// `written`.
+fn next_pcm(
+    mft: &Com,
+    want_float: bool,
+    channels: usize,
+    written: &mut Vec<Written>,
+) -> Result<(), Hresult> {
+    let rate = written.last().map_or(0, |last| last.rate);
+    written.push(choose_pcm(mft, want_float, rate, channels)?);
+    Ok(())
+}
+
 /// Take `f32` output when the decoder offers it and the caller wants it,
-/// else 16-bit PCM. Returns whether the output is `f32`.
-fn choose_pcm(mft: &Com, want_float: bool) -> Result<bool, Hresult> {
+/// else 16-bit PCM. `rate` stands in for a type that names none.
+///
+/// Only a type of `channels` channels is taken: the decoder also offers a
+/// stereo fold-down of more
+/// (<https://learn.microsoft.com/en-us/windows/win32/medfound/aac-decoder>),
+/// and one count's samples cannot be read as another's. With none, opening
+/// leaves the stream to the Rust decoder, and a stream that changes its
+/// count part way is an error there.
+fn choose_pcm(mft: &Com, want_float: bool, rate: u32, channels: usize) -> Result<Written, Hresult> {
     let mut index = 0;
     let mut pcm = None;
+    let mut float = None;
     while let Some(kind) = com::output_available_type(mft, index)? {
+        index += 1;
+        let count = com::get_u32(&kind, &com::MF_MT_AUDIO_NUM_CHANNELS);
+        if count.is_some_and(|count| usize::try_from(count) != Ok(channels)) {
+            continue;
+        }
         match com::get_guid(&kind, &com::MF_MT_SUBTYPE) {
             Some(subtype) if subtype == com::MF_AUDIO_FORMAT_FLOAT && want_float => {
-                com::set_output_type(mft, &kind)?;
-                return Ok(true);
+                float = Some(kind);
+                break;
             }
             Some(subtype)
                 if subtype == PCM
@@ -447,11 +498,15 @@ fn choose_pcm(mft: &Com, want_float: bool) -> Result<bool, Hresult> {
             }
             _ => {}
         }
-        index += 1;
     }
-    let kind = pcm.ok_or(com::MF_E_NO_MORE_TYPES)?;
+    let is_float = float.is_some();
+    let kind = float.or(pcm).ok_or(com::MF_E_NO_MORE_TYPES)?;
     com::set_output_type(mft, &kind)?;
-    Ok(false)
+    let current = com::output_current_type(mft).unwrap_or(kind);
+    Ok(Written {
+        float: is_float,
+        rate: com::get_u32(&current, &com::MF_MT_AUDIO_SAMPLES_PER_SECOND).unwrap_or(rate),
+    })
 }
 
 /// The AudioSpecificConfig, from itself or from an `esds` ES descriptor.
@@ -583,7 +638,7 @@ fn aac_only(codec: CodecId) -> Result<(), CodecError> {
     }
 }
 
-/// An audio transform does not change its output type mid-stream here.
+/// The encoder's output type is the one it was given.
 fn no_change(_mft: &Com) -> Result<(), Hresult> {
     Ok(())
 }

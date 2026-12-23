@@ -81,6 +81,7 @@ struct AppScreen: View {
         .task { await GapsBenchB.run() }
         .task { await CoreMLBench.run() }
         .task { await PreviewBench.run() }
+        .task { await PhotoBench.run() }
         #endif
     }
 }

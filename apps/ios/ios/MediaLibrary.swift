@@ -274,7 +274,8 @@ enum LibraryFile {
 
         let type = UTType(resource.uniformTypeIdentifier)
         if type?.conforms(to: .jpeg) == true || type?.conforms(to: .png) == true { return file }
-        return try jpeg(from: file)
+        // Decoding and coding a photo takes a tenth of a second or more.
+        return try await Task.detached(priority: .userInitiated) { try jpeg(from: file) }.value
     }
 
     /// The file that stands for `asset` as it looks now: the edited version
@@ -303,7 +304,7 @@ enum LibraryFile {
 
     /// Write `file` again as JPEG beside it, keeping its orientation, and
     /// drop the original.
-    private static func jpeg(from file: URL) throws -> URL {
+    nonisolated private static func jpeg(from file: URL) throws -> URL {
         let out = file.deletingPathExtension().appendingPathExtension("jpg")
         guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
               let sink = CGImageDestinationCreateWithURL(out as CFURL, UTType.jpeg.identifier as CFString, 1, nil)

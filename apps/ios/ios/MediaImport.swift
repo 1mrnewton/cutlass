@@ -42,7 +42,7 @@ nonisolated func scratchFolder() throws -> URL {
     return folder
 }
 
-struct ImportFailure: LocalizedError {
+nonisolated struct ImportFailure: LocalizedError {
     let errorDescription: String?
     init(_ message: String) { errorDescription = message }
 }

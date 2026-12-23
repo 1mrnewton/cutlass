@@ -384,12 +384,15 @@ private struct StylesTab: View {
             if part == .presets {
                 TextPresetRow(model: model, clip: clip)
                     .frame(height: 84 + 44, alignment: .top)
+                    .sliderRoom(2, more: 44)
             } else if let style {
                 if part == .format { format(style) } else { swatches(style) }
                 // Room for two sliders on every part, so the panel and the
-                // preview above it keep their size.
+                // preview above it keep their size. With large text two take
+                // more, and the second lay under the panel's edge.
                 VStack(spacing: 6) { sliders(style) }
-                    .frame(height: 84, alignment: .top)
+                    .frame(minHeight: 84, alignment: .top)
+                    .sliderRoom(2)
             }
         }
         .onAppear(perform: read)

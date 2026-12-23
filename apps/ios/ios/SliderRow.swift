@@ -60,3 +60,40 @@ struct SliderRow<Control: View, End: View>: View {
             .foregroundStyle(color)
     }
 }
+
+extension View {
+    /// The height `count` slider rows take at the accessibility text sizes,
+    /// where a row stands its name over its slider, and `more`: for a box
+    /// that keeps its height whether it holds one row, two or none. At the
+    /// usual sizes the view is left as it is.
+    func sliderRoom(_ count: Int, more: CGFloat = 0) -> some View {
+        modifier(SliderRoom(count: count, more: more))
+    }
+}
+
+private struct SliderRoom: ViewModifier {
+    let count: Int
+    let more: CGFloat
+    @Environment(\.dynamicTypeSize) private var size
+
+    func body(content: Content) -> some View {
+        ZStack(alignment: .top) {
+            if size.isAccessibilitySize {
+                // Measured, not worked out: the rows themselves, unseen.
+                VStack(spacing: 6) {
+                    ForEach(0..<count, id: \.self) { _ in
+                        SliderRow(" ", width: 0) {
+                            Slider(value: .constant(0))
+                        } end: {
+                            Text(" ").font(.caption.monospacedDigit())
+                        }
+                    }
+                }
+                .padding(.top, more)
+                .hidden()
+                .accessibilityHidden(true)
+            }
+            content
+        }
+    }
+}

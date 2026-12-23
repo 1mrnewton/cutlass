@@ -227,15 +227,8 @@ struct TemplatePanel: View {
 
     private func fill(_ items: [PickedMedia]) {
         guard let item = items.first, let slot = filling else { return }
-        Task {
-            do {
-                let file = try await item.load()
-                model.fillTemplateSlot(clip, slot, with: file)
-                model.afterSent { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-            } catch {
-                model.show(error)
-            }
-        }
+        let clip = clip
+        model.bring(item) { [model] in model.fillTemplateSlot(clip, slot, with: $0) }
     }
 }
 

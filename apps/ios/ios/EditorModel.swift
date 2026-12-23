@@ -63,7 +63,11 @@ final class EditorModel {
     private(set) var background: Background = .none
     private(set) var isPlaying = false
     private(set) var isOpening = true
-    private(set) var isImporting = false
+    /// Whether picked clips are still coming in. Picks overlap: Replace or
+    /// Add overlay can be used while an earlier pick still downloads, and
+    /// the quick one ends first.
+    var isImporting: Bool { importsOut > 0 }
+    private var importsOut = 0
     /// Why the project did not open. This model never will: `of` makes
     /// another for the next try.
     private(set) var failedOpen: String?
@@ -638,6 +642,12 @@ final class EditorModel {
             say("Add a photo or video first")
             return nil
         }
+        // The movie would lack them, and the project too: an edit that
+        // lands while the export has it is not made.
+        guard !isImporting else {
+            say("Clips are still coming in")
+            return nil
+        }
         stopCoast()
         pause()
         exporting = true
@@ -685,8 +695,26 @@ final class EditorModel {
         Set(reading("libraryIdsInUse", or: []) { try $0.libraryIdsInUse() })
     }
 
-    func beginImport() { isImporting = true }
-    func endImport() { isImporting = false }
+    /// One more pick is coming in. Each is ended once, by `endImport`.
+    func beginImport() { importsOut += 1 }
+    func endImport() { importsOut = max(0, importsOut - 1) }
+
+    /// Write a picked item to a file and hand it to `use`, as an import of
+    /// its own: an iCloud item downloads first, and Export waits for it.
+    /// The copy is dropped once Rust has read it.
+    func bring(_ item: PickedMedia, use: @escaping (URL) -> Void) {
+        beginImport()
+        Task {
+            do {
+                let file = try await item.load()
+                use(file)
+                afterSent { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+            } catch {
+                show(error)
+            }
+            afterSent { self.endImport() }
+        }
+    }
 
     /// Select the main clip under the playhead, for its tools.
     func editUnderPlayhead() {

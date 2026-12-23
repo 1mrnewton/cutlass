@@ -25,8 +25,10 @@ import UIKit
 /// - `access`: what VoiceOver is given for the strip: every clip, selected
 ///   by its action, moved, and trimmed by its grips, and the playhead.
 /// - `notice`: what the editor says is handed to VoiceOver too.
-/// - `importing`: Export waits while clips come in, and an edit made while
-///   an export has the project says that it was not done.
+/// - `importing`: Export waits while clips come in, also once a quick
+///   Replace has ended during a slow pick, and for a pick for a template's
+///   place or the cover; an edit made while an export has the project says
+///   that it was not done.
 /// - `broken`: a project listed but not opening keeps its reason on screen.
 /// - `twins`: a library video brought in twice at once, for the main row and
 ///   over it, is two clips with a file each, and a write to a name in use
@@ -249,7 +251,7 @@ enum ScreenBench {
             case "panels": await panels(model, hands)
             case "access": await access(model)
             case "notice": await notice(model)
-            case "importing": await importing(model)
+            case "importing": await importing(model, hands)
             case "twins": await twins(model)
             case "again": await again(model, hands)
             case "captions": await captions(model)
@@ -1321,15 +1323,45 @@ enum ScreenBench {
         return Set((try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? [])
     }
 
-    private static func importing(_ model: EditorModel) async {
+    private static func importing(_ model: EditorModel, _ hands: Hands) async {
         expect(enabled("Export") == true, "Export can be tapped")
+        // A slow pick, as one that downloads from iCloud first.
         model.beginImport()
         await nap(0.5)
         expect(enabled("Export") == false, "Export waits while clips come in")
         await picture("importing")
+        // Replace is not held back meanwhile, and a file here is in at once.
+        let before = clips(model)
+        model.selectedClip = before[1].id
+        await nap(0.5)
+        hands.replace([.file(photo("quick", hue: 0.9))])
+        await nap(2)
+        expect(clips(model)[1].name != before[1].name, "a quick Replace lands while the slow pick is out")
+        expect(model.isImporting, "the slow pick is still coming in after it")
+        expect(enabled("Export") == false, "Export still waits for the slow pick")
+        model.clearNotice()
+        let taken = model.beginExport()
+        if taken != nil { model.endExport() }
+        expect(taken == nil, "no export takes the project meanwhile: \(model.notice?.text ?? "nothing said")")
         model.endImport()
         await nap(0.5)
         expect(enabled("Export") == true, "Export can be tapped once they are in")
+        // A pick for a template's place or the cover is written to a file
+        // first too, and is an import for as long.
+        var cover: URL?
+        var held = false
+        model.bring(.file(photo("cover", hue: 0.3))) {
+            cover = $0
+            held = model.isImporting
+        }
+        expect(model.isImporting, "a pick for a place or the cover is coming in")
+        await nap(0.02)
+        expect(cover != nil || enabled("Export") == false, "Export waits for it")
+        await nap(2)
+        expect(cover != nil && held, "and it still is when its file is handed over")
+        expect(!model.isImporting && enabled("Export") == true, "Export can be tapped once it is in")
+        let left = cover.map { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) }
+        expect(left == false, "and its copy is gone")
 
         model.clearNotice()
         expect(model.beginExport() != nil, "an export takes the project")

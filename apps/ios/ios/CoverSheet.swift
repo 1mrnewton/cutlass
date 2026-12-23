@@ -137,14 +137,6 @@ struct CoverSheet: View {
 
     private func usePicked(_ items: [PickedMedia]) {
         guard let item = items.first else { return }
-        Task {
-            do {
-                let file = try await item.load()
-                model.setCoverImage(file)
-                model.afterSent { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-            } catch {
-                model.show(error)
-            }
-        }
+        model.bring(item) { [model] in model.setCoverImage($0) }
     }
 }

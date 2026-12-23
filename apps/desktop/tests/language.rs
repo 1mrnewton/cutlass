@@ -518,3 +518,169 @@ fn a_right_click_menu_over_the_window_is_drawn_in_its_language() {
         harness.run_steps(2);
     }
 }
+
+/// A row's characters from left to right, as egui drew them or as the order
+/// they are read in has them. A word that runs right to left is one mark:
+/// its letters have other shapes and numbers of them.
+fn outline(characters: impl Iterator<Item = char>) -> String {
+    let mut outline = String::new();
+    for character in characters {
+        let word = cutlass_text::is_right_to_left(character)
+            || (cutlass_text::is_attached(character) && outline.ends_with('W'));
+        if !word {
+            outline.push(character);
+        } else if !outline.ends_with('W') {
+            outline.push('W');
+        }
+    }
+    outline
+}
+
+/// Check that each text the window shows with Arabic letters in it is read in
+/// order, and give how many there were. With pictures wanted, the texts and
+/// their places are kept beside `name`'s, to set them again elsewhere.
+fn read_in_order(harness: &mut Harness<'_, Window>, name: &str) -> usize {
+    fn texts<'s>(shape: &'s egui::Shape, into: &mut Vec<&'s egui::epaint::TextShape>) {
+        match shape {
+            egui::Shape::Text(text) => into.push(text),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, into)),
+            _ => {}
+        }
+    }
+    picture(harness, name);
+    let mut found = Vec::new();
+    for clipped in &harness.output().shapes {
+        texts(&clipped.shape, &mut found);
+    }
+    found.retain(|text| cutlass_text::has_right_to_left(text.galley.text()));
+    let mut places = String::new();
+    for text in &found {
+        let galley = &text.galley;
+        let words = galley.text();
+        let rect = text.visual_bounding_rect();
+        places.push_str(&format!(
+            "{} {} {} {} {} {}\n",
+            rect.left(),
+            rect.top(),
+            rect.width(),
+            rect.height(),
+            galley.rows.len(),
+            words.replace('\n', " ")
+        ));
+        if galley.rows.len() != 1 || galley.elided {
+            continue;
+        }
+        let characters: Vec<char> = words.chars().collect();
+        let order = cutlass_text::line_order(words, Some(1));
+        let read = outline(order.into_iter().map(|(index, level)| {
+            let character = characters[index];
+            if level % 2 == 1 {
+                cutlass_text::mirrored(character)
+            } else {
+                character
+            }
+        }));
+        let glyphs = &galley.rows[0].glyphs;
+        assert_eq!(
+            outline(glyphs.iter().map(|glyph| glyph.chr)),
+            read,
+            "{words}"
+        );
+    }
+    if let Some(folder) = pictures() {
+        std::fs::write(folder.join(format!("{name}.txt")), places).unwrap();
+    }
+    found.len()
+}
+
+fn wheel(harness: &mut Harness<'_, Window>, by: f32) {
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, by),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run_steps(20);
+}
+
+/// The Arabic window with the fonts this computer has; without one for
+/// Arabic there is nothing to look at, and the test says so.
+#[test]
+fn every_arabic_text_of_the_menus_and_settings_is_read_in_order() {
+    let arabic = language("ar");
+    let bench = Bench::new("right-to-left");
+    let mut harness = bench.window("ar");
+    if !draws(arabic, harness.state().shell.window_faces()) {
+        eprintln!("skipped: no font here draws Arabic");
+        return;
+    }
+    // Fine enough to see each letter and dot, and tall enough for a page.
+    harness.set_pixels_per_point(2.0);
+    harness.run_steps(2);
+    harness.set_size(egui::vec2(1280.0, 1800.0));
+    harness.run_steps(4);
+    assert!(read_in_order(&mut harness, "order-window") >= MENUS.len());
+    for menu in MENUS {
+        let press = |harness: &mut Harness<'_, Window>| {
+            harness
+                .get_all_by_label(menu.title.text())
+                .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+                .expect("the menu's button")
+                .click();
+            harness.run_steps(4);
+        };
+        press(&mut harness);
+        assert!(read_in_order(&mut harness, &format!("order-menu-{}", menu.id)) > MENUS.len());
+        press(&mut harness);
+    }
+    open_settings(&mut harness);
+    for (page, title) in [
+        ("general", cutlass_i18n::t!("settings-tab-general")),
+        ("assistant", cutlass_i18n::t!("settings-tab-assistant")),
+        ("shortcuts", cutlass_i18n::t!("settings-tab-shortcuts")),
+    ] {
+        harness
+            .get_all_by_label(title)
+            .next()
+            .expect("the page's tab")
+            .click();
+        harness.run_steps(4);
+        harness.hover_at(egui::pos2(800.0, 1150.0));
+        // To the end of the page, a part at a time.
+        let mut before = Vec::new();
+        for part in 1.. {
+            harness.run_steps(4);
+            let mut shown = painted(&harness);
+            // An empty text is nowhere.
+            shown.retain(|(text, _)| !text.is_empty());
+            if shown == before {
+                assert!(part > 2, "the {page} page did not scroll");
+                break;
+            }
+            before = shown;
+            let name = format!("order-settings-{page}-{part}");
+            assert!(read_in_order(&mut harness, &name) > 10);
+            wheel(&mut harness, -500.0);
+        }
+        // The tabs are at the top of it.
+        wheel(&mut harness, 9_000.0);
+    }
+}
+
+/// What a frame of the English window costs, for `/usr/bin/time -l`: run it
+/// with `CUTLASS_FRAMES` at two counts and take the difference.
+#[test]
+#[ignore = "a measurement"]
+fn frames_of_the_english_window() {
+    let count = std::env::var("CUTLASS_FRAMES").map_or(100, |count| count.parse().unwrap());
+    let bench = Bench::new("frames");
+    let mut harness = bench.window("en");
+    open_settings(&mut harness);
+    eprintln!(
+        "{} texts, {} shapes",
+        painted(&harness).len(),
+        harness.output().shapes.len()
+    );
+    harness.run_steps(count);
+}

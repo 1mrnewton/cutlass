@@ -201,17 +201,26 @@ fun EditorModel.declinePickModels() {
     picks.ask = null
 }
 
-/** Stop the picking job or download under way; a stopped job changes nothing. */
+/**
+ * Stop the picking job or download under way. What Remove BG or AI remove
+ * was set to is an edit made before the slow part, so it stays, with the
+ * clip still to be cut or filled; a stopped track changes nothing.
+ */
 fun EditorModel.stopPicks() {
     picks.stop?.set(true)
 }
 
-/** Run a slow picking job on `clip` once `feature`'s models are in, with its share and a Stop. */
+/**
+ * Run a slow picking job on `clip` once `feature`'s models are in, with its
+ * share and a Stop. `done` runs once it is through, `stopped` when Stop
+ * ended it.
+ */
 fun EditorModel.runPicks(
     tool: String,
     clip: String,
     feature: PickFeature,
     done: () -> Unit = {},
+    stopped: () -> Unit = {},
     stage: String = "Working",
     work: (EditorInterface, JobProgress) -> Unit,
 ) {
@@ -239,10 +248,12 @@ fun EditorModel.runPicks(
                 reload()
                 done()
             }.onFailure { error ->
+                // The edit a job starts from landed without it: save it and
+                // read it, or the panel shows Off over a clip that the
+                // export refuses as still to be cut.
+                edit {}
                 val cause = error.rustError
-                if (stop.get() || cause is EditorException.Failed && cause.message == "stopped") return@onFailure
-                reload()
-                show(error)
+                if (stop.get() || cause is EditorException.Failed && cause.message == "stopped") stopped() else show(error)
             }
         }
     }
@@ -361,15 +372,18 @@ fun EditorModel.applyPicks(clip: String, target: PickTarget) {
     val strokes = state.strokes.toList()
     val at = state.at
     val keep = target == PickTarget.KEEP
+    // Added to the clip, followed or not: Apply again would add them twice.
+    val added = {
+        state.taps.clear()
+        state.strokes.clear()
+        state.finger = null
+    }
     runPicks(
         if (keep) "Remove BG" else "AI remove",
         clip,
         if (keep) PickFeature.CUSTOM_REMOVAL else PickFeature.AI_REMOVE,
-        done = {
-            state.taps.clear()
-            state.strokes.clear()
-            state.finger = null
-        },
+        done = added,
+        stopped = added,
     ) { editor, progress -> editor.addPick(clip, at, target, taps, strokes, progress) }
 }
 

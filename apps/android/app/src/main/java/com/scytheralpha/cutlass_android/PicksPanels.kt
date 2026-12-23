@@ -264,7 +264,12 @@ fun RemoveBgPanel(model: EditorModel, clip: String, done: () -> Unit) {
                         }
                     }
                     if (state.mode != RemoveBgMode.OFF && picks.finger == null) {
-                        if (!state.made) Action("Cut the clip", strong = true) { model.makePicked(clip, PickTarget.KEEP) }
+                        if (!state.made) {
+                            Action("Cut the clip", strong = true) {
+                                // Auto needs its own model, not the ones Custom selects and follows with.
+                                if (state.mode == RemoveBgMode.AUTO) model.setAutoRemoval(clip, true) else model.makePicked(clip, PickTarget.KEEP)
+                            }
+                        }
                         PickSlider("Feather", state.feather) { model.setRemoveBgEdge(clip, it, state.cleanUp) }
                         PickSlider("Clean up", state.cleanUp) { model.setRemoveBgEdge(clip, state.feather, it) }
                     }

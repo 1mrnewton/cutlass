@@ -518,9 +518,17 @@ fn seat(rows: &mut Vec<Track>, home: &Track, segment: Segment) {
 
 /// `row` with no clips on it.
 fn without_clips(row: &Track) -> Track {
+    // Field by field: a clone of the row would copy every clip on it first.
     Track {
+        id: row.id.clone(),
+        kind: row.kind.clone(),
+        flag: row.flag,
+        attribute: row.attribute,
+        name: row.name.clone(),
+        is_default_name: row.is_default_name,
+        translated_to: row.translated_to.clone(),
         segments: Vec::new(),
-        ..row.clone()
+        rest: row.rest.clone(),
     }
 }
 

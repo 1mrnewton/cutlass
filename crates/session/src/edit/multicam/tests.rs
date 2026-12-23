@@ -2145,3 +2145,45 @@ fn a_recorder_that_leaves_much_of_the_clip_silent_is_not_chosen_by_itself() {
     assert_eq!(heard(8).as_deref(), Some("t"));
     assert_eq!(heard(7).as_deref(), Some("a"));
 }
+
+/// How long it takes to make a clip of two cameras with `count` captions
+/// that move with the first.
+fn time_to_bring(count: i64) -> std::time::Duration {
+    let mut made = Bench::new(footage(true));
+    made.given(caption("hello", "one", S));
+    let mut draft = made.draft().clone();
+    let mut words = made.segment("hello").clone();
+    let row = draft.tracks.iter_mut();
+    let row = row.filter(|row| row.id.as_str() == "words").next().unwrap();
+    row.segments.clear();
+    draft.relationships[0].id_to_id.clear();
+    for at in 0..count {
+        words.id = format!("words-{at}").into();
+        words.target = TimeRange::new(at * 10 * S / count, 10 * S / count);
+        row.segments.push(words.clone());
+        draft.relationships[0].id_to_id.push(LinkPair {
+            owner: "one".into(),
+            dependent: words.id.clone(),
+        });
+    }
+    // Camera one plays a second later than it did, and so do its captions.
+    let angles = vec![angle("b", &[("two", 0)]), angle("a", &[("one", S)])];
+    let tries = (0..3).map(|_| {
+        let mut bench = Bench::new(draft.clone());
+        let started = std::time::Instant::now();
+        bench.given(create(angles.clone()));
+        let took = started.elapsed();
+        let row = &bench.row("words");
+        assert_eq!(row.len() as i64, count);
+        assert_eq!(bench.segment("words-0").target.start, Micros(S));
+        took
+    });
+    tries.min().unwrap()
+}
+
+#[test]
+fn many_captions_are_brought_along_without_copying_their_row_for_each() {
+    let (short, long) = (time_to_bring(200), time_to_bring(2_000));
+    eprintln!("{short:?} for 200, {long:?} for 2000");
+    assert!(long < short * 40, "{short:?} for 200, {long:?} for 2000");
+}

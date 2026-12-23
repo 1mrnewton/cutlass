@@ -21,6 +21,7 @@ mod pictures;
 mod prerender;
 mod proxy;
 mod run;
+mod scale;
 mod sidecars;
 mod sound;
 mod still;

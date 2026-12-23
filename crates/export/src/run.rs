@@ -31,6 +31,7 @@ use crate::config::{
     AudioExport, ExportError, ExportRequest, MAX_LOUDNESS_GAIN, check_audio, coded_size,
     output_size, validate,
 };
+use crate::scale::{rgba_len, scale_rgba};
 use crate::sidecars::{file_name, sidecar_text, write_sidecar};
 use crate::tags::{tag_encoder, track_color};
 
@@ -975,14 +976,12 @@ where
         fonts: run.fonts,
         renderer: run.renderer,
     })?;
-    let bytes = scale_rgba(
-        evaluated.frame.width,
-        evaluated.frame.height,
-        &evaluated.rgba,
-        output.0,
-        output.1,
-    )?;
-    drop(evaluated.rgba);
+    let ExportedFrame { width, height, .. } = evaluated.frame;
+    let bytes = if (width, height) == output {
+        evaluated.rgba
+    } else {
+        scale_rgba(width, height, &evaluated.rgba, output.0, output.1)?
+    };
     let shown = index.checked_sub(origin).ok_or(ExportError::Limit)?;
     let timing = video_time(run.request.frame_rate, shown)?;
     let picture = CpuFrame::new(output.0, output.1, PixelFormat::Rgba8, bytes, timing)
@@ -1328,158 +1327,6 @@ fn silence(rate: u32, channels: u16, frames: u32) -> Result<Pcm, ExportError> {
     let count = usize::try_from(frames).map_err(|_| ExportError::Limit)?;
     let len = count.checked_mul(layout.len()).ok_or(ExportError::Limit)?;
     Pcm::from_f32(rate, layout, vec![0.0; len]).map_err(|_| ExportError::Audio(AudioError::Mix))
-}
-
-/// `src` drawn at `dst_w` by `dst_h`. A smaller edge averages the source
-/// pixels each output pixel covers, so detail does not shimmer; a larger
-/// edge repeats each source pixel, as before, so a grown picture stays
-/// exactly the preview's. Colour is weighted by alpha, so a transparent
-/// pixel's colour does not bleed into its neighbours.
-fn scale_rgba(
-    src_w: u32,
-    src_h: u32,
-    src: &[u8],
-    dst_w: u32,
-    dst_h: u32,
-) -> Result<Vec<u8>, ExportError> {
-    let src_len = rgba_len(src_w, src_h).ok_or(ExportError::Canvas)?;
-    if src.len() != src_len {
-        return Err(ExportError::Picture("rgba length".to_owned()));
-    }
-    if src_w == dst_w && src_h == dst_h {
-        return Ok(src.to_vec());
-    }
-    let dst_len = rgba_len(dst_w, dst_h).ok_or(ExportError::Limit)?;
-    let columns = axis_taps(src_w, dst_w)?;
-    let rows = axis_taps(src_h, dst_h)?;
-    let src_row = usize::try_from(src_w)
-        .ok()
-        .and_then(|width| width.checked_mul(4))
-        .ok_or(ExportError::Limit)?;
-    let mut dst = Vec::with_capacity(dst_len);
-    let mut line = vec![0.0_f32; src_row];
-    for row in &rows {
-        line.fill(0.0);
-        for tap in row {
-            let from = tap.index.checked_mul(src_row).ok_or(ExportError::Limit)?;
-            let pixels = src
-                .get(from..from.checked_add(src_row).ok_or(ExportError::Limit)?)
-                .ok_or_else(|| ExportError::Picture("row".to_owned()))?;
-            for (sum, pixel) in line
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(pixels.as_chunks::<4>().0)
-            {
-                let alpha = f32::from(pixel[3]) * tap.weight;
-                sum[0] += f32::from(pixel[0]) * alpha;
-                sum[1] += f32::from(pixel[1]) * alpha;
-                sum[2] += f32::from(pixel[2]) * alpha;
-                sum[3] += alpha;
-            }
-        }
-        for column in &columns {
-            let mut out = [0.0_f32; 4];
-            for tap in column {
-                let at = tap.index.checked_mul(4).ok_or(ExportError::Limit)?;
-                let sum = line
-                    .get(at..at + 4)
-                    .ok_or_else(|| ExportError::Picture("column".to_owned()))?;
-                for (out, sum) in out.iter_mut().zip(sum) {
-                    *out += sum * tap.weight;
-                }
-            }
-            let alpha = out[3];
-            if alpha <= 0.0 {
-                dst.extend_from_slice(&[0, 0, 0, 0]);
-            } else {
-                dst.extend_from_slice(&[
-                    byte(out[0] / alpha),
-                    byte(out[1] / alpha),
-                    byte(out[2] / alpha),
-                    byte(alpha),
-                ]);
-            }
-        }
-    }
-    Ok(dst)
-}
-
-/// One source pixel's share of an output pixel.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Tap {
-    index: usize,
-    weight: f32,
-}
-
-/// For each output pixel on an edge, the source pixels it reads and their
-/// weights, which add up to one. Shrinking covers the span the output pixel
-/// stands for; growing reads the one source pixel it falls on.
-fn axis_taps(src_edge: u32, dst_edge: u32) -> Result<Vec<Vec<Tap>>, ExportError> {
-    if src_edge == 0 || dst_edge == 0 {
-        return Err(ExportError::Canvas);
-    }
-    let src = f64::from(src_edge);
-    let ratio = src / f64::from(dst_edge);
-    let last = usize::try_from(src_edge - 1).map_err(|_| ExportError::Limit)?;
-    let mut taps = Vec::with_capacity(usize::try_from(dst_edge).map_err(|_| ExportError::Limit)?);
-    for out in 0..dst_edge {
-        let out = f64::from(out);
-        let mut pixel = Vec::new();
-        if ratio > 1.0 {
-            let start = out * ratio;
-            let end = (start + ratio).min(src);
-            let mut at = start.floor();
-            while at < end {
-                let covered = (at + 1.0).min(end) - at.max(start);
-                if covered > 0.0 {
-                    pixel.push(Tap {
-                        index: index_of(at, last),
-                        weight: weight_of(covered / ratio),
-                    });
-                }
-                at += 1.0;
-            }
-        } else {
-            pixel.push(Tap {
-                index: index_of((out * ratio).floor(), last),
-                weight: 1.0,
-            });
-        }
-        taps.push(pixel);
-    }
-    Ok(taps)
-}
-
-/// A whole, non-negative source position as an index no later than `last`.
-fn index_of(position: f64, last: usize) -> usize {
-    // `position` is whole and at least zero; a value past `last` is clamped.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let index = position.max(0.0) as usize;
-    index.min(last)
-}
-
-fn weight_of(share: f64) -> f32 {
-    // A share is between zero and one.
-    #[allow(clippy::cast_possible_truncation)]
-    {
-        share as f32
-    }
-}
-
-fn byte(value: f32) -> u8 {
-    // Clamped to the byte range first.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    {
-        value.round().clamp(0.0, 255.0) as u8
-    }
-}
-
-fn rgba_len(width: u32, height: u32) -> Option<usize> {
-    usize::try_from(width)
-        .ok()?
-        .checked_mul(usize::try_from(height).ok()?)?
-        .checked_mul(4)
 }
 
 pub(crate) fn write_packets<M: Mux>(

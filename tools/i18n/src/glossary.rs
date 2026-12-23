@@ -113,6 +113,27 @@ impl Glossary {
         }
         lines.join("\n") + "\n"
     }
+
+    /// The terms of `language` that `self`, the English, does not have.
+    pub(crate) fn unknown<'g>(&'g self, language: &'g Self) -> impl Iterator<Item = &'g str> {
+        let terms = language.terms.iter().map(|(term, _)| term.as_str());
+        terms.filter(|term| self.word(term).is_none())
+    }
+
+    /// `text`, a language's file, without the lines of `terms`. All else
+    /// stays as it is.
+    pub(crate) fn without(text: &str, terms: &[&str]) -> String {
+        let gone = |line: &str| {
+            let line = line.trim_start_matches('\u{feff}').trim();
+            !line.starts_with('#')
+                && line.split_once('=').is_some_and(|(known, _)| {
+                    terms.iter().any(|term| slug(term) == slug(known.trim()))
+                })
+        };
+        text.split_inclusive('\n')
+            .filter(|line| !gone(line))
+            .collect()
+    }
 }
 
 /// Starts the id a sheet asks for a term by.

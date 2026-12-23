@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::apart::{self, alike};
-use crate::glossary::ASKED;
+use crate::glossary::{ASKED, Glossary};
 use crate::judge::judge;
 use crate::pattern::{BLANK, Reading, canonical, fingerprint, is_blank, parts};
 use crate::plurals::forms;
@@ -60,11 +60,31 @@ pub(crate) fn apply(locales: &Path, sheet: &Path) -> Result<Result<Applied, Vec<
     Ok(Ok(applied))
 }
 
-/// Takes the messages English no longer has out of every language, and a file
-/// that has none left with them. Gives the ids by language.
-pub(crate) fn tidy(locales: &Path) -> Result<Vec<(String, Vec<String>)>, String> {
+/// What [`tidy`] took out of one language.
+pub(crate) struct Tidied {
+    pub(crate) tag: String,
+    /// The ids of messages.
+    pub(crate) messages: Vec<String>,
+    /// Terms of the glossary.
+    pub(crate) terms: Vec<String>,
+}
+
+/// Takes the messages and the glossary's terms that English no longer has out
+/// of every language, and a file that has no message left with them.
+pub(crate) fn tidy(locales: &Path) -> Result<Vec<Tidied>, String> {
     let tree = Tree::open(locales)?;
     whole(&tree.english, "The English")?;
+    let ours = &tree.english.glossary;
+    if let Some(fault) = ours.faults.first() {
+        // A term that cannot be read is not one that is gone.
+        return Err(format!(
+            "The English must be put right first. {}:{}: {} {}",
+            tree.english.path.join("glossary.txt").display(),
+            fault.line,
+            fault.id,
+            fault.what
+        ));
+    }
     let mut all = Vec::new();
     let mut files = Vec::new();
     let mut empty = Vec::new();
@@ -87,8 +107,18 @@ pub(crate) fn tidy(locales: &Path) -> Result<Vec<(String, Vec<String>)>, String>
                 }
             }
         }
-        if !applied.dropped.is_empty() {
-            all.push((locale.tag.clone(), applied.dropped));
+        let terms: Vec<&str> = ours.unknown(&locale.glossary).collect();
+        if !terms.is_empty() {
+            let path = locale.path.join("glossary.txt");
+            let text = Glossary::without(&optional(&path)?.unwrap_or_default(), &terms);
+            files.push((path, text));
+        }
+        if !applied.dropped.is_empty() || !terms.is_empty() {
+            all.push(Tidied {
+                tag: locale.tag.clone(),
+                messages: applied.dropped,
+                terms: terms.into_iter().map(str::to_owned).collect(),
+            });
         }
     }
     write(&files)?;

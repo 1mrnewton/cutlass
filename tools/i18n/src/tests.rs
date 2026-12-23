@@ -601,7 +601,10 @@ fn a_sheet_made_before_the_english_changed_files_the_rest() {
     let sheet = sheet
         .replace("menu-save = ____", "menu-save = حفظ")
         .replace(".tooltip = ____", ".tooltip = حفظ")
-        .replace("menu-export = ____", "menu-export = { $format } **MP4**… ⌘");
+        .replace(
+            "menu-export = ____",
+            "menu-export = { $format } **MP4**… ⌘E",
+        );
     folder.put(
         "en/menu.ftl",
         &MENU.replace("Save the project", "Save it all"),
@@ -681,6 +684,7 @@ fn tidy_takes_out_what_english_no_longer_has_and_nothing_else() {
     folder.put("ar/menu.ftl", &format!("menu-gone = قديم\n\n{export}"));
     // The whole area is gone from English.
     folder.put("ar/trial.ftl", "trial-name = تجربة\n");
+    folder.put("en/glossary.txt", "clip = A piece of media\n");
     folder.put("ar/glossary.txt", "clip = مقطع\n");
     let facts = folder.get("ar/language.ftl");
 
@@ -690,6 +694,7 @@ fn tidy_takes_out_what_english_no_longer_has_and_nothing_else() {
     assert_eq!(folder.get("ar/menu.ftl"), export);
     assert!(!folder.places.locales.join("ar/trial.ftl").exists());
     assert_eq!(folder.get("ar/language.ftl"), facts);
+    assert_eq!(folder.get("ar/glossary.txt"), "clip = مقطع\n");
     assert!(!folder.well(&["check"]).contains("unused"));
 
     let before = folder.everything();
@@ -701,6 +706,41 @@ fn tidy_takes_out_what_english_no_longer_has_and_nothing_else() {
     let before = folder.everything();
     let (result, _) = folder.run(&["tidy"]);
     assert!(result.unwrap_err().contains("must be put right first"));
+    assert_eq!(folder.everything(), before);
+}
+
+#[test]
+fn tidy_takes_out_the_glossary_terms_english_no_longer_has() {
+    let folder = Temporary::new();
+    folder.fill(ARABIC);
+    folder.put(
+        "en/glossary.txt",
+        "clip = A piece of media\nLUT = A table\n",
+    );
+    let kept = "# Words = and why.\n\nclip = مقطع\n";
+    folder.put(
+        "ar/glossary.txt",
+        &format!("Slip = انزلاق\n{kept}blend mode = مزج\nlut = جدول"),
+    );
+    let words = folder.get("ar/menu.ftl");
+    let gone = "ar: glossary terms that English does not have (tidy takes them out): \
+                Slip, blend mode\n";
+    assert!(folder.well(&["check"]).contains(gone));
+
+    assert_eq!(
+        folder.well(&["tidy"]),
+        "ar: 2 glossary terms dropped: Slip, blend mode\n"
+    );
+    assert_eq!(folder.get("ar/glossary.txt"), format!("{kept}lut = جدول"));
+    assert_eq!(folder.get("ar/menu.ftl"), words);
+    assert!(folder.well(&["check"]).contains("0 errors, 0 warnings"));
+    assert_eq!(folder.well(&["tidy"]), "nothing to drop\n");
+
+    // An English line that cannot be read is not a term that is gone.
+    folder.put("en/glossary.txt", "clip A piece of media\n");
+    let before = folder.everything();
+    let (result, _) = folder.run(&["tidy"]);
+    assert!(result.unwrap_err().contains("glossary.txt:1: clip A piece"));
     assert_eq!(folder.everything(), before);
 }
 

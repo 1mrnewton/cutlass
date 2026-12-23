@@ -215,6 +215,10 @@ A feature that brings a new editing term adds it to the English glossary. The
 sheets then ask for it before the messages, as `glossary-blend-mode = ____` for
 "blend mode", and `apply` files the word in the language's `glossary.txt`.
 
+To take a term away, delete its line from the English glossary and run `tidy`,
+which takes it out of every language. To rename one, change its line and run
+`tidy`: the sheets then ask for a word for the new term.
+
 ## What a translation carries
 
 ```
@@ -238,7 +242,7 @@ All are `cargo run -p i18n -- ...`.
 | `check` | Lists what is broken, in the languages and in the code, and fails if anything is. Missing and stale translations are warnings, and so are those of messages English no longer has |
 | `todo [--lang TAG] [--out PATH]` | Writes a sheet per language to `target/i18n/todo`. `--out` names a file with `--lang`, a folder without it; `-` prints it. It does not write over a sheet that has words in it which are not applied |
 | `apply FILE...` | Checks each sheet, then files it in the English order, or refuses it whole and says each line to put right |
-| `tidy` | Takes the messages English no longer has out of the other languages, and the files that are left empty |
+| `tidy` | Takes the messages and glossary terms English no longer has out of the other languages, and the message files that are left empty |
 | `new-language TAG` | Makes the folder, a glossary to fill in, and the first sheet |
 | `status [--release]` | How far each language is. `--release` adds the ids, for the release notes |
 | `literals [--shrink]` | Checks the [words in the code](#words-in-the-code) alone. `--shrink` takes off the lists what is gone |

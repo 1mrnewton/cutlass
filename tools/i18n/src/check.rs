@@ -170,11 +170,10 @@ fn language(tree: &Tree, locale: &Locale, report: &mut Report) {
         ));
     }
     let ours = &tree.english.glossary;
-    let unknown = locale.glossary.terms.iter().map(|(term, _)| term.as_str());
-    let unknown: Vec<&str> = unknown.filter(|term| ours.word(term).is_none()).collect();
+    let unknown: Vec<&str> = ours.unknown(&locale.glossary).collect();
     if !unknown.is_empty() {
         report.warnings.push(format!(
-            "{tag}: glossary terms that English does not have: {}",
+            "{tag}: glossary terms that English does not have (tidy takes them out): {}",
             unknown.join(", ")
         ));
     }

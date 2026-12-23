@@ -46,8 +46,8 @@ cargo run -p i18n -- COMMAND
                                  combines branches written before the lists
   todo [--lang TAG] [--out PATH] a sheet per language of what it needs
   apply FILE...                  checks filled sheets and files them
-  tidy                           takes messages English no longer has out of
-                                 the other languages
+  tidy                           takes messages and glossary terms English no
+                                 longer has out of the other languages
   new-language TAG               a folder and a first sheet for a language
   status [--release]             how far each language is
   pseudo                         the stretched, accented English, to look at
@@ -102,12 +102,18 @@ fn run(arguments: &[String], places: &Places, out: &mut String) -> Result<bool, 
         ("apply", files) if !files.is_empty() => run_apply(files, places, out),
         ("tidy", []) => {
             let dropped = apply::tidy(&places.locales)?;
-            for (tag, ids) in &dropped {
-                out.push_str(&format!(
-                    "{tag}: {} dropped: {}\n",
-                    ids.len(),
-                    ids.join(", ")
-                ));
+            for apply::Tidied {
+                tag,
+                messages,
+                terms,
+            } in &dropped
+            {
+                for (what, gone) in [("dropped", messages), ("glossary terms dropped", terms)] {
+                    if !gone.is_empty() {
+                        let (count, gone) = (gone.len(), gone.join(", "));
+                        out.push_str(&format!("{tag}: {count} {what}: {gone}\n"));
+                    }
+                }
             }
             if dropped.is_empty() {
                 out.push_str("nothing to drop\n");

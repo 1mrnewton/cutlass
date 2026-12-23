@@ -35,6 +35,7 @@ mod mask;
 pub mod masks;
 mod matte;
 mod mirror;
+mod model3d;
 mod move_segment;
 mod name;
 mod nest;
@@ -299,6 +300,9 @@ pub enum EditError {
     NotText,
     /// The title cannot be fitted to that box, for this reason.
     TextFit(&'static str),
+    /// A 3D model clip does not take that, or a clip that is no model was
+    /// asked for a model's settings, for this reason.
+    Model(&'static str),
     /// Text size is not finite, or it is outside zero to 512.
     TextSize,
     /// Text color is not empty and not a hex color.
@@ -700,7 +704,7 @@ impl std::fmt::Display for EditError {
                 "that animation is for a text clip only: it moves letters, or its kind is caption"
             }
             Self::NotText => "the clip is not a text clip",
-            Self::TextFit(why) => why,
+            Self::TextFit(why) | Self::Model(why) => why,
             Self::TextSize => {
                 "the text size is outside 0 to 2048; for a larger word, add set_scale on top"
             }
@@ -848,6 +852,9 @@ impl std::fmt::Display for EditError {
 impl std::error::Error for EditError {}
 
 pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditError> {
+    if let Some(refusal) = model3d::refused(draft, request) {
+        return Err(refusal);
+    }
     match request {
         Request::Place { track_id, segment } => {
             // A request that adds its own material (text, an effect, words)
@@ -857,7 +864,13 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
                 return Err(EditError::MissingMaterial);
             }
             let segment = extract::sound_alone(draft, track_id, (**segment).clone())?;
-            let segment = place::with_source(draft, segment)?;
+            let mut segment = place::with_source(draft, segment)?;
+            if let Some(cutlass_model::MaterialRef::Video(video)) =
+                draft.materials.get(segment.material_id.as_str())
+            {
+                model3d::may_fill(&segment, video)?;
+            }
+            model3d::stand(draft, &mut segment);
             place(draft, track_id, segment)
         }
         Request::Move {
@@ -1541,6 +1554,26 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             rotation_x,
             rotation_y,
         } => camera::set_space(draft, segment_id, *on, *z, *rotation_x, *rotation_y),
+        Request::SetModel {
+            segment_id,
+            light,
+            light_angle,
+            light_height,
+            animation,
+            repeats,
+            shadow,
+        } => model3d::set_model(
+            draft,
+            segment_id,
+            &model3d::ModelChange {
+                light: light.as_deref(),
+                light_angle: *light_angle,
+                light_height: *light_height,
+                animation: animation.as_ref(),
+                repeats: *repeats,
+                shadow: *shadow,
+            },
+        ),
         Request::SetPivotDepth { segment_id, depth } => {
             camera::set_pivot_depth(draft, segment_id, *depth)
         }

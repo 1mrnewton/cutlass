@@ -65,10 +65,11 @@ pub fn slip(
 }
 
 /// How long the clip's media runs, 0 when the material does not say; a
-/// still, a title, an effect or a compound has no stretch to slip.
+/// still, a 3D model, a title, an effect or a compound has no stretch to
+/// slip.
 fn media_length(draft: &Draft, material_id: &str) -> Result<i64, EditError> {
     match draft.materials.get(material_id) {
-        Some(MaterialRef::Video(video)) if !video.is_still() => Ok(video.duration.0),
+        Some(MaterialRef::Video(video)) if !video.is_endless() => Ok(video.duration.0),
         Some(MaterialRef::Audio(audio)) => Ok(audio.duration.0),
         _ => Err(EditError::NothingToSlip),
     }

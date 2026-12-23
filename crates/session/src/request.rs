@@ -1060,6 +1060,29 @@ pub enum Request {
         rotation_x: f64,
         rotation_y: f64,
     },
+    /// Light and play a 3D model clip. Every field but `segment_id` may be
+    /// left out and then keeps its value: `light` is `studio`, `soft`,
+    /// `hard` or `flat`, turned `light_angle` degrees round the model (-180
+    /// to 180) and raised `light_height` (-90 to 90) from the light's own
+    /// place; `animation` is the number of one of the file's animations,
+    /// from 0, or `"none"` to stand still; `loop` starts it over when it
+    /// ends, and off holds its last pose; `shadow` draws one on the ground
+    /// under the model.
+    SetModel {
+        segment_id: SegmentId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        light: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        light_angle: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        light_height: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        animation: Option<serde_json::Value>,
+        #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
+        repeats: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shadow: Option<bool>,
+    },
     /// Put the point a clip in 3D tilts and turns about `depth` toward the
     /// viewer from the card, in half canvas widths: 0 is the card's own
     /// pivot, and a negative depth a point behind it, round which a turn

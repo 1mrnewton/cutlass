@@ -1085,6 +1085,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetCameraBlades { .. } => "set_camera_blades",
         Request::SetCameraPreset { .. } => "set_camera_preset",
         Request::SetSpace { .. } => "set_space",
+        Request::SetModel { .. } => "set_model",
         Request::SetPivotDepth { .. } => "set_pivot_depth",
         Request::SetHideBack { .. } => "set_hide_back",
         Request::SetOwnCamera { .. } => "set_own_camera",

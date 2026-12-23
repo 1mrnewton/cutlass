@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+mod apart;
 mod apply;
 mod check;
 mod code;

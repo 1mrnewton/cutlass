@@ -80,6 +80,10 @@ every other language.
 
 - Leave key glyphs, file formats, the user's own names, project data, the
   assistant's tool names and log lines as they are.
+- Where another message does something else but could get the same words, say so in
+  the note with `Unlike` and its id: `# Cuts the picture. Unlike action-cut, ...`.
+  `apply` and `check` then refuse one word for both, as Indonesian has for Cut and
+  Crop.
 - Never build a sentence out of pieces: word order differs. Give the message a
   variable. A plural always goes through `{ $count -> ... }`.
 - Do not use terms (`-brand`), other messages (`{ menu-save }`) or functions in a
@@ -240,7 +244,8 @@ changed after the sheet was made is not written, and `apply` says so.
 
 `apply` refuses an unknown id; a variable that is lost or invented; a missing
 plural form or case; changed markup, addresses, key glyphs, shortcuts or file
-formats; a lost `…`; empty text; and control characters. A plural form that one
+formats; a lost `…`; empty text; control characters; and the same words for two
+messages of which the English note says that they are unlike. A plural form that one
 number alone takes ("one clip") may leave the number out.
 
 `check` holds the filed translations to the same rules. It also fails on an

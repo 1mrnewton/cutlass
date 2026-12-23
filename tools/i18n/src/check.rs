@@ -1,13 +1,15 @@
 //! What is wrong in the language folders, and what is not translated yet.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
 
+use crate::apart::{self, alike, unlike};
 use crate::apply::direction;
 use crate::judge::{judge, sound};
 use crate::pattern::{Reading, parts};
 use crate::plurals::forms;
-use crate::tree::{Area, DIRECTION, Entry, FACTS, Fault, Locale, NAME, Tree};
+use crate::tree::{Area, DIRECTION, Entry, FACTS, Fault, Locale, NAME, Pair, Tree};
 
 /// A fault, with its file.
 #[derive(Debug)]
@@ -77,6 +79,12 @@ fn english(tree: &Tree, report: &mut Report) {
             let what = "must be in lower case letters, digits and single hyphens";
             report.error(area, entry.fault(what));
         }
+        for other in unlike(entry) {
+            if !tree.wanted().any(|one| one.id() == other) {
+                let what = format!("is said to be unlike {other}, which is not a message");
+                report.error(area, entry.fault(what));
+            }
+        }
         wrong(area, entry, sound(&entry.message, &forms), report);
     }
     facts(&tree.english, report);
@@ -120,6 +128,16 @@ fn language(tree: &Tree, locale: &Locale, report: &mut Report) {
     for pair in standing.current.iter().chain(unmarked) {
         let faults = judge(&pair.english.message, &pair.entry.message, &forms);
         wrong(pair.area, pair.entry, faults, report);
+    }
+    let current: HashMap<&str, &Pair<'_>> = standing
+        .current
+        .iter()
+        .map(|pair| (pair.entry.id(), pair))
+        .collect();
+    for (one, other) in alike(tree, |id| current.get(id).map(|pair| pair.entry)) {
+        if let Some(pair) = current.get(one.id()) {
+            report.error(pair.area, one.fault(apart::fault(other.id())));
+        }
     }
     let total = standing.total;
     let mut warn = |ids: Vec<&str>, what: &str| {

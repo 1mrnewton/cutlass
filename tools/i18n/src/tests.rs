@@ -1082,3 +1082,46 @@ fn a_large_app_is_checked_quickly() {
     let took = start.elapsed();
     assert!(took < Duration::from_secs(20), "{took:?}");
 }
+
+#[test]
+fn commands_that_differ_may_not_read_the_same() {
+    let folder = Temporary::new();
+    let english = "# The clipboard's.\nmenu-cut = Cut\n\
+                   # Cuts the sides off. Unlike menu-cut. Unlike most, it has a window.\n\
+                   menu-crop = Crop\n";
+    folder.put("en/menu.ftl", english);
+    let lines = folder.refused("menu-cut = قص\nmenu-crop = قص\n");
+    assert!(
+        lines[0].starts_with("2: menu-crop reads the same as menu-cut"),
+        "{lines:?}"
+    );
+    folder.fill("menu-cut = قص\nmenu-crop = اقتصاص\n");
+    assert!(folder.well(&["check"]).contains("0 errors"));
+    // Either of the two can bring it about, here and by hand.
+    let lines = folder.refused("menu-cut = اقتصاص\n");
+    assert!(
+        lines[0].starts_with("1: menu-cut reads the same as menu-crop"),
+        "{lines:?}"
+    );
+    let filed = folder.get("ar/menu.ftl");
+    folder.put("ar/menu.ftl", &filed.replace("اقتصاص", "قص"));
+    let (result, out) = folder.run(&["check"]);
+    assert_eq!(result, Ok(false), "{out}");
+    assert!(
+        out.contains("menu-crop reads the same as menu-cut"),
+        "{out}"
+    );
+
+    // One that waits to be translated again is not judged.
+    folder.put("en/menu.ftl", &english.replace("= Crop", "= Crop it"));
+    folder.well(&["check"]);
+    folder.put(
+        "en/menu.ftl",
+        &english.replace("Unlike menu-cut", "Unlike menu-gone"),
+    );
+    let (_, out) = folder.run(&["check"]);
+    assert!(
+        out.contains("menu-crop is said to be unlike menu-gone, which is not a message"),
+        "{out}"
+    );
+}

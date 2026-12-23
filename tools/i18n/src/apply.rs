@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::apart::{self, alike};
 use crate::judge::judge;
 use crate::pattern::{canonical, fingerprint, is_blank};
 use crate::plurals::forms;
@@ -197,6 +198,24 @@ fn sort<'s>(
             applied.same += 1;
         } else {
             new.insert(id, entry);
+        }
+    }
+    let filed = |id: &str| {
+        let current = |entry: &&Entry| {
+            english
+                .get(id)
+                .is_some_and(|(_, one)| entry.made_from() == Some(&fingerprint(&one.message)))
+        };
+        new.get(id)
+            .copied()
+            .or_else(|| have.get(id).copied().filter(current))
+    };
+    for (one, other) in alike(tree, filed) {
+        // The fault is that of the one in the sheet, whichever it is.
+        if new.contains_key(one.id()) {
+            faults.push(one.fault(apart::fault(other.id())));
+        } else if new.contains_key(other.id()) {
+            faults.push(other.fault(apart::fault(one.id())));
         }
     }
     // A sheet for a new language has the direction filled in already. By

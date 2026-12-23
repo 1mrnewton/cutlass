@@ -23,7 +23,8 @@ import = impor
 
 split = pisahkan
 trim = pangkas
-crop = potong
+# Not potong: that is the clipboard's Cut.
+crop = crop
 ripple delete = hapus dan tutup celah
 slip = geser isi
 freeze frame = bekukan frame

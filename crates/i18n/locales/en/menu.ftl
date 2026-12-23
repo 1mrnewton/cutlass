@@ -75,7 +75,8 @@ menu-reverse = Reverse
 menu-mirror = Mirror
 # Turns the picture a quarter to the right. A command.
 menu-rotate = Rotate
-# Cuts away the sides of the picture. A command.
+# Cuts away the sides of the picture. A command. Unlike action-cut, which is in
+# the same menu and takes the whole clip away.
 menu-crop = Crop
 # Cuts the video at each change of scene.
 menu-split-scenes = Split scenes

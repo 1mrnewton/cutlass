@@ -95,7 +95,7 @@ menu-mirror = Cerminkan
 menu-rotate = Putar arah
 
 # en: ab0d44c4
-menu-crop = Potong
+menu-crop = Crop
 
 # en: 977a6747
 menu-split-scenes = Pisahkan adegan

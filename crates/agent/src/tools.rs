@@ -2268,6 +2268,14 @@ fn check_imports(media: &mut impl Media, requests: &mut [Request]) -> Result<(),
                     }
                     let stated = (video.duration.0 != 0).then_some(video.duration.0);
                     let info = check_file(media, index, "import", &video.path, stated)?;
+                    if info.kind == cutlass_model::MaterialVideo::MODEL {
+                        whole_model(index, "import", &video.path)?;
+                        // Its size is what its clip is fitted by, which only
+                        // the file says.
+                        video.kind.clone_from(&info.kind);
+                        (video.width, video.height) = (info.width, info.height);
+                        video.has_audio = false;
+                    }
                     if video.kind.is_empty() && !info.kind.is_empty() {
                         video.kind.clone_from(&info.kind);
                     }
@@ -2288,6 +2296,7 @@ fn check_imports(media: &mut impl Media, requests: &mut [Request]) -> Result<(),
                     }
                     let stated = (audio.duration.0 != 0).then_some(audio.duration.0);
                     let info = check_file(media, index, "import", &audio.path, stated)?;
+                    no_model(&info, index, "import")?;
                     if audio.kind.is_empty() && !info.kind.is_empty() {
                         audio.kind.clone_from(&info.kind);
                     }
@@ -2306,16 +2315,54 @@ fn check_imports(media: &mut impl Media, requests: &mut [Request]) -> Result<(),
             },
             // A material pointed at a file is played from it as an import
             // is, so the file is held to the same.
-            Request::LinkMedia { path, duration, .. } => {
-                check_file(media, index, "link_media", path, Some(duration.0))?;
+            Request::LinkMedia {
+                path,
+                duration,
+                width,
+                height,
+                ..
+            } => {
+                let info = check_file(media, index, "link_media", path, Some(duration.0))?;
+                if info.kind == cutlass_model::MaterialVideo::MODEL {
+                    whole_model(index, "link_media", path)?;
+                    (*width, *height) = (info.width, info.height);
+                }
             }
             // A reversed copy is a file to play; no path plays the clip's
             // own file backwards.
             Request::SetReverse { path, .. } if !path.trim().is_empty() => {
-                check_file(media, index, "set_reverse", path, None)?;
+                let info = check_file(media, index, "set_reverse", path, None)?;
+                no_model(&info, index, "set_reverse")?;
             }
             _ => {}
         }
+    }
+    Ok(())
+}
+
+/// Refuse a 3D model at `path` that is not one GLB file under that name, for
+/// request `index` of kind `what`: a project knows a model by its name.
+fn whole_model(index: usize, what: &str, path: &str) -> Result<(), ToolError> {
+    if Path::new(path)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("glb"))
+    {
+        return Ok(());
+    }
+    Err(ToolError::BadArguments(format!(
+        "request {index} {what}: a 3D model is taken as one .glb file; {path} is a .gltf or has \
+         another name. Export it as GLB, or bring it in with Import in the app, which packs a \
+         .gltf"
+    )))
+}
+
+/// Refuse a 3D model where request `index`, of kind `what`, takes sound or
+/// footage.
+fn no_model(info: &MediaInfo, index: usize, what: &str) -> Result<(), ToolError> {
+    if info.kind == cutlass_model::MaterialVideo::MODEL {
+        return Err(ToolError::BadArguments(format!(
+            "request {index} {what}: the file is a 3D model, which has no sound or footage"
+        )));
     }
     Ok(())
 }
@@ -4447,6 +4494,67 @@ mod tests {
                     streams: vec!["video".to_owned()],
                 })
                 .ok_or_else(|| format!("{path}: No such file or directory"))
+        }
+    }
+
+    /// Every file is a 3D model that is taller than it is wide.
+    struct Models;
+
+    impl Media for Models {
+        fn probe(&mut self, _: &str) -> Result<MediaInfo, String> {
+            Ok(MediaInfo {
+                kind: "model".to_owned(),
+                duration_us: 3_000_000,
+                width: 500,
+                height: 1000,
+                streams: Vec::new(),
+            })
+        }
+    }
+
+    #[test]
+    fn a_model_is_taken_as_one_glb_file_of_the_size_the_file_has() {
+        let check = |request: serde_json::Value| {
+            let mut requests = [serde_json::from_value::<Request>(request).unwrap()];
+            super::check_imports(&mut Models, &mut requests).map(|()| requests[0].clone())
+        };
+        let import = |path: &str| {
+            check(serde_json::json!({"op": "import", "medium": {"video": {
+                "id": "m", "type": "video", "path": path, "width": 1920, "height": 1080}}}))
+        };
+        let Request::Import {
+            medium: cutlass_session::ImportedMedium::Video(video),
+        } = import("/media/robot.GLB").unwrap()
+        else {
+            panic!("the import became another request");
+        };
+        assert_eq!(video.kind, "model");
+        assert_eq!((video.width, video.height), (500, 1000));
+        assert_eq!(video.duration.0, 3_000_000);
+        assert!(!video.has_audio);
+        let link = |path: &str| {
+            check(
+                serde_json::json!({"op": "link_media", "material_id": "m", "path": path,
+                "width": 1920, "height": 1080, "duration": 9_000_000}),
+            )
+        };
+        let Request::LinkMedia { width, height, .. } = link("/media/robot.glb").unwrap() else {
+            panic!("the link became another request");
+        };
+        assert_eq!((width, height), (500, 1000));
+        for path in ["/media/robot.gltf", "/media/robot", "/media/robot.mp4"] {
+            for refused in [import(path), link(path)] {
+                let why = refused.unwrap_err().to_string();
+                assert!(why.contains("one .glb file"), "{why}");
+            }
+        }
+        let sound = check(serde_json::json!({"op": "import", "medium": {"audio": {
+            "id": "a", "path": "/media/robot.glb"}}}));
+        let reverse = check(serde_json::json!({"op": "set_reverse", "segment_id": "c",
+            "reverse": true, "path": "/media/robot.glb"}));
+        for refused in [sound, reverse] {
+            let why = refused.unwrap_err().to_string();
+            assert!(why.contains("no sound or footage"), "{why}");
         }
     }
 

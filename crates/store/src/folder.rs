@@ -109,6 +109,8 @@ pub struct Folder {
     pub virtual_store: Option<cutlass_model::VirtualStore>,
     /// One draft per timeline folder. The main id is also [`Self::draft`].
     pub timelines: BTreeMap<String, Draft>,
+    /// The damaged files this folder was read past, kept by its next save.
+    unkept: damaged::Unkept,
 }
 
 /// `project.json`: the main timeline id and the timeline list.
@@ -265,12 +267,14 @@ impl Folder {
             virtual_store: None,
             timelines,
             draft,
+            unkept: damaged::Unkept::default(),
         }
     }
 
     /// Read the folder. Missing sidecars stay empty. `draft_info.json` is
     /// required. A damaged file is read from its copy, or left empty when
-    /// it has none, and nothing is written.
+    /// it has none, and nothing is written. A save of what was read keeps
+    /// what was left of each damaged file before it writes over it.
     pub fn read(path: &Path) -> Result<Self, StoreError> {
         Self::read_past_damage(path).map(|(folder, _)| folder)
     }
@@ -333,8 +337,27 @@ impl Folder {
             biz_config,
             virtual_store,
             timelines: cuts.timelines,
+            unkept: damage.unkept.clone(),
         };
         Ok((folder, damage))
+    }
+
+    /// Let the next save keep nothing of the damaged files this was read
+    /// past, for a copy whose original still holds them.
+    pub(crate) fn forget_damage(&mut self) {
+        self.unkept = damaged::Unkept::default();
+    }
+
+    /// Read the copy at `target` that is about to be handed to other
+    /// people, and take its damaged files out of it: what a damaged file
+    /// still says cannot be checked before it is shared.
+    pub(crate) fn read_to_share(target: &Path) -> Result<Self, StoreError> {
+        let (folder, damage) = Self::read_past_damage(target)?;
+        for file in &damage.files {
+            let file = target.join(file);
+            fs::remove_file(&file).map_err(|error| io_error(&file, error))?;
+        }
+        Ok(folder)
     }
 
     /// Record the linkage switch for this draft. Other keys in the file stay.
@@ -404,6 +427,8 @@ impl Folder {
         validate(self)?;
         fs::create_dir_all(path).map_err(|error| io_error(path, error))?;
         let root = canonicalize_root(path)?;
+        // Before anything is written over what a damaged file still held.
+        self.unkept.keep(&root)?;
         let main_id = &self.project.main_timeline_id;
         let bytes = write_draft(&self.draft)?;
         let main_path = root.join(TIMELINES_DIR).join(main_id).join(DRAFT_FILE);

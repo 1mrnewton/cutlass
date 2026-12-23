@@ -198,12 +198,7 @@ pub fn save_as_template_with(
     let target = new_folder(root, name)?;
     let made = (|| {
         copy_tree(project, &target)?;
-        let (mut copied, damage) = Folder::read_past_damage(&target)?;
-        // What a damaged file still says cannot be checked before it is shared.
-        for file in &damage.files {
-            let file = target.join(file);
-            fs::remove_file(&file).map_err(|error| io(&file, &error))?;
-        }
+        let mut copied = Folder::read_to_share(&target)?;
         // First, so a linked file no clip plays is never copied in.
         let unplayed = crate::unplayed::leave_out_unplayed(&mut copied, &target)?;
         let carried = carry_linked_media(&mut copied, &target)?;

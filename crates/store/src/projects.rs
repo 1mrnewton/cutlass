@@ -249,6 +249,8 @@ pub fn duplicate_project(path: &Path) -> Result<PathBuf, StoreError> {
             return Err(error);
         }
     };
+    // The project copied from still holds what was left of a damaged file.
+    copied.forget_damage();
     copied.draft = folder.draft;
     copied.draft.name = name;
     let now = unix_millis();

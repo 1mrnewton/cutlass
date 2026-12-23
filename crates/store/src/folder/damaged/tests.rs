@@ -213,6 +213,106 @@ fn every_damaged_version_is_kept_once_and_a_copy_of_the_project_has_none() {
     assert_eq!(open(&copy).unwrap().folder.draft.name, "Film copy");
 }
 
+/// Every `.damaged` file under `root`, by its path with `/` between.
+fn kept_under(root: &Path) -> Vec<String> {
+    let mut kept = Vec::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.to_string_lossy().contains(".damaged") {
+                let name = path.strip_prefix(root).unwrap().to_string_lossy();
+                kept.push(name.replace('\\', "/"));
+            }
+        }
+    }
+    kept.sort();
+    kept
+}
+
+/// A rename reads the folder and saves it without opening it, as the
+/// project list of a phone does.
+#[test]
+fn a_rename_keeps_what_was_left_of_each_damaged_file_it_writes_over() {
+    for file in [
+        "draft_info.json",
+        "project.json",
+        "timeline_layout.json",
+        "draft_meta_info.json",
+        "draft_biz_config.json",
+        "draft_virtual_store.json",
+        "common_attachment/attachment_id_mapping.json",
+        TIMELINE,
+    ] {
+        let temp = Temp::new();
+        let root = saved(&temp);
+        let left = cut_in_half(&root.join(file));
+        crate::rename_project(&root, "Renamed").unwrap();
+        assert_eq!(kept_under(&root), [format!("{file}.damaged")], "{file}");
+        let kept = root.join(format!("{file}.damaged"));
+        assert_eq!(fs::read(kept).unwrap(), left, "{file}");
+        // The save made the file whole, so nothing more is reported or kept.
+        let opened = open(&root).unwrap();
+        assert_eq!(opened.folder.draft.name, "Renamed", "{file}");
+        assert!(!opened.report.contains(&damaged(file)), "{file}");
+        crate::rename_project(&root, "Again").unwrap();
+        assert_eq!(kept_under(&root).len(), 1, "{file}");
+    }
+}
+
+#[test]
+fn a_rename_leaves_alone_the_damaged_files_a_save_does_not_write() {
+    let temp = Temp::new();
+    let root = saved(&temp);
+    let mut folder = Folder::read(&root).unwrap();
+    folder.timelines.insert("B".to_owned(), Draft::empty("B"));
+    folder.save(&root).unwrap();
+    let files = [
+        "Timelines/B/draft_info.json",
+        "common_attachment/notes.json",
+    ];
+    let left = files.map(|file| cut_in_half(&root.join(file)));
+    crate::rename_project(&root, "Renamed").unwrap();
+    for (file, left) in files.iter().zip(left) {
+        assert_eq!(fs::read(root.join(file)).unwrap(), left, "{file}");
+    }
+    // Still damaged, so the next opening still says so.
+    let opened = open(&root).unwrap();
+    assert!(opened.report.contains(&damaged(files[1])));
+}
+
+/// A folder read past a damaged file keeps only that file as it was read:
+/// not the whole file a save has since written, and nothing in another
+/// folder it is saved to.
+#[test]
+fn a_save_keeps_a_damaged_file_once_and_only_where_it_was_read() {
+    let temp = Temp::new();
+    let root = saved(&temp);
+    let left = cut_in_half(&root.join("timeline_layout.json"));
+    let folder = Folder::read(&root).unwrap();
+    assert!(kept_under(&root).is_empty(), "reading writes nothing");
+
+    let elsewhere = temp.path.join("elsewhere");
+    folder.save(&elsewhere).unwrap();
+    assert!(kept_under(&elsewhere).is_empty());
+    // A whole file of that name in the other folder is not taken for it.
+    folder.save(&elsewhere).unwrap();
+    assert!(kept_under(&elsewhere).is_empty());
+
+    for _ in 0..3 {
+        folder.save(&root).unwrap();
+        assert_eq!(kept_under(&root), ["timeline_layout.json.damaged"]);
+    }
+    assert_eq!(
+        fs::read(root.join("timeline_layout.json.damaged")).unwrap(),
+        left
+    );
+    // What was read past is no part of the project.
+    assert_eq!(folder, Folder::read(&root).unwrap());
+}
+
 #[cfg(unix)]
 #[test]
 fn a_backup_that_is_a_link_out_of_the_folder_is_not_read() {

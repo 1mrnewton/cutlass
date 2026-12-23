@@ -560,6 +560,42 @@ mod tests {
         assert_eq!(hidden, [".sharing-4242-0"], "a fresh copy is not swept");
     }
 
+    /// A template that was saved whole and damaged since, by a sync or by
+    /// hand: an attachment file and a second timeline that do not parse, so
+    /// nothing can check what they say before they are shared.
+    #[test]
+    fn a_bundle_carries_nothing_of_a_damaged_file() {
+        let temp = Temp::new();
+        let made = template(&temp);
+        let mut folder = Folder::read(&made).unwrap();
+        folder.timelines.insert("B".to_owned(), Draft::empty("B"));
+        folder.save(&made).unwrap();
+        let damaged = [
+            "common_attachment/notes.json",
+            "Timelines/B/draft_info.json",
+            "timeline_layout.json",
+        ];
+        fs::create_dir_all(made.join("common_attachment")).unwrap();
+        for file in damaged {
+            fs::write(made.join(file), "{\"from\": \"/Users/someone").unwrap();
+        }
+        let file = temp.path.join("out.cutlassb");
+        export_template(&made, &file).unwrap();
+        let bundle = fs::read(&file).unwrap();
+        let needle = b"/Users/someone";
+        assert!(
+            !bundle.windows(needle.len()).any(|part| part == needle),
+            "a damaged file went out in the bundle"
+        );
+        // The template's own folder is not changed.
+        for file in damaged {
+            assert!(
+                fs::read(made.join(file)).unwrap().ends_with(needle),
+                "{file}"
+            );
+        }
+    }
+
     #[test]
     fn a_bundle_holds_only_what_the_template_plays() {
         use cutlass_model::{BinPath, VirtualStore};

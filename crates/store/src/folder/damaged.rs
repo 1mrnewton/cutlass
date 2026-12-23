@@ -8,10 +8,13 @@
 //! bound of this loader is refused as before: it is not damage.
 //!
 //! Reading writes nothing. [`super::open`] keeps each damaged file as
-//! `<name>.damaged` before a save can write over it.
+//! `<name>.damaged`, and so does every save of a folder that was read past
+//! one, before it writes over what was left: a folder read and saved again
+//! without being opened, as a rename is, loses nothing either.
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::hash::{DefaultHasher, Hasher};
 use std::path::Path;
 
 use cutlass_model::Draft;
@@ -38,9 +41,75 @@ pub(crate) struct Damage {
     /// The top file and the main timeline's were not both read as they are,
     /// so there are no two versions to hold against each other.
     pub(super) copies_stand_in: bool,
+    /// The same files, as a save knows them again.
+    pub(super) unkept: Unkept,
+}
+
+/// What a damaged file held when it was read, to know those bytes again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Print {
+    length: usize,
+    hash: u64,
+}
+
+impl Print {
+    fn of(bytes: &[u8]) -> Self {
+        let mut hasher = DefaultHasher::new();
+        hasher.write(bytes);
+        Self {
+            length: bytes.len(),
+            hash: hasher.finish(),
+        }
+    }
+}
+
+/// The damaged files a folder was read past, which its next save keeps
+/// before it writes over them. They are no part of what the project is, so
+/// two folders are equal whatever each was read past.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Unkept(Vec<(String, Print)>);
+
+impl PartialEq for Unkept {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Unkept {
+    /// Keep each of these files that still holds under `root` what it held
+    /// when it was read. One that a save has since written, that was taken
+    /// away, or that is not in this folder at all is passed over.
+    pub(super) fn keep(&self, root: &Path) -> Result<(), StoreError> {
+        for (file, print) in &self.0 {
+            let path = root.join(file);
+            if !kept_on_save(&path) || stay_inside(root, &path).is_err() {
+                continue;
+            }
+            if let Some(bytes) = read_optional(&path)?
+                && Print::of(&bytes) == *print
+            {
+                keep_bytes(root, &path, &bytes)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether `path` is a file a save may write over. A save leaves the other
+/// files of the attachment folder alone.
+fn kept_on_save(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| is_kept(&format!("{name}{KEPT}")))
 }
 
 impl Damage {
+    /// Record that `file`, which holds `bytes`, did not parse.
+    pub(super) fn note(&mut self, file: &str, bytes: &[u8]) {
+        self.files.push(file.to_owned());
+        self.unkept.0.push((file.to_owned(), Print::of(bytes)));
+    }
+
     pub(super) fn holds(&self, file: &str) -> bool {
         self.files.iter().any(|damaged| damaged == file)
     }
@@ -80,28 +149,32 @@ pub(crate) fn is_kept(name: &str) -> bool {
 pub(super) fn keep(root: &Path, damage: &Damage) -> Result<(), StoreError> {
     for file in &damage.files {
         let path = root.join(file);
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        // A save leaves the other files of the attachment folder alone.
-        if !is_kept(&format!("{name}{KEPT}")) {
-            continue;
+        if kept_on_save(&path) {
+            keep_bytes(root, &path, &read_existing(&path)?)?;
         }
-        let bytes = read_existing(&path)?;
-        for number in 1..=MOST_KEPT {
-            let kept = path.with_file_name(if number == 1 {
-                format!("{name}{KEPT}")
-            } else {
-                format!("{name}{KEPT}-{number}")
-            });
-            stay_inside(root, &kept)?;
-            match read_optional(&kept)? {
-                Some(there) if there == bytes => break,
-                Some(_) if number < MOST_KEPT => {}
-                _ => {
-                    write_bytes(root, &kept, &bytes)?;
-                    break;
-                }
+    }
+    Ok(())
+}
+
+/// Write `bytes`, what is left of the damaged file at `path`, beside it,
+/// unless that version is already there.
+fn keep_bytes(root: &Path, path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return Ok(());
+    };
+    for number in 1..=MOST_KEPT {
+        let kept = path.with_file_name(if number == 1 {
+            format!("{name}{KEPT}")
+        } else {
+            format!("{name}{KEPT}-{number}")
+        });
+        stay_inside(root, &kept)?;
+        match read_optional(&kept)? {
+            Some(there) if there == bytes => break,
+            Some(_) if number < MOST_KEPT => {}
+            _ => {
+                write_bytes(root, &kept, bytes)?;
+                break;
             }
         }
     }
@@ -119,12 +192,14 @@ pub(super) struct Cuts {
 /// whose cut is damaged everywhere fails with that file's error.
 pub(super) fn read_cuts(root: &Path, damage: &mut Damage) -> Result<Cuts, StoreError> {
     let top_path = root.join(DRAFT_FILE);
-    let top = parse_draft(&read_required(&top_path)?, &top_path);
+    let top_bytes = read_required(&top_path)?;
+    let top = parse_draft(&top_bytes, &top_path);
     if let Err(error) = &top
         && is_damage(error)
     {
-        damage.files.push(DRAFT_FILE.to_owned());
+        damage.note(DRAFT_FILE, &top_bytes);
     }
+    drop(top_bytes);
     let index = read_index(root, damage)?;
     let (mut timelines, mut unread) = read_timelines(root, damage)?;
     let named = match &index {
@@ -228,7 +303,7 @@ fn read_index(root: &Path, damage: &mut Damage) -> Result<Index, StoreError> {
     let project = match parse_struct::<ProjectIndex>(&bytes, &path) {
         Ok(project) => project,
         Err(error) if is_damage(&error) => {
-            damage.files.push(PROJECT_FILE.to_owned());
+            damage.note(PROJECT_FILE, &bytes);
             match backup(root, PROJECT_FILE, parse_struct::<ProjectIndex>) {
                 Some(project) => project,
                 None => return Ok(Index::Damaged),
@@ -275,14 +350,13 @@ fn read_timelines(
             continue;
         }
         stay_inside(root, &draft_path)?;
-        match parse_draft(&read_existing(&draft_path)?, &draft_path) {
+        let bytes = read_existing(&draft_path)?;
+        match parse_draft(&bytes, &draft_path) {
             Ok(draft) => {
                 timelines.insert(id, draft);
             }
             Err(error) if is_damage(&error) => {
-                damage
-                    .files
-                    .push(format!("{TIMELINES_DIR}/{id}/{DRAFT_FILE}"));
+                damage.note(&format!("{TIMELINES_DIR}/{id}/{DRAFT_FILE}"), &bytes);
                 unread.insert(id, error);
             }
             Err(error) => return Err(error),
@@ -306,7 +380,7 @@ pub(super) fn read_side<T>(
     match parse(&bytes, &path) {
         Ok(value) => Ok(Some(value)),
         Err(error) if is_damage(&error) => {
-            damage.files.push(file.to_owned());
+            damage.note(file, &bytes);
             Ok(None)
         }
         Err(error) => Err(error),

@@ -42,6 +42,12 @@ impl Motion {
     pub const fn is_for_text(self) -> bool {
         matches!(self, Self::Letters(_) | Self::Streak(_))
     }
+
+    /// Whether only a clip in 3D shows it: a flat one stays as it is.
+    #[must_use]
+    pub const fn is_for_space(self) -> bool {
+        matches!(self, Self::Loop(LoopMotion::Turntable))
+    }
 }
 
 /// How a loop moves the clip through one round.
@@ -59,6 +65,9 @@ pub enum LoopMotion {
     Swing,
     /// Slowly swells and fades a little, and back.
     Breathe,
+    /// Turns all the way round its upright line at an even speed, from the
+    /// clip's own turn. A clip in 3D only.
+    Turntable,
 }
 
 /// How a title's letters arrive one after another, or leave.
@@ -522,7 +531,29 @@ pub const ANIMATION_PRESETS: &[AnimationPreset] = &[
         motion: Motion::Loop(LoopMotion::Breathe),
         duration: Micros(3_000_000),
     },
+    AnimationPreset {
+        name: "Turntable",
+        kind: AnimType::Loop,
+        resource_id: "cutlass-anim-loop-turntable",
+        motion: Motion::Loop(LoopMotion::Turntable),
+        duration: Micros(8_000_000),
+    },
 ];
+
+impl AnimationPreset {
+    /// The longest one round or run of it may be asked to take on a clip
+    /// `length` long. A turntable may take its own time on a shorter clip,
+    /// which then ends part of the way round: hurried into the clip, a
+    /// short one would whirl.
+    #[must_use]
+    pub fn longest(&self, length: Micros) -> Micros {
+        if self.motion.is_for_space() {
+            Micros(length.0.max(self.duration.0))
+        } else {
+            length
+        }
+    }
+}
 
 /// The preset a stored animation names, if it is one of ours.
 #[must_use]
@@ -594,10 +625,24 @@ pub fn animated_at(draft: &Draft, segment: &Segment, time: Micros) -> Option<(Cl
     clip.alpha *= fade_at(draft, segment, offset, length);
     if let Some(group) = segment_animations(draft, segment) {
         for (animation, preset) in played(group) {
+            if preset.motion.is_for_space() && !in_space(draft, segment) {
+                continue;
+            }
             animate(&mut clip, &mut uniform, animation, preset, offset, length);
         }
     }
     Some((clip, uniform))
+}
+
+/// Whether the clip is drawn in 3D: it says so, or it is a 3D model, which
+/// always is.
+#[must_use]
+pub fn in_space(draft: &Draft, segment: &Segment) -> bool {
+    segment.clip.space.on
+        || matches!(
+            draft.materials.get(segment.material_id.as_str()),
+            Some(MaterialRef::Video(video)) if video.is_model()
+        )
 }
 
 /// How far the clip's stored fade lets its picture through at `offset` from
@@ -719,6 +764,7 @@ fn swing(clip: &mut Clip, uniform: &mut UniformScale, motion: LoopMotion, round:
             grow(clip, uniform, 1.0 + 0.05 * rise);
             clip.alpha *= 1.0 - 0.2 * rise;
         }
+        LoopMotion::Turntable => clip.space.rotation_y += 360.0 * round,
     }
 }
 
@@ -1155,6 +1201,71 @@ mod tests {
             clip.scale.x
         };
         assert!((size - 1.1).abs() < 1e-9);
+    }
+
+    /// A clip `length` long that starts 1 s in, turned 30 degrees, on a
+    /// turntable of `round`.
+    fn on_a_turntable(length: i64, round: i64) -> Draft {
+        let mut draft = Draft::empty("D");
+        let turntable = stored(by("Turntable", AnimType::Loop), 0, round);
+        draft
+            .materials
+            .material_animations
+            .push(MaterialAnimations {
+                id: "turning".into(),
+                ..group(vec![turntable])
+            });
+        let mut segment = Segment::new("a", "media", crate::TimeRange::new(1_000_000, length));
+        segment.extra_material_refs.push("turning".into());
+        segment.clip.space.on = true;
+        segment.clip.space.rotation_y = 30.0;
+        draft.tracks[0].segments.push(segment);
+        draft
+    }
+
+    fn turn_at(draft: &Draft, time: i64) -> f64 {
+        let segment = &draft.tracks[0].segments[0];
+        let (clip, _) = animated_at(draft, segment, Micros(time)).expect("a clip");
+        clip.space.rotation_y
+    }
+
+    #[test]
+    fn a_turntable_goes_round_evenly_from_the_clips_own_turn() {
+        let round = by("Turntable", AnimType::Loop).duration.0;
+        assert_eq!(round, 8_000_000);
+        let draft = on_a_turntable(20_000_000, round);
+        let turned = |seconds: f64| turn_at(&draft, 1_000_000 + (seconds * 1e6) as i64);
+        for (seconds, wanted) in [(0.0, 30.0), (2.0, 120.0), (4.0, 210.0), (6.0, 300.0)] {
+            assert!((turned(seconds) - wanted).abs() < 1e-9, "{seconds} s");
+        }
+        // The next round starts where the last one ended, a whole turn on.
+        assert!((turned(7.999_999) - (30.0 + 360.0)).abs() < 1e-4);
+        assert!((turned(8.0) - 30.0).abs() < 1e-9);
+        assert!((turned(10.0) - turned(2.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_turntable_leaves_a_flat_clip_alone_and_turns_a_model_whatever_it_says() {
+        let mut draft = on_a_turntable(8_000_000, 8_000_000);
+        draft.tracks[0].segments[0].clip.space.on = false;
+        assert_eq!(turn_at(&draft, 3_000_000), 30.0);
+        draft.materials.videos.push(crate::MaterialVideo {
+            id: "media".into(),
+            path: "chair.glb".into(),
+            ..crate::MaterialVideo::default()
+        });
+        assert_eq!(turn_at(&draft, 3_000_000), 120.0);
+    }
+
+    #[test]
+    fn a_turntable_alone_may_take_longer_than_its_clip() {
+        let second = Micros(1_000_000);
+        for preset in ANIMATION_PRESETS {
+            let longest = preset.longest(second);
+            let wanted = if preset.name == "Turntable" { 8 } else { 1 };
+            assert_eq!(longest, Micros(wanted * second.0), "{}", preset.name);
+            assert_eq!(preset.longest(Micros(20_000_000)), Micros(20_000_000));
+        }
     }
 
     #[test]

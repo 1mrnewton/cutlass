@@ -1747,7 +1747,8 @@ fn description(name: &str) -> &'static str {
              key that name with key_values on the effect clip. An \
              animation's kind is its side: animation-in goes with set_animation kind in, \
              animation-out with out, animation-loop with loop or caption. One ending \
-             (text only) moves letters and is refused on a shape, sticker or video clip."
+             (text only) moves letters and is refused on a shape, sticker or video clip; one \
+             ending (3D only) shows only on a 3D model or another clip in 3D."
         }
         "package.ensure" => {
             "Check that an id from catalog.search (the id alone, such as recipe/shake) is \

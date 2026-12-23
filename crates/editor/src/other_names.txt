@@ -749,6 +749,7 @@ animation Slide Left: move, fly, enter, exit
 animation Slide Right: move, fly, enter, exit
 animation Slide Up: rise, move, fly, enter, exit
 animation Swing: pendulum, rock, sway, tilt, wiggle
+animation Turntable: spin, rotate, revolve, 360, product, 3d
 animation Typewriter: typing, type on, letters, keyboard
 animation Word Rise: word by word, slide up, lift, reveal
 animation Word Sink: word by word, slide down, fall

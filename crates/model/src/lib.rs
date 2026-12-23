@@ -47,7 +47,7 @@ mod typing;
 
 pub use animation::{
     ANIMATION_PRESETS, AnimationPreset, Letter, LetterMotion, LetterPose, LetterStep, LoopMotion,
-    Motion, animated_at, animation_preset, letters_at, segment_animations, streak_at,
+    Motion, animated_at, animation_preset, in_space, letters_at, segment_animations, streak_at,
 };
 pub use bin::{BinFolder, BinLink, BinPath, VirtualStore};
 pub use camera::{

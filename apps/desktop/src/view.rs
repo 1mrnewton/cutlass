@@ -26073,14 +26073,14 @@ mod tests {
         }
         /// The last tile of a title's styles, which is the saved one.
         fn last_tile(output: &egui::FullOutput) -> Option<Pos2> {
-            let tiles = output.shapes.iter().filter_map(|clipped| {
+            let mut tiles = output.shapes.iter().filter_map(|clipped| {
                 let egui::Shape::Rect(tile) = &clipped.shape else {
                     return None;
                 };
                 let is_tile = tile.rect.size() == Vec2::splat(36.0) && tile.fill == tokens::RAISED;
                 is_tile.then(|| tile.rect.center())
             });
-            tiles.last()
+            tiles.next_back()
         }
         let temp = std::env::temp_dir().join(format!("cutlass-menu-words-{}", std::process::id()));
         let page = |tab, page| {

@@ -10,7 +10,6 @@
 //! what one face has as one run, and an Arabic face that came first would
 //! take the spaces and digits too, and turn them round.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use cutlass_font::LineMetrics;
@@ -71,36 +70,26 @@ pub fn draws_itself(language: Language) -> bool {
     foreign(language).next().is_none()
 }
 
-/// The faces that were read ahead, and whether they all are by now.
-#[derive(Clone)]
-struct Ahead {
-    table: Weak<FaceTable>,
-    done: Arc<AtomicBool>,
-}
-
+/// Where a context remembers the table whose faces were read ahead.
 fn ahead() -> egui::Id {
     egui::Id::unique("faces read ahead")
 }
 
 #[cfg(test)]
 pub(crate) fn are_read_ahead(ctx: &Context) -> bool {
-    ctx.data(|data| data.get_temp::<Ahead>(ahead()).is_some())
+    ctx.data(|data| data.get_temp::<Weak<FaceTable>>(ahead()).is_some())
 }
 
 /// Read the faces that the names of all languages are drawn in, on a thread
 /// of their own, once for each `table`. Call it when a list of languages is
 /// about to open: its first frame would wait for tens of megabytes otherwise.
-pub fn read_ahead(table: &Arc<FaceTable>, ctx: &Context) {
-    let known: Option<Ahead> = ctx.data(|data| data.get_temp(ahead()));
-    if known.is_some_and(|known| std::ptr::eq(known.table.as_ptr(), Arc::as_ptr(table))) {
-        return;
+/// Says whether that was still to do.
+pub fn read_ahead(table: &Arc<FaceTable>, ctx: &Context) -> bool {
+    let known: Option<Weak<FaceTable>> = ctx.data(|data| data.get_temp(ahead()));
+    if known.is_some_and(|known| std::ptr::eq(known.as_ptr(), Arc::as_ptr(table))) {
+        return false;
     }
-    let done = Arc::new(AtomicBool::new(false));
-    let started = Ahead {
-        table: Arc::downgrade(table),
-        done: Arc::clone(&done),
-    };
-    ctx.data_mut(|data| data.insert_temp(ahead(), started));
+    ctx.data_mut(|data| data.insert_temp(ahead(), Arc::downgrade(table)));
     let (han, _) = han(cutlass_i18n::current(), crate::language::preferred());
     let table = Arc::clone(table);
     let read = move || {
@@ -111,7 +100,6 @@ pub fn read_ahead(table: &Arc<FaceTable>, ctx: &Context) {
                 table.window_face(character, han),
             );
         }
-        done.store(true, Ordering::Release);
     };
     // Without a thread the list reads them itself.
     if let Err(error) = std::thread::Builder::new()
@@ -120,6 +108,7 @@ pub fn read_ahead(table: &Arc<FaceTable>, ctx: &Context) {
     {
         cutlass_logger::warn!("the languages' faces are not read ahead: {error}");
     }
+    true
 }
 
 /// How a window in `language` draws Han characters, on a computer whose user
@@ -394,10 +383,10 @@ mod tests {
         std::fs::write(folder.join("Letters.ttf"), letters).unwrap();
         let table = Arc::new(FaceTable::scan(&[&folder]));
         let ctx = Context::default();
-        read_ahead(&table, &ctx);
-        let started: Ahead = ctx.data(|data| data.get_temp(ahead())).unwrap();
+        assert!(read_ahead(&table, &ctx));
         let from = std::time::Instant::now();
-        while !started.done.load(Ordering::Acquire) {
+        // The thread holds the table for as long as it reads.
+        while Arc::strong_count(&table) > 1 {
             assert!(from.elapsed().as_secs() < 60, "they are never read");
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
@@ -406,13 +395,8 @@ mod tests {
         assert!(draws(language("ar"), &table));
 
         // The same faces are not read again, and others are.
-        let again = |table: &Arc<FaceTable>| -> bool {
-            read_ahead(table, &ctx);
-            let now: Ahead = ctx.data(|data| data.get_temp(ahead())).unwrap();
-            !Arc::ptr_eq(&now.done, &started.done)
-        };
-        assert!(!again(&table));
-        assert!(again(&windows()));
+        assert!(!read_ahead(&table, &ctx));
+        assert!(read_ahead(&windows(), &ctx));
     }
 
     #[test]

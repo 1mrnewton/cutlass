@@ -731,7 +731,7 @@ impl Typing {
         self.frame(vec![])
     }
 
-    fn to_the_end(&mut self) -> Shown {
+    fn go_to_the_end(&mut self) -> Shown {
         let all = self.text.chars().count();
         let modifiers = Modifiers {
             ctrl: !cfg!(target_os = "macos"),
@@ -917,7 +917,7 @@ fn the_versions_of_a_text_that_grows_do_not_add_up() {
     let mut typing = Typing::new(&SENTENCE.repeat(12), true);
     let first = typing.frame(vec![]);
     typing.click(first.at + vec2(30.0, 5.0));
-    typing.to_the_end();
+    typing.go_to_the_end();
     for _ in 0..20 {
         let shown = typing.frame(vec![Event::Text("م".to_owned())]);
         assert!(shown.galley.text().ends_with('م'));
@@ -977,7 +977,7 @@ fn letters_typed_in_a_long_text() {
     let mut typing = Typing::new(&text, true);
     let first = typing.frame(vec![]);
     typing.click(first.at + vec2(30.0, 5.0));
-    typing.to_the_end();
+    typing.go_to_the_end();
     let letter = if latin { "a" } else { "م" };
     let mut most = std::time::Duration::ZERO;
     for _ in 0..number("CUTLASS_FRAMES", 50) {

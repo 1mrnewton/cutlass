@@ -316,7 +316,7 @@ impl Preview {
                 reason: error.to_string(),
             })?;
         let stale = self.cache.take_stale();
-        self.cache.close_idle(KEEP_OPEN);
+        self.cache.close_all_but(KEEP_OPEN);
         Ok((layers, stale))
     }
 

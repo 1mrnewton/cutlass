@@ -209,9 +209,9 @@ impl FrameCache {
     }
 
     /// Close the clips asked for longest ago past `keep`: see
-    /// [`OpenClips::close_idle`].
-    pub fn close_idle(&mut self, keep: usize) {
-        self.clips.close_idle(keep);
+    /// [`OpenClips::close_all_but`].
+    pub fn close_all_but(&mut self, keep: usize) {
+        self.clips.close_all_but(keep);
     }
 
     /// How many clips are open.

@@ -26,7 +26,7 @@
 //! ago are closed, and open again if a later time shows them. A file that
 //! is there and will not open is named by [`OpenClips::take_failed`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -52,6 +52,11 @@ pub(crate) mod solid;
 
 /// Pictures each open clip decodes ahead of the time asked for.
 const READ_AHEAD: usize = 8;
+
+/// How much of the movie a clip stays open for after the playhead has left
+/// it, when opening ahead needs its place: a step back over a cut finds the
+/// clip before it still open.
+const LINGER: Micros = Micros(1_000_000);
 
 /// The clips, and the compounds, kept open within one revision when the
 /// frame being drawn asks for no more than this. Each open clip holds its
@@ -305,15 +310,21 @@ impl OpenClips {
     /// [`MAX_OPEN`], with what each opened beside it. A clip the frame
     /// being drawn asked for stays, whatever the count.
     fn make_room(&mut self) {
+        self.close_idle(|_| true);
+    }
+
+    /// [`Self::make_room`] with the clips `may` allows, and whether one
+    /// more now fits.
+    fn close_idle(&mut self, may: impl Fn(&SegmentId) -> bool) -> bool {
         if self.sources.len() < MAX_OPEN {
-            return;
+            return true;
         }
         let mut idle: Vec<(u64, SegmentId)> = self
             .sources
             .keys()
             .filter_map(|id| {
                 let used = self.used.get(id).copied().unwrap_or(0);
-                (used < self.frame).then(|| (used, id.clone()))
+                (used < self.frame && may(id)).then(|| (used, id.clone()))
             })
             .collect();
         idle.sort();
@@ -330,6 +341,30 @@ impl OpenClips {
                 self.subjects.remove(&id);
             }
         }
+        self.sources.len() < MAX_OPEN
+    }
+
+    /// Close the clips asked for longest ago that are drawn neither at
+    /// `time`, nor in the second before it, nor from there to `until`,
+    /// until one more fits. Whether it does.
+    fn close_passed(&mut self, draft: &Draft, time: i64, until: i64) -> bool {
+        if self.sources.len() < MAX_OPEN {
+            return true;
+        }
+        let mut near = HashSet::new();
+        for (row, track) in draft.tracks.iter().enumerate() {
+            for (place, segment) in track.segments.iter().enumerate() {
+                let range = &segment.target;
+                let end = range.start.0.saturating_add(range.duration.0);
+                if end.saturating_add(LINGER.0) >= time
+                    && crate::transition::first_drawn(draft, row, place)
+                        .is_some_and(|first| first.0 <= until)
+                {
+                    near.insert(&segment.id);
+                }
+            }
+        }
+        self.close_idle(|id| !near.contains(id))
     }
 
     /// The same for compounds, before one more is opened.
@@ -624,7 +659,7 @@ impl OpenClips {
     /// Whatever the last two frames asked for stays, past `keep` or not:
     /// play draws a frame and then opens ahead for the next, and closing
     /// what it opened would open it again on every frame.
-    pub fn close_idle(&mut self, keep: usize) {
+    pub fn close_all_but(&mut self, keep: usize) {
         let recent = self.frame.saturating_sub(1);
         let idle = |open: Vec<&SegmentId>, used: &HashMap<SegmentId, u64>| {
             let over = open.len().saturating_sub(keep);
@@ -652,7 +687,7 @@ impl OpenClips {
             self.used.remove(&id);
         }
         for nest in self.nests.values_mut() {
-            nest.close_idle(keep);
+            nest.close_all_but(keep);
         }
     }
 
@@ -745,8 +780,11 @@ impl OpenClips {
                 {
                     continue;
                 }
-                // Opening ahead is only for speed: it never closes a clip.
-                if !self.sources.contains_key(&segment.id) && self.sources.len() >= MAX_OPEN {
+                // Opening ahead is only for speed: it closes no clip that
+                // is on screen or comes up as soon as this one.
+                if !self.sources.contains_key(&segment.id)
+                    && !self.close_passed(draft, time.0, until)
+                {
                     continue;
                 }
                 if !self.ensure_clip(media, draft, &segment.id) {
@@ -5987,6 +6025,53 @@ mod tests {
             opens();
         }
 
+        /// A movie of `count` photos, one second each, on one row.
+        fn slideshow(count: i64) -> Draft {
+            let path =
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../engine/fixtures/pattern.png");
+            let mut draft = Draft::empty("slides");
+            let mut video = MaterialVideo::new("still");
+            video.path = path.display().to_string();
+            draft.materials.videos.push(video);
+            for place in 0..count {
+                let mut segment = Segment::new(
+                    format!("photo-{place}"),
+                    "still",
+                    TimeRange::new(place * 1_000_000, 1_000_000),
+                );
+                segment.source_range = Some(TimeRange::new(0, 1_000_000));
+                draft.tracks[0].segments.push(segment);
+            }
+            draft
+        }
+
+        /// Play with no edit and no caller that closes clips, as the
+        /// desktop plays: each frame is drawn, then the next second is
+        /// opened ahead.
+        #[test]
+        fn a_long_run_of_cuts_is_opened_ahead_to_its_end() {
+            use cutlass_model::Micros;
+
+            use super::super::{MAX_OPEN, video_layers};
+
+            let media = counted_media();
+            let count = i64::try_from(MAX_OPEN).expect("count") * 2;
+            let draft = slideshow(count);
+            let mut clips = OpenClips::new();
+            for place in 0..count - 1 {
+                let time = Micros(place * 1_000_000 + 500_000);
+                clips.prepare(&draft, 1);
+                video_layers(&draft, &media, 16, 16, time, &mut clips);
+                clips.preroll(&media, &draft, 1, time, Micros(1_000_000));
+                for id in [place, place + 1] {
+                    let id = SegmentId::new(format!("photo-{id}"));
+                    assert!(clips.sources.contains_key(&id), "{id:?} at {time:?}");
+                }
+                assert!(clips.open_count() <= MAX_OPEN);
+            }
+            opens();
+        }
+
         fn open_refused(_: &Path) -> Result<Box<dyn Demux>, OpenError> {
             Err(OpenError::Source {
                 message: "too many open files".to_owned(),
@@ -6087,7 +6172,7 @@ mod tests {
             };
             for place in 0..40 {
                 ask(&mut clips, place..place + 1);
-                clips.close_idle(4);
+                clips.close_all_but(4);
                 assert!(clips.open_count() <= 4, "{} open", clips.open_count());
             }
             opens();
@@ -6100,21 +6185,21 @@ mod tests {
             // be opened again on the next frame.
             for _ in 0..3 {
                 ask(&mut clips, 10..11);
-                clips.close_idle(4);
+                clips.close_all_but(4);
                 ask(&mut clips, 10..20);
             }
             assert_eq!(clips.open_count(), 10);
             let once = opens();
             for _ in 0..3 {
                 ask(&mut clips, 10..11);
-                clips.close_idle(4);
+                clips.close_all_but(4);
                 ask(&mut clips, 10..20);
             }
             assert_eq!(opens(), 0, "{once} opens the first time");
             // Once play has stopped they go.
             for _ in 0..3 {
                 ask(&mut clips, 10..11);
-                clips.close_idle(4);
+                clips.close_all_but(4);
             }
             assert_eq!(clips.open_count(), 4);
         }
@@ -6133,7 +6218,7 @@ mod tests {
                     let id = SegmentId::new(format!("cut{place}"));
                     assert!(child.ensure_clip(&media, &inner, &id));
                 }
-                clips.close_idle(2);
+                clips.close_all_but(2);
             }
             assert_eq!(clips.nests.len(), 2);
             for child in clips.nests.values() {

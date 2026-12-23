@@ -618,10 +618,12 @@ impl Editor {
     /// How many mattes an export has to make before its frames, and the
     /// features whose models to download first: Remove BG on clips inside
     /// a template or a compound clip, which have no panel to make them
-    /// from. A compound open for editing is closed, as the export does.
-    pub fn mattes_due(&self) -> Result<MattesDue, EditorError> {
+    /// from. Before an export ask with `for_export` true, which closes a
+    /// compound open for editing, as the export does; after a template's
+    /// places are filled, with it false.
+    pub fn mattes_due(&self, for_export: bool) -> Result<MattesDue, EditorError> {
         let home = self.home.clone();
-        let due = self.run(move |host| host.mattes_due(&home))??;
+        let due = self.run(move |host| host.mattes_due(&home, for_export))??;
         Ok(MattesDue {
             count: u32::try_from(due.count).unwrap_or(u32::MAX),
             needs: due.needs.into_iter().map(PickFeature::from).collect(),
@@ -632,9 +634,13 @@ impl Editor {
     /// none due does nothing. Slow, and it needs their models: call it off
     /// the main thread. Nothing in the draft changes: each clip is cut
     /// once its matte is made. Stopped or failed, it keeps those it made.
-    pub fn sweep_mattes(&self, progress: Arc<dyn JobProgress>) -> Result<(), EditorError> {
+    pub fn sweep_mattes(
+        &self,
+        for_export: bool,
+        progress: Arc<dyn JobProgress>,
+    ) -> Result<(), EditorError> {
         let home = self.home.clone();
-        let jobs = self.run(move |host| host.sweeping_mattes(&home))??;
+        let jobs = self.run(move |host| host.sweeping_mattes(&home, for_export))??;
         let total = jobs.len();
         for (index, job) in jobs.into_iter().enumerate() {
             if job.made() {

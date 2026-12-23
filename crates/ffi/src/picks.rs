@@ -692,14 +692,22 @@ impl PhoneHost {
     }
 
     /// How many mattes an export has to make first, and the features
-    /// whose models this phone lacks for them. A compound open for
-    /// editing is closed, as the export does.
+    /// whose models this phone lacks for them. With `for_export` a
+    /// compound open for editing is closed, as the export does; without,
+    /// as after a template's places are filled, it counts what is drawn
+    /// where the editor is.
     ///
     /// # Errors
     ///
     /// A compound that cannot be closed.
-    pub fn mattes_due(&mut self, home: &Home) -> Result<PhoneMattesDue, FfiError> {
-        self.close_all_compounds()?;
+    pub fn mattes_due(
+        &mut self,
+        home: &Home,
+        for_export: bool,
+    ) -> Result<PhoneMattesDue, FfiError> {
+        if for_export {
+            self.close_all_compounds()?;
+        }
         let asks = self.uncut();
         let mut needs: Vec<PhonePickFeature> = Vec::new();
         for ask in &asks {
@@ -721,8 +729,14 @@ impl PhoneHost {
     ///
     /// [`FfiError::Refused`] when a model one needs is not on this phone,
     /// or a compound cannot be closed.
-    pub fn sweeping_mattes(&mut self, home: &Home) -> Result<Vec<PhonePickJob>, FfiError> {
-        self.close_all_compounds()?;
+    pub fn sweeping_mattes(
+        &mut self,
+        home: &Home,
+        for_export: bool,
+    ) -> Result<Vec<PhonePickJob>, FfiError> {
+        if for_export {
+            self.close_all_compounds()?;
+        }
         let asks = self.uncut();
         if asks
             .iter()

@@ -472,8 +472,11 @@ fn a_used_template_keeps_its_matte_and_an_export_makes_the_one_new_media_needs()
 
     // Nothing filled: the template's own matte came with it, so its clip
     // is cut and the project can be exported.
-    assert_eq!(host.mattes_due(&home).unwrap(), PhoneMattesDue::default());
-    assert!(host.sweeping_mattes(&home).unwrap().is_empty());
+    assert_eq!(
+        host.mattes_due(&home, true).unwrap(),
+        PhoneMattesDue::default()
+    );
+    assert!(host.sweeping_mattes(&home, true).unwrap().is_empty());
     host.refuse_uncut().unwrap();
 
     // New media in the cut-out place has no matte, and the clip inside
@@ -484,9 +487,9 @@ fn a_used_template_keeps_its_matte_and_an_export_makes_the_one_new_media_needs()
         .unwrap();
     assert!(reasons.is_empty(), "{reasons:?}");
     assert_eq!(host.refuse_uncut().unwrap_err().to_string(), UNCUT);
-    let due = host.mattes_due(&home).unwrap();
+    let due = host.mattes_due(&home, true).unwrap();
     assert_eq!((due.count, due.needs.as_slice()), (1, [].as_slice()));
-    let jobs = host.sweeping_mattes(&home).unwrap();
+    let jobs = host.sweeping_mattes(&home, true).unwrap();
     assert_eq!(jobs.len(), 1);
     assert!(!jobs[0].made() && !jobs[0].removes());
     // The stand-in model does not load: a reason, and nothing made.
@@ -499,7 +502,7 @@ fn a_used_template_keeps_its_matte_and_an_export_makes_the_one_new_media_needs()
             .contains("background could not be removed"),
         "{error}"
     );
-    assert_eq!(host.mattes_due(&home).unwrap().count, 1);
+    assert_eq!(host.mattes_due(&home, true).unwrap().count, 1);
     // Once its matte is in the project the export goes through.
     let Making::Matte(ask) = &jobs[0].making else {
         panic!("a matte job");
@@ -508,13 +511,16 @@ fn a_used_template_keeps_its_matte_and_an_export_makes_the_one_new_media_needs()
     let file = cutlass_store::matte_file(host.root(), &ask.key(), &ask.range).unwrap();
     std::fs::copy(fixture("pattern.png"), &file).unwrap();
     assert!(jobs[0].made());
-    assert_eq!(host.mattes_due(&home).unwrap(), PhoneMattesDue::default());
+    assert_eq!(
+        host.mattes_due(&home, true).unwrap(),
+        PhoneMattesDue::default()
+    );
     host.refuse_uncut().unwrap();
 
     // A phone without the model is told which to download, not left stuck.
     std::fs::remove_file(&file).unwrap();
     let bare = Home::at(temp.path.join("bare")).unwrap();
-    let due = host.mattes_due(&bare).unwrap();
+    let due = host.mattes_due(&bare, true).unwrap();
     assert_eq!(due.needs, [PhonePickFeature::AutoRemovalPhoto]);
-    assert!(host.sweeping_mattes(&bare).is_err());
+    assert!(host.sweeping_mattes(&bare, true).is_err());
 }

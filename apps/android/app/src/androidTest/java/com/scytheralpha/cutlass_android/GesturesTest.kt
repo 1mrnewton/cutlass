@@ -214,6 +214,35 @@ class GesturesTest {
     }
 
     @Test
+    fun a_grip_and_a_clip_brought_back_leave_nothing_to_undo() {
+        showOverlays()
+        val (first, _) = mainClips()
+        val held = overlays().first()
+        val before = model.lanes
+        select(first)
+        touch {
+            down(endGrip(first))
+            dragBy(-40f, 0f)
+            dragBy(40f, 0f)
+            up()
+        }
+        settle()
+        assertNull("the clip rests", model.held)
+        assertFalse("nothing to undo", undoable())
+        select(overlays().last())
+        hold(held)
+        touch {
+            dragBy(60f, 0f)
+            dragBy(-60f, 0f)
+            up()
+        }
+        settle()
+        assertNull(model.held)
+        assertFalse(undoable())
+        assertEquals(before, model.lanes)
+    }
+
+    @Test
     fun a_move_the_system_takes_away_changes_nothing() {
         showOverlays()
         val (held, other) = overlays()

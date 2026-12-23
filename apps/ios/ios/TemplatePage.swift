@@ -94,7 +94,7 @@ struct TemplatePage: View {
         .onChange(of: scenePhase) { _, phase in
             // iOS refuses GPU work in the background: let the layer go.
             if phase == .background {
-                hold()
+                repeats = false
                 model.inBackground(true)
             } else if phase == .active {
                 model.inBackground(false)

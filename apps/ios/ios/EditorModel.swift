@@ -554,8 +554,9 @@ final class EditorModel {
     func pause() {
         rust?.post { try? $0.editor.pause() }
         stopped()
-        // Play does not wait for a late picture; paused, the frame does.
-        draw()
+        // Play does not wait for a late picture; paused, the frame does. In
+        // the background it waits for the way back: iOS refuses GPU work.
+        if !inBackground { draw() }
     }
 
     private func stopped() {
@@ -2108,9 +2109,11 @@ final class EditorModel {
         tellView()
     }
 
-    /// The app went to the background, or came back.
+    /// The app went to the background, or came back. Leaving pauses play,
+    /// so nothing goes on unseen or starts by itself on the way back.
     func inBackground(_ background: Bool) {
         inBackground = background
+        if background, isPlaying { pause() }
         tellView()
     }
 

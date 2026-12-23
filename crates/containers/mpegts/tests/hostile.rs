@@ -6,6 +6,7 @@ use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
+use cutlass_codec::{CodecId, StreamCodec};
 use cutlass_container::{Demux, OpenError, SeekTo};
 use cutlass_mpegts::crc::crc32;
 use cutlass_mpegts::{MAX_HELD_BYTES, TsDemux};
@@ -192,6 +193,36 @@ fn tables(pids: &[u16]) -> Vec<u8> {
 fn open(bytes: Vec<u8>) -> TsDemux<Cursor<Vec<u8>>> {
     let length = bytes.len() as u64;
     TsDemux::open(Cursor::new(bytes), length).expect("open")
+}
+
+#[test]
+fn a_pid_listed_twice_does_not_move_the_streams_after_it() {
+    let mut out = table(0, 0, 1, &[0, 1, 0xF0, 0]);
+    // H.264 on 0x100 twice, the null PID, then AC-3 on 0x101.
+    let mut body = vec![0xE1, 0, 0xF0, 0];
+    for (kind, pid) in [(0x1B, 0x100_u16), (0x1B, 0x100), (3, 0x1FFF), (0x81, 0x101)] {
+        body.extend_from_slice(&[kind, 0xE0 | (pid >> 8) as u8, pid as u8, 0xF0, 0]);
+    }
+    out.extend(table(0x1000, 2, 1, &body));
+    let mut video = Writer::new(0x100);
+    for index in 0..20 {
+        video.pes(90_000 + index * 3600, &idr(100), true);
+    }
+    out.extend(video.out);
+    let demux = open(out);
+    let got: Vec<_> = demux
+        .streams()
+        .iter()
+        .map(|stream| (stream.id().get(), stream.params().codec().clone()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (0x100, StreamCodec::Known(CodecId::H264)),
+            (0x101, StreamCodec::Known(CodecId::Ac3)),
+        ]
+    );
+    assert_eq!(demux.elementary_streams().len(), 2);
 }
 
 /// An IDR slice with some data after it.

@@ -286,8 +286,17 @@ impl<R: Read + Seek> TsDemux<R> {
         let max_tracks = usize::try_from(limits.max_tracks)
             .unwrap_or(usize::MAX)
             .min(255);
-        let mut elementaries: Vec<Elementary> =
-            pmt.streams.iter().take(max_tracks).cloned().collect();
+        // One track per PID, as the pipeline has: a PID listed twice, or the
+        // null PID, would put every later stream's parameters on another.
+        let mut elementaries: Vec<Elementary> = Vec::new();
+        for stream in &pmt.streams {
+            if elementaries.len() < max_tracks
+                && stream.pid != packet::NULL_PID
+                && !elementaries.iter().any(|old| old.pid == stream.pid)
+            {
+                elementaries.push(stream.clone());
+            }
+        }
         let limit = usize::try_from(limits.max_packet_bytes).unwrap_or(usize::MAX);
 
         source.rewind(data_start);

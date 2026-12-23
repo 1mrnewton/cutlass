@@ -4842,7 +4842,7 @@ mod tests {
         assert_eq!(registry.media.let_go.len(), 2);
         // Trying it out writes nothing, so nothing goes.
         send(&mut registry, true, serde_json::json!([import])).unwrap();
-        assert_eq!(registry.media.kept.last().unwrap().1, true);
+        assert!(registry.media.kept.last().unwrap().1);
         send(&mut registry, false, serde_json::json!([import])).unwrap();
         assert_eq!(registry.media.let_go.len(), 2);
         let draft = registry.draft.session().draft();

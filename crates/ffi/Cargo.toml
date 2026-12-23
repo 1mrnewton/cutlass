@@ -90,6 +90,8 @@ cutlass-platform-android = { path = "../platform-android", version = "0.9.1" }
 ring = "0.17.14"
 # Builds the faces a search keeps, for the Retouch tests.
 cutlass-motion = { path = "../motion", version = "0.9.1" }
+# Reads what the phones' own strip code answered, in tests/data/strip.
+serde_json = "1.0.154"
 
 [lints]
 workspace = true

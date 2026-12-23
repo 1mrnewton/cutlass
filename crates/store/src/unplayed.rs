@@ -141,6 +141,9 @@ fn prune_named(draft: &mut Draft, named: &HashMap<String, usize>, gone: &mut Gon
             gone.taken += 1;
             gone.ids.insert(video.id.as_str().to_owned());
             gone.paths.insert(slashed(&video.path));
+            if !video.reverse_path.is_empty() {
+                gone.paths.insert(slashed(&video.reverse_path));
+            }
         }
         keep
     });
@@ -204,10 +207,22 @@ fn kept_media(draft: &Draft, depth: usize, ids: &mut HashSet<String>, paths: &mu
     for video in &draft.materials.videos {
         ids.insert(video.id.as_str().to_owned());
         paths.insert(slashed(&video.path));
+        // The file a kept clip plays backward is played too.
+        if !video.reverse_path.is_empty() {
+            paths.insert(slashed(&video.reverse_path));
+        }
     }
     for audio in &draft.materials.audios {
         ids.insert(audio.id.as_str().to_owned());
         paths.insert(slashed(&audio.path));
+    }
+    // So is a background picture.
+    for canvas in &draft.materials.canvases {
+        for picture in [&canvas.image, &canvas.album_image] {
+            if !picture.is_empty() {
+                paths.insert(slashed(picture));
+            }
+        }
     }
     for compound in &draft.materials.drafts {
         if let Some(inner) = compound.draft.as_deref() {

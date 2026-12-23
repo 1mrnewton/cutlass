@@ -530,20 +530,8 @@ impl Meshes {
             indices,
             meshes,
             still,
-        } = packed(model)?;
-        let most = device.limits().max_buffer_size;
-        let mut bytes = 0;
-        for list in [&vertices, &indices] {
-            let size = list.len() as u64;
-            if size > most {
-                return Err(RenderError::Model(format!(
-                    "it has {} MB of points or triangles, and this GPU takes {} MB",
-                    size >> 20,
-                    most >> 20
-                )));
-            }
-            bytes += size;
-        }
+        } = packed(model, device.limits().max_buffer_size)?;
+        let mut bytes = (vertices.len() + indices.len()) as u64;
         let buffer = |label, contents: &[u8], usage| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(label),
@@ -1205,6 +1193,16 @@ fn texture_rows(used: Option<&TextureUse>) -> [[f64; 4]; 2] {
     })
 }
 
+/// The largest buffer a 3D model within the reader's default limits is
+/// given, in bytes: what the device a window opens has to take, or a file
+/// that was brought in could not be drawn there.
+#[must_use]
+pub fn largest_model_buffer() -> u64 {
+    let most = cutlass_glb::limits::Limits::default();
+    let (points, corners) = (most.vertices as u64, most.triangles as u64 * 3);
+    (points * VERTEX).max(corners * 4)
+}
+
 /// A model's vertices, triangles and what bends them as the shader reads
 /// them, end to end, and where each part of each mesh is in them.
 struct Packed {
@@ -1214,7 +1212,9 @@ struct Packed {
     still: Still,
 }
 
-fn packed(model: &Model) -> Result<Packed, RenderError> {
+/// `model` for a device whose buffers hold `most` bytes at the most. One
+/// too large is refused before any of it is packed.
+fn packed(model: &Model, most: u64) -> Result<Packed, RenderError> {
     let all = || model.meshes.iter().flat_map(|mesh| &mesh.primitives);
     let points: usize = all().map(|primitive| primitive.positions.len()).sum();
     let corners: usize = all().map(|primitive| primitive.indices.len()).sum();
@@ -1224,6 +1224,15 @@ fn packed(model: &Model) -> Result<Packed, RenderError> {
         i32::try_from(points).map_err(too_many)?,
         u32::try_from(corners).map_err(too_many)?,
     );
+    for size in [points as u64 * VERTEX, corners as u64 * 4] {
+        if size > most {
+            return Err(RenderError::Model(format!(
+                "it has {} MB of points or triangles, and this GPU takes {} MB",
+                size >> 20,
+                most >> 20
+            )));
+        }
+    }
     let mut vertices = Vec::with_capacity(points * VERTEX as usize);
     let mut indices = Vec::with_capacity(corners * 4);
     let (mut base, mut first) = (0, 0);

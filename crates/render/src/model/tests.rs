@@ -800,6 +800,42 @@ fn past_the_cap_the_model_drawn_longest_ago_goes_first() {
 }
 
 #[test]
+fn a_model_past_what_a_buffer_holds_is_refused_by_its_size() {
+    let model = read(&cube(json!({})));
+    let points: usize = model.meshes[0].primitives[0].positions.len();
+    let exact = points as u64 * super::VERTEX;
+    assert!(super::packed(&model, exact).is_ok());
+    let Err(RenderError::Model(reason)) = super::packed(&model, exact - 1) else {
+        panic!("it was packed");
+    };
+    assert!(reason.contains("this GPU takes"), "{reason}");
+}
+
+/// A window asks at each repaint, and an upload takes long.
+#[test]
+fn a_refused_model_is_not_sent_again_at_the_next_frame() {
+    let store = model_store::Store::new(1);
+    let [model, other] = [0, 1].map(|_| read(&cube(json!({}))));
+    let tried = std::cell::Cell::new(0);
+    let ask = |model: &Arc<Model>| {
+        let refused = store.of(model, || {
+            tried.set(tried.get() + 1);
+            Err(RenderError::Model("too large".to_owned()))
+        });
+        assert!(matches!(refused, Err(RenderError::Model(reason)) if reason == "too large"));
+    };
+    for _ in 0..4 {
+        ask(&model);
+    }
+    assert_eq!(tried.get(), 1);
+    ask(&other);
+    assert_eq!(tried.get(), 2);
+    // Read again, it is another model and is tried.
+    ask(&read(&cube(json!({}))));
+    assert_eq!(tried.get(), 3);
+}
+
+#[test]
 fn a_copy_that_was_changed_is_a_model_of_its_own() {
     let Some(renderer) = renderer() else { return };
     let model = read(&squares(&[(0.0, plain([1.0, 0.0, 0.0, 1.0]))]));

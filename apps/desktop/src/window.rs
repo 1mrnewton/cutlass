@@ -10,6 +10,10 @@ use crate::view::{ViewState, show};
 /// first, and some Intel drivers (igvk64.dll 31.0.101.2141) crash inside
 /// their own code while the window's device opens. Direct3D 12 is also what
 /// Media Foundation decodes on. `WGPU_BACKEND` still picks another.
+///
+/// The device takes buffers as large as the GPU does. egui asks for no more
+/// than wgpu's default of 256 MB, and the preview and the exports, which
+/// draw on this device, need more for the largest 3D models.
 fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
     use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup};
     let mut options = WgpuConfiguration::default();
@@ -18,6 +22,13 @@ fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
             eframe::wgpu::Backends::from_env(),
             create.instance_descriptor.backends,
         );
+        let plain = std::sync::Arc::clone(&create.device_descriptor);
+        create.device_descriptor = std::sync::Arc::new(move |adapter| {
+            let mut device = plain(adapter);
+            let limits = &mut device.required_limits;
+            limits.max_buffer_size = limits.max_buffer_size.max(adapter.limits().max_buffer_size);
+            device
+        });
     }
     options
 }
@@ -273,6 +284,32 @@ mod tests {
     #[test]
     fn a_file_that_is_not_a_png_gives_no_icon() {
         assert!(icon(b"not a png").is_none());
+    }
+
+    #[test]
+    fn the_windows_device_takes_the_largest_model_a_project_does() {
+        use eframe::egui_wgpu::{RenderState, RendererOptions};
+        use eframe::wgpu::{Instance, InstanceDescriptor};
+        let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
+        let opened = pollster::block_on(RenderState::create(
+            &super::wgpu_options(),
+            &instance,
+            None,
+            RendererOptions::default(),
+        ));
+        let Ok(state) = opened else {
+            assert!(std::env::var_os(cutlass_render::REQUIRE_GPU).is_none());
+            eprintln!("skipped: no GPU");
+            return;
+        };
+        let most = state.device.limits().max_buffer_size;
+        assert_eq!(most, state.adapter.limits().max_buffer_size);
+        // A GPU that has less says so when it is asked to draw one.
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let needed = cutlass_render::largest_model_buffer();
+        assert!(most >= needed, "{most} is less than {needed}");
     }
 
     #[test]

@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 use cutlass_glb::Model;
 
@@ -52,8 +53,21 @@ struct Entry {
     used: u64,
 }
 
+/// A model the GPU did not take.
+struct Refused {
+    model: Weak<Model>,
+    reason: String,
+    at: Instant,
+}
+
+/// How long a refused model is not tried again. Trying takes as long as an
+/// upload, on the thread that draws, and a window that shows the reason
+/// asks at each repaint; but memory may have come free since.
+const REFUSED_FOR: Duration = Duration::from_secs(10);
+
 struct State {
     models: HashMap<u64, Entry>,
+    refused: HashMap<u64, Refused>,
     frame: u64,
     /// Models uploaded so far.
     uploads: u64,
@@ -70,6 +84,7 @@ impl Store {
         Self {
             state: Mutex::new(State {
                 models: HashMap::new(),
+                refused: HashMap::new(),
                 frame: 0,
                 uploads: 0,
             }),
@@ -84,7 +99,8 @@ impl Store {
     }
 
     /// What is kept of `model`, from `upload` when nothing is. Models no
-    /// frame has drawn since the last make room for it first.
+    /// frame has drawn since the last make room for it first. One that was
+    /// refused a moment ago is refused again without an upload.
     pub(crate) fn of(
         &self,
         model: &Arc<Model>,
@@ -99,7 +115,26 @@ impl Store {
                 return Ok(Arc::clone(&entry.kept));
             }
         }
-        let kept = Arc::new(upload()?);
+        if let Some(refused) = state.refused.get(&model.id())
+            && std::ptr::eq(refused.model.as_ptr(), Arc::as_ptr(model))
+            && refused.at.elapsed() < REFUSED_FOR
+        {
+            return Err(RenderError::Model(refused.reason.clone()));
+        }
+        state
+            .refused
+            .retain(|id, refused| *id != model.id() && refused.model.strong_count() > 0);
+        let kept = upload().inspect_err(|error| {
+            if let RenderError::Model(reason) = error {
+                let refused = Refused {
+                    model: Arc::downgrade(model),
+                    reason: reason.clone(),
+                    at: Instant::now(),
+                };
+                state.refused.insert(model.id(), refused);
+            }
+        })?;
+        let kept = Arc::new(kept);
         state.uploads += 1;
         state.models.insert(
             model.id(),

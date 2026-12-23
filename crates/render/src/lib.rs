@@ -60,6 +60,7 @@ pub use cutlass_effects::{Block, Recipe, Step};
 pub use cutlass_gpu::{Affine, Placement, Projective};
 pub use guard::{guard_pipelines, pipelines_turned_off};
 pub use layer::{Layer, Plane, PlaneSource, Planes, Rgba};
+pub use model::largest_model_buffer;
 pub use picture::{Picture, Pixels};
 pub use relight::Relit;
 pub use show::fitted_rect;

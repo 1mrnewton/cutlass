@@ -1850,7 +1850,11 @@ fn read_list(bits: &mut Bits<'_>, list: &mut [u8], size: usize) -> Result<(), Co
     let mut use_default = false;
     for j in 0..size {
         if next != 0 {
+            // Clause 7.4.2.1.1.1 keeps `delta_scale` in this range.
             let delta = bits.se()?;
+            if !(-128..=127).contains(&delta) {
+                return Err(bits.malformed("scaling list"));
+            }
             next = (last + delta).rem_euclid(256);
             if j == 0 && next == 0 {
                 use_default = true;

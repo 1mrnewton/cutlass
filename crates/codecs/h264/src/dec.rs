@@ -8853,6 +8853,61 @@ mod tests {
         assert!(luma.iter().all(|&sample| sample == 512 + 315), "{luma:?}");
     }
 
+    /// The sum of the list's last value and a `delta_scale` near `i32::MAX`
+    /// overflowed. The first delta fits, so the second is added to 9.
+    #[test]
+    fn a_scaling_list_delta_out_of_range_is_malformed() {
+        let refused = |scaling: fn(&mut Pack)| {
+            let sets = TinySets {
+                profile: 100,
+                scaling: Some(scaling),
+                ..TinySets::default()
+            };
+            let mut params = CodecParams::video(CodecId::H264, 16, 16);
+            params.nal_length_size = 0;
+            let pushed = H264Decoder::open(&params).unwrap().push(&Packet::video(
+                tiny_idr(&sets),
+                0,
+                1,
+                30,
+                true,
+            ));
+            matches!(
+                pushed,
+                Err(CodecError::Malformed {
+                    what: "scaling list",
+                    ..
+                })
+            )
+        };
+        assert!(refused(|bits| {
+            bits.bit(true);
+            bits.se(1);
+            bits.se(i32::MAX);
+        }));
+        assert!(refused(|bits| {
+            bits.bit(true);
+            bits.se(1);
+            bits.se(128);
+        }));
+        assert!(refused(|bits| {
+            bits.bit(true);
+            bits.se(-129);
+        }));
+        // Both ends of the range are read: 9 + 127, then to the 0 that
+        // repeats the last value to the end of the list.
+        assert!(!refused(|bits| {
+            bits.bit(true);
+            bits.se(1);
+            bits.se(127);
+            bits.se(-128);
+            bits.se(-8);
+            for _ in 1..8 {
+                bits.bit(false);
+            }
+        }));
+    }
+
     /// Levels no conforming stream holds: at QP′Y 63 two AC levels of
     /// 100 000 scale to 1 843 200 000 each, and the transform's first sum
     /// of them is past `i32::MAX`. Scaled coefficients are held to ±2^21,

@@ -3,7 +3,7 @@
 //! Simple glyphs become lines and quadratic segments. A composite glyph is
 //! drawn by placing each component, including its scale and translation.
 
-use crate::gvar::{Gvar, PHANTOMS};
+use crate::gvar::{Gvar, PHANTOMS, Spent};
 use crate::{
     Contour, Directory, FontError, Hmtx, Outline, Segment, bytes_at, i16_at, u16_at, u32_at,
 };
@@ -92,15 +92,15 @@ struct Walk {
     /// How many glyphs have been read, for [`MAX_PARTS`]: a part with no
     /// points counts toward nothing else.
     parts: usize,
+    /// How many points the face's setting has moved.
+    moved: Spent,
 }
 
 impl Walk {
     /// Go into `glyph_id`, a glyph or a part of the last one entered.
     fn enter(&mut self, glyph_id: u16) -> Result<(), FontError> {
         self.parts += 1;
-        if self.parts > MAX_PARTS
-            || self.stack.len() >= MAX_DEPTH
-            || self.stack.contains(&glyph_id)
+        if self.parts > MAX_PARTS || self.stack.len() >= MAX_DEPTH || self.stack.contains(&glyph_id)
         {
             return Err(FontError::BadTable);
         }
@@ -224,6 +224,7 @@ fn moved_edges(
     glyph_id: u16,
     own: usize,
     edges: (f32, f32),
+    spent: &mut Spent,
 ) -> Result<(f32, f32), FontError> {
     let Some(moves) = &reading.moves else {
         return Ok(edges);
@@ -233,7 +234,7 @@ fn moved_edges(
     points[own + 1] = (edges.1, 0.0);
     let moved = moves
         .gvar
-        .moves(glyph_id, moves.places, moves.weights, &points, &[])?;
+        .moves(glyph_id, moves.places, moves.weights, &points, &[], spent)?;
     Ok(match moved {
         Some(moved) => (moved[own].0, moved[own + 1].0),
         None => edges,
@@ -265,7 +266,13 @@ fn read_edges(
     let (start, end) = source.loca.span(glyph_id)?;
     let data = bytes_at(source.glyf, start, end - start)?;
     if data.is_empty() {
-        return moved_edges(reading, glyph_id, 0, stored_edges(reading, glyph_id, None));
+        return moved_edges(
+            reading,
+            glyph_id,
+            0,
+            stored_edges(reading, glyph_id, None),
+            &mut walk.moved,
+        );
     }
     if data.len() < 10 {
         return Err(FontError::Truncated);
@@ -273,15 +280,15 @@ fn read_edges(
     let contours = i16_at(data, 0)?;
     let stored = stored_edges(reading, glyph_id, Some(i16_at(data, 2)?));
     if contours == 0 {
-        return moved_edges(reading, glyph_id, 0, stored);
+        return moved_edges(reading, glyph_id, 0, stored, &mut walk.moved);
     }
     if contours > 0 {
         let last = 10 + (usize::from(contours.unsigned_abs()) - 1) * 2;
         let own = usize::from(u16_at(data, last)?) + 1;
-        return moved_edges(reading, glyph_id, own, stored);
+        return moved_edges(reading, glyph_id, own, stored, &mut walk.moved);
     }
     let components = parse_composite(data)?;
-    let mut found = moved_edges(reading, glyph_id, components.len(), stored)?;
+    let mut found = moved_edges(reading, glyph_id, components.len(), stored, &mut walk.moved)?;
     // A part may lend the glyph its edges.
     for component in components.iter().filter(|component| component.metrics) {
         found = edges(source, component.glyph, reading, walk)?;
@@ -312,8 +319,8 @@ fn load_glyph(
 ) -> Result<Loaded, FontError> {
     let (start, end) = source.loca.span(glyph_id)?;
     // A glyph with no points still has edges, and they may move.
-    let bare = |stored: (f32, f32)| {
-        let (left, right) = moved_edges(reading, glyph_id, 0, stored)?;
+    let bare = |stored: (f32, f32), spent: &mut Spent| {
+        let (left, right) = moved_edges(reading, glyph_id, 0, stored, spent)?;
         Ok(Loaded {
             contours: Vec::new(),
             left,
@@ -321,7 +328,7 @@ fn load_glyph(
         })
     };
     if start == end {
-        return bare(stored_edges(reading, glyph_id, None));
+        return bare(stored_edges(reading, glyph_id, None), &mut walk.moved);
     }
     let data = bytes_at(source.glyf, start, end - start)?;
     if data.len() < 10 {
@@ -330,7 +337,7 @@ fn load_glyph(
     let contours = i16_at(data, 0)?;
     let (mut left, mut right) = stored_edges(reading, glyph_id, Some(i16_at(data, 2)?));
     if contours == 0 {
-        return bare((left, right));
+        return bare((left, right), &mut walk.moved);
     }
     if contours < 0 {
         let mut components = parse_composite(data)?;
@@ -342,9 +349,14 @@ fn load_glyph(
                 .map(|component| (component.dx, component.dy))
                 .collect();
             points.extend([(left, 0.0), (right, 0.0), (0.0, 0.0), (0.0, 0.0)]);
-            let moved = moves
-                .gvar
-                .moves(glyph_id, moves.places, moves.weights, &points, &[])?;
+            let moved = moves.gvar.moves(
+                glyph_id,
+                moves.places,
+                moves.weights,
+                &points,
+                &[],
+                &mut walk.moved,
+            )?;
             if let Some(moved) = moved {
                 for (component, to) in components.iter_mut().zip(&moved) {
                     if component.matched.is_none() {
@@ -378,9 +390,14 @@ fn load_glyph(
         }
         let own = points.len();
         points.extend([(left, 0.0), (right, 0.0), (0.0, 0.0), (0.0, 0.0)]);
-        let moved = moves
-            .gvar
-            .moves(glyph_id, moves.places, moves.weights, &points, &ends)?;
+        let moved = moves.gvar.moves(
+            glyph_id,
+            moves.places,
+            moves.weights,
+            &points,
+            &ends,
+            &mut walk.moved,
+        )?;
         if let Some(moved) = moved {
             for (point, to) in contours.iter_mut().flatten().zip(&moved) {
                 (point.x, point.y) = *to;

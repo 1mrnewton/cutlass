@@ -18,12 +18,33 @@ pub(crate) const PHANTOMS: usize = 4;
 /// have, and its edges.
 const MAX_MOVED: usize = 65_536 + PHANTOMS;
 
+/// The most points moved for one glyph, its parts' counted with it and a
+/// point once for each tuple. The largest glyph drawn, moved by hundreds
+/// of tuples, is well inside it.
+const MAX_MOVES: usize = 1 << 24;
+
 const SHARED_POINTS: u16 = 0x8000;
 const COUNT_MASK: u16 = 0x0FFF;
 const EMBEDDED_PEAK: u16 = 0x8000;
 const INTERMEDIATE: u16 = 0x4000;
 const PRIVATE_POINTS: u16 = 0x2000;
 const TUPLE_INDEX: u16 = 0x0FFF;
+
+/// How many points have been moved for one glyph so far. A tuple of a
+/// few bytes moves every point of a glyph, and a glyph can have thousands
+/// of tuples and hundreds of parts.
+#[derive(Debug, Default)]
+pub(crate) struct Spent(usize);
+
+impl Spent {
+    fn add(&mut self, points: usize) -> Result<(), FontError> {
+        self.0 = self.0.saturating_add(points);
+        if self.0 > MAX_MOVES {
+            return Err(FontError::BadTable);
+        }
+        Ok(())
+    }
+}
 
 /// The `gvar` table of a face.
 #[derive(Clone, Copy, Debug)]
@@ -111,6 +132,7 @@ impl<'a> Gvar<'a> {
         weights: &[f32],
         points: &[(f32, f32)],
         ends: &[usize],
+        spent: &mut Spent,
     ) -> Result<Option<Vec<(f32, f32)>>, FontError> {
         let data = self.glyph(glyph)?;
         if data.is_empty() {
@@ -168,6 +190,7 @@ impl<'a> Gvar<'a> {
             if weight == 0.0 {
                 continue;
             }
+            spent.add(points.len())?;
             let mut cursor = 0;
             let private = if index & PRIVATE_POINTS == 0 {
                 None

@@ -485,63 +485,65 @@ struct EditorScreen: View {
         previewHeight = min(max(height, Self.previewMin), most)
     }
 
-    /// The clock on the left, play pinned to the middle so it never moves
-    /// with the clock, undo and redo on the right. A selected picture or
-    /// title adds the keyframe button before undo, and the Graphs button
-    /// when the playhead is between two of its keyframes.
+    /// The clock on the left, play in the middle, undo and redo on the
+    /// right. A selected picture or title adds the keyframe button before
+    /// undo, and the Graphs button when the playhead is between two of its
+    /// keyframes. Both sides have the same width whatever they hold, so play
+    /// never moves; four buttons on the right of a small phone get a few
+    /// points less than 44 each.
     private var transport: some View {
-        HStack {
-            Button { fullScreen = true } label: { HugeIcon("fullScreen", size: 20) }
-                .disabled(!model.hasClips)
-                .accessibilityLabel("Full screen")
-                .padding(.trailing, 10)
-            PlayClock(model: model)
-            Spacer()
-            if let keys = model.keys, keys.inSpan {
-                Button { panel = .graphs } label: { HugeIcon("graphs") }
-                    .accessibilityLabel("Graphs")
-                    .padding(.trailing, 16)
+        HStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Button { fullScreen = true } label: { HugeIcon("fullScreen", size: 20).fingerSized() }
+                    .disabled(!model.hasClips)
+                    .accessibilityLabel("Full screen")
+                PlayClock(model: model)
             }
-            if let keys = model.keys {
-                Button { model.toggleKeyframe() } label: {
-                    HugeIcon("keyframe")
-                        .overlay(alignment: .topTrailing) {
-                            Text(keys.here ? "−" : "+")
-                                .font(.system(size: 11, weight: .bold))
-                                .offset(x: 5, y: -5)
-                        }
-                }
-                .accessibilityLabel(keys.here ? "Remove keyframe" : "Add keyframe")
-                .padding(.trailing, 16)
-            }
-            if model.keys == nil {
-                Button { model.toggleLinkage() } label: {
-                    HugeIcon(model.linkage ? "linkage" : "unlink")
-                        .foregroundStyle(model.linkage ? Palette.accent : .white)
-                }
-                .accessibilityLabel("Linkage")
-                .accessibilityValue(model.linkage ? "On" : "Off")
-                .padding(.trailing, 16)
-            }
-            Button { model.undo() } label: { HugeIcon("undo") }
-                .accessibilityLabel("Undo")
-                .modifier(ClearUndoMenu(model: model))
-            Button { model.redo() } label: { HugeIcon("redo") }
-                .accessibilityLabel("Redo")
-                .padding(.leading, 16)
-        }
-        .overlay {
+            .padding(.leading, 4)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             Button {
                 model.togglePlay()
             } label: {
-                HugeIcon(model.isPlaying ? "pause" : "play", size: 24)
+                HugeIcon(model.isPlaying ? "pause" : "play", size: 24).fingerSized()
             }
             .disabled(!model.hasClips)
             .accessibilityLabel(model.isPlaying ? "Pause" : "Play")
+            HStack(spacing: 0) {
+                if let keys = model.keys, keys.inSpan {
+                    Button { panel = .graphs } label: { HugeIcon("graphs").fingerSized(least: 24) }
+                        .accessibilityLabel("Graphs")
+                }
+                if let keys = model.keys {
+                    Button { model.toggleKeyframe() } label: {
+                        HugeIcon("keyframe")
+                            .overlay(alignment: .topTrailing) {
+                                Text(keys.here ? "−" : "+")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .offset(x: 5, y: -5)
+                            }
+                            .fingerSized(least: 24)
+                    }
+                    .accessibilityLabel(keys.here ? "Remove keyframe" : "Add keyframe")
+                }
+                if model.keys == nil {
+                    Button { model.toggleLinkage() } label: {
+                        HugeIcon(model.linkage ? "linkage" : "unlink")
+                            .foregroundStyle(model.linkage ? Palette.accent : .white)
+                            .fingerSized(least: 24)
+                    }
+                    .accessibilityLabel("Linkage")
+                    .accessibilityValue(model.linkage ? "On" : "Off")
+                }
+                Button { model.undo() } label: { HugeIcon("undo").fingerSized(least: 24) }
+                    .accessibilityLabel("Undo")
+                    .modifier(ClearUndoMenu(model: model))
+                Button { model.redo() } label: { HugeIcon("redo").fingerSized(least: 24) }
+                    .accessibilityLabel("Redo")
+            }
+            .padding(.trailing, 3)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
     }
 
     /// A panel when one is open, the selected clip's bar, else the bar the

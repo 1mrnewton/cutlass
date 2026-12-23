@@ -33,3 +33,12 @@ struct HugeIcon: View {
         return asset
     }
 }
+
+extension View {
+    /// The 44 points each way a finger needs, around a bare icon that is a
+    /// button's whole label. In a row short of width it gives way down to
+    /// `least`.
+    func fingerSized(least: CGFloat = 44) -> some View {
+        frame(minWidth: least, maxWidth: 44).frame(height: 44).contentShape(Rectangle())
+    }
+}

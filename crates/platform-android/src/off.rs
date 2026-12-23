@@ -45,6 +45,12 @@ impl OutputQueue {
         Err(QueueError::NoDevice)
     }
 
+    /// Whether the device closed the stream. This host has none to close.
+    #[must_use]
+    pub fn lost(&self) -> bool {
+        false
+    }
+
     /// Replace what the callback plays.
     pub fn set_sample(&self, sample: &[u8]) -> Result<(), QueueError> {
         Ok(self.stream.set(sample)?)

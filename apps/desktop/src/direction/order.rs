@@ -5,8 +5,9 @@
 //! out again with its words in the order they are seen, by egui itself, so
 //! letters, gaps and places are its own. The rows stay as they were broken.
 
+use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use cutlass_text::{is_attached, is_right_to_left, line_orders, mirrored};
 use egui::epaint::text::{Glyph, PlacedRow, Row};
@@ -27,6 +28,65 @@ pub(super) enum Use {
 
 /// The fonts of the window, as far as they are needed here.
 pub(super) type Layouter<'f> = &'f mut dyn FnMut(LayoutJob) -> Arc<Galley>;
+
+/// The rows of the texts that are kept. A letter typed changes a row or two,
+/// so the text it makes takes the rest from the text before it. All of them
+/// are of one state of the window's fonts.
+#[derive(Default)]
+pub(super) struct Rows(HashMap<RowKey, KnownRow>);
+
+/// All that a row's looks depend on.
+#[derive(PartialEq, Hash)]
+struct RowKey {
+    /// What egui is given for it.
+    job: LayoutJob,
+    /// For [`Use::Edited`], its characters in the order typed, and in the
+    /// order seen the place of each among them with its level.
+    typed: Option<(Vec<char>, Vec<(usize, u8)>)>,
+}
+
+// A job with a number that is not one equals nothing: its row is made anew.
+impl Eq for RowKey {}
+
+struct KnownRow {
+    /// The texts with this row hold it.
+    row: Weak<Row>,
+    extent: Extent,
+}
+
+/// How far a row reaches, as egui laid it out.
+#[derive(Clone, Copy)]
+struct Extent {
+    width: f32,
+    /// See [`visible`].
+    shown: (f32, f32),
+}
+
+impl Rows {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Forget them all: the fonts are others now, or in other places.
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// Forget those that no text has any more.
+    pub(super) fn drop_unused(&mut self) {
+        self.0.retain(|_, known| known.row.strong_count() > 0);
+    }
+
+    fn get(&self, key: &RowKey) -> Option<(Arc<Row>, Extent)> {
+        let known = self.0.get(key)?;
+        Some((known.row.upgrade()?, known.extent))
+    }
+}
 
 /// One row's worth of characters that egui shapes on their own.
 #[derive(Debug, PartialEq)]
@@ -51,11 +111,13 @@ struct Paragraph {
 /// `source` with each row's words in the order they are read, or `None`
 /// when its rows cannot be matched with its text. `base` is the way every
 /// paragraph runs, 0 left to right and 1 right to left; `None` lets each
-/// one's first letter say. `source` itself is left as it is.
+/// one's first letter say. `source` itself is left as it is. A row that is in
+/// `known` is taken from there, and any other is added.
 pub(super) fn ordered(
     source: &Galley,
     base: Option<u8>,
     purpose: Use,
+    known: &mut Rows,
     layout: Layouter<'_>,
 ) -> Option<Galley> {
     let job = &source.job;
@@ -91,6 +153,7 @@ pub(super) fn ordered(
             base,
             edge,
             purpose,
+            known,
             layout,
             &mut rows,
         )?;
@@ -156,6 +219,7 @@ fn order_paragraph(
     base: Option<u8>,
     edge: Rect,
     purpose: Use,
+    known: &mut Rows,
     layout: Layouter<'_>,
     rows: &mut Vec<PlacedRow>,
 ) -> Option<()> {
@@ -196,30 +260,49 @@ fn order_paragraph(
             continue;
         }
         let pieces = lines.pieces(order);
-        let mut row = lines.lay_out(index, &pieces, layout)?;
+        let key = RowKey {
+            job: lines.job_of_row(index, &pieces)?,
+            typed: match purpose {
+                Use::Shown => None,
+                Use::Edited => Some(lines.typed(index, order)?),
+            },
+        };
+        let (row, extent) = match known.get(&key) {
+            Some(found) => found,
+            None => {
+                let mut row = one_row(key.job.clone(), layout)?;
+                let extent = Extent {
+                    width: row.size.x,
+                    shown: visible(&row),
+                };
+                if purpose == Use::Edited {
+                    let carets = lines.carets(index, order, &row, &pieces, layout)?;
+                    let end = carets.last().map(|last| last.pos.x + last.advance_width);
+                    let row = Arc::make_mut(&mut row);
+                    row.glyphs = carets;
+                    // Where the caret stands after the row's last character.
+                    row.size.x = end.unwrap_or(row.size.x);
+                }
+                let kept = KnownRow {
+                    row: Arc::downgrade(&row),
+                    extent,
+                };
+                known.0.insert(key, kept);
+                (row, extent)
+            }
+        };
         let mut pos = placed.pos;
         match job.halign {
             // A row of a field that never breaks starts where the field does.
             Align::LEFT if purpose == Use::Edited && !job.wrap.max_width.is_finite() => {}
             Align::LEFT if runs_left && edge.right().is_finite() => {
-                pos.x = edge.right() - row.size.x;
+                pos.x = edge.right() - extent.width;
             }
             Align::LEFT => {}
-            Align::Center => {
-                let seen = visible(&row);
-                pos.x = -(seen.0 + seen.1) / 2.0;
-            }
-            Align::RIGHT => pos.x = -visible(&row).1,
+            Align::Center => pos.x = -(extent.shown.0 + extent.shown.1) / 2.0,
+            Align::RIGHT => pos.x = -extent.shown.1,
         }
         pos.x = pos.x.round_to_pixels(source.pixels_per_point);
-        if purpose == Use::Edited {
-            let carets = lines.carets(index, order, &row, &pieces, layout)?;
-            let end = carets.last().map(|last| last.pos.x + last.advance_width);
-            let row = Arc::make_mut(&mut row);
-            row.glyphs = carets;
-            // Where the caret stands after the row's last character.
-            row.size.x = end.unwrap_or(row.size.x);
-        }
         rows.push(PlacedRow {
             pos,
             row,
@@ -227,6 +310,14 @@ fn order_paragraph(
         });
     }
     Some(())
+}
+
+/// The row egui makes of `job`, or `None` when it makes more of it.
+fn one_row(job: LayoutJob, layout: Layouter<'_>) -> Option<Arc<Row>> {
+    match layout(job).rows.as_slice() {
+        [row] => Some(row.row.clone()),
+        _ => None,
+    }
 }
 
 /// From where to where a row shows anything: the spaces at its ends left out.
@@ -529,8 +620,23 @@ impl Lines<'_> {
         });
     }
 
+    /// The characters of the row `index` in the order typed, and `order` with
+    /// its places counted among them.
+    fn typed(&self, index: usize, order: &[(usize, u8)]) -> Option<(Vec<char>, Vec<(usize, u8)>)> {
+        let range = self.ranges.get(index)?.clone();
+        let places = order
+            .iter()
+            .map(|(place, level)| Some((place.checked_sub(range.start)?, *level)))
+            .collect::<Option<_>>()?;
+        Some((self.paragraph.characters.get(range)?.to_vec(), places))
+    }
+
     /// Have egui lay out `pieces`, in this order, as the row `index`.
     fn lay_out(&self, index: usize, pieces: &[Piece], layout: Layouter<'_>) -> Option<Arc<Row>> {
+        one_row(self.job_of_row(index, pieces)?, layout)
+    }
+
+    fn job_of_row(&self, index: usize, pieces: &[Piece]) -> Option<LayoutJob> {
         let mut job = self.job_of(pieces);
         if self.first && index == 0 {
             job.first_row_min_height = self.job.first_row_min_height;
@@ -542,10 +648,7 @@ impl Lines<'_> {
         {
             first.leading_space = self.job.sections.get(*section)?.leading_space;
         }
-        match layout(job).rows.as_slice() {
-            [row] => Some(row.row.clone()),
-            _ => None,
-        }
+        Some(job)
     }
 
     fn job_of(&self, pieces: &[Piece]) -> LayoutJob {

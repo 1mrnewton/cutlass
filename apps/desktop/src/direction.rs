@@ -21,7 +21,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use egui::epaint::ClippedShape;
+use egui::epaint::{ClippedShape, FontsView};
 use egui::layers::ShapeIdx;
 use egui::text::{CCursor, CCursorRange, CharIndex, Galley, LayoutJob};
 use egui::{
@@ -37,12 +37,13 @@ mod order;
 mod places;
 
 use mirror::Map;
-use order::Use;
+use order::{Rows, Use};
 use places::{Kind, Maps, Pass, Window};
 
-/// How many frames an ordered text is kept after it was last drawn. Each
-/// window hands over its own frames, a menu's between those of the main one.
-const KEPT: u64 = 16;
+/// How many frames of its window an ordered text is kept after it was last
+/// drawn. The next text typed or streamed takes its rows, so it has to outlive
+/// its own frame; each one is as large as the text is long.
+const KEPT: u64 = 1;
 
 /// An ordered text: the job it came from, which a galley and its copies
 /// share, the way it runs, what it is for and the pixels it is laid out for.
@@ -58,7 +59,32 @@ struct Entry {
     /// Held, so that nothing else can come to have the job's address.
     source: Arc<Galley>,
     ordered: Arc<Galley>,
+    /// The window it was laid out for, and the frame of it that drew it last.
+    viewport: ViewportId,
     used: u64,
+}
+
+/// What a window ordered lately.
+#[derive(Default)]
+struct Lately {
+    /// How many frames it has handed over.
+    frame: u64,
+    rows: Rows,
+    /// What egui made of a text of nothing. It makes that anew when it lets go
+    /// of all it laid out, since its fonts changed or their letters moved in
+    /// the texture: `rows` are then of no more use.
+    fonts: Option<Arc<Galley>>,
+}
+
+impl Lately {
+    /// Forget the rows if they were laid out with other fonts than `fonts`.
+    fn follow(&mut self, fonts: &mut FontsView<'_>) {
+        let made = fonts.layout_job(LayoutJob::default());
+        if !(self.fonts.as_ref()).is_some_and(|known| Arc::ptr_eq(known, &made)) {
+            self.rows.clear();
+            self.fonts = Some(made);
+        }
+    }
 }
 
 /// The way every paragraph with such a letter runs: right to left (1) in a
@@ -72,7 +98,7 @@ pub struct Direction {
     kept: HashMap<Key, Entry>,
     /// The jobs of the ordered texts, not to be ordered again.
     done: HashMap<usize, Key>,
-    frame: u64,
+    lately: HashMap<ViewportId, Lately>,
     /// Texts met too late to be laid out, with the next pass to do it.
     late: Vec<(Arc<Galley>, Base)>,
     /// The shapes looked through while the pass was on, and whether any was
@@ -308,14 +334,18 @@ impl Direction {
         base: Base,
     ) -> Arc<Galley> {
         let key = Self::key(source, purpose, base);
-        let frame = self.frame;
+        let viewport = ctx.viewport_id();
+        let lately = self.lately.entry(viewport).or_default();
+        let frame = lately.frame;
         if let Some(entry) = self.kept.get_mut(&key) {
-            entry.used = frame;
+            (entry.viewport, entry.used) = (viewport, frame);
             return entry.ordered.clone();
         }
         let ordered = ctx
             .fonts_mut(|fonts| {
-                order::ordered(source, key.base, purpose, &mut |job| fonts.layout_job(job))
+                lately.follow(fonts);
+                let layout = &mut |job| fonts.layout_job(job);
+                order::ordered(source, key.base, purpose, &mut lately.rows, layout)
             })
             .map_or_else(|| source.clone(), Arc::new);
         self.done.insert(job(&ordered), key);
@@ -324,6 +354,7 @@ impl Direction {
             Entry {
                 source: source.clone(),
                 ordered: ordered.clone(),
+                viewport,
                 used: frame,
             },
         );
@@ -339,7 +370,9 @@ impl Direction {
                     self.late.push((text.galley.clone(), base));
                     return;
                 };
-                entry.used = self.frame;
+                if let Some(lately) = self.lately.get(&entry.viewport) {
+                    entry.used = lately.frame;
+                }
                 text.galley = if Arc::ptr_eq(&entry.source, &text.galley) {
                     entry.ordered.clone()
                 } else {
@@ -508,14 +541,25 @@ impl Direction {
         }
     }
 
-    /// Let go of what has not been drawn for a while.
+    /// Let go of what has not been drawn for a while, and of what a window
+    /// that is closed drew.
     fn drop_unused(&mut self) {
-        let frame = self.frame;
-        let before = self.kept.len();
-        self.kept.retain(|_, entry| frame - entry.used <= KEPT);
+        let (before, lately) = (self.kept.len(), &mut self.lately);
+        self.kept.retain(|_, entry| {
+            let window = lately.get(&entry.viewport);
+            window.is_some_and(|window| window.frame - entry.used <= KEPT)
+        });
         if self.kept.len() != before {
             let kept = &self.kept;
             self.done.retain(|_, key| kept.contains_key(key));
+            for (viewport, window) in lately {
+                if kept.values().any(|entry| entry.viewport == *viewport) {
+                    window.rows.drop_unused();
+                } else {
+                    // egui may still have some of them for a while.
+                    window.rows.clear();
+                }
+            }
         }
     }
 }
@@ -570,6 +614,12 @@ impl egui::Plugin for Direction {
             self.keep_way(&ctx);
             self.windows.entry(viewport).or_default().plain(&ctx);
         }
+        if let Some(lately) = self.lately.get_mut(&viewport)
+            && !lately.rows.is_empty()
+        {
+            // egui forgets what a pass did not ask for.
+            ctx.fonts_mut(|fonts| lately.follow(fonts));
+        }
         let carried = egui::DragAndDrop::has_any_payload(&ctx);
         if self
             .windows
@@ -581,14 +631,18 @@ impl egui::Plugin for Direction {
     }
 
     fn output_hook(&mut self, ctx: &Context, output: &mut FullOutput) {
-        self.frame += 1;
-        self.drop_unused();
         let viewport = self.drawing.pop();
+        if let Some(lately) = viewport.and_then(|viewport| self.lately.get_mut(&viewport)) {
+            lately.frame += 1;
+        }
         self.windows.retain(|id, _| {
             Some(*id) == viewport
                 || self.drawing.contains(id)
                 || output.viewport_output.contains_key(id)
         });
+        let windows = &self.windows;
+        self.lately.retain(|id, _| windows.contains_key(id));
+        self.drop_unused();
         let turned = viewport.and_then(|viewport| self.turned.remove(&viewport));
         let (shapes, found) = std::mem::take(&mut self.seen);
         if let Some(turned) = turned {

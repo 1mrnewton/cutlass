@@ -731,6 +731,20 @@ impl Typing {
         self.frame(vec![])
     }
 
+    fn to_the_end(&mut self) -> Shown {
+        let all = self.text.chars().count();
+        let modifiers = Modifiers {
+            ctrl: !cfg!(target_os = "macos"),
+            mac_cmd: cfg!(target_os = "macos"),
+            command: true,
+            ..Modifiers::NONE
+        };
+        let mac = cfg!(target_os = "macos");
+        let shown = self.key(if mac { Key::ArrowDown } else { Key::End }, modifiers);
+        assert_eq!(shown.range, Some((all, all)));
+        shown
+    }
+
     fn key(&mut self, key: Key, modifiers: Modifiers) -> Shown {
         self.frame(vec![Event::Key {
             key,
@@ -889,6 +903,201 @@ fn a_word_of_two_colors_is_still_read_from_the_right() {
     };
     let (galley, _) = drawn(&context(), &job);
     assert_eq!(rows(&galley), ["(a) ديدجفلم"]);
+}
+
+/// How many texts are kept, and the rows known for them.
+fn held(ctx: &Context) -> (usize, usize) {
+    ctx.with_plugin(|direction: &mut Direction| {
+        let rows = direction.lately.values().map(|lately| lately.rows.len());
+        (direction.kept.len(), rows.sum())
+    })
+    .unwrap()
+}
+
+/// How many of `after`'s rows are the very ones of `before`.
+fn shared(before: &Galley, after: &Galley) -> usize {
+    let rows = before.rows.iter().zip(&after.rows);
+    rows.filter(|(one, other)| Arc::ptr_eq(&one.row, &other.row))
+        .count()
+}
+
+const SENTENCE: &str = "ملف جديد (2) my clip.mov وصوت أول؟ ";
+
+/// A letter typed or streamed lays out the row it is in, not all of the text,
+/// and the texts before it are let go of.
+#[test]
+fn a_letter_more_costs_a_row_and_not_the_whole_text() {
+    let mut typing = Typing::new(&SENTENCE.repeat(12), true);
+    let first = typing.frame(vec![]);
+    typing.click(first.at + vec2(30.0, 5.0));
+    let mut before = typing.to_the_end();
+    let rows = before.galley.rows.len();
+    assert!(rows > 12, "{rows}");
+    for _ in 0..20 {
+        let after = typing.frame(vec![Event::Text("م".to_owned())]);
+        assert_ne!(after.galley.text(), before.galley.text());
+        let changed = after.galley.rows.len() - shared(&before.galley, &after.galley);
+        assert!(changed <= 2, "{changed} of {rows} rows");
+        let (texts, known) = held(&typing.ctx);
+        assert!(texts <= 2, "{texts} texts are kept");
+        assert!(known <= rows + 6, "{known} rows are known");
+        before = after;
+    }
+
+    // An answer that is streamed is a text that is shown.
+    let ctx = context();
+    install(&ctx);
+    let mut text = SENTENCE.repeat(12);
+    let mut before: Option<Arc<Galley>> = None;
+    for _ in 0..20 {
+        text.push('م');
+        let (after, _) = drawn(&ctx, &simple(&text, 240.0));
+        if let Some(before) = before {
+            let changed = after.rows.len() - shared(&before, &after);
+            assert!(changed <= 2, "{changed} of {} rows", after.rows.len());
+        }
+        assert!(held(&ctx).0 <= 2);
+        before = Some(after);
+    }
+    for _ in 0..=KEPT {
+        let _ = frame(&ctx, |_| {});
+    }
+    assert_eq!(held(&ctx), (0, 0));
+}
+
+/// The letters of a row that is known are at their places in a texture that
+/// egui makes anew when the fonts change or it is full.
+#[test]
+fn a_known_row_is_not_used_with_other_fonts() {
+    let ctx = context();
+    install(&ctx);
+    let text = SENTENCE.repeat(4);
+    let (before, _) = drawn(&ctx, &simple(&text, 240.0));
+    let (same, _) = drawn(&ctx, &simple(&(text.clone() + "م"), 240.0));
+    assert!(shared(&before, &same) > 1);
+    ctx.add_font(FontInsert::new(
+        "another",
+        FontData::from_static(HAN),
+        vec![InsertFontFamily {
+            family: FontFamily::Proportional,
+            priority: FontPriority::Lowest,
+        }],
+    ));
+    let (after, _) = drawn(&ctx, &simple(&(text.clone() + "مم"), 240.0));
+    assert_eq!(shared(&same, &after), 0);
+    // And with the pixels of another screen.
+    ctx.set_pixels_per_point(2.0);
+    let _ = frame(&ctx, |_| {});
+    let (finer, _) = drawn(&ctx, &simple(&(text + "ممم"), 240.0));
+    assert_eq!(finer.pixels_per_point, 2.0);
+    assert_eq!(shared(&after, &finer), 0);
+}
+
+/// Whatever is typed where, a text made of rows that were known is the text
+/// laid out afresh.
+#[test]
+fn a_text_made_of_known_rows_is_as_one_laid_out_afresh() {
+    /// All of a galley but where its letters are in the texture.
+    fn looks(galley: &Galley) -> Vec<String> {
+        let rows = galley.rows.iter();
+        rows.map(|row| {
+            let glyphs = row.glyphs.iter().map(|glyph| {
+                let width = glyph.advance_width;
+                (glyph.chr, glyph.pos, width, glyph.first_vertex)
+            });
+            let mesh = &row.visuals.mesh;
+            let corners: Vec<Pos2> = mesh.vertices.iter().map(|vertex| vertex.pos).collect();
+            format!(
+                "{:?} {:?} {} {:?} {corners:?} {:?}",
+                row.pos,
+                row.size,
+                row.ends_with_newline,
+                glyphs.collect::<Vec<_>>(),
+                mesh.indices,
+            )
+        })
+        .collect()
+    }
+    let pieces = [
+        "م", "ملف", " ", " ", "\n", "a", "clip", "(", ")", "12", "َ", "؟", "שלום", "水", "٣",
+    ];
+    let mut seed = 7_u32;
+    let mut random = |below: usize| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) as usize % below
+    };
+    let known = context();
+    let mut text: Vec<char> = SENTENCE.repeat(3).chars().collect();
+    let mut reused = 0;
+    let mut last: Option<Arc<Galley>> = None;
+    for step in 0..150 {
+        let at = random(text.len() + 1);
+        if random(3) == 0 {
+            let to = (at + random(9)).min(text.len());
+            text.drain(at..to);
+        } else {
+            let piece = pieces[random(pieces.len())];
+            text.splice(at..at, piece.chars());
+        }
+        let mut job = simple(&text.iter().collect::<String>(), 200.0);
+        job.halign = [Align::LEFT, Align::Center, Align::RIGHT][step / 50];
+        job.keep_trailing_whitespace = true;
+        for purpose in [Use::Shown, Use::Edited] {
+            for base in [None, Some(1)] {
+                let order = |ctx: &Context| {
+                    install(ctx);
+                    let mut made = None;
+                    let _ = frame(ctx, |ui| {
+                        let ctx = ui.ctx().clone();
+                        let source = ctx.fonts_mut(|fonts| fonts.layout_job(job.clone()));
+                        made = ctx.with_plugin(|direction: &mut Direction| {
+                            direction.order(&ctx, &source, purpose, base)
+                        });
+                    });
+                    made.unwrap()
+                };
+                let made = order(&known);
+                assert_eq!(looks(&made), looks(&order(&context())), "{job:?}");
+                if purpose == Use::Shown && base.is_none() {
+                    reused += last.map_or(0, |last| shared(&last, &made));
+                    last = Some(made);
+                }
+            }
+        }
+    }
+    assert!(reused > 100, "{reused} rows were known");
+}
+
+/// To count the instructions of `CUTLASS_FRAMES` letters typed at the end of
+/// `CUTLASS_WORDS` words, in Latin with `CUTLASS_LATIN`.
+#[test]
+#[ignore = "a measurement"]
+fn letters_typed_in_a_long_text() {
+    let number = |name: &str, or: usize| {
+        std::env::var(name).map_or(or, |number| number.parse().expect("a number"))
+    };
+    let latin = std::env::var_os("CUTLASS_LATIN").is_some();
+    let words = if latin {
+        ["clip", "sound", "a", "video", "new"]
+    } else {
+        ["ملف", "صوت", "أ", "فيديو", "جديد"]
+    };
+    let text: String = (0..number("CUTLASS_WORDS", 1_000))
+        .flat_map(|index| [words[index % 5], " "])
+        .collect();
+    let mut typing = Typing::new(&text, true);
+    let first = typing.frame(vec![]);
+    typing.click(first.at + vec2(30.0, 5.0));
+    typing.to_the_end();
+    let letter = if latin { "a" } else { "م" };
+    let mut most = std::time::Duration::ZERO;
+    for _ in 0..number("CUTLASS_FRAMES", 50) {
+        let from = std::time::Instant::now();
+        let shown = typing.frame(vec![Event::Text(letter.to_owned())]);
+        most = most.max(from.elapsed());
+        assert!(shown.galley.text().contains(letter));
+    }
+    eprintln!("the longest frame took {most:?}");
 }
 
 /// What looking through a frame of 1,000 texts costs, for

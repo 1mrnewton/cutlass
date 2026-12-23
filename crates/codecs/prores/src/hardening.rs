@@ -293,7 +293,8 @@ fn random_damage_never_panics() {
 }
 
 /// A longer campaign of the same: `cargo test --release -p cutlass-prores
-/// fuzz_campaign -- --ignored`. `PRORES_FUZZ_SECONDS` sets the budget.
+/// fuzz_campaign -- --ignored`. `PRORES_FUZZ_SECONDS` sets the budget and
+/// `PRORES_FUZZ_SEED` the damage.
 #[test]
 #[ignore = "time-budgeted campaign; run by hand"]
 fn fuzz_campaign() {
@@ -308,7 +309,11 @@ fn fuzz_campaign() {
         valid(Profile::Xq, 24, 40, true),
     ];
     let start = std::time::Instant::now();
-    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut state = std::env::var("PRORES_FUZZ_SEED")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0x9e37_79b9_7f4a_7c15)
+        | 1;
     let mut next = move || {
         state ^= state << 13;
         state ^= state >> 7;

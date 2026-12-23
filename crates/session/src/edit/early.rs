@@ -7,39 +7,104 @@
 //! plays at the times it did against its picture. Any other edit that would
 //! start a clip before zero is refused.
 
-use cutlass_model::{Draft, LinkageSettings, MaterialRef, SegmentId};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use super::{EditError, linkage, locate, trim};
+use cutlass_model::{Draft, LinkageSettings, MaterialRef, SegmentId, TrackId};
 
-/// Start clip `id`, which an edit left before zero, at zero. Refused when
-/// no other clip carried it there.
+use super::{EditError, carry, linkage, locate, magnet, trim};
+
+fn packed(draft: &Draft) -> bool {
+    let main = draft.tracks.iter().find(|track| track.is_main());
+    main.is_some_and(|row| magnet::packs(draft.config.maintrack_adsorb, row))
+}
+
+/// Add to `carried` each clip the packed main row just took to before zero:
+/// a later request of the same edit may delete the clip that carried it.
+pub(super) fn note_carried(
+    draft: &Draft,
+    settings: &LinkageSettings,
+    carried: &mut BTreeSet<SegmentId>,
+) {
+    if !packed(draft) {
+        return;
+    }
+    let clips = draft.tracks.iter().flat_map(|track| &track.segments);
+    for clip in clips.filter(|clip| clip.target.start.0 < 0) {
+        if linkage::is_carried(draft, &clip.id, settings) {
+            carried.insert(clip.id.clone());
+        }
+    }
+}
+
+/// Start the clips `ids`, which an edit left before zero, at zero. Refused
+/// when no other clip carried them there, now or, as `carried` has it, at an
+/// earlier request of the edit.
 pub(super) fn start_at_zero(
     draft: &mut Draft,
-    id: &SegmentId,
+    ids: &BTreeSet<SegmentId>,
+    carried: &BTreeSet<SegmentId>,
     settings: &LinkageSettings,
 ) -> Result<(), EditError> {
-    let (track_index, segment_index) = locate(draft, id)?;
-    let segment = &draft.tracks[track_index].segments[segment_index];
-    // A compound made of a clip an older build left there keeps all of it
-    // inside.
-    let compound = matches!(
-        draft.materials.get(segment.material_id.as_str()),
-        Some(MaterialRef::Draft(_))
-    );
-    if !compound && !linkage::is_carried(draft, id, settings) {
-        return Err(EditError::BeforeZero);
+    let packed = packed(draft);
+    // Grouped with the carried clip and wholly ahead of it: nothing of such
+    // a clip would be left, so it stops at zero whole.
+    let mut ahead: BTreeMap<TrackId, Vec<(SegmentId, i64)>> = BTreeMap::new();
+    for id in ids {
+        let (track_index, segment_index) = locate(draft, id)?;
+        let track = &draft.tracks[track_index];
+        let segment = &track.segments[segment_index];
+        // A compound made of a clip an older build left there keeps all of
+        // it inside.
+        let compound = matches!(
+            draft.materials.get(segment.material_id.as_str()),
+            Some(MaterialRef::Draft(_))
+        );
+        if !compound && !carried.contains(id) && !linkage::is_carried(draft, id, settings) {
+            return Err(EditError::BeforeZero);
+        }
+        let next = if segment.target.end().0 > 0 {
+            trim::from_zero(draft, segment)?
+        } else if packed {
+            let clips = ahead.entry(track.id.clone()).or_default();
+            clips.push((id.clone(), segment.target.start.0));
+            continue;
+        } else {
+            let mut whole = segment.clone();
+            whole.target.start.0 = 0;
+            super::ensure_clear(track, &whole, id).map_err(|_| EditError::BeforeZero)?;
+            whole
+        };
+        draft.tracks[track_index].segments[segment_index] = next;
     }
-    let next = if segment.target.end().0 > 0 {
-        trim::from_zero(draft, segment)?
-    } else {
-        // Grouped with the carried clip and wholly ahead of it: nothing of
-        // it would be left, so it stops at zero whole, where there is room.
-        let mut whole = segment.clone();
-        whole.target.start.0 = 0;
-        super::ensure_clear(&draft.tracks[track_index], &whole, id)
-            .map_err(|_| EditError::BeforeZero)?;
-        whole
-    };
-    draft.tracks[track_index].segments[segment_index] = next;
-    Ok(())
+    stop_whole(draft, &ahead)
+}
+
+/// Stop the clips of each row in `ahead` at zero, those behind the first as
+/// far from it as they were. A drop or a delete on the packed main row is
+/// what was asked for, so one with no room there goes to a row that has it.
+fn stop_whole(
+    draft: &mut Draft,
+    ahead: &BTreeMap<TrackId, Vec<(SegmentId, i64)>>,
+) -> Result<(), EditError> {
+    if ahead.is_empty() {
+        return Ok(());
+    }
+    let was = linkage::segments_of(draft);
+    let mut moved: HashMap<SegmentId, (u8, i64)> = HashMap::new();
+    for track in &mut draft.tracks {
+        let Some(clips) = ahead.get(&track.id) else {
+            continue;
+        };
+        let first = clips.iter().map(|(_, start)| *start).min().unwrap_or(0);
+        let by = first.checked_neg().ok_or(EditError::BeforeZero)?;
+        for segment in &mut track.segments {
+            if clips.iter().any(|(id, _)| id == &segment.id) {
+                let start = segment.target.start.0.checked_add(by);
+                segment.target.start.0 = start.ok_or(EditError::BeforeZero)?;
+                moved.insert(segment.id.clone(), (2, by));
+            }
+        }
+        track.segments.sort_by_key(|segment| segment.target.start.0);
+    }
+    carry::settle(draft, &was, &moved)
 }

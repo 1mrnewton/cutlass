@@ -2019,18 +2019,19 @@ pub fn apply_all(
     let early = early_clips(draft);
     let nested = nest::depth(draft);
     let rows = draft.tracks.iter().map(|track| track.id.clone()).collect();
+    let mut carried = BTreeSet::new();
     for request in requests {
         let before = carry::Before::of(draft);
         let named = name_record(draft, request);
         apply_request(draft, named.as_ref().unwrap_or(request))?;
         let waiting = linkage::after_request(draft, &before, linkage)?;
         magnet::pack(draft, &before, &waiting, linkage)?;
+        early::note_carried(draft, linkage, &mut carried);
         note_held_lanes(draft, &mut held);
     }
     // A clip a project already had there does not stop every other edit.
-    for id in early_clips(draft).difference(&early) {
-        early::start_at_zero(draft, id, linkage)?;
-    }
+    let new = early_clips(draft).difference(&early).cloned().collect();
+    early::start_at_zero(draft, &new, &carried, linkage)?;
     note_held_lanes(draft, &mut held);
     carry::tidy(draft, &rows);
     // A blend whose two clips no longer meet goes with the edit that

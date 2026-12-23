@@ -515,6 +515,54 @@ fn a_rider_stays_when_its_own_clip_does_though_its_group_moves() {
 }
 
 #[test]
+fn grouped_clips_with_no_room_at_zero_do_not_stop_a_delete() {
+    // `t1` and `t2` are wholly ahead of `b`, which goes to zero.
+    let clips = [
+        ("text", "title", 0, SECOND),
+        ("text", "t1", SECOND, SECOND / 2),
+        ("text", "t2", 2 * SECOND, SECOND / 2),
+    ];
+    let mut session = three(&clips, &[]);
+    let group = Request::SetGroup {
+        segment_ids: ["b", "t1", "t2"].map(Into::into).to_vec(),
+        group_id: "g".into(),
+    };
+    session.apply(session.revision(), &[group]).unwrap();
+    let before = session.draft().clone();
+    let delete = Request::Remove {
+        segment_id: "a".into(),
+    };
+    session.apply(session.revision(), &[delete]).unwrap();
+    assert_eq!(
+        rows(&session),
+        [
+            shown("text+row2", &[("t1", 0)]),
+            shown("text", &[("title", 0), ("t2", SECOND)]),
+            shown("main", &[("b", 0), ("c", STILL)]),
+        ]
+    );
+    session.undo().unwrap();
+    assert_eq!(session.draft(), &before);
+}
+
+#[test]
+fn a_delete_of_two_clips_keeps_a_title_of_the_second() {
+    // Without `a`, `t` starts before zero with `b`, which goes next.
+    let mut session = three(&[("text", "t", STILL - SECOND, 2 * SECOND)], &[]);
+    let group = Request::SetGroup {
+        segment_ids: ["b", "t"].map(Into::into).to_vec(),
+        group_id: "g".into(),
+    };
+    session.apply(session.revision(), &[group]).unwrap();
+    let both = cutlass_editor::ripple_delete(session.draft(), &["a".into(), "b".into()]);
+    session.apply(session.revision(), &both).unwrap();
+    assert_eq!(
+        rows(&session),
+        [shown("text", &[("t", 0)]), shown("main", &[("c", 0)])]
+    );
+}
+
+#[test]
 fn riders_that_touch_go_to_a_new_row_together() {
     let mut session = three(
         &[

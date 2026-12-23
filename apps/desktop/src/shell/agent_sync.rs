@@ -6,7 +6,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use cutlass_agent::{SyncAsk, Synced, SyncedClip};
-use cutlass_editor::{MulticamPlan, line_up_plan, multicam_angles, staying_clip, sync_requests};
+use cutlass_editor::{
+    MulticamPlan, SyncMoves, line_up_plan, multicam_angles, staying_clip, sync_requests,
+};
 use cutlass_model::{Draft, MaterialRef, SegmentId, SpeedMode, TrackId, TrackType};
 use cutlass_speech::{LineUp, LineUpMiss, LineUpStage, Method, Take};
 
@@ -180,8 +182,9 @@ fn synced(
         left_out,
         sound: made.as_ref().and_then(|made| made.sound.clone()),
         angles: made.map(|made| made.angles).unwrap_or_default(),
-        moves,
+        moves: moves.requests,
         not_moved,
+        trimmed: moves.trimmed,
     }
 }
 
@@ -192,7 +195,7 @@ fn moves(
     plan: &MulticamPlan,
     up: &LineUp,
     fresh: impl FnMut() -> TrackId,
-) -> (Vec<cutlass_session::Request>, Vec<(SegmentId, String)>) {
+) -> (SyncMoves, Vec<(SegmentId, String)>) {
     // The most clips tied together; the reference's own when as many are.
     let mut sizes: HashMap<usize, usize> = HashMap::new();
     for clip in &up.clips {
@@ -220,7 +223,7 @@ fn moves(
     let anchor = staying_clip(draft, &tied);
     let place = |id: &SegmentId| plan.takes.iter().position(|take| take.id == *id);
     let Some((anchor, at)) = anchor.and_then(|id| place(&id).map(|at| (id, at))) else {
-        return (Vec::new(), stay);
+        return (SyncMoves::default(), stay);
     };
     let mut shifts = Vec::new();
     for id in tied.iter().filter(|id| **id != anchor) {
@@ -234,12 +237,12 @@ fn moves(
             shifts.push((id.clone(), shift));
         }
     }
-    let (requests, early) = sync_requests(draft, &anchor, &shifts, fresh);
-    stay.extend(early.into_iter().map(|id| {
-        let why = format!("it would start before the timeline does; move {anchor} later first");
-        (id, why)
+    let moves = sync_requests(draft, &anchor, &shifts, fresh);
+    stay.extend(moves.left.iter().map(|id| {
+        let why = "all of it was recorded before the timeline starts".to_owned();
+        (id.clone(), why)
     }));
-    (requests, stay)
+    (moves, stay)
 }
 
 impl Shell {

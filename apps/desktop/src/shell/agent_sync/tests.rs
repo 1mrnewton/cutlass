@@ -139,21 +139,39 @@ fn the_moves_line_the_clips_up_on_the_timeline() {
 }
 
 #[test]
+fn a_recorder_started_first_is_trimmed_to_the_camera_that_stays() {
+    let temp = Temp::new();
+    cameras(&temp.path);
+    let mut desktop = opened(&temp, &[]);
+    let of_mic = |desktop: &Shell| {
+        let (mic, _) = super::locate(desktop.draft().unwrap(), &"mic".into()).unwrap();
+        mic.clone()
+    };
+    let before = of_mic(&desktop);
+    let stays = start_of(&desktop, "close");
+    // `close` stays, being the only picture, and `mic` began 4.2 seconds
+    // before it, which is before the timeline does.
+    let early = found(&mut desktop, &["close", "mic"]);
+    assert_eq!(early.not_moved, []);
+    let [(id, cut)] = early.trimmed.as_slice() else {
+        panic!("{early:?}");
+    };
+    assert_eq!(id.as_str(), "mic");
+    assert!((cut + stays - 4_200_000).abs() <= 10_000, "{early:?}");
+    desktop.apply_requests(&early.moves).unwrap();
+    assert_eq!(start_of(&desktop, "close"), stays);
+    let mic = of_mic(&desktop);
+    assert_eq!(mic.target.start, Micros(0));
+    assert_eq!(mic.target.duration.0, before.target.duration.0 - cut);
+    let source = |clip: &Segment| clip.source_range.as_ref().map_or(0, |s| s.start.0);
+    assert_eq!(source(&mic) - source(&before), *cut);
+}
+
+#[test]
 fn a_clip_that_cannot_go_there_is_named_with_why() {
     let temp = Temp::new();
     cameras(&temp.path);
     let mut desktop = opened(&temp, &[]);
-    // `close` stays, being the only picture, and `mic` began 4.2 seconds
-    // before it.
-    let early = found(&mut desktop, &["close", "mic"]);
-    assert_eq!(early.moves, []);
-    assert_eq!(early.not_moved.len(), 1);
-    assert!(
-        early.not_moved[0]
-            .1
-            .contains("before the timeline does; move close later"),
-        "{early:?}"
-    );
     desktop
         .apply(Request::SetReverse {
             segment_id: "mic".into(),

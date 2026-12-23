@@ -219,7 +219,9 @@ pub use sticker_place::{
     STICKER_LENGTH, STICKER_SCALE, StickerFile, StickerPlace, sticker_length, sticker_requests,
 };
 pub use subtitles::{SubtitleFormat, SubtitleMiss, subtitle_request};
-pub use sync::{SyncMiss, SyncPlan, mute_camera_requests, staying_clip, sync_plan, sync_requests};
+pub use sync::{
+    SyncMiss, SyncMoves, SyncPlan, mute_camera_requests, staying_clip, sync_plan, sync_requests,
+};
 pub use template_fill::{
     FillError, SlotFraming, TEMPLATE_CARD_PREFIX, TemplateFill, fits_slot, fits_slot_alone,
     slot_framing, slot_framing_request, slot_sound_requests, template_clip_fill_requests,

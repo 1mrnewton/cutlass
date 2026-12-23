@@ -21,7 +21,7 @@ Line the clips up with sync.start and sync.poll, make them one multi-camera clip
 9. Leave it as a multi-camera clip, so the user can still switch angles. Only when they ask for plain clips, flatten it; it looks and sounds the same.
    {"op":"flatten_multicam","segment_id":"cam-1","sound_track_id":"kept-sound","prefix":"flat"}
 
-To line clips up on their own tracks without a multi-camera clip, send moves= from sync.poll as the requests of one draft.apply instead of step 3.
+To line clips up on their own tracks without a multi-camera clip, send moves= from sync.poll as the requests of one draft.apply instead of step 3. When it says trimmed=, a recorder began before the timeline does and moves= cuts that much off its beginning.
 
 What is refused, with nothing changed: fewer than two clips or more than 64; photos, template clips, a clip that is a multi-camera clip already, and clips played in reverse or at another speed (set them back first); clips whose files are missing; an angle that is only sound as the picture; cuts out of order, outside the clip or inside a transition; flattening a clip with a speed curve or in reverse. Read the reason, fix that and send the request again.
 

@@ -70,6 +70,9 @@ pub struct Synced {
     pub moves: Vec<Request>,
     /// Lined up, but not in `moves`, each with why.
     pub not_moved: Vec<(SegmentId, String)>,
+    /// How much of its beginning `moves` cuts off a clip that started
+    /// before the timeline does, in microseconds.
+    pub trimmed: Vec<(SegmentId, i64)>,
 }
 
 /// Reads `{"clips":["<id>", ...]}`. A clip named twice counts once.
@@ -187,6 +190,12 @@ fn answer(revision: u64, synced: &Synced) -> Result<String, ToolError> {
         }
     }
     lines.push(format!("moves={}", json(&synced.moves)?));
+    for (id, early) in &synced.trimmed {
+        lines.push(format!(
+            "trimmed={id} by={early} reason=it began that long before the timeline starts, so \
+             moves cuts that much off its beginning"
+        ));
+    }
     for (id, why) in &synced.not_moved {
         lines.push(format!("not_moved={id} reason={why}"));
     }

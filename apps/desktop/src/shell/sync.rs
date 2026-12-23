@@ -157,13 +157,16 @@ impl Shell {
             .map(|_| TrackId::new(self.fresh("track")))
             .collect();
         let draft = self.session_draft()?;
-        let (mut requests, left) =
-            cutlass_editor::sync_requests(draft, &anchor.id, &shifts, || {
-                lanes.pop().unwrap_or_else(|| TrackId::new("track-sync"))
-            });
+        let cutlass_editor::SyncMoves {
+            mut requests,
+            left,
+            trimmed,
+        } = cutlass_editor::sync_requests(draft, &anchor.id, &shifts, || {
+            lanes.pop().unwrap_or_else(|| TrackId::new("track-sync"))
+        });
         stayed.extend(left.iter().map(|id| Stayed {
             name: name_of(draft, id),
-            why: "it starts before the timeline does".to_owned(),
+            why: "all of it was recorded before the timeline starts".to_owned(),
         }));
         let mut synced = vec![anchor.id.clone()];
         for (index, clip) in clips.iter().enumerate().skip(1) {
@@ -216,6 +219,10 @@ impl Shell {
                 (false, _) => "; the video keeps its sound, as no recording matched it",
             });
         }
+        if let Some(words) = trimmed_words(draft, &trimmed) {
+            said.push_str("; ");
+            said.push_str(&words);
+        }
         if !stayed.is_empty() {
             said.push_str("; ");
             said.push_str(&stayed_words(&stayed));
@@ -226,7 +233,8 @@ impl Shell {
                 (apart + 500) / 1_000
             ));
         }
-        requests.extend(mute);
+        // A clip cut at the timeline's start goes by another id after it.
+        requests.splice(0..0, mute);
         if !requests.is_empty() {
             self.apply_requests(&requests)?;
         }
@@ -256,22 +264,40 @@ fn name_of(draft: &Draft, id: &SegmentId) -> String {
     cut
 }
 
-/// "a.wav, b.wav and 2 more stayed", with why when all share the reason.
-fn stayed_words(stayed: &[Stayed]) -> String {
-    let mut names: Vec<String> = stayed
-        .iter()
-        .take(NAMED)
-        .map(|clip| clip.name.clone())
-        .collect();
-    if stayed.len() > NAMED {
-        names.push(format!("{} more", stayed.len() - NAMED));
+/// What was cut off clips that began before the timeline, each with how
+/// much. `None` when nothing was.
+fn trimmed_words(draft: &Draft, trimmed: &[(SegmentId, i64)]) -> Option<String> {
+    let clips = trimmed.iter().map(|(id, early)| {
+        #[allow(clippy::cast_precision_loss)]
+        let seconds = *early as f64 / 1.0e6;
+        format!("the first {seconds:.1} s of {}", name_of(draft, id))
+    });
+    (!trimmed.is_empty()).then(|| {
+        format!(
+            "trimmed {}, recorded before the timeline starts",
+            list(clips)
+        )
+    })
+}
+
+/// `one`, `one and two`, or `one, two, three and 4 more`.
+fn list(all: impl ExactSizeIterator<Item = String>) -> String {
+    let count = all.len();
+    let mut names: Vec<String> = all.take(NAMED).collect();
+    if count > NAMED {
+        names.push(format!("{} more", count - NAMED));
     }
     let last = names.pop().unwrap_or_default();
-    let names = if names.is_empty() {
+    if names.is_empty() {
         last
     } else {
         format!("{} and {last}", names.join(", "))
-    };
+    }
+}
+
+/// "a.wav, b.wav and 2 more stayed", with why when all share the reason.
+fn stayed_words(stayed: &[Stayed]) -> String {
+    let names = list(stayed.iter().map(|clip| clip.name.clone()));
     match stayed.first() {
         Some(first) if stayed.iter().all(|clip| clip.why == first.why) => {
             format!("{names} stayed: {}", first.why)
@@ -620,6 +646,47 @@ pub(crate) mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn a_recorder_started_before_the_camera_is_synced_and_the_camera_muted() {
+        let temp = Temp::new();
+        std::fs::create_dir_all(&temp.path).unwrap();
+        write_sounds(&temp.path);
+        // The recorder ran 3 s before the camera, and the camera starts the
+        // timeline, where the magnet holds it.
+        let recorder = room(11, 24);
+        write_wav(&temp.path.join("take.wav"), &recorder);
+        write_wav(
+            &temp.path.join("camera.wav"),
+            &recorder[3 * RATE as usize..],
+        );
+        let mut draft = project_draft();
+        draft.config.maintrack_adsorb = true;
+        draft.materials.videos[0].duration = Micros(21_000_000);
+        draft.materials.audios[0].duration = Micros(24_000_000);
+        draft.tracks[0].segments[0].target = TimeRange::new(0, 21_000_000);
+        draft.tracks[0].segments[0].source_range = Some(TimeRange::new(0, 21_000_000));
+        draft.tracks[1].segments[0].target.duration = Micros(24_000_000);
+        draft.tracks[1].segments[0].source_range = Some(TimeRange::new(0, 24_000_000));
+        Folder::new(draft).save(&temp.path).unwrap();
+        let mut desktop = opened(&temp, &["video", "take"]);
+        let before = desktop.draft().unwrap().clone();
+        sync(&mut desktop, true);
+        assert_eq!(
+            desktop.notice(),
+            "Synced 1 clip to the video and muted the video's own sound; \
+             trimmed the first 3.0 s of take.wav, recorded before the timeline starts"
+        );
+        assert_eq!(start_of(&desktop, "video"), 0);
+        assert_eq!(volume_of(&desktop, "video"), 0.0);
+        let take = segment(&desktop, "take");
+        assert_eq!(take.target.start, Micros(0));
+        let source = take.source_range.as_ref().unwrap();
+        assert!((source.start.0 - 3_000_000).abs() <= 10_000, "{source:?}");
+        assert_eq!(source.end(), Micros(24_000_000));
+        desktop.undo().unwrap();
+        assert_eq!(desktop.draft().unwrap().tracks, before.tracks);
     }
 
     #[test]

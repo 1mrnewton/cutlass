@@ -9,7 +9,7 @@
 //! not wanted beside the recorder's.
 
 use cutlass_model::{Draft, MaterialRef, Micros, Segment, SegmentId, Track, TrackId, TrackType};
-use cutlass_session::Request;
+use cutlass_session::{Request, TrimEdge};
 
 /// The clips a sync works on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -138,20 +138,63 @@ pub fn staying_clip(draft: &Draft, ids: &[SegmentId]) -> Option<SegmentId> {
         .map(|(_, segment)| segment.id.clone())
 }
 
+/// What lines clips up to one that stays. See [`sync_requests`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SyncMoves {
+    /// The moves, and the trims and new lanes they need: one undo step.
+    pub requests: Vec<Request>,
+    /// The clips that stay where they are, as none of them would play
+    /// after the timeline starts.
+    pub left: Vec<SegmentId>,
+    /// The clips that start before the timeline does, with how much of
+    /// their beginning is cut off for it, in microseconds.
+    pub trimmed: Vec<(SegmentId, i64)>,
+}
+
+/// Whether clips are linked to follow clip `id`, such as captions heard
+/// from it or its own extracted sound.
+fn owns_links(draft: &Draft, id: &SegmentId) -> bool {
+    draft
+        .relationships
+        .iter()
+        .filter(|relationship| relationship.kind == "linkage")
+        .flat_map(|relationship| &relationship.id_to_id)
+        .any(|pair| pair.owner == *id)
+}
+
+/// An id no clip has, for what is left of clip `id`.
+fn unused_id(draft: &Draft, id: &SegmentId) -> SegmentId {
+    let taken = |id: &SegmentId| {
+        let mut clips = draft.tracks.iter().flat_map(|track| &track.segments);
+        clips.any(|segment| segment.id == *id)
+    };
+    let mut next = SegmentId::new(format!("{id}-rest"));
+    let mut n = 2;
+    while taken(&next) {
+        next = SegmentId::new(format!("{id}-rest-{n}"));
+        n += 1;
+    }
+    next
+}
+
 /// The requests that line clips up to `reference`, as one undo step.
+///
 ///
 /// `shifts` gives, for each clip, how long after the reference's start its
 /// own start belongs, in microseconds; negative is before. A clip stays on
 /// its lane when the lane is free there. Otherwise, and for a clip on the
 /// main track while the magnet would take it back, a lane of its kind
-/// opens for it, named by `fresh`. A clip that would start before the
-/// timeline does is left where it is and returned in the second list.
+/// opens for it, named by `fresh`. `reference` never moves, so a recorder
+/// that was started before it can belong before the timeline's start: the
+/// part there is trimmed off, and the rest plays from the start. A clip
+/// others are linked to is cut there instead, and what is left of it has an
+/// id of its own, so a request that names it goes before these.
 pub fn sync_requests(
     draft: &Draft,
     reference: &SegmentId,
     shifts: &[(SegmentId, i64)],
     mut fresh: impl FnMut() -> TrackId,
-) -> (Vec<Request>, Vec<SegmentId>) {
+) -> SyncMoves {
     let find = |id: &SegmentId| {
         draft
             .tracks
@@ -160,10 +203,10 @@ pub fn sync_requests(
             .find(|(_, segment)| segment.id == *id)
     };
     let Some((_, anchor)) = find(reference) else {
-        return (
-            Vec::new(),
-            shifts.iter().map(|(id, _)| id.clone()).collect(),
-        );
+        return SyncMoves {
+            left: shifts.iter().map(|(id, _)| id.clone()).collect(),
+            ..SyncMoves::default()
+        };
     };
     // Where every clip sits as the moves are planned: lane, id, start, end.
     let mut placed: Vec<(TrackId, SegmentId, i64, i64)> = draft
@@ -186,6 +229,7 @@ pub fn sync_requests(
         .collect();
     let mut requests = Vec::new();
     let mut left = Vec::new();
+    let mut trimmed = Vec::new();
     for (id, shift) in shifts {
         let Some((track, segment)) = find(id) else {
             left.push(id.clone());
@@ -193,11 +237,39 @@ pub fn sync_requests(
         };
         let start = anchor.target.start.0.saturating_add(*shift);
         let end = start.saturating_add(segment.target.duration.0);
-        if start < 0 {
+        if end <= 0 {
             left.push(id.clone());
             continue;
         }
-        if start == segment.target.start.0 {
+        let mut plays = id.clone();
+        if start < 0 {
+            let early = start.saturating_neg();
+            let time = Micros(segment.target.start.0.saturating_add(early));
+            if owns_links(draft, id) {
+                // A trimmed start pushes linked clips along with it. A cut
+                // leaves each with the piece it plays under, and the first
+                // piece goes with what was only under that.
+                let rest = unused_id(draft, id);
+                requests.push(Request::Split {
+                    segment_id: id.clone(),
+                    at: time,
+                    right_id: rest.clone(),
+                });
+                requests.push(Request::Remove {
+                    segment_id: id.clone(),
+                });
+                plays = rest;
+            } else {
+                requests.push(Request::Trim {
+                    segment_id: id.clone(),
+                    edge: TrimEdge::Start,
+                    time,
+                });
+            }
+            trimmed.push((id.clone(), early));
+        }
+        let start = start.max(0);
+        if start == segment.target.start.0 && end == segment.target.end().0 {
             continue;
         }
         let packed = track.is_main() && draft.config.maintrack_adsorb;
@@ -218,12 +290,16 @@ pub fn sync_requests(
             *entry = (track_id.clone(), id.clone(), start, end);
         }
         requests.push(Request::Move {
-            segment_id: id.clone(),
+            segment_id: plays,
             track_id,
             start: Micros(start),
         });
     }
-    (requests, left)
+    SyncMoves {
+        requests,
+        left,
+        trimmed,
+    }
 }
 
 #[cfg(test)]
@@ -355,16 +431,21 @@ mod tests {
         };
         let reference = SegmentId::new("video");
         // "take" belongs 1.5 s after the video starts; "next" belongs half a
-        // second later still, over where "take" then is; "second" belongs
-        // before the timeline starts.
+        // second later still, over where "take" then is; all of "second"
+        // belongs before the timeline starts.
         let shifts = [
             (SegmentId::new("take"), 1_500_000),
             (SegmentId::new("next"), 2_000_000),
-            (SegmentId::new("second"), -3_000_000),
+            (SegmentId::new("second"), -6_000_000),
             (SegmentId::new("gone"), 0),
         ];
-        let (requests, left) = sync_requests(&draft, &reference, &shifts, &mut fresh);
+        let SyncMoves {
+            requests,
+            left,
+            trimmed,
+        } = sync_requests(&draft, &reference, &shifts, &mut fresh);
         assert_eq!(left, ids(&["second", "gone"]));
+        assert!(trimmed.is_empty());
         let mut session = Session::open(draft.clone());
         session.apply(0, &requests).unwrap();
         let after = session.draft();
@@ -393,14 +474,14 @@ mod tests {
 
         // A clip already in place asks for nothing, and an unknown
         // reference moves nothing.
-        let (requests, left) = sync_requests(
+        let moves = sync_requests(
             &draft,
             &reference,
             &[(SegmentId::new("take"), -2_000_000)],
             &mut fresh,
         );
-        assert!(requests.is_empty() && left.is_empty());
-        let (requests, left) = sync_requests(
+        assert_eq!(moves, SyncMoves::default());
+        let SyncMoves { requests, left, .. } = sync_requests(
             &draft,
             &SegmentId::new("gone"),
             &[(SegmentId::new("take"), 0)],
@@ -408,6 +489,105 @@ mod tests {
         );
         assert!(requests.is_empty());
         assert_eq!(left, ids(&["take"]));
+    }
+
+    #[test]
+    fn a_clip_started_before_the_timeline_loses_its_head_and_keeps_its_place() {
+        for magnet in [false, true] {
+            let mut draft = draft();
+            draft.config.maintrack_adsorb = magnet;
+            draft.tracks[0].segments[0].target.start = Micros(0);
+            let take = &mut draft.tracks[2].segments[0];
+            take.target.start = Micros(7_000_000);
+            take.source_range = Some(TimeRange::new(1_000_000, 5_000_000));
+            // The recorder ran 3 s before the camera, and one ended before
+            // the camera began.
+            let shifts = [
+                (SegmentId::new("take"), -3_000_000),
+                (SegmentId::new("next"), -5_000_000),
+            ];
+            let moves = sync_requests(&draft, &SegmentId::new("video"), &shifts, || {
+                TrackId::new("new")
+            });
+            assert_eq!(moves.trimmed, [(SegmentId::new("take"), 3_000_000)]);
+            assert_eq!(moves.left, ids(&["next"]));
+            let mut session = Session::open(draft.clone());
+            session.apply(0, &moves.requests).unwrap();
+            let after = session.draft();
+            assert_eq!(after.tracks[0], draft.tracks[0], "the video stays");
+            let take = &after.tracks[2].segments[0];
+            assert_eq!(take.id, SegmentId::new("take"));
+            assert_eq!(take.target, TimeRange::new(0, 2_000_000));
+            assert_eq!(
+                take.source_range,
+                Some(TimeRange::new(4_000_000, 2_000_000))
+            );
+            session.undo().unwrap();
+            assert_eq!(session.draft().tracks, draft.tracks);
+        }
+    }
+
+    #[test]
+    fn what_follows_a_clip_started_too_early_stays_in_step_with_it() {
+        let mut draft = draft();
+        draft.tracks[0].segments[0].target.start = Micros(0);
+        let camera = &mut draft.tracks[1].segments[0];
+        camera.target = TimeRange::new(1_000_000, 8_000_000);
+        camera.source_range = Some(TimeRange::new(0, 8_000_000));
+        let mut session = Session::open(draft);
+        let words = |text: &str, start: i64| Request::AddCaption {
+            source_id: "second".into(),
+            track_id: "words".into(),
+            segment_id: text.into(),
+            material_id: format!("m-{text}").as_str().into(),
+            words: cutlass_model::WordColumns {
+                text: vec![text.to_owned()],
+                start_time: vec![0],
+                end_time: vec![500],
+                ..Default::default()
+            },
+            span: Some(Box::new(TimeRange::new(start, 500_000))),
+            face: String::new(),
+            heard: None,
+        };
+        let given = [
+            Request::ExtractAudio {
+                source_id: "second".into(),
+                track_id: "own".into(),
+                segment_id: "second-sound".into(),
+                material_id: "m-second-sound".into(),
+            },
+            // One second and five seconds into the camera's file.
+            words("early", 2_000_000),
+            words("late", 6_000_000),
+        ];
+        session.apply(0, &given).unwrap();
+        let before = session.draft().clone();
+        // The camera ran 3 s before the one that stays.
+        let moves = sync_requests(
+            &before,
+            &SegmentId::new("video"),
+            &[(SegmentId::new("second"), -3_000_000)],
+            || TrackId::new("new"),
+        );
+        assert_eq!(moves.trimmed, [(SegmentId::new("second"), 3_000_000)]);
+        session.apply(1, &moves.requests).unwrap();
+        let clips: Vec<&Segment> = (session.draft().tracks.iter())
+            .flat_map(|track| &track.segments)
+            .collect();
+        let source = Some(TimeRange::new(3_000_000, 5_000_000));
+        let picture = clips.iter().find(|clip| clip.id.as_str() == "second-rest");
+        let sound = (clips.iter()).find(|clip| clip.material_id.as_str() == "m-second-sound");
+        for clip in [picture, sound] {
+            let clip = clip.expect("what is left of the clip");
+            assert_eq!(clip.target, TimeRange::new(0, 5_000_000), "{}", clip.id);
+            assert_eq!(clip.source_range, source, "{}", clip.id);
+        }
+        let caption = |id: &str| clips.iter().find(|clip| clip.id.as_str() == id);
+        assert!(caption("early").is_none());
+        assert_eq!(caption("late").unwrap().target.start, Micros(2_000_000));
+        session.undo().unwrap();
+        assert_eq!(session.draft(), &before);
     }
 
     #[test]
@@ -451,7 +631,7 @@ mod tests {
             "cam2",
             TimeRange::new(10_000_000, 4_000_000),
         ));
-        let (requests, left) = sync_requests(
+        let SyncMoves { requests, left, .. } = sync_requests(
             &draft,
             &SegmentId::new("video"),
             &[(SegmentId::new("b-roll"), 3_000_000)],

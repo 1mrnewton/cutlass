@@ -102,6 +102,7 @@ fn found() -> Synced {
             start: Micros(SECOND),
         }],
         not_moved: vec![("music-1".into(), "its place is a guess".to_owned())],
+        trimmed: vec![("b".into(), 250_000)],
     }
 }
 
@@ -216,7 +217,11 @@ fn a_sync_is_pending_then_says_where_every_clip_starts_and_changes_nothing() {
         ]
     );
     assert_eq!(lines[6], "sound=angle-3");
-    assert_eq!(lines[8], "not_moved=music-1 reason=its place is a guess");
+    assert!(
+        lines[8].starts_with("trimmed=b by=250000 reason="),
+        "{answer}"
+    );
+    assert_eq!(lines[9], "not_moved=music-1 reason=its place is a guess");
     // A finished one can be read again.
     assert_eq!(call(&mut registry, "sync.poll", "sync-1").unwrap(), answer);
     assert_eq!(registry.draft.session().draft(), &before);

@@ -1,4 +1,4 @@
-use cutlass_model::{Draft, MaterialId};
+use cutlass_model::{Draft, MaterialId, Materials};
 
 use crate::request::ImportedMedium;
 
@@ -24,6 +24,19 @@ pub fn import(draft: &mut Draft, medium: ImportedMedium) -> Result<(), EditError
             draft.materials.drafts.push(*template);
         }
     }
+    Ok(())
+}
+
+/// Put `materials` back in the pools they came from.
+pub fn restore(draft: &mut Draft, materials: &Materials) -> Result<(), EditError> {
+    if let Some(id) = materials
+        .by_id()
+        .into_keys()
+        .find(|id| draft.materials.get(id).is_some())
+    {
+        return Err(EditError::duplicate_material(id));
+    }
+    draft.materials.absorb(materials.clone());
     Ok(())
 }
 

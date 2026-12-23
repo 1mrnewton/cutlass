@@ -1872,6 +1872,7 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             },
         ),
         Request::Import { medium } => import::import(draft, medium.clone()),
+        Request::RestoreMaterials { materials } => import::restore(draft, materials),
         Request::CreateCompound {
             segment_ids,
             segment_id,

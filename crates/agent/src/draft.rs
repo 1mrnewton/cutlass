@@ -1123,6 +1123,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetAnimation { .. } => "set_animation",
         Request::KeyPose { .. } => "key_pose",
         Request::Import { .. } => "import",
+        Request::RestoreMaterials { .. } => "restore_materials",
         Request::ReplaceMedia { .. } => "replace_media",
         Request::ReplaceMediaEverywhere { .. } => "replace_media_everywhere",
         Request::LinkMedia { .. } => "link_media",

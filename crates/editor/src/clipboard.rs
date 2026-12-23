@@ -12,10 +12,13 @@
 //! paste opens a row of the same kind where that one stood, between the
 //! rows that were beside it.
 
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use cutlass_model::{
-    Draft, MaterialId, Micros, Segment, SegmentId, TimeMarkItem, TimeRange, Track, TrackAttribute,
-    TrackFlag, TrackId, TrackType, beat_timeline_time, segment_beats, segment_time_mark,
-    time_mark_items, track_holds_beats, user_beats,
+    Draft, MaterialId, Materials, Micros, Segment, SegmentId, TimeMarkItem, TimeRange, Track,
+    TrackAttribute, TrackFlag, TrackId, TrackType, beat_timeline_time, segment_beats,
+    segment_time_mark, time_mark_items, track_holds_beats, user_beats,
 };
 use cutlass_session::{Request, lane_fits, new_lane_index};
 
@@ -36,6 +39,10 @@ pub struct CopiedClip {
     pub marks: Vec<TimeMarkItem>,
     /// Source times. A paste stores them on a new material.
     pub beats: Vec<i64>,
+    /// What the copied clips use, one set for all of them. A cut takes a
+    /// title's words and a clip's fade off the project with the clip, so a
+    /// paste puts back what is missing.
+    pub materials: Arc<Materials>,
 }
 
 /// Why a copy or a paste does nothing.
@@ -91,6 +98,7 @@ pub fn copy_clips(
                 segment,
                 marks,
                 beats,
+                materials: Arc::default(),
             });
         }
     }
@@ -102,7 +110,26 @@ pub fn copy_clips(
     for item in &mut copies {
         item.offset = Micros(item.offset.0.saturating_sub(earliest));
     }
+    let kept = Arc::new(used_from(&draft.materials, &copies));
+    for item in &mut copies {
+        item.materials = Arc::clone(&kept);
+    }
     Ok(copies)
+}
+
+/// The materials of `pool` that the clips of `copies` use.
+fn used_from(pool: &Materials, copies: &[CopiedClip]) -> Materials {
+    let named: HashSet<&str> = copies
+        .iter()
+        .flat_map(|item| {
+            let own = &item.segment.material_id;
+            item.segment.extra_material_refs.iter().chain([own])
+        })
+        .map(MaterialId::as_str)
+        .collect();
+    let mut kept = pool.clone();
+    kept.retain(|id| named.contains(id));
+    kept
 }
 
 /// After `requests` from [`paste_requests`] have landed on `draft`: each
@@ -177,6 +204,15 @@ pub fn paste_requests(
     }
     let at = at.0.max(0);
     let mut places = Vec::new();
+    if let Some(first) = copies.first() {
+        let mut gone = used_from(&first.materials, copies);
+        gone.retain(|id| draft.materials.get(id).is_none());
+        if !gone.by_id().is_empty() {
+            places.push(Request::RestoreMaterials {
+                materials: Box::new(gone),
+            });
+        }
+    }
     let mut marks = Vec::new();
     let mut beats = Vec::new();
     let mut ids = Vec::new();
@@ -707,5 +743,63 @@ mod tests {
             paste_requests(&locked, &copies, Micros(0), &mut counter()).map(|_| ()),
             Err(ClipboardMiss::Locked)
         );
+    }
+
+    /// Cut `ids` and paste them at `at`, as the desktop does.
+    fn cut_and_paste(session: &mut Session, ids: &[&str], at: i64) -> Vec<SegmentId> {
+        let ids: Vec<SegmentId> = ids.iter().map(|id| SegmentId::new(*id)).collect();
+        let copies = copy_clips(session.draft(), &ids).unwrap();
+        let cut: Vec<Request> = ids
+            .into_iter()
+            .map(|segment_id| Request::Remove { segment_id })
+            .collect();
+        session.apply(session.revision(), &cut).unwrap();
+        let mut fresh = counter();
+        let (requests, pasted) =
+            paste_requests(session.draft(), &copies, Micros(at), &mut fresh).unwrap();
+        session.apply(session.revision(), &requests).unwrap();
+        pasted
+    }
+
+    #[test]
+    fn a_cut_title_and_a_cut_clips_speed_come_back_with_the_paste() {
+        let mut session = session();
+        session
+            .apply(
+                0,
+                &[
+                    Request::AddText {
+                        track_id: TrackId::new("titles"),
+                        segment_id: SegmentId::new("t"),
+                        material_id: MaterialId::new("t-text"),
+                        start: Micros(0),
+                        duration: Micros(1_000_000),
+                        content: "Hello".to_owned(),
+                        face: "Inter-Regular".to_owned(),
+                    },
+                    Request::SetCurveSpeed {
+                        segment_id: SegmentId::new("a"),
+                        speed_id: MaterialId::new("a-speed"),
+                        points: vec![],
+                        ease: false,
+                    },
+                ],
+            )
+            .unwrap();
+        let text = session.draft().materials.texts.clone();
+        let speeds = session.draft().materials.speeds.clone();
+        assert_eq!((text.len(), speeds.len()), (1, 1));
+        cut_and_paste(&mut session, &["t", "a"], 9_000_000);
+        assert_eq!(session.draft().materials.texts, text);
+        assert_eq!(session.draft().materials.speeds, speeds);
+        for clip in session.draft().tracks.iter().flat_map(|row| &row.segments) {
+            for id in clip.extra_material_refs.iter().chain([&clip.material_id]) {
+                assert!(
+                    session.draft().materials.get(id.as_str()).is_some(),
+                    "{} names {id:?}, which is gone",
+                    clip.id
+                );
+            }
+        }
     }
 }

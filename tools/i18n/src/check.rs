@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use crate::apart::{self, alike, unlike};
 use crate::apply::direction;
+use crate::glossary::ASKED;
 use crate::judge::{judge, sound};
 use crate::pattern::{Reading, parts};
 use crate::plurals::forms;
@@ -73,6 +74,11 @@ fn english(tree: &Tree, report: &mut Report) {
         if entry.note.iter().all(|line| line.trim().is_empty()) {
             let what = "has no context note: say above it where it shows, \
                         and what each variable is";
+            report.error(area, entry.fault(what));
+        }
+        if entry.id().starts_with(ASKED) {
+            let what =
+                "starts as a sheet's entry for a glossary term does: name the area otherwise";
             report.error(area, entry.fault(what));
         }
         if !plain_name(entry.id()) {
@@ -172,13 +178,13 @@ fn language(tree: &Tree, locale: &Locale, report: &mut Report) {
             unknown.join(", ")
         ));
     }
-    let lacked = ours.terms.iter().map(|(term, _)| term.as_str());
-    let lacked: Vec<&str> = lacked
-        .filter(|term| locale.glossary.word(term).is_none())
+    let lacked: Vec<&str> = ours
+        .lacked(&locale.glossary)
+        .map(|(term, _)| term)
         .collect();
     if !lacked.is_empty() {
         report.warnings.push(format!(
-            "{tag}: glossary terms with no word yet: {}",
+            "{tag}: glossary terms with no word yet (todo asks for them): {}",
             lacked.join(", ")
         ));
     }

@@ -1,5 +1,8 @@
 //! `glossary.txt`: one `term = words` to a line. English says what each
 //! editing term means; a language says which word it uses.
+//!
+//! A sheet asks for a word that is missing as a message, `glossary-blend-mode`
+//! for "blend mode", since a sheet holds nothing else.
 
 use std::path::Path;
 
@@ -29,7 +32,7 @@ impl Glossary {
             }
             let (term, said) = words.split_once('=').unwrap_or((words, ""));
             let (term, said) = (term.trim(), said.trim());
-            let what = if term.is_empty() || said.is_empty() {
+            let what = if slug(term).is_empty() || said.is_empty() {
                 "is not written as \"term = words\""
             } else if glossary.word(term).is_some() {
                 "is in the glossary twice"
@@ -51,9 +54,89 @@ impl Glossary {
     pub(crate) fn word(&self, term: &str) -> Option<&str> {
         self.terms
             .iter()
-            .find(|(known, _)| known.eq_ignore_ascii_case(term))
+            .find(|(known, _)| slug(known) == slug(term))
             .map(|(_, words)| words.as_str())
     }
+
+    /// The term a sheet's entry asks for.
+    pub(crate) fn asked(&self, id: &str) -> Option<&str> {
+        let wanted = id.strip_prefix(ASKED)?;
+        let mut terms = self.terms.iter().map(|(term, _)| term.as_str());
+        terms.find(|term| slug(term) == wanted)
+    }
+
+    /// The terms that `language` has no word for, with what they mean.
+    pub(crate) fn lacked<'g>(
+        &'g self,
+        language: &'g Self,
+    ) -> impl Iterator<Item = (&'g str, &'g str)> {
+        self.terms
+            .iter()
+            .filter(|(term, _)| language.word(term).is_none())
+            .map(|(term, meaning)| (term.as_str(), meaning.as_str()))
+    }
+
+    /// `text`, a language's file, with `words` for some of the terms. `self`
+    /// is the English, whose order they go in. All else stays as it is.
+    pub(crate) fn filed(&self, text: &str, words: &[(&str, String)]) -> String {
+        let text = match text.trim_start_matches('\u{feff}') {
+            "" => HEAD,
+            text => text,
+        };
+        let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        // The line of the last term met, to put the next one under.
+        let mut last = None;
+        for (term, _) in &self.terms {
+            let new = words.iter().find(|(known, _)| known == term);
+            let line = new.map(|(term, words)| format!("{term} = {words}"));
+            let at = lines.iter().position(|line| {
+                let line = line.trim();
+                !line.starts_with('#')
+                    && line
+                        .split_once('=')
+                        .is_some_and(|(known, _)| slug(known.trim()) == slug(term))
+            });
+            match (at, line) {
+                (Some(at), line) => {
+                    if let Some(line) = line {
+                        lines[at] = line;
+                    }
+                    last = Some(at);
+                }
+                (None, Some(line)) => {
+                    let at = last.map_or(lines.len(), |last| last + 1);
+                    lines.insert(at, line);
+                    last = Some(at);
+                }
+                (None, None) => {}
+            }
+        }
+        lines.join("\n") + "\n"
+    }
+}
+
+/// Starts the id a sheet asks for a term by.
+pub(crate) const ASKED: &str = "glossary-";
+
+const HEAD: &str = "\
+# The word this language uses for each editing term. What a term means is in
+# locales/en/glossary.txt.
+
+";
+
+/// The id a sheet asks for `term` by.
+pub(crate) fn id(term: &str) -> String {
+    format!("{ASKED}{}", slug(term))
+}
+
+/// `term` as a part of an id. Two terms that give the same are one term.
+fn slug(term: &str) -> String {
+    let words = term.split(|sign: char| !sign.is_alphanumeric());
+    let words: Vec<String> = words
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    words.join("-")
 }
 
 /// Whether an English text uses a term, alone or in the plural.

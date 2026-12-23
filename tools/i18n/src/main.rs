@@ -305,15 +305,15 @@ fn run_new(tag: &str, places: &Places, out: &mut String) -> Result<bool, String>
     let terms = &tree.english.glossary.terms;
     if !terms.is_empty() {
         let mut glossary = String::from(
-            "# The word this language uses for each editing term. Fill this in first:\n\
-             # the sheets show it beside the messages that use it.\n",
+            "# The word this language uses for each editing term. The sheet asks\n\
+             # for them and fills them in here.\n",
         );
         for (term, meaning) in terms {
             glossary.push_str(&format!("\n# {meaning}\n{term} = {BLANK}\n"));
         }
         let path = folder.join("glossary.txt");
         fs::write(&path, glossary).map_err(|error| format!("{}: {error}", path.display()))?;
-        out.push_str(&format!("The words to use: {}\n", path.display()));
+        out.push_str(&format!("Its glossary: {}\n", path.display()));
     }
     let tree = Tree::open(&places.locales)?;
     let locale = tree

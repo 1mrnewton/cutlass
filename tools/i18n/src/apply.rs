@@ -5,11 +5,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::apart::{self, alike};
+use crate::glossary::ASKED;
 use crate::judge::judge;
-use crate::pattern::{canonical, fingerprint, is_blank};
+use crate::pattern::{BLANK, Reading, canonical, fingerprint, is_blank, parts};
 use crate::plurals::forms;
 use crate::sheet::{LANGUAGE, written};
-use crate::tree::{Area, DIRECTION, Entry, FACTS, Fault, Locale, NAME, SAMPLE, Tree, mark};
+use crate::tree::{
+    Area, DIRECTION, Entry, FACTS, Fault, Locale, NAME, SAMPLE, Tree, mark, optional,
+};
 
 /// What a sheet did.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -37,7 +40,7 @@ pub(crate) fn apply(locales: &Path, sheet: &Path) -> Result<Result<Applied, Vec<
         tag: locale.tag.clone(),
         ..Applied::default()
     };
-    let (new, faults) = sort(&tree, locale, &filled, &mut applied)?;
+    let (new, terms, faults) = sort(&tree, locale, &filled, &mut applied)?;
     if !faults.is_empty() {
         return Ok(Err(faults));
     }
@@ -46,6 +49,12 @@ pub(crate) fn apply(locales: &Path, sheet: &Path) -> Result<Result<Applied, Vec<
         if new.keys().any(|id| area.entry(id).is_some()) {
             files.push(file(area, locale, &new, &mut applied)?);
         }
+    }
+    if !terms.is_empty() {
+        let path = locale.path.join("glossary.txt");
+        let old = optional(&path)?.unwrap_or_default();
+        let text = tree.english.glossary.filed(&old, &terms);
+        files.push((path, text));
     }
     write(&files)?;
     Ok(Ok(applied))
@@ -122,13 +131,41 @@ fn language<'t>(tree: &'t Tree, sheet: &Area) -> Result<&'t Locale, String> {
 
 type New<'s> = HashMap<&'s str, &'s Entry>;
 
+/// Words for terms of the glossary.
+type Terms<'t> = Vec<(&'t str, String)>;
+
+/// The word an entry gives for a term, `None` when it is left blank.
+fn term<'t>(tree: &'t Tree, entry: &Entry) -> Result<Option<(&'t str, String)>, Fault> {
+    let Some(term) = tree.english.glossary.asked(entry.id()) else {
+        return Err(entry.fault("is not a term of locales/en/glossary.txt"));
+    };
+    if is_blank(&entry.message) {
+        return Ok(None);
+    }
+    let plain = parts(&entry.message).all(|(attribute, pattern)| {
+        let reading = Reading::of(pattern);
+        attribute.is_none() && reading.wrong.is_empty() && reading.variables().is_empty()
+    });
+    match entry.words() {
+        Some(words)
+            if plain
+                && !words.is_empty()
+                && !words.contains(BLANK)
+                && !words.contains(char::is_control) =>
+        {
+            Ok(Some((term, words)))
+        }
+        _ => Err(entry.fault("must be plain words, on one line")),
+    }
+}
+
 /// Tells the entries to file from those to leave, and finds every fault.
-fn sort<'s>(
-    tree: &Tree,
+fn sort<'t, 's>(
+    tree: &'t Tree,
     locale: &Locale,
     sheet: &'s Area,
     applied: &mut Applied,
-) -> Result<(New<'s>, Vec<Fault>), String> {
+) -> Result<(New<'s>, Terms<'t>, Vec<Fault>), String> {
     let id = locale
         .id
         .as_ref()
@@ -144,12 +181,24 @@ fn sort<'s>(
         .map(|(area, entry)| (entry.id(), (area, entry)))
         .collect();
     let mut new = New::new();
+    let mut terms = Terms::new();
     let mut faults = sheet.faults.clone();
     let mut lines: HashMap<&str, usize> = HashMap::new();
     for entry in &sheet.entries {
         let id = entry.id();
         if let Some(first) = lines.insert(id, entry.line) {
             faults.push(entry.fault(format!("is in the sheet twice, first on line {first}")));
+            continue;
+        }
+        if id.starts_with(ASKED) {
+            match term(tree, entry) {
+                Ok(None) => applied.blank += 1,
+                Ok(Some((term, words))) if locale.glossary.word(term) == Some(&words) => {
+                    applied.same += 1;
+                }
+                Ok(Some(filled)) => terms.push(filled),
+                Err(fault) => faults.push(fault),
+            }
             continue;
         }
         let Some(&(area, english)) = english.get(id) else {
@@ -239,8 +288,8 @@ fn sort<'s>(
         });
     }
     faults.sort_by_key(|fault| fault.line);
-    applied.written = new.len();
-    Ok((new, faults))
+    applied.written = new.len() + terms.len();
+    Ok((new, terms, faults))
 }
 
 /// A direction that is neither of the two.

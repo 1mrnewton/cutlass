@@ -276,9 +276,11 @@ fn a_sheet_goes_out_comes_back_and_is_filed() {
     );
     folder.put("ar/glossary.txt", "clip = مقطع\n");
     let out = folder.well(&["todo", "--lang", "ar"]);
-    assert!(out.starts_with("ar: 4 to translate in "), "{out}");
+    assert!(out.starts_with("ar: 5 to translate in "), "{out}");
     let path = folder.places.sheet("ar");
     let sheet = fs::read_to_string(&path).unwrap();
+    // The glossary's word is asked for as well, and is left out for now.
+    let sheet = sheet.replace("glossary-bin = ____\n", "");
     assert!(parser::parse(sheet.as_str()).is_ok(), "{sheet}");
     for expected in [
         "### Language: ar\n### العربية\n",
@@ -332,7 +334,7 @@ fn a_sheet_goes_out_comes_back_and_is_filed() {
     assert!(report.errors.is_empty(), "{:?}", report.errors);
     assert_eq!(
         report.warnings,
-        ["ar: glossary terms with no word yet: bin"]
+        ["ar: glossary terms with no word yet (todo asks for them): bin"]
     );
     let filed = folder.get("ar/menu.ftl");
     let save = fingerprint(&tree.english.area("menu").unwrap().entries[0].message);
@@ -346,6 +348,7 @@ fn a_sheet_goes_out_comes_back_and_is_filed() {
     let out = folder.well(&["apply", path]);
     assert!(out.contains("0 written, 4 already there"), "{out}");
     assert_eq!(folder.get("ar/menu.ftl"), filed);
+    folder.put("ar/glossary.txt", "clip = مقطع\nbin = حاوية\n");
     assert_eq!(folder.well(&["todo"]), "ar: nothing to do\n");
     assert!(!Path::new(path).exists(), "the finished sheet stays behind");
 }
@@ -770,7 +773,7 @@ fn a_new_language_starts_with_every_english_message() {
         "cutlass_i18n::keys!(\"settings-\");",
     );
     let out = folder.well(&["new-language", "ru"]);
-    assert!(out.contains("7 to translate in "), "{out}");
+    assert!(out.contains("8 to translate in "), "{out}");
     assert_eq!(
         folder.get("ru/glossary.txt").lines().last(),
         Some("clip = ____")
@@ -1124,4 +1127,86 @@ fn commands_that_differ_may_not_read_the_same() {
         out.contains("menu-crop is said to be unlike menu-gone, which is not a message"),
         "{out}"
     );
+}
+
+#[test]
+fn a_new_glossary_term_goes_through_the_sheets_in_one_go() {
+    let folder = Temporary::new();
+    folder.fill(ARABIC);
+    folder.put(
+        "en/glossary.txt",
+        "# Editing\n\nclip = A piece of media\nblend mode = How colours mix\nLUT = A table\n\n\
+         # Files\n\nproxy = A smaller copy\n",
+    );
+    let kept = "# Checked by an editor.\n\nclip = مقطع\n\n# Files\n\nproxy = ____\n";
+    folder.put("ar/glossary.txt", kept);
+    let sheet = folder.well(&["todo", "--lang", "ar", "--out", "-"]);
+    for expected in [
+        "# The glossary's word for \"blend mode\": ",
+        "\n# It is: How colours mix\n",
+        "\nglossary-blend-mode = ____\n",
+        "\nglossary-lut = ____\n",
+        "\nglossary-proxy = ____\n",
+    ] {
+        assert!(sheet.contains(expected), "{expected}\n---\n{sheet}");
+    }
+    assert!(!sheet.contains("glossary-clip"), "{sheet}");
+    folder.fill(&sheet);
+    assert_eq!(folder.get("ar/glossary.txt"), kept, "blanks change nothing");
+
+    let filled = sheet
+        .replace("blend-mode = ____", "blend-mode = وضع المزج")
+        .replace("lut = ____", "lut = LUT")
+        .replace("proxy = ____", "proxy = بديل");
+    // Words that are not applied are not written over.
+    folder.well(&["todo"]);
+    let path = folder.places.sheet("ar");
+    fs::write(&path, &filled).unwrap();
+    assert_eq!(folder.run(&["todo"]).0, Ok(false));
+    let out = folder.well(&["apply", path.to_str().unwrap()]);
+    assert!(out.contains("ar 3 written, 0 already"), "{out}");
+    assert_eq!(
+        folder.get("ar/glossary.txt"),
+        "# Checked by an editor.\n\nclip = مقطع\nblend mode = وضع المزج\nLUT = LUT\n\n\
+         # Files\n\nproxy = بديل\n"
+    );
+    assert!(folder.well(&["check"]).contains("0 errors, 0 warnings"));
+    let out = folder.fill(&filled);
+    assert!(out.contains("0 written, 3 already there"), "{out}");
+    assert_eq!(folder.well(&["todo"]), "ar: nothing to do\n");
+}
+
+#[test]
+fn a_glossary_word_that_is_none_is_refused() {
+    let folder = Temporary::new();
+    folder.put("en/glossary.txt", "clip = A piece of media\n");
+    for (text, expected) in [
+        ("glossary-gone = شيء\n", "glossary-gone is not a term"),
+        ("glossary-clip = { $clip }\n", "must be plain words"),
+        ("glossary-clip = مقطع\n    فيديو\n", "must be plain words"),
+        (
+            "glossary-clip = مقطع\n    .tip = فيديو\n",
+            "must be plain words",
+        ),
+        ("glossary-clip = {\"\"}\n", "must be plain words"),
+        ("glossary-clip = مقطع ____\n", "must be plain words"),
+        (
+            "glossary-clip = مقطع\nglossary-clip = فيديو\n",
+            "2: glossary-clip is in the sheet twice",
+        ),
+    ] {
+        let lines = folder.refused(text);
+        assert!(lines[0].contains(expected), "{text}: {lines:?}");
+    }
+    // A language with no glossary yet gets one, and needs no name for it.
+    folder.well(&["new-language", "ru"]);
+    fs::remove_file(folder.places.locales.join("ru/glossary.txt")).unwrap();
+    let sheet = folder.sheet("ru.ftl", "glossary-clip = клип\n");
+    folder.well(&["apply", &sheet]);
+    let filed = folder.get("ru/glossary.txt");
+    assert!(filed.ends_with(".txt.\n\nclip = клип\n"), "{filed}");
+    // The start of such an id is not free for messages.
+    folder.put("en/glossary.ftl", "# Note.\nglossary-title = Glossary\n");
+    let (_, out) = folder.run(&["check"]);
+    assert!(out.contains("name the area otherwise"), "{out}");
 }

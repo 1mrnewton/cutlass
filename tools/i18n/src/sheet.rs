@@ -8,7 +8,7 @@ use fluent_syntax::ast::{self, Expression, InlineExpression, PatternElement, Var
 use fluent_syntax::serializer::serialize;
 use unic_langid::CharacterDirection;
 
-use crate::glossary::{Glossary, uses};
+use crate::glossary::{self, Glossary, uses};
 use crate::pattern::{
     BLANK, Key, Message, Pattern, Reading, Select, canonical, fingerprint, is_blank, parts,
 };
@@ -37,7 +37,7 @@ const RULES: &str = "\
 
 pub(crate) struct Sheet {
     pub(crate) text: String,
-    /// How many messages it asks for.
+    /// How many messages and glossary words it asks for.
     pub(crate) count: usize,
 }
 
@@ -50,6 +50,7 @@ pub(crate) fn sheet(tree: &Tree, locale: &Locale) -> Result<Option<Sheet>, Strin
     let forms = forms(id);
     let standing = tree.standing(locale);
     let mut entries = facts(tree, locale);
+    entries.extend(terms(tree, locale));
     let missing = standing.missing.iter().map(|english| (english.id(), None));
     let stale = standing.stale.iter();
     let needed: HashMap<&str, Option<&Entry>> = missing
@@ -104,6 +105,21 @@ fn facts(tree: &Tree, locale: &Locale) -> Vec<String> {
         asked.push(format!("{note}{id} = {value}\n"));
     }
     asked
+}
+
+/// The words the language's glossary lacks. They come before the messages that
+/// are to use them.
+fn terms(tree: &Tree, locale: &Locale) -> Vec<String> {
+    let lacked = tree.english.glossary.lacked(&locale.glossary);
+    lacked
+        .map(|(term, meaning)| {
+            let about = format!(
+                "The glossary's word for \"{term}\": what video editors in this language call it.\n\
+                 It is: {meaning}\nUse it in the messages below."
+            );
+            format!("{}{} = {BLANK}\n", comment(&about), glossary::id(term))
+        })
+        .collect()
 }
 
 /// One message to translate, under everything there is to know about it.
@@ -161,7 +177,10 @@ fn request(
         .filter(|(term, _)| uses(&words, term))
         .map(|(term, meaning)| match glossary.word(term) {
             Some(word) => format!("    {term} = {word}\n"),
-            None => format!("    {term} has no word yet. It is: {meaning}\n"),
+            None => format!(
+                "    {term} has no word yet. It is: {meaning}. Give it one in {}\n",
+                glossary::id(term)
+            ),
         })
         .collect();
     if !terms.is_empty() {
@@ -325,6 +344,9 @@ pub(crate) fn keep_work(tree: &Tree, locale: &Locale, path: &Path) -> Result<(),
         .map(|(_, entry)| (entry.id(), entry))
         .collect();
     let filed = |entry: &Entry| {
+        if let Some(term) = tree.english.glossary.asked(entry.id()) {
+            return entry.words().as_deref() == locale.glossary.word(term);
+        }
         filed
             .get(entry.id())
             .is_some_and(|have| canonical(&have.message) == canonical(&entry.message))

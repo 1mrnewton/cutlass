@@ -54,8 +54,9 @@ gets a language. The commands are explained [below](#the-commands).
    ```
 
 4. **Fill in the sheets**, `target/i18n/todo/<tag>.ftl`: put the translation
-   where each `____` is, with the words the sheet's glossary lines give. Every
-   language in the same change; an agent does them all in one go.
+   where each `____` is, with the words the sheet's glossary lines give. An entry
+   such as `glossary-blend-mode` asks for the word itself, for `glossary.txt`.
+   Every language in the same change; an agent does them all in one go.
 
 5. **File them and check.** `apply` refuses a sheet that lost a variable, a
    plural form or markup, and names each line.
@@ -148,13 +149,12 @@ file takes its words along as messages, for the lists do not move with it.
 
 ## Add a language
 
-1. `cargo run -p i18n -- new-language sw` makes `locales/sw/`, its `glossary.txt`
-   and a sheet with every English message.
-2. Fill in `locales/sw/glossary.txt`: the word this language uses for each term.
-3. `cargo run -p i18n -- todo --lang sw` writes the sheet again, now with those
-   words beside the messages.
-4. Fill in `target/i18n/todo/sw.ftl`. The name is in the language itself.
-5. `cargo run -p i18n -- apply target/i18n/todo/sw.ftl` checks the sheet and
+1. `cargo run -p i18n -- new-language sw` makes `locales/sw/` and a sheet,
+   `target/i18n/todo/sw.ftl`, with every term of the glossary and every English
+   message.
+2. Fill in the sheet from the top. The name is in the language itself, and the
+   terms come before the messages that use them.
+3. `cargo run -p i18n -- apply target/i18n/todo/sw.ftl` checks the sheet and
    writes the files. Then run `check`.
 
 By hand it is the same: a folder named by the language's tag (`sw`, `pt-PT`)
@@ -203,8 +203,9 @@ to be chosen. A sheet shows the terms that occur in each message, also in the
 plural. `check` fails on a line it cannot read or a term written twice, and warns
 about terms a language has no word for or English does not know.
 
-A feature that brings a new editing term adds it to the English glossary, and
-then to each language's.
+A feature that brings a new editing term adds it to the English glossary. The
+sheets then ask for it before the messages, as `glossary-blend-mode = ____` for
+"blend mode", and `apply` files the word in the language's `glossary.txt`.
 
 ## What a translation carries
 

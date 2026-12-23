@@ -817,6 +817,40 @@ mod tests {
     }
 
     #[test]
+    fn the_angle_viewers_movies_are_drawn_before_the_others() {
+        let temp = Temp::new();
+        let names = ["a", "b", "c", "d"];
+        let movies = names.map(|name| {
+            let file = temp.path.join(format!("{name}.mp4"));
+            std::fs::write(&file, name).unwrap();
+            movie(name, &file, 3840, 2160)
+        });
+        let folder = temp.path.join("project");
+        project(&folder, movies.to_vec());
+        let mut desktop = desktop(&temp, false);
+        desktop.open_folder(&folder).unwrap();
+        desktop.make_proxy(&ids(&names)).unwrap();
+        let waiting = |desktop: &Shell| -> Vec<String> {
+            let waiting = desktop.proxies.waiting.iter();
+            waiting
+                .map(|wanted| {
+                    let name = wanted.source.file_stem().unwrap();
+                    name.to_string_lossy().into_owned()
+                })
+                .collect()
+        };
+        let before = waiting(&desktop);
+        assert!(before.len() >= 3, "{before:?}");
+        let last = before.last().unwrap().clone();
+        let wanted = [last.clone(), "not a movie here".to_owned()].into();
+        desktop.proxies_first(&wanted);
+        let mut after = before.clone();
+        after.pop();
+        after.insert(0, last);
+        assert_eq!(waiting(&desktop), after, "the others keep their order");
+    }
+
+    #[test]
     fn a_proxy_asked_for_by_hand_plays_in_the_preview_and_never_reaches_export() {
         let temp = Temp::new();
         let file = temp.path.join("source.mp4");

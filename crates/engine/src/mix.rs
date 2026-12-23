@@ -5,7 +5,8 @@
 //! `cutlass-audio`'s downmix; a mono or stereo clip is passed on as it is.
 //! A clip that fills both ears from one side then has that side copied
 //! into the other. Each audible clip is then resampled, stretched, gained, and faded through
-//! `cutlass-audio`. The mix is asked for one window of the timeline at a
+//! `cutlass-audio`; a clip whose reader has already brought it to the mix's
+//! rate and the clip's speed ([`ClipPcm::Timed`]) is only gained and faded. The mix is asked for one window of the timeline at a
 //! time, so a clip's buffer is a window of that clip: its fades are placed by
 //! where the window sits in the clip, and a window clear of both fades is
 //! not touched by them. Each sample of a window is the clips that cover that
@@ -38,7 +39,14 @@ pub enum ClipRole {
 /// PCM for one clip, or a hole the clock has not filled.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ClipPcm {
+    /// The clip's sound at its own rate and before its speed, for the mix
+    /// to resample and stretch: this window's and no more.
     Ready(Pcm),
+    /// The clip's sound already at the mix's rate and at the clip's speed,
+    /// a sample for each of the window's the clip covers. A reader that
+    /// follows a clip from window to window hands this over, so the
+    /// stretch does not start again at each one.
+    Timed(Pcm),
     Missing,
 }
 
@@ -269,7 +277,9 @@ pub fn render(mix: &Mix, clips: &[MixClip], clock: ClockKind) -> Result<MixResul
         match &clip.pcm {
             ClipPcm::Missing if clock == ClockKind::Export => return Err(EngineError::NotReady),
             ClipPcm::Missing => continue,
-            ClipPcm::Ready(_) => buffers.push(place(process(mix, clip)?, clip)?),
+            ClipPcm::Ready(_) | ClipPcm::Timed(_) => {
+                buffers.push(place(process(mix, clip)?, clip)?);
+            }
         }
     }
     let summed = sum(mix.rate, &buffers)?;
@@ -374,8 +384,10 @@ pub fn track_is_muted(track: &Track) -> bool {
 }
 
 fn process(mix: &Mix, clip: &MixClip) -> Result<Pcm, EngineError> {
-    let ClipPcm::Ready(pcm) = &clip.pcm else {
-        return Err(EngineError::NotReady);
+    let (pcm, timed) = match &clip.pcm {
+        ClipPcm::Ready(pcm) => (pcm, false),
+        ClipPcm::Timed(pcm) => (pcm, true),
+        ClipPcm::Missing => return Err(EngineError::NotReady),
     };
     // Integer samples become full-scale floats, as the reader returns them,
     // so every later step has floats whatever the clip's rate.
@@ -403,7 +415,12 @@ fn process(mix: &Mix, clip: &MixClip) -> Result<Pcm, EngineError> {
         None => pcm,
     };
     let pcm = resample(pcm, mix.rate)?;
-    let pcm = stretch(&pcm, clip.speed, !clip.pitch_follows_speed)?;
+    // A timed buffer is on the timeline's clock already.
+    let pcm = if timed {
+        pcm
+    } else {
+        stretch(&pcm, clip.speed, !clip.pitch_follows_speed)?
+    };
     let pcm = apply_gain(&pcm, clip.volume, clip.volume_end)?;
     // A curve this build does not know is a straight fade: the clip still
     // fades, and one stored value does not silence the mix.

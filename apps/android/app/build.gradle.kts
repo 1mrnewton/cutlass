@@ -85,7 +85,10 @@ android {
             // The names taken out of the library go in the bundle beside it,
             // for Play to read crash reports with; phones do not get them.
             ndk { debugSymbolLevel = "SYMBOL_TABLE" }
-            isMinifyEnabled = false
+            // R8 leaves out the code nothing calls, most of Compose and Material,
+            // which is 20 MB on the phone. The resources stay whole: HugeIcon
+            // finds icons by name, which the shrinker cannot see.
+            isMinifyEnabled = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

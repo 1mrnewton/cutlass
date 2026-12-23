@@ -563,6 +563,30 @@ fn a_delete_of_two_clips_keeps_a_title_of_the_second() {
 }
 
 #[test]
+fn a_clip_that_comes_back_to_its_place_takes_no_rider_away() {
+    // Dragging `g1` takes `c`, its group, along; the magnet puts `c` back.
+    // `far` follows `c` and was dragged off it before.
+    let clips = [
+        ("text", "g1", 2 * STILL, SECOND),
+        ("over", "far", 12 * SECOND, SECOND),
+    ];
+    let mut session = three(&clips, &[("c", "far")]);
+    let group = Request::SetGroup {
+        segment_ids: ["c", "g1"].map(Into::into).to_vec(),
+        group_id: "g".into(),
+    };
+    session.apply(session.revision(), &[group]).unwrap();
+    let before = session.draft().clone();
+    let drag = Request::Move {
+        segment_id: "g1".into(),
+        track_id: "text".into(),
+        start: Micros(2 * STILL + SECOND),
+    };
+    session.apply(session.revision(), &[drag]).unwrap();
+    assert_eq!(session.draft().tracks, before.tracks);
+}
+
+#[test]
 fn riders_that_touch_go_to_a_new_row_together() {
     let mut session = three(
         &[

@@ -181,7 +181,12 @@ pub(super) fn follow_main(
         .flat_map(|track| &track.segments)
         .map(|segment| (segment.id.clone(), segment.target.clone()))
         .collect();
-    for shift in &shifts {
+    // One that ends where it was, as long as it was, leaves none behind.
+    let went = |shift: &&Shift<'_>| {
+        let resized = |(old, new): &(Segment, Segment)| old.target.duration != new.target.duration;
+        shift.whole != 0 || shift.edit.is_some_and(resized)
+    };
+    for shift in shifts.iter().filter(went) {
         for id in riders.following(&shift.id) {
             let (Some(clip), Some(rider)) = (spans.get(&shift.id), spans.get(id)) else {
                 continue;

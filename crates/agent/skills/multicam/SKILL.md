@@ -15,7 +15,7 @@ Line the clips up with sync.start and sync.poll, make them one multi-camera clip
 5. Decide the cuts. Open on the widest angle, show whoever speaks (speech.start over the clip's time gives the words and their times, heard from the sound kept in step 3), and cut at the end of a sentence or on a movement. Hold a shot for two seconds or more unless the user wants it fast, and do not cut to an angle that is blurred, blocked or not playing yet.
 6. Write the whole list in one request, so one undo takes it all back. The first cut, at the clip's own start, sets the first angle. replace true starts over from any cut of the clip, so to change the edit send the whole new list again.
    {"op":"cut_angles","segment_id":"cam-1","cuts":[{"at":0,"angle":"angle-1"},{"at":2000000,"angle":"angle-2"},{"at":4000000,"angle":"angle-1"}],"replace":true}
-7. Check it. draft.query "track <id>" lists the cuts as id@start+length[angle=id]. player.look a little before and a little after each cut. Move one cut with roll_cut, and change what one shows with set_angle.
+7. Check it. draft.query "track <id>" lists the cuts as id@start+length[angle=id]. player.look a little before and a little after each cut. Move one cut with roll_cut, take one out with join_cuts, and change what one shows with set_angle.
 8. Choose the sound. One angle is heard under every cut: a recorder if there is one, else the clearest camera. follow true hears the angle each cut shows instead, which jumps in tone from one camera to the next, so use it only when asked.
    {"op":"set_multicam_sound","segment_id":"cam-1","angle":"angle-3","follow":false}
 9. Leave it as a multi-camera clip, so the user can still switch angles. Only when they ask for plain clips, flatten it; it looks and sounds the same.
@@ -25,4 +25,4 @@ To line clips up on their own tracks without a multi-camera clip, send moves= fr
 
 What is refused, with nothing changed: fewer than two clips or more than 64; photos, template clips, a clip that is a multi-camera clip already, and clips played in reverse or at another speed (set them back first); clips whose files are missing; an angle that is only sound as the picture; cuts out of order, outside the clip or inside a transition; flattening a clip with a speed curve or in reverse. Read the reason, fix that and send the request again.
 
-draft.query "ops create_multicam cut_angles set_multicam_sound slide_angle roll_cut flatten_multicam" shows the exact JSON.
+draft.query "ops create_multicam cut_angles join_cuts set_multicam_sound slide_angle roll_cut flatten_multicam" shows the exact JSON.

@@ -1609,6 +1609,12 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         prefix: String,
     },
+    /// Take the cut between two touching cuts of a multi-camera clip out:
+    /// `left_id` plays on to the end of `right_id`, with its own angle.
+    JoinCuts {
+        left_id: SegmentId,
+        right_id: SegmentId,
+    },
     /// Move the cut between two clips that touch on one row to `at`: one
     /// gives up what the other plays on into, and nothing else moves.
     RollCut {

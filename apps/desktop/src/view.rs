@@ -8415,6 +8415,8 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
             "sync" => sync::begin(shell, view),
             "multicam" => shell.start_multicam(),
             "flatten-multicam" => shell.flatten_multicam(),
+            "join-cut" => shell.remove_cut(),
+            "join-cuts" => shell.remove_cuts(),
             "angle-viewer" => shell.toggle_angle_viewer(),
             id if id.starts_with(multicam::ANGLE_ROW) => {
                 match multicam::row_angle(cameras.as_ref(), id) {

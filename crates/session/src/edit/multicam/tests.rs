@@ -1324,6 +1324,80 @@ fn a_reversed_clip_is_cut_and_joined_backwards() {
     assert_eq!(bench.draft(), &whole);
 }
 
+fn join(left: &str, right: &str) -> Request {
+    Request::JoinCuts {
+        left_id: left.into(),
+        right_id: right.into(),
+    }
+}
+
+#[test]
+fn one_cut_is_taken_back_out_and_the_others_stay() {
+    let mut bench = filmed();
+    let whole = bench.draft().clone();
+    let ids = |bench: &Bench, id: &str| -> Vec<String> {
+        let run = cut_run(bench.draft(), &id.into());
+        run.iter().map(ToString::to_string).collect()
+    };
+    let list = vec![cut(2 * S, "b"), cut(5 * S, "c"), cut(8 * S, "b")];
+    bench.given(cut_list("cam", list, false));
+    assert_eq!(
+        ids(&bench, "cam-cut-2"),
+        ["cam", "cam-cut-1", "cam-cut-2", "cam-cut-3"]
+    );
+    assert!(ids(&bench, "shot").is_empty() && ids(&bench, "gone").is_empty());
+    bench.apply(join("cam-cut-1", "cam-cut-2"));
+    assert_eq!(
+        bench.cuts(),
+        [(0.0, 0.0, "a"), (2.0, 2.0, "b"), (8.0, 8.0, "b")]
+    );
+    // Not in that order, not neighbours, and not itself.
+    for (left, right) in [
+        ("cam-cut-1", "cam"),
+        ("cam", "cam-cut-3"),
+        ("cam", "cam"),
+        ("cam-cut-3", "cam"),
+    ] {
+        let why = MulticamError::Unjoined {
+            left: left.into(),
+            right: right.into(),
+        };
+        bench.refuse(join(left, right), &why.into());
+    }
+    let why = MulticamError::NotMulticam {
+        clip: "shot".into(),
+    };
+    bench.refuse(join("cam-cut-3", "shot"), &why.into());
+    // One changed by itself has something a join would lose.
+    bench.given(Request::SetVolume {
+        segment_id: "cam-cut-3".into(),
+        volume: 0.25,
+    });
+    assert_eq!(ids(&bench, "cam"), ["cam", "cam-cut-1"]);
+    let why = MulticamError::Unjoined {
+        left: "cam-cut-1".into(),
+        right: "cam-cut-3".into(),
+    };
+    bench.refuse(join("cam-cut-1", "cam-cut-3"), &why.into());
+    bench.given(Request::SetVolume {
+        segment_id: "cam-cut-3".into(),
+        volume: 1.0,
+    });
+    bench.given(join("cam-cut-1", "cam-cut-3"));
+    bench.apply(join("cam", "cam-cut-1"));
+    assert_eq!(bench.draft(), &whole);
+}
+
+#[test]
+fn a_joined_cut_keeps_its_links() {
+    let mut bench = captioned(true);
+    bench.given(create(all()));
+    let linked = owners(&bench);
+    bench.given(cut_list("cam", vec![cut(4 * S, "b")], false));
+    bench.apply(join("cam", "cam-cut-1"));
+    assert_eq!(owners(&bench), linked);
+}
+
 #[test]
 fn joining_stops_at_a_cut_that_was_changed() {
     let mut bench = filmed();

@@ -80,6 +80,7 @@ pub use lock::{LOCK_BLUR, MAX_FIT_ZOOM, unlocked};
 pub use move_segment::move_segment;
 pub use multicam::{
     AngleClip, AngleCut, MAX_ANGLE_CUTS, MAX_ANGLE_NAME, MAX_ANGLES, MulticamError, NewAngle,
+    cut_run,
 };
 pub use place::place;
 pub(crate) use place::{may_run_short, short_source};
@@ -1967,6 +1968,7 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             sound_track_id,
             prefix,
         } => flatten::flatten_multicam(draft, segment_id, sound_track_id, prefix),
+        Request::JoinCuts { left_id, right_id } => multicam::join_two(draft, left_id, right_id),
         Request::RollCut {
             left_id,
             right_id,
@@ -2086,6 +2088,7 @@ pub fn apply_all(
             // itself, and so does taking the cuts apart.
             Request::SwitchAngle { .. }
             | Request::CutAngles { .. }
+            | Request::JoinCuts { .. }
             | Request::FlattenMulticam { .. } => {}
             Request::RollCut {
                 left_id, right_id, ..

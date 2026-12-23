@@ -1157,6 +1157,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SlideAngle { .. } => "slide_angle",
         Request::RenameAngle { .. } => "rename_angle",
         Request::FlattenMulticam { .. } => "flatten_multicam",
+        Request::JoinCuts { .. } => "join_cuts",
         Request::RollCut { .. } => "roll_cut",
         Request::InsertTrack { .. } => "insert_track",
         Request::InsertTrackAt { .. } => "insert_track_at",

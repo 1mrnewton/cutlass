@@ -259,18 +259,20 @@ const VIDEO_COMPOUND_SILENT: &[Entry<'static>] = video_menu!(
 /// angles go in the Angle row at run time.
 const VIDEO_MULTICAM: &[Entry<'static>] = video_menu!(
     sound: [SEPARATE_AUDIO, done("extract-audio", "Extract audio", "⇧⌘S")],
-    compound: [OPEN_MULTICAM, ANGLE, ANGLE_VIEWER, FLATTEN, NO_PREPROCESS]
+    compound: [OPEN_MULTICAM, ANGLE, ANGLE_VIEWER, JOIN_CUT, JOIN_CUTS, FLATTEN, NO_PREPROCESS]
 );
 
 /// A multi-camera clip whose sound was extracted.
 const VIDEO_MULTICAM_SILENT: &[Entry<'static>] = video_menu!(
     sound: [done("recover-audio", "Recover audio", "⇧⌘S")],
-    compound: [OPEN_MULTICAM, ANGLE, ANGLE_VIEWER, FLATTEN, NO_PREPROCESS]
+    compound: [OPEN_MULTICAM, ANGLE, ANGLE_VIEWER, JOIN_CUT, JOIN_CUTS, FLATTEN, NO_PREPROCESS]
 );
 
 const OPEN_MULTICAM: Entry<'static> = done("open-compound", "Open multi-camera clip", "");
 const ANGLE: Entry<'static> = done("angle", "Angle", "");
 const ANGLE_VIEWER: Entry<'static> = done("angle-viewer", "Angle viewer", "⌥V");
+const JOIN_CUT: Entry<'static> = done("join-cut", "Remove the cut before", "");
+const JOIN_CUTS: Entry<'static> = done("join-cuts", "Remove all cuts", "");
 const FLATTEN: Entry<'static> = done("flatten-multicam", "Flatten multi-camera clip", "");
 const NO_PREPROCESS: Entry<'static> = done(
     "preprocess-compound",
@@ -1792,13 +1794,22 @@ mod tests {
                     "Open multi-camera clip",
                     "Angle",
                     "Angle viewer",
+                    "Remove the cut before",
+                    "Remove all cuts",
                     "Flatten multi-camera clip",
                     "Create multi-camera clip",
                 ]
             ));
             assert_eq!(labels(menu).contains(&"Recover audio"), silent);
             // But for its own rows it is a compound clip's menu.
-            let own = ["angle", "angle-viewer", "flatten-multicam", "edit-more"];
+            let own = [
+                "angle",
+                "angle-viewer",
+                "join-cut",
+                "join-cuts",
+                "flatten-multicam",
+                "edit-more",
+            ];
             let rest = |menu: &[Entry<'static>]| -> Vec<&'static str> {
                 let mut rows = ids(menu);
                 rows.retain(|id| !own.contains(id));

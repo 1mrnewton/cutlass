@@ -9,7 +9,7 @@ use cutlass_model::{
     Angle, Draft, MaterialDraft, MaterialId, MaterialRef, Micros, Multicam, Segment, SegmentId,
     TimeRange, TrackId,
 };
-use cutlass_session::{EditError, FlattenError, MulticamError, Request, RollError};
+use cutlass_session::{AngleCut, EditError, FlattenError, MulticamError, Request, RollError};
 use cutlass_speech::{LineUp, LineUpMiss, LineUpStage, Method, Take};
 
 use super::{Shell, ShellError, locate};
@@ -302,6 +302,9 @@ pub(super) fn multicam_words(error: &MulticamError) -> &'static str {
         MulticamError::Silent { .. } => "that angle has no sound",
         MulticamError::CutTime { .. } => "the cut is outside the clip",
         MulticamError::CutTransition { .. } => "the cut falls inside a transition",
+        MulticamError::Unjoined { .. } => {
+            "the two cuts differ in speed, volume or look; make them the same first"
+        }
         MulticamError::AngleId { .. }
         | MulticamError::NoClips { .. }
         | MulticamError::ClipTwice { .. }
@@ -782,6 +785,63 @@ impl Shell {
                 missing.when()
             ));
         }
+        Ok(())
+    }
+
+    /// Take out the cut the picked cut starts at: the cut before it plays
+    /// on to its end, and is picked. One undo step.
+    pub fn remove_cut(&mut self) -> Result<(), ShellError> {
+        let view = self.picked_multicam()?;
+        let draft = self.session_draft()?;
+        let row = draft.tracks.iter().map(|track| &track.segments);
+        let row = row
+            .into_iter()
+            .find(|row| row.iter().any(|clip| clip.id == view.segment_id));
+        let before = row.and_then(|row| {
+            let cut = row.iter().find(|clip| clip.id == view.segment_id)?;
+            row.iter().find(|clip| {
+                clip.target.end() == cut.target.start && clip.material_id == cut.material_id
+            })
+        });
+        let Some(left_id) = before.map(|clip| clip.id.clone()) else {
+            return Err(ShellError::Unavailable(
+                "no cut of the same clip ends where this one starts".to_owned(),
+            ));
+        };
+        self.apply(Request::JoinCuts {
+            left_id: left_id.clone(),
+            right_id: view.segment_id,
+        })?;
+        self.select(Some(left_id));
+        Ok(())
+    }
+
+    /// Take out every cut that was made in the picked cut's clip, which
+    /// shows the picked cut's angle all through. One undo step.
+    pub fn remove_cuts(&mut self) -> Result<(), ShellError> {
+        let view = self.picked_multicam()?;
+        let draft = self.session_draft()?;
+        let run = cutlass_session::cut_run(draft, &view.segment_id);
+        let first = run.first().filter(|_| run.len() > 1);
+        let Some((first, _)) = first.and_then(|id| locate(draft, id)) else {
+            return Err(ShellError::Unavailable(
+                "this clip has no cuts to take out".to_owned(),
+            ));
+        };
+        let cuts = vec![AngleCut {
+            at: first.target.start,
+            angle: view.shown,
+            segment_id: SegmentId::default(),
+        }];
+        self.apply(Request::CutAngles {
+            segment_id: view.segment_id,
+            cuts,
+            replace: true,
+        })?;
+        self.set_notice(match run.len() - 1 {
+            1 => "Took out 1 cut".to_owned(),
+            count => format!("Took out {count} cuts"),
+        });
         Ok(())
     }
 

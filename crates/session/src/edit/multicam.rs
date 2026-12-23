@@ -118,6 +118,8 @@ pub enum MulticamError {
     },
     /// The cut at `at` falls inside a transition.
     CutTransition { at: Micros },
+    /// The two clips are not one that was cut in two, in this order.
+    Unjoined { left: SegmentId, right: SegmentId },
 }
 
 impl From<MulticamError> for EditError {
@@ -207,6 +209,10 @@ impl std::fmt::Display for MulticamError {
                 "the cut at {} ({} s) falls inside a transition",
                 at.0,
                 seconds(*at)
+            ),
+            Self::Unjoined { left, right } => write!(
+                f,
+                "clips \"{left}\" and \"{right}\" cannot be joined: the first must end where the second starts, on the timeline and in the multi-camera clip, and both must have the same speed, volume and look"
             ),
         }
     }
@@ -1192,6 +1198,72 @@ pub(super) fn hand_on(draft: &mut Draft, were: &HashSet<SegmentId>, pieces: &[(i
     }
 }
 
+/// The places on `row` of the clips that were one with the clip at
+/// `place` before it was cut: the first and the last.
+fn run_around(draft: &Draft, row: &[Segment], place: usize) -> (usize, usize) {
+    let (mut first, mut last) = (place, place);
+    while first > 0 && plays_on(draft, &row[first - 1], &row[first]) {
+        first -= 1;
+    }
+    while last + 1 < row.len() && plays_on(draft, &row[last], &row[last + 1]) {
+        last += 1;
+    }
+    (first, last)
+}
+
+/// The cuts of a multi-camera clip that were one clip with the cut
+/// `segment_id`, itself among them, in time order: the ones a cut list
+/// with `replace` starts over from. Empty for any other clip.
+#[must_use]
+pub fn cut_run(draft: &Draft, segment_id: &SegmentId) -> Vec<SegmentId> {
+    let Ok((track_index, segment_index)) = locate(draft, segment_id) else {
+        return Vec::new();
+    };
+    let mut row = draft.tracks[track_index].segments.clone();
+    if cameras(draft, &row[segment_index]).is_err() {
+        return Vec::new();
+    }
+    row.sort_by_key(|segment| segment.target.start.0);
+    let Some(place) = row.iter().position(|segment| &segment.id == segment_id) else {
+        return Vec::new();
+    };
+    let (first, last) = run_around(draft, &row, place);
+    row[first..=last]
+        .iter()
+        .map(|segment| segment.id.clone())
+        .collect()
+}
+
+/// Take the cut between the clips `left_id` and `right_id` out.
+pub fn join_two(
+    draft: &mut Draft,
+    left_id: &SegmentId,
+    right_id: &SegmentId,
+) -> Result<(), EditError> {
+    let (track_index, _) = find_cut(draft, left_id)?;
+    let (right_track, _) = find_cut(draft, right_id)?;
+    let row = &mut draft.tracks[track_index].segments;
+    row.sort_by_key(|segment| segment.target.start.0);
+    let left = row.iter().position(|segment| &segment.id == left_id);
+    let row = &draft.tracks[track_index].segments;
+    match left {
+        Some(left)
+            if right_track == track_index
+                && row.get(left + 1).is_some_and(|right| {
+                    &right.id == right_id && plays_on(draft, &row[left], right)
+                }) =>
+        {
+            join_places(draft, track_index, left, left + 1, left)?;
+            Ok(())
+        }
+        _ => Err(MulticamError::Unjoined {
+            left: left_id.clone(),
+            right: right_id.clone(),
+        }
+        .into()),
+    }
+}
+
 /// Join the clip at `track_index`, `segment_index` with the ones it touches
 /// on either side that play on from it with the same look, as they were
 /// before they were cut. The joined clip keeps its id, and the first one's
@@ -1204,22 +1276,29 @@ fn join_cuts(
     draft.tracks[track_index]
         .segments
         .sort_by_key(|segment| segment.target.start.0);
+    let (first, last) = run_around(draft, &draft.tracks[track_index].segments, segment_index);
+    if first < last {
+        join_places(draft, track_index, first, last, segment_index)?;
+    }
+    Ok(first)
+}
+
+/// Join the clips from `first` to `last` on the row `track_index`, which is
+/// in time order and where each plays on from the one before it. The joined
+/// clip is at `first`, with the id of the one at `kept`.
+fn join_places(
+    draft: &mut Draft,
+    track_index: usize,
+    first: usize,
+    last: usize,
+    kept: usize,
+) -> Result<(), EditError> {
     let row = &draft.tracks[track_index].segments;
-    let (mut first, mut last) = (segment_index, segment_index);
-    while first > 0 && plays_on(draft, &row[first - 1], &row[first]) {
-        first -= 1;
-    }
-    while last + 1 < row.len() && plays_on(draft, &row[last], &row[last + 1]) {
-        last += 1;
-    }
-    if first == last {
-        return Ok(first);
-    }
     let run: Vec<Segment> = row[first..=last].to_vec();
     let start = run[0].target.start.0;
     let length = end(&run[run.len() - 1].target) - start;
     let mut joined = run[0].clone();
-    joined.id = row[segment_index].id.clone();
+    joined.id = row[kept].id.clone();
     joined.target = TimeRange::new(start, length);
     let sources = || run.iter().filter_map(|piece| piece.source_range.as_ref());
     if let (Some(from), Some(to)) = (
@@ -1285,7 +1364,7 @@ fn join_cuts(
     }
     let were = run.iter().map(|piece| piece.id.clone()).collect();
     hand_on(draft, &were, &[(start, joined.id)]);
-    Ok(first)
+    Ok(())
 }
 
 /// Whether `right` starts where `left` ends, on the timeline and in what it

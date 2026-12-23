@@ -164,6 +164,7 @@ pub(super) fn angles_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorSt
     if let Some(missing) = shown.and_then(|angle| angle.missing.as_ref()) {
         missing_line(ui, &format!("No picture {} of this cut", missing.when()));
     }
+    remove_cuts(shell, ui);
     sound(shell, ui, &view);
     heading(ui, "Angles, in every cut of this clip");
     for (place, angle) in view.angles.iter().enumerate() {
@@ -188,6 +189,37 @@ pub(super) fn angles_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorSt
         "Pre-process is off for a multi-camera clip: each cut shows its own angle, \
          so one file cannot stand in for them all.",
     );
+}
+
+/// The way back from a cut: this one, or all of them.
+fn remove_cuts(shell: &mut Shell, ui: &mut Ui) {
+    type Remove = fn(&mut Shell) -> Result<(), ShellError>;
+    let buttons: [(&str, &str, Remove); 2] = [
+        (
+            "Remove the cut before",
+            "The cut before this one plays on to the end of it",
+            Shell::remove_cut,
+        ),
+        (
+            "Remove all cuts",
+            "One clip again, showing this cut's angle all through",
+            Shell::remove_cuts,
+        ),
+    ];
+    let mut picked = None;
+    ui.horizontal_wrapped(|ui| {
+        for (name, tip, remove) in buttons {
+            if ui
+                .add(ui::Button::new(name).text_size(12.0).tip(tip))
+                .clicked()
+            {
+                picked = Some(remove);
+            }
+        }
+    });
+    if let Some(remove) = picked {
+        send(shell, remove);
+    }
 }
 
 fn sound(shell: &mut Shell, ui: &mut Ui, view: &MulticamView) {
@@ -661,6 +693,53 @@ mod tests {
         harness.run_steps(3);
         assert!(harness.state().0.multicam().is_none());
         keep(&mut harness, "multicam-flat");
+    }
+
+    #[test]
+    fn a_cut_is_taken_out_from_the_menu_and_the_panel() {
+        let temp = Temp::new();
+        let mut desktop = made(&temp);
+        let (_, right) = cut_at(&mut desktop, 10);
+        desktop.select(Some(right));
+        let mut harness = window(desktop, Vec2::new(1280.0, 900.0));
+        let pieces = |harness: &Window<'_>| {
+            let draft = harness.state().0.draft().unwrap();
+            let clips = draft.tracks.iter().flat_map(|row| &row.segments);
+            clips.filter(|clip| clip.angle.is_some()).count()
+        };
+        keep(&mut harness, "multicam-remove-cut");
+        assert_eq!(pieces(&harness), 2);
+        menu(&mut harness);
+        row(&mut harness, "Remove the cut before");
+        assert_eq!(pieces(&harness), 1);
+        assert_eq!(angles(&harness).shown, "angle-1", "the one before plays on");
+        // There is none before the clip.
+        menu(&mut harness);
+        row(&mut harness, "Remove the cut before");
+        assert_eq!(
+            harness.state().0.notice(),
+            "no cut of the same clip ends where this one starts"
+        );
+        menu(&mut harness);
+        row(&mut harness, "Remove all cuts");
+        assert_eq!(
+            harness.state().0.notice(),
+            "this clip has no cuts to take out"
+        );
+
+        let shell = &mut harness.state_mut().0;
+        shell.undo().unwrap();
+        shell.select(Some(SegmentId::new("second-cut")));
+        harness.run_steps(3);
+        harness.get_by_label("Remove all cuts").click();
+        harness.run_steps(3);
+        assert_eq!(
+            (pieces(&harness), angles(&harness).shown),
+            (1, "angle-2".into())
+        );
+        assert_eq!(harness.state().0.notice(), "Took out 1 cut");
+        harness.state_mut().0.undo().unwrap();
+        assert_eq!(pieces(&harness), 2, "one step");
     }
 
     #[test]

@@ -341,6 +341,7 @@ mod tests {
         ("set_angle", &["create_multicam"]),
         ("switch_angle", &["create_multicam"]),
         ("cut_angles", &["create_multicam"]),
+        ("join_cuts", &["create_multicam", "switch_angle"]),
         ("set_multicam_sound", &["create_multicam"]),
         ("slide_angle", &["create_multicam"]),
         ("rename_angle", &["create_multicam"]),

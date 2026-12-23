@@ -1485,11 +1485,13 @@ fn decode_au<S: Sample>(
     let mut messages = Vec::new();
     let mut idr_pic = false;
     let mut extension_pic = false;
+    let mut maps = crate::fmo::Maps::default();
     let mut index = 0usize;
     while index < nals.len() {
         let kind = nals[index].kind;
         match kind {
             7 | 8 | 15 => {
+                maps.forget();
                 if kind == 7 {
                     let sps = set::parse_sps(&nals[index].rbsp)?;
                     let id = usize::from(sps.id);
@@ -1533,6 +1535,7 @@ fn decode_au<S: Sample>(
                                 layer: None,
                                 jobs: &mut None,
                                 spares: None,
+                                maps: &mut maps,
                             },
                         )?;
                         if built {
@@ -1580,6 +1583,7 @@ fn decode_au<S: Sample>(
                                 layer: Some(&base),
                                 jobs: &mut None,
                                 spares: None,
+                                maps: &mut maps,
                             },
                         )?;
                         if built {
@@ -1621,6 +1625,7 @@ fn decode_au<S: Sample>(
                                 layer: None,
                                 jobs: &mut None,
                                 spares: None,
+                                maps: &mut maps,
                             },
                         )?;
                         if built {
@@ -1666,6 +1671,7 @@ fn decode_au<S: Sample>(
                                 layer: None,
                                 jobs: &mut None,
                                 spares: None,
+                                maps: &mut maps,
                             },
                         )?;
                         if built {
@@ -1702,6 +1708,7 @@ fn decode_au<S: Sample>(
                                 layer: None,
                                 jobs: &mut None,
                                 spares: None,
+                                maps: &mut maps,
                             },
                         )?;
                         if built {
@@ -1750,6 +1757,7 @@ fn decode_au<S: Sample>(
                         layer: None,
                         jobs: &mut plan,
                         spares: Some(spares),
+                        maps: &mut maps,
                     },
                 )?;
                 if built {
@@ -3023,7 +3031,7 @@ pub(crate) struct Slice<'a> {
     /// Macroblock address where this slice starts.
     origin: usize,
     /// Next address in the same slice group. Empty means the next address is one higher.
-    group_next: Vec<usize>,
+    group_next: std::sync::Arc<[usize]>,
     /// `sp_for_switch_flag`. SI reconstruction always switches.
     sp_switch: bool,
     /// QSY. Zero when the slice is not SP or SI.
@@ -3151,6 +3159,8 @@ struct AuScratch<'a, S: Sample> {
     jobs: &'a mut Option<RowPlan>,
     /// Where a plain picture's planes come from and go back to.
     spares: Option<&'a std::sync::Arc<Spares>>,
+    /// The unit's slice group tables.
+    maps: &'a mut crate::fmo::Maps,
 }
 
 fn decode_slice<S: Sample>(
@@ -3177,6 +3187,7 @@ fn decode_slice<S: Sample>(
         layer,
         jobs,
         spares,
+        maps,
     } = scratch;
     let mut bits = Bits::new(&nal.rbsp);
     let header = read_header(&mut bits, sets, idr, nal.ref_idc != 0, slice_class(nal))?;
@@ -3345,7 +3356,7 @@ fn decode_slice<S: Sample>(
             planes.seen |= bit;
         }
     }
-    let mut slice = make_slice(sets, dpb, &header, poc)?;
+    let mut slice = make_slice(sets, dpb, &header, poc, maps)?;
     let Some(pic) = picture.as_mut() else {
         return Err(bits.malformed("picture"));
     };
@@ -5031,6 +5042,7 @@ fn make_slice<'a, S: Sample>(
     dpb: &[Frame<S>],
     header: &Header,
     poc: i32,
+    maps: &mut crate::fmo::Maps,
 ) -> Result<Slice<'a>, CodecError> {
     let Some(sps) = sets.sequence(header.sps_id, header.subset) else {
         return Err(CodecError::Malformed {
@@ -5084,7 +5096,13 @@ fn make_slice<'a, S: Sample>(
     } else {
         header.first_mb
     };
-    let group_next = crate::fmo::links(
+    let group_next = maps.links(
+        crate::fmo::MapKey {
+            pps_id: header.pps_id,
+            subset: header.subset,
+            field: header.field,
+            cycle: header.group_cycle,
+        },
         crate::fmo::Grid {
             mb_w: sps.mb_width,
             frame_mb_h: sps.mb_height,
@@ -5093,7 +5111,6 @@ fn make_slice<'a, S: Sample>(
             field: header.field,
         },
         &pps.groups,
-        header.group_cycle,
     )?;
     let mut weighted = header.weights;
     let mut luma_denom = header.luma_denom;

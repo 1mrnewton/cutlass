@@ -19,6 +19,7 @@ pub(crate) fn sound(english: &Message, forms: &[Form]) -> Vec<Wrong> {
             faults.extend(repeated(select));
             if select.is_plural() {
                 faults.extend(lacking(select, forms));
+                faults.extend(needless(select, forms));
             }
         }
         for path in &reading.paths {
@@ -87,7 +88,10 @@ fn compare(english: &Pattern, translation: &Pattern, forms: &[Form]) -> Vec<Stri
         faults.extend(repeated(select));
         match find(select, &ours.selects).map(|at| &ours.selects[at]) {
             Some(ours) if !ours.is_plural() => faults.extend(other_cases(ours, select)),
-            _ if select.is_plural() => faults.extend(lacking(select, forms)),
+            _ if select.is_plural() => {
+                faults.extend(lacking(select, forms));
+                faults.extend(needless(select, forms));
+            }
             _ => faults.push(format!(
                 "chooses on ${} by something other than plural forms with *[other]",
                 select.variable
@@ -149,6 +153,21 @@ fn lacking(select: &Select, forms: &[Form]) -> Option<String> {
             listed(lacked)
         )
     })
+}
+
+/// The plural forms of a choice that no number takes in the language, so that
+/// nobody would ever see their words.
+fn needless(select: &Select, forms: &[Form]) -> Option<String> {
+    let mut keys = select.keys.iter();
+    let key = keys.find(|key| match key {
+        Key::Word(name) => !forms.iter().any(|form| form.name == name),
+        Key::Number(_) => false,
+    })?;
+    Some(format!(
+        "has a plural form {key} of ${} that this language does not have: it has {}",
+        select.variable,
+        listed(forms)
+    ))
 }
 
 /// How the cases of a choice that does not count differ from the English.

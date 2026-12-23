@@ -769,6 +769,39 @@ fn a_changed_shortcut_or_file_ending_is_refused() {
 }
 
 #[test]
+fn a_plural_form_the_language_does_not_have_is_refused() {
+    let folder = Temporary::new();
+    folder.put(
+        "ja/language.ftl",
+        "language-name = 日本語\nlanguage-direction = ltr\nlanguage-decimal = .\n",
+    );
+    let sheet = |forms: &str| {
+        let text = format!("menu-clips =\n    {{ $count ->\n{forms}    }}\n");
+        folder.sheet("ja.ftl", &text)
+    };
+    let other = "       *[other] クリップ{ $count }個\n";
+    let few = format!("        [few] クリップ{{ $count }}個\n{other}");
+    let (result, out) = folder.run(&["apply", &sheet(&few)]);
+    assert_eq!(result, Ok(false), "{out}");
+    assert!(
+        out.contains("has a plural form [few] of $count that this language does not have"),
+        "{out}"
+    );
+    // A number by itself is no form: "0" may have words of its own.
+    let none = format!("        [0] クリップなし\n{other}");
+    folder.well(&["apply", &sheet(&none)]);
+
+    // Nor does English have it.
+    folder.put(
+        "en/menu.ftl",
+        "# Note. $n is a count.\nmenu-n = { $n ->\n    [one] a\n    [few] b\n   *[other] c\n }\n",
+    );
+    let (result, out) = folder.run(&["check"]);
+    assert_eq!(result, Ok(false));
+    assert!(out.contains("menu-n has a plural form [few]"), "{out}");
+}
+
+#[test]
 fn text_that_would_not_read_back_is_refused() {
     let folder = Temporary::new();
     let text = "menu-save = [حفظ\n        الآن]\n    .tooltip = حفظ\n";

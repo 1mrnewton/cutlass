@@ -26,7 +26,7 @@
 //! ago are closed, and open again if a later time shows them. A file that
 //! is there and will not open is named by [`OpenClips::take_failed`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -318,15 +318,21 @@ impl OpenClips {
     /// [`MAX_OPEN`], with what each opened beside it. A clip the frame
     /// being drawn asked for stays, whatever the count.
     fn make_room(&mut self) {
+        self.close_idle(|_| true);
+    }
+
+    /// [`Self::make_room`] with the clips `may` allows, and whether one
+    /// more now fits.
+    fn close_idle(&mut self, may: impl Fn(&SegmentId) -> bool) -> bool {
         if self.sources.len() < MAX_OPEN {
-            return;
+            return true;
         }
         let mut idle: Vec<(u64, SegmentId)> = self
             .sources
             .keys()
             .filter_map(|id| {
                 let used = self.used.get(id).copied().unwrap_or(0);
-                (used < self.frame).then(|| (used, id.clone()))
+                (used < self.frame && may(id)).then(|| (used, id.clone()))
             })
             .collect();
         idle.sort();
@@ -344,6 +350,30 @@ impl OpenClips {
                 self.subjects.remove(&id);
             }
         }
+        self.sources.len() < MAX_OPEN
+    }
+
+    /// Close the clips asked for longest ago that are drawn neither at
+    /// `time`, nor in the second before it, nor from there to `until`,
+    /// until one more fits. Whether it does.
+    fn close_passed(&mut self, draft: &Draft, time: i64, until: i64) -> bool {
+        if self.sources.len() < MAX_OPEN {
+            return true;
+        }
+        let mut near = HashSet::new();
+        for (row, track) in draft.tracks.iter().enumerate() {
+            for (place, segment) in track.segments.iter().enumerate() {
+                let range = segment.target;
+                let end = range.start.0.saturating_add(range.duration.0);
+                if end.saturating_add(LINGER.0) >= time
+                    && crate::transition::first_drawn(draft, row, place)
+                        .is_some_and(|first| first.0 <= until)
+                {
+                    near.insert(&segment.id);
+                }
+            }
+        }
+        self.close_idle(|id| !near.contains(id))
     }
 
     /// The same for compounds, before one more is opened.
@@ -791,8 +821,11 @@ impl OpenClips {
                 {
                     continue;
                 }
-                // Opening ahead is only for speed: it never closes a clip.
-                if !self.sources.contains_key(&segment.id) && self.sources.len() >= MAX_OPEN {
+                // Opening ahead is only for speed: it closes no clip that
+                // is on screen or comes up as soon as this one.
+                if !self.sources.contains_key(&segment.id)
+                    && !self.close_passed(draft, time.0, until)
+                {
                     continue;
                 }
                 if !self.ensure_clip(media, draft, &segment.id) {
@@ -6052,6 +6085,30 @@ mod tests {
             clips.forward_to(Micros(3_000_001));
             assert_eq!(clips.open_clips(), 0);
             assert!(clips.nests.is_empty());
+            opens();
+        }
+
+        #[test]
+        fn a_long_run_of_cuts_is_opened_ahead_to_its_end() {
+            use cutlass_model::Micros;
+
+            use super::super::{MAX_OPEN, video_layers};
+
+            let media = counted_media();
+            let count = i64::try_from(MAX_OPEN).expect("count") * 2;
+            let draft = slideshow(count);
+            let mut clips = OpenClips::new();
+            for place in 0..count - 1 {
+                let time = Micros(place * 1_000_000 + 500_000);
+                clips.prepare(&draft, 1);
+                video_layers(&draft, &media, 16, 16, time, &mut clips);
+                clips.preroll(&media, &draft, 1, time, Micros(1_000_000));
+                for id in [place, place + 1] {
+                    let id = SegmentId::new(format!("photo-{id}"));
+                    assert!(clips.sources.contains_key(&id), "{id:?} at {time:?}");
+                }
+                assert!(clips.open_count() <= MAX_OPEN);
+            }
             opens();
         }
 

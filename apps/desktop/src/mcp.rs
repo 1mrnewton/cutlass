@@ -2907,11 +2907,13 @@ mod tests {
         std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
         std::fs::write(&settings, br#"{"generation":7,"step_c"#).unwrap();
         let (client, heard, host) = typed_host_with(&project.0, &settings);
+        // Nothing of the file read, so the defaults were written in its
+        // place, one generation on from none.
         client
             .send(call_line(
                 1,
                 "settings_set",
-                json!({"expected_generation": 0, "changes": {"step_cap": 16}}),
+                json!({"expected_generation": 1, "changes": {"step_cap": 16}}),
             ))
             .unwrap();
         let set = heard.answer(1, || {});
@@ -2921,6 +2923,45 @@ mod tests {
         assert!(settings.with_file_name("settings.json.damaged").is_file());
         drop(client);
         host.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_settings_file_damaged_in_one_part_keeps_the_rest_for_the_server_and_the_next_start() {
+        let project = Project::new("settings-part-damaged");
+        let settings = project.0.join("settings-home").join("settings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        let raw = br#"{"generation":2,"shortcuts":"split","step_cap":9,"sandbox":{"local":false}}"#;
+        std::fs::write(&settings, raw).unwrap();
+        let aside = settings.with_file_name("settings.json.damaged");
+        let (client, heard, host) = typed_host_with(&project.0, &settings);
+        // The server answers with what still read, not with the defaults,
+        // and is set up from it: running code stays off.
+        client
+            .send(call_line(1, "settings_get", json!({})))
+            .unwrap();
+        let read: Value = serde_json::from_str(&said(&heard.answer(1, || {}))).unwrap();
+        assert_eq!(read["generation"], 3, "{read}");
+        assert_eq!(read["settings"]["step_cap"], 9, "{read}");
+        assert_eq!(read["settings"]["sandbox"]["local"], false, "{read}");
+        // Where the old file went is the user's to hear, not the model's.
+        assert!(read["settings"].get("set_aside").is_none(), "{read}");
+        client
+            .send(call_line(2, "sandbox_run", json!({"source": "1 + 1"})))
+            .unwrap();
+        let off = heard.answer(2, || {});
+        assert!(said(&off).contains("running code is off"), "{}", said(&off));
+        drop(client);
+        host.join().unwrap().unwrap();
+        // The server changed no setting, and the file it leaves reads: the
+        // next start, a window's too, has the kept parts and where the old
+        // file is.
+        assert_eq!(std::fs::read(&aside).unwrap(), raw);
+        let next = cutlass_settings::open(&settings).unwrap();
+        assert_eq!(next.set_aside, None);
+        assert_eq!(next.loaded.generation, 3);
+        assert_eq!(next.loaded.settings.step_cap, 9);
+        assert!(!next.loaded.settings.sandbox.local);
+        assert_eq!(next.loaded.settings.set_aside, Some(aside));
     }
 
     #[test]

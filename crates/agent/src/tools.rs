@@ -1838,8 +1838,9 @@ fn description(name: &str) -> &'static str {
 }
 
 /// Settings keys the model does not see: recent projects name the user's
-/// folders and say nothing about how Cutlass behaves.
-const HIDDEN_SETTINGS: &[&str] = &["recent_projects"];
+/// folders and say nothing about how Cutlass behaves, and neither does
+/// where a damaged settings file was moved to.
+const HIDDEN_SETTINGS: &[&str] = &["recent_projects", "set_aside"];
 
 /// What `settings.get` leaves out of each MCP server: the arguments a
 /// program is started with and a remote server's address. A key is often

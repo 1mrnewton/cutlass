@@ -628,11 +628,14 @@ mod tests {
         let loaded = super::load_settings(&path);
         assert!(!loaded.hardware.decode);
         assert!(loaded.hardware.encode);
+        // A file that does not read: the defaults, and where it was moved.
         std::fs::write(&path, "{").expect("write");
+        let mut loaded = super::load_settings(&path);
         assert_eq!(
-            super::load_settings(&path),
-            cutlass_settings::Settings::default()
+            loaded.set_aside.take(),
+            Some(dir.join("settings.json.damaged"))
         );
+        assert_eq!(loaded, cutlass_settings::Settings::default());
         std::fs::remove_dir_all(&dir).expect("clean");
     }
 

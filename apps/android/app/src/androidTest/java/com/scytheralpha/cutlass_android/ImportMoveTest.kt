@@ -158,13 +158,12 @@ class ImportMoveTest {
         val size = 32 shl 20
         cost(size) { file -> model.importScratch(file) }
         val clip = model.lanes.flatMap { it.clips }.single()
-        compose.runOnUiThread { model.selectedClip = clip.id }
         val picked = scratch("other.wav")
         sound(picked, size)
         val was = inode(picked)
         settle()
         val before = written()
-        compose.runOnUiThread { model.replaceSelected(picked) }
+        compose.runOnUiThread { model.replaceMedia(clip.id, picked) }
         settle()
         val wrote = written().first - before.first
         Log.i("cutlass-import", "REPLACE with $size bytes wrote $wrote bytes")

@@ -6,7 +6,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -23,16 +27,19 @@ import kotlinx.coroutines.withContext
 internal fun rememberClipPickers(model: EditorModel): (Pick) -> Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val replace = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        takeOne(context, model, scope, uri) { model.replaceSelected(it) }
+    // The clip Replace was tapped for: another can be selected before the picked file is copied.
+    var asked by rememberSaveable { mutableStateOf<String?>(null) }
+    val replaceAsked = { uri: Uri? ->
+        asked?.let { clip -> takeOne(context, model, scope, uri) { model.replaceMedia(clip, it) } }
+        asked = null
     }
-    val replaceSound = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        takeOne(context, model, scope, uri) { model.replaceSelected(it) }
-    }
+    val replace = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { replaceAsked(it) }
+    val replaceSound = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { replaceAsked(it) }
     val extract = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         takeOne(context, model, scope, uri) { model.extractSound(it) }
     }
     return { what ->
+        if (what == Pick.REPLACE || what == Pick.REPLACE_SOUND) asked = model.selectedClip
         when (what) {
             Pick.REPLACE -> replace.launch(
                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),

@@ -110,11 +110,9 @@ fun EditorModel.extractSound(scratch: File) {
     editThen({ it.append(it.movedIn(scratch, it::importSoundOf)) }) { selectedClip = it }
 }
 
-/** Play `scratch`, the picked file's own copy, in the selected clip in place of its media. */
-fun EditorModel.replaceSelected(scratch: File) {
-    val clip = selectedClip ?: return
+/** Play `scratch`, the picked file's own copy, in [clip] in place of its media. */
+fun EditorModel.replaceMedia(clip: String, scratch: File) =
     edit { it.movedIn(scratch) { path -> it.replaceFile(clip, path) } }
-}
 
 /** The picture's blend mode and switch; null for a clip that takes none. */
 fun EditorModel.blend(clip: String): ClipBlend? = reading("blend:$clip", fallback = null) { it.blend(clip) }

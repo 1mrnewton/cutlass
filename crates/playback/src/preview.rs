@@ -152,7 +152,7 @@ fn stereo_bytes(mixed: &cutlass_eval::MixResult) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs::File;
     use std::path::Path;
 
@@ -182,7 +182,7 @@ mod tests {
         Ok(Box::new(cutlass_riff::WavDemux::open(file, length)?))
     }
 
-    fn readers() -> cutlass_eval::ReaderFactory {
+    pub(crate) fn readers() -> cutlass_eval::ReaderFactory {
         let mut readers = cutlass_eval::ReaderFactory::new();
         readers.register_container(cutlass_riff::probe, open_wav);
         cutlass_pcm::register_decoders(readers.decoders_mut());
@@ -194,7 +194,7 @@ mod tests {
     }
 
     /// `frames` of full-scale mono 16-bit tone at 48 kHz.
-    fn write_tone_of(path: &Path, frames: usize) {
+    pub(crate) fn write_tone_of(path: &Path, frames: usize) {
         let payload = [0xFF_u8, 0x7F].repeat(frames);
         let data_bytes = u32::try_from(payload.len()).expect("wav size");
         let rate = 48_000_u32;
@@ -215,7 +215,7 @@ mod tests {
         std::fs::write(path, bytes).expect("wav");
     }
 
-    fn draft(path: &Path) -> Draft {
+    pub(crate) fn draft(path: &Path) -> Draft {
         let mut draft = Draft::empty("draft");
         draft.duration = Micros(1_000_000);
         draft.materials.audios.push(MaterialAudio {

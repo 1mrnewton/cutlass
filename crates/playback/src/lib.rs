@@ -27,6 +27,7 @@ mod own_fonts;
 mod playhead;
 mod present;
 mod preview;
+mod same_sound;
 mod transport;
 mod wave;
 

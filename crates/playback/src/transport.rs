@@ -266,8 +266,9 @@ impl Transport {
     /// With a stream the playhead holds until the device plays the first
     /// frame, lands on the heard time, and then leans toward it. Past `end`
     /// play stops there, or wraps to the start when `looping`. An empty
-    /// timeline stops at zero. A draft changed while playing restarts the
-    /// stream at the playhead, so the edit is heard.
+    /// timeline stops at zero. A draft changed while playing goes on in the
+    /// same stream, so a drag that makes an edit a frame neither stops the
+    /// sound nor holds the playhead; see [`Mixer::follow`].
     pub fn tick(
         &mut self,
         program: Program<'_>,
@@ -311,10 +312,11 @@ impl Transport {
         } else if wrapped && self.stream.is_some() {
             self.start(program, playhead, end);
         } else if self.stream.is_some() {
-            let mastering = self.mixer.as_ref().and_then(Mixer::mastering);
-            if self.mix_revision() != Some(program.revision)
-                || mastering != Some(program.mastering())
-            {
+            // A device that never played gets another start with an edit.
+            let deaf = self.stream.is_some_and(|stream| stream.deaf)
+                && self.mix_revision() != Some(program.revision);
+            let follows = |mixer: &Mixer| mixer.follow(&program, end);
+            if deaf || !self.mixer.as_ref().is_some_and(follows) {
                 self.start(program, playhead, end);
             }
         } else {
@@ -705,6 +707,55 @@ mod tests {
             assert!(taken(&transport) > 0, "playing");
             transport.silence();
             assert_eq!(taken(&transport), 0, "paused");
+        }
+    }
+
+    /// A slider held while playing is an edit a frame: each restarted the
+    /// stream, and the playhead stood still until the pointer was let go.
+    #[test]
+    #[ignore = "needs an audio output device"]
+    fn an_edit_every_tick_does_not_hold_the_playhead() {
+        let mut session = color_session(9_000_000, 9_000_000);
+        let readers = ReaderFactory::default();
+        let end = Micros(9_000_000);
+        let clip = session.draft().tracks[0].segments[0].id.clone();
+        // A step of an opacity slider, then of a volume one.
+        for heard in [false, true] {
+            let mut transport = Transport::new();
+            transport.open(AudioHost::current());
+            if transport.output().clock().is_none() {
+                return;
+            }
+            transport.start(program(&session, &readers), Micros(0), end);
+            let mut playhead = Micros(0);
+            let mut last = std::time::Instant::now();
+            for step in 0..60 {
+                std::thread::sleep(std::time::Duration::from_micros(16_667));
+                let level = 0.2 + f64::from(step) / 100.0;
+                let segment_id = clip.clone();
+                let edit = if heard {
+                    cutlass_session::Request::SetVolume {
+                        segment_id,
+                        volume: level,
+                    }
+                } else {
+                    cutlass_session::Request::SetOpacity {
+                        segment_id,
+                        opacity: level,
+                    }
+                };
+                let revision = session.revision();
+                session.apply(revision, &[edit]).expect("edit");
+                assert_ne!(session.revision(), revision);
+                let now = std::time::Instant::now();
+                let elapsed = i64::try_from(now.duration_since(last).as_micros()).unwrap_or(0);
+                last = now;
+                playhead = transport
+                    .tick(program(&session, &readers), playhead, elapsed, end, false)
+                    .playhead;
+                assert_eq!(transport.mix_revision(), Some(session.revision()));
+            }
+            assert!(playhead.0 > 500_000, "heard {heard}: {}", playhead.0);
         }
     }
 

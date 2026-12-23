@@ -6066,8 +6066,7 @@ impl Shell {
         std::fs::create_dir_all(&resources).map_err(|error| ShellError::Io(error.to_string()))?;
         let name = freeze_file_name(segment_id, freeze.timestamp);
         let destination = unique_file(&resources, std::ffi::OsStr::new(&name))?;
-        std::fs::write(&destination, &image.png)
-            .map_err(|error| ShellError::Io(error.to_string()))?;
+        write_or_remove(&destination, &image.png)?;
         let stored = destination
             .file_name()
             .map(|file| format!("Resources/{}", file.to_string_lossy()))
@@ -10536,6 +10535,15 @@ fn place_new(staged: &Path, path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Write `bytes` to `path`, a file of the caller's own making. A write that
+/// fails part way, as on a full disk, takes what it wrote with it.
+fn write_or_remove(path: &Path, bytes: &[u8]) -> Result<(), ShellError> {
+    std::fs::write(path, bytes).map_err(|error| {
+        let _ = std::fs::remove_file(path);
+        ShellError::Io(error.to_string())
+    })
+}
+
 fn write_replaced(path: &Path, bytes: &[u8]) -> Result<(), ShellError> {
     if path.is_dir() {
         return Err(ShellError::Io("the export path is a folder".to_owned()));
@@ -10557,9 +10565,7 @@ fn write_replaced(path: &Path, bytes: &[u8]) -> Result<(), ShellError> {
     temp_name.push(file_name);
     temp_name.push(".part");
     let temp = parent.join(temp_name);
-    if let Err(error) = std::fs::write(&temp, bytes) {
-        return Err(ShellError::Io(error.to_string()));
-    }
+    write_or_remove(&temp, bytes)?;
     if let Err(error) = std::fs::rename(&temp, path) {
         let _ = std::fs::remove_file(&temp);
         return Err(ShellError::Io(error.to_string()));
@@ -22666,6 +22672,46 @@ mod tests {
         });
         assert!(nothing.is_err());
         assert!(!temp.path.join("loop.mp4").exists());
+    }
+
+    /// The limit on a file's size is the whole process's, so the writes run
+    /// in this test started again under one.
+    #[cfg(unix)]
+    #[test]
+    fn a_picture_that_runs_out_of_room_leaves_nothing_behind() {
+        const FOLDER: &str = "CUTLASS_TEST_NO_ROOM";
+        if let Some(folder) = std::env::var_os(FOLDER) {
+            let folder = PathBuf::from(folder);
+            let bytes = vec![7; 1 << 20];
+            super::write_replaced(&folder.join("still.png"), &bytes).unwrap_err();
+            super::write_or_remove(&folder.join("freeze.png"), &bytes).unwrap_err();
+            return;
+        }
+        let temp = Temp::new();
+        std::fs::create_dir_all(&temp.path).unwrap();
+        std::fs::write(temp.path.join("still.png"), b"before").unwrap();
+        let name = "shell::tests::a_picture_that_runs_out_of_room_leaves_nothing_behind";
+        let run = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                "trap '' XFSZ; ulimit -f 64; exec \"$0\" --exact \"$1\"",
+            ])
+            .arg(std::env::current_exe().unwrap())
+            .arg(name)
+            .env(FOLDER, &temp.path)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success() && said.contains("1 passed"), "{said}");
+        let left: Vec<_> = std::fs::read_dir(&temp.path)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["still.png"]);
+        assert_eq!(
+            std::fs::read(temp.path.join("still.png")).unwrap(),
+            b"before"
+        );
     }
 
     #[test]

@@ -221,6 +221,9 @@ final class EditorModel {
     /// Values the panels show, by what was read, and when each was read.
     private(set) var readings: [String: Any] = [:]
     @ObservationIgnored private var readStamps: [String: ReadStamp] = [:]
+    /// When each value was last asked for, by the count of asks.
+    @ObservationIgnored private var readAsks: [String: Int] = [:]
+    @ObservationIgnored private var asks = 0
     @ObservationIgnored private var readsOut: Set<String> = []
     @ObservationIgnored private var readsAgain: Set<String> = []
     /// A read of the selection is on the queue, and another is due.
@@ -1804,6 +1807,8 @@ final class EditorModel {
         _ read: @escaping @Sendable (Editor) throws -> T
     ) -> T {
         let stamp = ReadStamp(edits: edits, playhead: atPlayhead ? playheadUs : nil, also: also)
+        asks += 1
+        readAsks[key] = asks
         let value = readings[key].flatMap { $0 as? T } ?? fallback
         if readStamps[key] != stamp { fetch(key, stamp, fallback, read) }
         return value
@@ -1822,11 +1827,10 @@ final class EditorModel {
         rust.send({ try read($0.editor) }, then: { [weak self] result in
             guard let self else { return }
             readsOut.remove(key)
+            if readings.count > 400 { dropOldReadings() }
             readStamps[key] = stamp
             let value = (try? result.get()) ?? fallback
             if readings[key].flatMap({ $0 as? T }) != value || readings[key] == nil {
-                // Old reads of clips long gone are let go now and then.
-                if readings.count > 400 { readings.removeAll() }
                 readings[key] = value
             }
             if readsAgain.remove(key) != nil {
@@ -1835,6 +1839,19 @@ final class EditorModel {
                 if now != stamp { fetch(key, now, fallback, read) }
             }
         })
+    }
+
+    /// Let go of the 200 values longest unasked for, those of clips long
+    /// gone. What is on screen asks at each redraw, so it stays. The stamps
+    /// go too, so a value shown again is read again.
+    private func dropOldReadings() {
+        var kept = readings
+        for key in readings.keys.sorted(by: { readAsks[$0, default: 0] < readAsks[$1, default: 0] }).prefix(200) {
+            kept[key] = nil
+            readStamps[key] = nil
+            readAsks[key] = nil
+        }
+        readings = kept
     }
 
     /// Read the project again off the main thread, and redraw.

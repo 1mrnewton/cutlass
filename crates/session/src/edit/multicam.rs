@@ -202,7 +202,7 @@ impl std::fmt::Display for MulticamError {
 }
 
 /// The multi-camera material `segment` plays, with its angles and inside.
-fn cameras<'a>(
+pub(super) fn cameras<'a>(
     draft: &'a Draft,
     segment: &Segment,
 ) -> Result<(&'a MaterialDraft, &'a Multicam, &'a Draft), EditError> {
@@ -675,7 +675,7 @@ fn longest(multicam: &Multicam, inside: &Draft) -> Option<String> {
 
 /// Where the clip `segment_id` is, once it is found to be a multi-camera
 /// clip on a row that is not locked.
-fn find_cut(draft: &Draft, segment_id: &SegmentId) -> Result<(usize, usize), EditError> {
+pub(super) fn find_cut(draft: &Draft, segment_id: &SegmentId) -> Result<(usize, usize), EditError> {
     let (track_index, segment_index) = locate(draft, segment_id)?;
     let track = &draft.tracks[track_index];
     cameras(draft, &track.segments[segment_index])?;
@@ -812,7 +812,7 @@ fn new_ids(
 /// now in their place by when they start: links, effects and mattes follow
 /// the piece on screen when they begin. Cutting between angles moves
 /// nothing, so a linked title or song stays whole where it is.
-fn hand_on(draft: &mut Draft, were: &HashSet<SegmentId>, pieces: &[(i64, SegmentId)]) {
+pub(super) fn hand_on(draft: &mut Draft, were: &HashSet<SegmentId>, pieces: &[(i64, SegmentId)]) {
     let at = |time: i64| -> Option<&SegmentId> {
         let after = pieces.partition_point(|(start, _)| *start <= time);
         pieces.get(after.saturating_sub(1)).map(|(_, id)| id)
@@ -1108,12 +1108,22 @@ pub(super) fn join_curves(
     Some((id, points))
 }
 
-/// The materials whose cuts are cuts of the clip that plays `material`:
-/// itself, and the copies made of it when one cut was cropped alone. Each
-/// comes with a check that its cuts may change.
+/// [`clip_copies`], with a check that the cuts of each may change.
 fn copies_of(draft: &Draft, material: &MaterialDraft) -> Result<Vec<MaterialId>, EditError> {
+    let ids = clip_copies(draft, material);
+    for track in &draft.tracks {
+        if track.segments.iter().any(|s| ids.contains(&s.material_id)) {
+            ensure_unlocked(track.attribute)?;
+        }
+    }
+    Ok(ids)
+}
+
+/// The materials whose cuts are cuts of the clip that plays `material`:
+/// itself, and the copies made of it when one cut was cropped alone.
+pub(super) fn clip_copies(draft: &Draft, material: &MaterialDraft) -> Vec<MaterialId> {
     let angles = material.multicam.as_ref().map(|multicam| &multicam.angles);
-    let ids: Vec<MaterialId> = draft
+    draft
         .materials
         .drafts
         .iter()
@@ -1124,13 +1134,7 @@ fn copies_of(draft: &Draft, material: &MaterialDraft) -> Result<Vec<MaterialId>,
                     && other.multicam.as_ref().map(|multicam| &multicam.angles) == angles)
         })
         .map(|other| other.id.clone())
-        .collect();
-    for track in &draft.tracks {
-        if track.segments.iter().any(|s| ids.contains(&s.material_id)) {
-            ensure_unlocked(track.attribute)?;
-        }
-    }
-    Ok(ids)
+        .collect()
 }
 
 /// Change the angles of each material of `ids`, and mark on its rows which

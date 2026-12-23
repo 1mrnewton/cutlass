@@ -344,6 +344,7 @@ mod tests {
         ("set_multicam_sound", &["create_multicam"]),
         ("slide_angle", &["create_multicam"]),
         ("rename_angle", &["create_multicam"]),
+        ("flatten_multicam", &["create_multicam", "switch_angle"]),
         ("remove_time_mark", &["add_time_mark"]),
         ("remove_beat", &["add_beat"]),
         ("arrange", &["set_free_layer"]),

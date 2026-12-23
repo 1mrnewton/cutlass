@@ -16,6 +16,7 @@ mod enhance;
 mod extract;
 mod fade;
 mod fit_text;
+mod flatten;
 mod follow;
 mod frameless;
 mod freeze;
@@ -71,6 +72,7 @@ use cutlass_model::{
 use crate::request::Request;
 
 pub use canvas::{CANVAS_SHAPES, CanvasShape, canvas_for, follow_first_picture, ratio_request};
+pub use flatten::FlattenError;
 pub use grade::{GradePart, grade_parts};
 pub use group::ClipAttributes;
 pub use layer::layer_stack;
@@ -442,6 +444,8 @@ pub enum EditError {
     NothingToSlip,
     /// A request on a multi-camera clip, for the reason inside.
     Multicam(MulticamError),
+    /// A multi-camera clip was not made plain clips.
+    Flatten(FlattenError),
     /// A cut was not moved.
     Roll(RollError),
 }
@@ -850,6 +854,7 @@ impl std::fmt::Display for EditError {
                 );
             }
             Self::Multicam(why) => return why.fmt(formatter),
+            Self::Flatten(why) => return why.fmt(formatter),
             Self::Roll(why) => return why.fmt(formatter),
             Self::TooLong => "a clip would end past 24 hours (86400000000 microseconds)",
         };
@@ -1957,6 +1962,11 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             angle,
             name,
         } => multicam::rename_angle(draft, segment_id, angle, name),
+        Request::FlattenMulticam {
+            segment_id,
+            sound_track_id,
+            prefix,
+        } => flatten::flatten_multicam(draft, segment_id, sound_track_id, prefix),
         Request::RollCut {
             left_id,
             right_id,
@@ -2071,8 +2081,11 @@ pub fn apply_all(
         let named = name_record(draft, request);
         apply_request(draft, named.as_ref().unwrap_or(request))?;
         match request {
-            // A cut between angles moves nothing and hands its links on itself.
-            Request::SwitchAngle { .. } | Request::CutAngles { .. } => {}
+            // A cut between angles moves nothing and hands its links on
+            // itself, and so does taking the cuts apart.
+            Request::SwitchAngle { .. }
+            | Request::CutAngles { .. }
+            | Request::FlattenMulticam { .. } => {}
             Request::RollCut {
                 left_id, right_id, ..
             } => roll::follow(draft, &before, left_id, right_id, linkage)?,

@@ -1598,6 +1598,17 @@ pub enum Request {
         angle: String,
         name: String,
     },
+    /// Make the multi-camera clip `segment_id` and the cuts it touches plain
+    /// clips of the angles they show, named from `prefix`. The kept sound
+    /// goes on the sound row `sound_track_id` in as few clips as it takes;
+    /// when the sound follows the picture each clip keeps its own.
+    FlattenMulticam {
+        segment_id: SegmentId,
+        #[serde(default, skip_serializing_if = "TrackId::is_empty")]
+        sound_track_id: TrackId,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        prefix: String,
+    },
     /// Move the cut between two clips that touch on one row to `at`: one
     /// gives up what the other plays on into, and nothing else moves.
     RollCut {

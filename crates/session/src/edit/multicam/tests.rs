@@ -10,6 +10,7 @@ use super::*;
 use crate::request::Request;
 use crate::session::Session;
 
+mod flatten;
 mod roll;
 
 const S: i64 = 1_000_000;

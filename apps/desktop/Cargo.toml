@@ -131,3 +131,26 @@ egui_kittest = { version = "=0.37.0", features = ["wgpu"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 cutlass-color = { path = "../../crates/color", version = "0.9.1" }
 cutlass-motion = { path = "../../crates/motion", version = "0.9.1" }
+
+# The menu bar's test reads the menus from AppKit itself. Both are in the build
+# through muda.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "bitflags",
+    "NSApplication",
+    "NSEvent",
+    "NSMenu",
+    "NSMenuItem",
+    "NSResponder",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSString",
+    "NSThread",
+] }
+
+[[test]]
+name = "menu_bar"
+harness = false

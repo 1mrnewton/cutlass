@@ -204,7 +204,13 @@ pub(crate) struct Shared<T: Send + 'static> {
 /// picture that is kept is written before it is read, and one that fails
 /// is dropped, so what a plane held before never shows.
 #[derive(Default)]
-pub(crate) struct Spares(std::sync::Mutex<Vec<Box<dyn std::any::Any + Send>>>);
+pub(crate) struct Spares(std::sync::Mutex<Vec<Spare>>);
+
+/// A kept buffer and the bytes it takes.
+struct Spare {
+    held: Box<dyn std::any::Any + Send>,
+    bytes: usize,
+}
 
 impl std::fmt::Debug for Spares {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -214,27 +220,51 @@ impl std::fmt::Debug for Spares {
 
 /// Planes and record sets [`Spares`] keeps at most, a few pictures' worth.
 const SPARES_KEPT: usize = 16;
+/// Bytes they may take together. Those of 4K pictures take less than half
+/// of this; at the largest size a level allows, sixteen planes took twice
+/// it.
+const SPARES_BYTES: usize = 1 << 28;
 
 impl Spares {
     /// A kept buffer of `len` items, if there is one.
     fn take<T: Send + 'static>(&self, len: usize) -> Option<Vec<T>> {
         let mut held = self.0.lock().ok()?;
         let at = held.iter().rposition(|kept| {
-            kept.downcast_ref::<Vec<T>>()
+            kept.held
+                .downcast_ref::<Vec<T>>()
                 .is_some_and(|plane| plane.len() == len)
         })?;
-        held.swap_remove(at)
+        held.remove(at)
+            .held
             .downcast::<Vec<T>>()
             .ok()
             .map(|plane| *plane)
     }
 
+    /// Keeps `plane`, letting go of the ones kept longest to make room:
+    /// after a change of size those are what no picture will ask for.
     fn keep<T: Send + 'static>(&self, plane: Vec<T>) {
-        if let Ok(mut held) = self.0.lock()
-            && held.len() < SPARES_KEPT
-        {
-            held.push(Box::new(plane));
+        let bytes = plane.capacity().saturating_mul(size_of::<T>());
+        if bytes > SPARES_BYTES {
+            return;
         }
+        let Ok(mut held) = self.0.lock() else {
+            return;
+        };
+        held.push(Spare {
+            held: Box::new(plane),
+            bytes,
+        });
+        let mut total: usize = held.iter().map(|kept| kept.bytes).sum();
+        let mut over = 0;
+        while over + 1 < held.len() && (held.len() - over > SPARES_KEPT || total > SPARES_BYTES) {
+            total -= held[over].bytes;
+            over += 1;
+        }
+        let gone: Vec<Spare> = held.drain(..over).collect();
+        // Their memory goes back once no other thread waits on the lock.
+        drop(held);
+        drop(gone);
     }
 }
 
@@ -6469,6 +6499,39 @@ mod tests {
                     .all(|frame| frame.picture.y().iter().all(|&sample| sample == 128))
             );
         }
+    }
+
+    /// Planes of an earlier size stayed in the store for good, which then
+    /// had no room for those in use, and it kept sixteen of any size.
+    #[test]
+    fn spare_planes_make_room_for_the_ones_in_use() {
+        let spares = super::Spares::default();
+        let held = |spares: &super::Spares| {
+            let held = spares.0.lock().unwrap();
+            (
+                held.len(),
+                held.iter().map(|kept| kept.bytes).sum::<usize>(),
+            )
+        };
+        for len in 1..=40usize {
+            spares.keep(vec![0u8; len * 10]);
+        }
+        assert_eq!(held(&spares).0, super::SPARES_KEPT);
+        assert!(spares.take::<u8>(240).is_none());
+        assert!(spares.take::<u16>(250).is_none());
+        for len in 25..=40usize {
+            assert!(spares.take::<u8>(len * 10).is_some());
+        }
+        assert_eq!(held(&spares), (0, 0));
+        // Large ones count by their bytes. None of this memory is touched.
+        let large = super::SPARES_BYTES / 4;
+        for _ in 0..9 {
+            spares.keep(vec![0u16; large / 2]);
+            assert!(held(&spares).1 <= super::SPARES_BYTES);
+        }
+        assert_eq!(held(&spares), (4, super::SPARES_BYTES));
+        spares.keep(vec![0u8; super::SPARES_BYTES + 1]);
+        assert_eq!(held(&spares).0, 4);
     }
 
     /// A marking command can be four bits long, so one slice of the

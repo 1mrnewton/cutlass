@@ -372,6 +372,64 @@ fn too_many_chunks_are_refused() {
     assert!(open(&file(&chunks)).is_err());
 }
 
+/// Gives at most 100 bytes a read, and fails once at the `fail_at`th.
+struct Unplugged {
+    inner: Cursor<Vec<u8>>,
+    reads: usize,
+    fail_at: usize,
+}
+
+impl Read for Unplugged {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.reads += 1;
+        if self.reads == self.fail_at {
+            return Err(std::io::Error::other("unplugged"));
+        }
+        let most = buf.len().min(100);
+        self.inner.read(&mut buf[..most])
+    }
+}
+
+impl Seek for Unplugged {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(to)
+    }
+}
+
+#[test]
+fn a_forward_read_that_failed_part_way_does_not_go_on_out_of_step() {
+    // Sound of no stated length, 4 bytes a frame, more than two packets.
+    let payload: Vec<u8> = (0..200_000u32).map(|n| (n * 7 % 251) as u8).collect();
+    let bytes = file(&[
+        chunk(b"desc", &desc_body(48_000.0, b"lpcm", 2, 4, 1, 2, 16)),
+        sized_chunk(b"data", -1, &data_body(&payload)),
+    ]);
+    let mut failed = 0;
+    for fail_at in (1..2_000).step_by(7) {
+        let Ok(mut demux) = CafDemux::open_forward(Unplugged {
+            inner: Cursor::new(bytes.clone()),
+            reads: 0,
+            fail_at,
+        }) else {
+            continue;
+        };
+        let mut errors = 0;
+        while errors < 3 {
+            match demux.read_packet() {
+                Ok(Some(packet)) => {
+                    let time = packet.timestamp().presentation().expect("time");
+                    let at = usize::try_from(time).expect("at") * 4;
+                    assert!(payload[at..].starts_with(packet.bytes()), "read {fail_at}");
+                }
+                Ok(None) => break,
+                Err(_) => errors += 1,
+            }
+        }
+        failed += usize::from(errors > 0);
+    }
+    assert!(failed > 200, "{failed}");
+}
+
 #[test]
 fn a_missing_data_chunk_is_refused() {
     let bytes = file(&[chunk(

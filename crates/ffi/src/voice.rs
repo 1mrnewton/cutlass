@@ -287,7 +287,10 @@ impl PhoneHost {
         }
         let starts: Vec<Micros> = lines.iter().map(|line| line.start).collect();
         let mut fresh = media::fresh_ids(self.draft());
-        let requests = speech_requests(self.draft(), &starts, spoken, &mut fresh);
+        let stored: Vec<String> = spoken.iter().map(|file| file.stored.clone()).collect();
+        let stored: Vec<&str> = stored.iter().map(String::as_str).collect();
+        let mut requests = speech_requests(self.draft(), &starts, spoken, &mut fresh);
+        media::mark_copies(&mut requests, &stored);
         self.apply(self.revision(), &requests)?;
         Ok(files.len())
     }

@@ -2242,17 +2242,18 @@ impl PhoneHost {
             point.at,
             point.freeze,
             cutlass_editor::FreezeImage {
-                path: stored,
+                path: stored.clone(),
                 width: size(image.width),
                 height: size(image.height),
             },
             cutlass_eval::FREEZE_DURATION,
             &mut fresh,
         );
-        let Some(requests) = requests else {
+        let Some(mut requests) = requests else {
             let _ = std::fs::remove_file(&written);
             return Err(refused("the clip is not on the timeline"));
         };
+        media::mark_copies(&mut requests, &[&stored]);
         let still = requests.iter().rev().find_map(|request| match request {
             Request::Place { segment, .. } => Some(segment.id.clone()),
             _ => None,

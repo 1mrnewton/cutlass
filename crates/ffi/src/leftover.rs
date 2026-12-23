@@ -468,6 +468,134 @@ mod tests {
         assert_eq!(left, ["Resources/desktop.png", "Resources/played.png"]);
     }
 
+    /// A video four seconds long, as the phone's own probe reports it.
+    fn movie() -> crate::Probed {
+        crate::Probed::Video {
+            meta: cutlass_model::MetaType::Video,
+            width: 16,
+            height: 16,
+            duration: 4_000_000,
+            has_audio: false,
+        }
+    }
+
+    #[test]
+    fn speech_made_from_text_goes_with_its_deleted_clip() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        add(&mut host, &temp, "kept.png");
+        let title = host
+            .add_text("Hello", "", cutlass_session::Micros(0))
+            .unwrap();
+        let lines = host.speech_lines(&title);
+        let made = temp.path.join("said.wav");
+        crate::tests::tone(&made, 2);
+        assert_eq!(host.land_speech(&lines, &[made]).unwrap(), 1);
+        assert_eq!(files(&host), set(&["kept.png", "said.wav"]));
+        let sound = host
+            .draft()
+            .tracks
+            .iter()
+            .filter(|track| track.kind == cutlass_model::TrackType::Audio)
+            .flat_map(|track| &track.segments)
+            .map(|segment| segment.id.clone())
+            .next()
+            .unwrap();
+        // While its clip plays it, the sound stays.
+        host.clear_undo_history().unwrap();
+        assert_eq!(files(&host), set(&["kept.png", "said.wav"]));
+        host.remove(&sound).unwrap();
+        host.clear_undo_history().unwrap();
+        assert_eq!(files(&host), set(&["kept.png"]));
+        assert!(host.draft().materials.audios.is_empty());
+        drop(host);
+        assert!(roots.open().report().is_empty());
+    }
+
+    #[test]
+    fn a_freeze_frames_picture_goes_with_its_deleted_still() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let source = temp.path.join("video.png");
+        fs::copy(fixture("pattern.png"), &source).unwrap();
+        let id = host.import_probed(&source, movie()).unwrap();
+        let clip = host.append(&id).unwrap();
+        let still = host
+            .freeze(&clip, cutlass_session::Micros(2_000_000))
+            .unwrap();
+        let both = files(&host);
+        assert_eq!(both.len(), 2, "{both:?}");
+        assert!(both.iter().any(|name| name.starts_with("freeze-")));
+        host.clear_undo_history().unwrap();
+        assert_eq!(
+            files(&host),
+            both,
+            "a still on the timeline keeps its picture"
+        );
+        host.remove(&still).unwrap();
+        host.clear_undo_history().unwrap();
+        assert_eq!(files(&host), set(&["video.png"]));
+        assert_eq!(host.draft().materials.videos.len(), 1);
+    }
+
+    #[test]
+    fn the_still_a_template_fill_drew_goes_with_the_next_fill() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let source = temp.path.join("sample.png");
+        fs::copy(fixture("pattern.png"), &source).unwrap();
+        let id = host.import_probed(&source, movie()).unwrap();
+        let clip = host.append(&id).unwrap();
+        host.freeze(&clip, cutlass_session::Micros(2_000_000))
+            .unwrap();
+        host.set_template_mark(&clip, crate::PhoneTemplateMark::Slot)
+            .unwrap();
+        host.save().unwrap();
+        drop(host);
+        let template = crate::save_as_template(
+            &temp.path.join("project"),
+            &temp.path.join("templates"),
+            "Mine",
+            "",
+        )
+        .unwrap();
+        let used = crate::use_template(&template, &temp.path.join("projects")).unwrap();
+        let mut host = PhoneHost::open(
+            &used,
+            &temp.path.join("bundle"),
+            &temp.path.join("cache"),
+            0,
+        )
+        .unwrap();
+        let clip = SegmentId::new("template-clip-1");
+        let sample = files(&host);
+        let first = temp.path.join("first.jpg");
+        let second = temp.path.join("second.jpg");
+        fs::copy(fixture("pattern.jpg"), &first).unwrap();
+        fs::copy(fixture("pattern.jpg"), &second).unwrap();
+        let reasons = host.fill_template_places(&clip, &[(0, first)]).unwrap();
+        assert!(reasons.is_empty(), "{reasons:?}");
+        let once: BTreeSet<String> = files(&host).difference(&sample).cloned().collect();
+        assert_eq!(
+            once.len(),
+            2,
+            "the photo and the still drawn from it: {once:?}"
+        );
+        assert!(once.contains("first.jpg"));
+        let reasons = host.fill_template_places(&clip, &[(0, second)]).unwrap();
+        assert!(reasons.is_empty(), "{reasons:?}");
+        host.clear_undo_history().unwrap();
+        let now = files(&host);
+        for file in &once {
+            assert!(!now.contains(file), "{file} is played by nothing");
+        }
+        let twice: Vec<&String> = now.difference(&sample).collect();
+        assert_eq!(twice.len(), 2, "the second fill's two stay: {twice:?}");
+    }
+
     /// A second of sound as `tone` writes it, at a hundredth of its level.
     fn quiet_tone(path: &Path) {
         crate::tests::tone(path, 1);

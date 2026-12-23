@@ -318,7 +318,9 @@ impl PhoneHost {
             for follow in cutlass_editor::template_freeze_follows(self.draft(), clip, &requests) {
                 let (image, file) = self.draw_freeze(&follow)?;
                 copied.push(file);
+                let stored = image.path.clone();
                 cutlass_editor::follow_freeze(&mut requests, follow, image);
+                media::mark_copies(&mut requests, &[&stored]);
             }
             self.apply(self.revision(), &requests)?;
             Ok(())

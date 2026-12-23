@@ -69,6 +69,39 @@ pub(crate) fn imported(id: &str, path: String, probed: Probed) -> ImportedMedium
     }
 }
 
+/// Mark as a phone's copy ([`PHONE_COPY`]) every material in `requests`
+/// whose file is one of `stored`, paths this phone has just written into
+/// the project: the requests of a freeze, of speech made from text and of
+/// a template's fill are built by the editor, which the desktop shares and
+/// which therefore writes no mark. Without it the still or the sound would
+/// stay in the project after its clip was deleted and the history cleared.
+pub(crate) fn mark_copies(requests: &mut [Request], stored: &[&str]) {
+    let mark = |path: &str, rest: &mut serde_json::Map<String, serde_json::Value>| {
+        if stored.contains(&path) {
+            rest.insert(PHONE_COPY.to_owned(), serde_json::Value::Bool(true));
+        }
+    };
+    for request in requests {
+        match request {
+            Request::Import {
+                medium: ImportedMedium::Video(video),
+            } => mark(&video.path, &mut video.rest),
+            Request::Import {
+                medium: ImportedMedium::Audio(audio),
+            } => mark(&audio.path, &mut audio.rest),
+            Request::SetInside { inside, .. } => {
+                for video in &mut inside.materials.videos {
+                    mark(&video.path, &mut video.rest);
+                }
+                for audio in &mut inside.materials.audios {
+                    mark(&audio.path, &mut audio.rest);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// `medium` remembering the phone library item it was copied from, last
 /// changed there at `modified`, 0 when unknown; a sound, or an empty id, is
 /// left as it is.

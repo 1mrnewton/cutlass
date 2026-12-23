@@ -213,7 +213,7 @@ fn a_new_fetcher_takes_up_a_broken_transfer_and_fetches_only_the_missing_pieces(
         assert!(matches!(error, DownloadError::Failed { .. }), "{error}");
     }
     let map = std::fs::read_to_string(piece_map_path(&destination)).expect("map kept");
-    assert!(map.ends_with("11100\n"), "{map}");
+    assert!(map.contains("\n11100\n"), "{map}");
     let before = server.served.load(Ordering::SeqCst);
     // As after a restart: a fresh fetcher, the server mended.
     server.break_from.store(u64::MAX, Ordering::SeqCst);
@@ -312,4 +312,92 @@ fn pause_keeps_the_partial_resume_finishes_and_discard_deletes() {
         fetcher.progress(id),
         Err(DownloadError::UnknownJob { .. })
     ));
+}
+
+/// Fetch `bytes` from `server` on one connection until it breaks at
+/// `break_from`, leaving the pieces before that.
+fn broken(server: &Server, break_from: u64, destination: &Path, bytes: &[u8]) {
+    server.break_from.store(break_from, Ordering::SeqCst);
+    let mut fetcher = Fetcher::with(Http::new(), 1, 10_000);
+    let id = fetcher
+        .start(&job(&server.url, destination, Some(Checksum::of(bytes))))
+        .expect("start");
+    wait(&mut fetcher, id).expect_err("broken");
+    server.break_from.store(u64::MAX, Ordering::SeqCst);
+}
+
+#[test]
+fn another_address_of_the_same_file_goes_on_from_the_pieces_there() {
+    let bytes = body(50_000);
+    let (mirror, author) = (serve(bytes.clone(), true), serve(bytes.clone(), true));
+    let temp = Temp::new("two-addresses");
+    let destination = temp.0.join("file.bin");
+    broken(&mirror, 20_000, &destination, &bytes);
+    broken(&author, 40_000, &destination, &bytes);
+    // The mirror again, as after a restart: only the last piece is missing.
+    let before = mirror.served.load(Ordering::SeqCst);
+    let mut fetcher = Fetcher::with(Http::new(), 1, 10_000);
+    let id = fetcher
+        .start(&job(&mirror.url, &destination, Some(Checksum::of(&bytes))))
+        .expect("start");
+    wait(&mut fetcher, id).expect("finished");
+    assert_eq!(std::fs::read(&destination).expect("read"), bytes);
+    assert!(!piece_map_path(&destination).exists());
+    // Each address was asked for one byte first, then its own pieces.
+    assert_eq!(author.served.load(Ordering::SeqCst), 20_001);
+    assert_eq!(mirror.served.load(Ordering::SeqCst) - before, 10_001);
+}
+
+#[test]
+fn wrong_pieces_from_another_address_are_dropped_and_the_file_fetched_again() {
+    let bytes = body(50_000);
+    let mut other = bytes.clone();
+    other[5] ^= 0xff;
+    let (mirror, author) = (serve(other, true), serve(bytes.clone(), true));
+    let temp = Temp::new("wrong-pieces");
+    let destination = temp.0.join("file.bin");
+    broken(&mirror, 20_000, &destination, &bytes);
+    let mut fetcher = Fetcher::with(Http::new(), 2, 10_000);
+    let id = fetcher
+        .start(&job(&author.url, &destination, Some(Checksum::of(&bytes))))
+        .expect("start");
+    wait(&mut fetcher, id).expect("finished");
+    assert_eq!(std::fs::read(&destination).expect("read"), bytes);
+}
+
+#[test]
+fn pieces_of_another_file_are_not_taken_up() {
+    let (old, new) = (body(50_000), vec![7; 50_000]);
+    let (first, second) = (serve(old.clone(), true), serve(new.clone(), true));
+    let temp = Temp::new("another-file");
+    let destination = temp.0.join("file.bin");
+    broken(&first, 20_000, &destination, &old);
+    let mut fetcher = Fetcher::with(Http::new(), 1, 10_000);
+    let id = fetcher
+        .start(&job(&second.url, &destination, Some(Checksum::of(&new))))
+        .expect("start");
+    wait(&mut fetcher, id).expect("finished");
+    assert_eq!(std::fs::read(&destination).expect("read"), new);
+    // Every piece came from the second address, after its one-byte probe.
+    assert_eq!(second.served.load(Ordering::SeqCst), 50_001);
+}
+
+#[test]
+fn a_whole_file_nobody_took_is_checked_and_not_fetched_again() {
+    let bytes = body(50_000);
+    let server = serve(bytes.clone(), true);
+    let temp = Temp::new("whole-untaken");
+    let destination = temp.0.join("file.bin");
+    std::fs::write(&destination, &bytes).expect("write");
+    let mut fetcher = Fetcher::with(Http::new(), 1, 10_000);
+    let id = fetcher
+        .start(&job(&server.url, &destination, Some(Checksum::of(&bytes))))
+        .expect("start");
+    assert_eq!(
+        wait(&mut fetcher, id).expect("finished"),
+        Progress::Finished {
+            bytes_written: 50_000
+        }
+    );
+    assert_eq!(server.served.load(Ordering::SeqCst), 1, "only the probe");
 }

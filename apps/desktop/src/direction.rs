@@ -206,6 +206,7 @@ impl egui::Plugin for Direction {
             // by the next frame when this one has no pass left.
             ctx.request_repaint();
             let reasons = &mut output.platform_output.request_discard_reasons;
+            // i18n: not shown: why egui does the frame again, for its debug view.
             reasons.push(egui::RepaintCause::new_reason("text to put in order"));
         }
     }

@@ -141,11 +141,21 @@ impl Process {
                 "the server has no program to start; name one in Settings › Assistant".to_owned(),
             ));
         }
-        let mut child = Command::new(command.trim())
+        let mut program = Command::new(command.trim());
+        program
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // The editor has no console to share, so a server would open a
+            // console window of its own.
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            program.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = program
             .spawn()
             .map_err(|error| McpError::Transport(format!("{command} did not start: {error}")))?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {

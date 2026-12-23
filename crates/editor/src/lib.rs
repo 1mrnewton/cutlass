@@ -56,6 +56,7 @@ mod shape_shelf;
 mod skin_edit;
 mod slip_drag;
 mod snap;
+mod snap_table;
 mod speed_graph;
 mod stable_level;
 mod stage;
@@ -130,13 +131,16 @@ pub use freeze::{FreezeImage, freeze_requests};
 pub use fresh_ids::{FreshIds, highest_suffix};
 pub use gesture::{
     DropGesture, DropOutcome, GestureError, GestureOutcome, MoveGesture, Placement, TrimGesture,
-    TrimPlan, drop_gesture, move_gesture, placement, trim_gesture,
+    TrimPlan, drop_gesture, move_gesture, placement, trim_gesture, trim_gesture_with,
 };
 pub use grade_edit::{
     clip_grade, curve_request, grade_add_point, grade_curve_points, grade_move_point,
     grade_remove_point, hsl_requests, wheel_requests,
 };
-pub use group_move::{ClipMove, MovePlan, NewLane, move_requests, plan_move, plan_move_between};
+pub use group_move::{
+    ClipMove, MovePlan, NewLane, move_requests, plan_move, plan_move_between,
+    plan_move_between_with, plan_move_with,
+};
 pub use hit::{BadScale, Hit, Pointer, TimelineScale, hit_test};
 pub use inside::with_inside;
 pub use inspector::{
@@ -191,7 +195,8 @@ pub use skin_edit::{
     SkinRefusal, SkinSlider, skin_key_toggle, skin_request, skin_reset, skin_sliders,
 };
 pub use slip_drag::{SlipWindow, slip_window};
-pub use snap::{SnapKind, SnapTarget, snap, snap_span, transition_middle};
+pub use snap::{SnapKind, SnapTarget, Snapping, snap, snap_span, transition_middle};
+pub use snap_table::SnapTable;
 pub use speed_graph::{
     EVEN_CURVE, FASTEST_CURVE_SPEED, MOST_CURVE_POINTS, SLOWEST_CURVE_SPEED, add_curve_point,
     curve_height, curve_line, curve_point_near, curve_speed_of_height, drag_curve_point,

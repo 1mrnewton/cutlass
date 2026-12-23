@@ -25,19 +25,28 @@ final class EditorModel {
     private(set) var lanes: [Lane] = []
     /// The group of rows the timeline shows: nil shows main and one row for
     /// each kind; a group shows main and that kind's own rows. It follows
-    /// the selection (see `focusAfterSelect`).
+    /// the selection (see `StripTouch.focusAfter`).
     var rowFocus: RowGroup? {
-        didSet { if rowFocus != oldValue { regroup() } }
+        didSet { if rowFocus != oldValue { lay(strip.setFocus(focus: rowFocus)) } }
     }
+    /// The strip's rules, kept in Rust: its rows, how far they scroll and
+    /// what a held clip is over. It answers at once, on the main thread.
+    let strip = StripTouch()
     /// The rows the timeline draws, top first, as Rust groups `lanes`.
     private(set) var rows: [ShownRow] = []
     /// The kinds not open while one is, each a thin line by main.
     private(set) var lines: [TimelineLine] = []
-    /// While a clip is held to move, the rows stay as they are, so the
-    /// finger keeps its place; the focus catches up when it lets go.
-    var holdingRows = false {
-        didSet { if !holdingRows && oldValue { followSelection() } }
-    }
+    /// The "+ Add audio" and "+ Add text" rows, while they show.
+    private(set) var addAudioRow: StripAdd?
+    private(set) var addTextRow: StripAdd?
+    /// The rows' whole height, "+ Add" rows included.
+    private(set) var allRowsHeight: CGFloat = 0
+    /// How far the rows after main are scrolled up: 0 or less.
+    private(set) var scrollY: CGFloat = 0
+    /// The clip or edge held on the strip (see `StripHold.swift`), and how
+    /// near a target it is pulled to it.
+    var held: HeldClip?
+    @ObservationIgnored var holdSnapUs: Int64 = 0
     /// The cuts between touching main clips, with their transitions.
     private(set) var cuts: [Cut] = []
     /// The cut whose transition the panel edits, by the clip before it.
@@ -46,6 +55,8 @@ final class EditorModel {
     private(set) var playheadUs: Int64 = 0 {
         didSet {
             guard playheadUs != oldValue else { return }
+            // Time sliding under a held clip or edge moves it too.
+            lookHeld()
             refreshStrip(halfWidth: lastHalfWidth)
             if selectedClip != nil { refreshAtPlayhead() }
         }
@@ -249,10 +260,9 @@ final class EditorModel {
     private var playback: Task<Void, Never>?
     /// The strip sliding on after a swipe.
     private var coasting: Task<Void, Never>?
-    /// Time sliding under a clip or edge held near a side of the strip, and
-    /// how fast, in points a second.
+    /// Time sliding under a clip or edge held near a side of the strip, or
+    /// main's squares under the one held there.
     private var edgeSliding: Task<Void, Never>?
-    private var edgeSpeed: Double = 0
     /// The window the ticks and tiles cover, and the edit they were read for.
     private var stripWindow: (from: Int64, to: Int64, pixelSize: Double, edit: Int)?
     /// The tiles of the window last read, and the zoom and cut `films` and
@@ -364,12 +374,11 @@ final class EditorModel {
         }
     }
 
-    /// While a dragged clip or edge is held near a side of the strip, slide
-    /// time under it at `speed` points a second, later in time when
-    /// positive. 0 stops. A new speed takes over the running slide.
-    func edgeSlide(_ speed: Double) {
-        edgeSpeed = speed
-        guard speed != 0 else {
+    /// While a held clip or edge is near a side of the strip, slide time
+    /// under it, or the squares of a reorder, as fast as Rust says at each
+    /// frame.
+    func slideEdge(_ on: Bool) {
+        guard on else {
             edgeSliding?.cancel()
             edgeSliding = nil
             return
@@ -388,7 +397,13 @@ final class EditorModel {
                 let elapsed = (now - last).components
                 last = now
                 let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
-                seek(playheadUs + Int64(edgeSpeed * seconds / pixelSize))
+                let tick = strip.tick(seconds: seconds, playheadUs: playheadUs)
+                // A seek shows the clip again itself.
+                if let time = tick.seekUs { seek(time) } else { lookHeld() }
+                guard tick.going else {
+                    edgeSliding = nil
+                    return
+                }
             }
         }
     }
@@ -795,29 +810,15 @@ final class EditorModel {
     /// there. It may snap within `snapUs` and packs in on a magnetic row.
     /// `landed` hears when the rows are read back after it, refused or not.
     func moveClip(
-        _ clip: String, row: Int, between: Bool, startUs: Int64, snapUs: Int64,
+        _ clip: String, to spot: DropSpot, startUs: Int64, snapUs: Int64,
         landed: @escaping () -> Void = {}
     ) {
         let at = playheadUs
         edit {
             _ = try $0.moveClip(
-                clipId: clip, row: UInt32(max(row, 0)), between: between,
+                clipId: clip, row: spot.row, between: spot.between,
                 startUs: max(startUs, 0), snapUs: snapUs, playheadUs: at)
         } then: { _ in } read: { landed() }
-    }
-
-    /// Where `clip` would land if let go there, as `moveClip` reads it:
-    /// `nil` when it would miss the rows or Rust refused.
-    func moveLanding(
-        _ clip: String, row: Int, between: Bool, startUs: Int64, snapUs: Int64,
-        then: @escaping @MainActor (MoveLanding?) -> Void
-    ) {
-        let at = playheadUs
-        ask({
-            try $0.moveLanding(
-                clipId: clip, row: UInt32(max(row, 0)), between: between,
-                startUs: max(startUs, 0), snapUs: snapUs, playheadUs: at)
-        }, then: { then((try? $0.get()) ?? nil) })
     }
 
     /// Snapping for a timeline drag starting now: of the whole clip when
@@ -1612,7 +1613,8 @@ final class EditorModel {
         edit { try $0.setAnimationOn(clipId: clip, side: side, id: id, durationUs: durationUs) }
     }
 
-    /// Put a main clip at `place` in the main row's order.
+    /// Put a main clip at `place` in the main row's order. `read` runs as the
+    /// rows are read back, refused or not.
     func reorder(_ clip: String, place: Int, read: @escaping () -> Void = {}) {
         edit({ try $0.reorder(clipId: clip, place: UInt32(max(place, 0))) }, read: read)
     }
@@ -1752,7 +1754,8 @@ final class EditorModel {
         case let .success(read):
             if lanes != read.lanes {
                 lanes = read.lanes
-                regroup()
+                lay(strip.setLanes(lanes: lanes, focus: rowFocus))
+                heldLanesChanged()
             }
             if cuts != read.cuts { cuts = read.cuts }
             durationUs = read.durationUs
@@ -2240,7 +2243,7 @@ struct ReadStamp: Equatable {
 /// A row the timeline draws: one lane, or every lane of a kind on one line.
 struct ShownRow: Equatable {
     /// What it draws: the lane itself, or one holding every clip of its
-    /// lanes, earliest first.
+    /// lanes in the order to draw them.
     let lane: Lane
     /// The lanes it draws, by their index in `EditorModel.lanes`.
     let lanes: [Int]
@@ -2249,105 +2252,50 @@ struct ShownRow: Equatable {
     let summary: Bool
     /// Clips drawn over another of the same start and end, which show the
     /// edge of a card behind them.
-    var stacked: Set<String> = []
+    let stacked: Set<String>
+    /// Its top before any scroll, down from the top of main.
+    let top: CGFloat
+    let height: CGFloat
 }
 
 extension EditorModel {
-    /// The focus the selection leaves, as Rust decides it.
-    fileprivate func followSelection() {
-        guard !holdingRows else { return }
-        let next = focusAfterSelect(lanes: lanes, previous: rowFocus, clipId: selectedClip)
+    /// The focus the selection leaves, as Rust decides it. While a clip is
+    /// held to move it stays as it is, so the finger keeps its place.
+    func followSelection() {
+        let next = strip.focusAfter(clipId: selectedClip)
         if next != rowFocus { rowFocus = next }
     }
 
-    /// Group `lanes` into the rows to draw for the focus.
-    fileprivate func regroup() {
-        let lanes = lanes
-        let grouped = timelineRows(lanes: lanes, focus: rowFocus).compactMap { row -> ShownRow? in
-            let indices = row.lanes.map { Int($0) }.filter { lanes.indices.contains($0) }
-            guard let first = indices.first else { return nil }
-            let lane: Lane
-            if row.summary {
-                let members = indices.map { lanes[$0] }
-                // Rust's order, bottom first, so a later clip draws over.
-                let byId = Dictionary(
-                    members.flatMap(\.clips).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }
-                )
-                lane = Lane(
-                    id: lanes[first].id, kind: lanes[first].kind, main: false, group: row.group,
-                    locked: members.allSatisfy(\.locked), muted: members.allSatisfy(\.muted),
-                    off: members.allSatisfy(\.off),
-                    clips: row.order.compactMap { byId[$0] }
-                )
-            } else {
-                lane = lanes[first]
-            }
+    /// Show the rows as Rust laid them out for `lanes` and the focus.
+    fileprivate func lay(_ laid: StripRows) {
+        let shown = laid.rows.compactMap { row -> ShownRow? in
+            let indices = row.lanes.map { Int($0) }
+            guard let first = indices.first, lanes.indices.contains(first) else { return nil }
             return ShownRow(
-                lane: lane, lanes: indices, group: row.group, summary: row.summary,
-                stacked: Set(row.stacked)
+                lane: row.merged ?? lanes[first], lanes: indices, group: row.group, summary: row.summary,
+                stacked: Set(row.stacked), top: row.top, height: row.height
             )
         }
-        if grouped != rows { rows = grouped }
-        let lined = timelineLines(lanes: lanes, focus: rowFocus)
-        if lined != lines { lines = lined }
+        if shown != rows { rows = shown }
+        if laid.lines != lines { lines = laid.lines }
+        if laid.addAudio != addAudioRow { addAudioRow = laid.addAudio }
+        if laid.addText != addTextRow { addTextRow = laid.addText }
+        if laid.height != allRowsHeight { allRowsHeight = laid.height }
+        if laid.scroll != scrollY { scrollY = laid.scroll }
     }
 
-    /// The lane a clip dropped on drawn row `shown` goes to: a row's own
-    /// lane, the clip's own lane when it was taken from a row of several,
-    /// or one past the last lane below the rows.
-    func laneRow(dropped shown: Int, from start: Int, clip: String) -> Int {
-        let own = lanes.firstIndex { $0.clips.contains { $0.id == clip } } ?? lanes.count
-        if rows.indices.contains(start), rows[start].summary { return own }
-        guard rows.indices.contains(shown), let lane = rows[shown].lanes.first else {
-            return lanes.count
-        }
-        // Main is pinned: a clip let go over it stays on its own row.
-        if lanes.indices.contains(lane), lanes[lane].main, !(lanes.indices.contains(own) && lanes[own].main) {
-            return own
-        }
-        return lane
+    /// Tell Rust the strip's width and the height its rows show in, at the
+    /// zoom now; the scroll is kept in the limits they set.
+    func measureStrip(width: CGFloat, shown: CGFloat) {
+        let kept = strip.setView(width: width, shown: shown, pixelSize: pixelSize)
+        if kept != scrollY { scrollY = kept }
+        lookHeld()
     }
 
-    /// What Rust is told for a clip dropped on drawn `spot`: a lane as
-    /// `laneRow` reads it, or, for the gap above drawn row `spot.row`, a gap
-    /// between lanes (the lanes above it).
-    ///
-    /// Rows are drawn main first and then by kind, while lanes keep the
-    /// desktop's order, so a gap is read by the held clip's kind: under a
-    /// row of its kind it is after that row's last lane, else above a row of
-    /// its kind it is before that row's first lane. A gap by no row of its
-    /// kind is a drop on the row above it. A clip taken from a row of
-    /// several moves in time only.
-    func laneSpot(dropped spot: (row: Int, between: Bool), from start: Int, clip: String) -> (row: Int, between: Bool) {
-        guard spot.between else { return (laneRow(dropped: spot.row, from: start, clip: clip), false) }
-        if rows.indices.contains(start), rows[start].summary {
-            return (laneRow(dropped: start, from: start, clip: clip), false)
-        }
-        guard let own = lanes.firstIndex(where: { $0.clips.contains { $0.id == clip } }) else {
-            return (laneRow(dropped: spot.row, from: start, clip: clip), false)
-        }
-        let kind = lanes[own].group
-        let ofKind = { (drawn: Int) -> Bool in
-            self.rows.indices.contains(drawn) && !self.rows[drawn].lane.main && self.rows[drawn].group == kind
-        }
-        if ofKind(spot.row - 1), let last = rows[spot.row - 1].lanes.max() {
-            return (last + 1, true)
-        }
-        if ofKind(spot.row), let first = rows[spot.row].lanes.min() {
-            return (first, true)
-        }
-        return (laneRow(dropped: max(spot.row - 1, 0), from: start, clip: clip), false)
-    }
-
-    /// The drawn gap, as `laneSpot` reads gaps, where a new lane at `lane`
-    /// (the lanes above it) for a clip of `kind` shows: under the drawn row
-    /// of that kind whose last lane is just above it, else above the drawn
-    /// row that holds it, else under the rows.
-    func drawnGap(lane: Int, kind: RowGroup?) -> Int {
-        if let above = rows.firstIndex(where: { !$0.lane.main && $0.group == kind && $0.lanes.max() == lane - 1 }) {
-            return above + 1
-        }
-        return rows.firstIndex { $0.lanes.contains(lane) } ?? rows.count
+    /// Scroll the rows after main to `y`, as far as they go.
+    func scrollRows(to y: CGFloat) {
+        let kept = strip.scrollTo(y: y)
+        if kept != scrollY { scrollY = kept }
     }
 
     /// Turn drawn row `shown` off from its icon, or on again when it is off:

@@ -55,6 +55,7 @@ mod speed;
 mod stable;
 mod stage;
 mod strip;
+mod strip_touch;
 mod template;
 mod template_make;
 mod template_pick;
@@ -104,16 +105,13 @@ pub use cutlass_audio::{VOICE_CHARACTERS, VOICE_FILTERS, VoicePreset};
 pub use cutlass_content::{Library as ContentLibrary, OfferedSet};
 pub use cutlass_download::Http;
 pub use cutlass_editor::ClipSound;
+pub use cutlass_editor::RowGroup;
 pub use cutlass_editor::SpeechLine;
 pub use cutlass_editor::{
     Bar, CAPTION_PRESETS, CaptionRow, EVEN_CURVE, LetterCase, PRESET_CATEGORIES, Tool, ToolId,
     add_curve_point, clock, curve_height, curve_line, curve_point_near, curve_speed_of_height,
     drag_curve_point, fling_start, fling_step, remove_curve_point, speed_at, speed_position, tools,
     volume_at, volume_position,
-};
-pub use cutlass_editor::{
-    GroupedRow, KindLine, RowGroup, StackClip, focus_after_select, grouped_rows, kind_lines,
-    merge_spans, stack_clips,
 };
 pub use cutlass_effects::MattingMode;
 pub use cutlass_effects::{bundled_look, look_poster};
@@ -195,6 +193,10 @@ pub use speed::{PhoneSpeed, PhoneSpeedPreset, speed_presets};
 pub use stable::PhoneSteadying;
 pub use stage::PhoneStage;
 pub use strip::{PhoneFilm, PhoneTick, PhoneTile, PhoneWave, Strip};
+pub use strip_touch::{
+    DropSpot, Dropped, Grab, HeldLook, HeldPlace, HeldStart, StripAdd, StripLine, StripRow,
+    StripRows, StripTouch, Tick,
+};
 pub use template::PhoneTemplateMark;
 pub use template_make::{MakeClip, MakeSound, MakeText, PhoneTemplateMaking};
 pub use template_pick::{PickItem, PickPlace, PlaceTap, TemplatePick, place_length};
@@ -1689,8 +1691,9 @@ impl PhoneHost {
 
     /// Where `segment_id` would land if let go at `drag`: a row, or a new
     /// row opened in a gap. `None` when it would miss the rows. Nothing is
-    /// written.
-    pub fn move_landing(
+    /// written. What a held clip's own answers are checked against.
+    #[cfg(test)]
+    pub(crate) fn move_landing(
         &self,
         segment_id: &SegmentId,
         drag: Drag,
@@ -4765,6 +4768,48 @@ mod tests {
             matches!(landing, Some(crate::Landing { opens: false, .. })),
             "{landing:?}"
         );
+    }
+
+    #[test]
+    fn a_held_clip_lands_where_the_editor_says_it_would() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        text_over_two_overlays(&mut host);
+        host.add_text("Yo", "", Micros(3_000_000)).unwrap();
+        let clips: Vec<_> = rows(&host).into_iter().flatten().collect();
+        assert_eq!(clips.len(), 5);
+        let (mut opened, mut on_row, mut missed) = (0, 0, 0);
+        for clip in &clips {
+            let held = host.drag_snap(clip, None, Micros(100_000)).unwrap();
+            // The last rows are under them all, and just off them.
+            for row in 0..7 {
+                for time in [-1_000_000, 0, 950_000, 1_000_000, 3_000_000, 9_000_000] {
+                    for (snap, playhead) in [(100_000, 1_040_000), (0, 0), (-1, 0)] {
+                        for spot in [crate::Spot::On, crate::Spot::Between] {
+                            let drag = crate::timeline::Drag {
+                                row,
+                                time: Micros(time),
+                                snap: Micros(snap),
+                                playhead: Micros(playhead),
+                            };
+                            let landing = held.landing(drag, spot).unwrap();
+                            assert_eq!(
+                                landing,
+                                host.move_landing(clip, drag, spot).unwrap(),
+                                "{clip:?} {drag:?} {spot:?}"
+                            );
+                            match landing {
+                                None => missed += 1,
+                                Some(landing) if landing.opens => opened += 1,
+                                Some(_) => on_row += 1,
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(opened > 0 && on_row > 0 && missed > 0);
     }
 
     #[test]

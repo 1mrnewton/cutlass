@@ -40,6 +40,7 @@ mod speech_models;
 mod speed;
 mod stable;
 mod sticker_sets;
+mod strip_touch;
 mod template;
 mod template_make;
 mod template_pick;
@@ -80,14 +81,6 @@ pub struct Frame {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
-}
-
-/// Where a held clip would land: on row `row` (top is 0), or, when `opens`
-/// is set, in a new row opened in the gap above row `row`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct MoveLanding {
-    pub row: u32,
-    pub opens: bool,
 }
 
 fn spot(between: bool) -> Spot {
@@ -191,163 +184,6 @@ impl From<RowGroup> for cutlass_ffi::RowGroup {
             RowGroup::Effects => Self::Effects,
         }
     }
-}
-
-/// A row the timeline draws: one lane, or every lane of a group on one
-/// line.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct TimelineRow {
-    /// The lanes it draws, by their index in the lane list, top first.
-    pub lanes: Vec<u32>,
-    /// The group it stands for; nil for main and a row no group takes.
-    pub group: Option<RowGroup>,
-    /// More than one lane on one line: a clip on it moves in time only.
-    pub summary: bool,
-    /// On a summary row, its clips' ids in the order to draw them, bottom
-    /// first; empty on a row of one lane, which draws its clips in place.
-    pub order: Vec<String>,
-    /// On a summary row, the clips drawn over another of the same start
-    /// and end: each shows the edge of a card behind it.
-    pub stacked: Vec<String>,
-}
-
-/// The rows to draw for `lanes`, top first, with `focus` in focus: main
-/// and one row per group with none, main and the group's own rows with
-/// one. A focus no lane holds draws as none.
-#[uniffi::export]
-#[must_use]
-pub fn timeline_rows(lanes: Vec<Lane>, focus: Option<RowGroup>) -> Vec<TimelineRow> {
-    let kinds: Vec<_> = lanes
-        .iter()
-        .map(|lane| (lane.group.map(Into::into), lane.main))
-        .collect();
-    cutlass_ffi::grouped_rows(&kinds, focus.map(Into::into))
-        .into_iter()
-        .map(|row| {
-            let (order, stacked) = if row.summary {
-                stack_row(&lanes, &row.lanes)
-            } else {
-                (Vec::new(), Vec::new())
-            };
-            TimelineRow {
-                lanes: row
-                    .lanes
-                    .into_iter()
-                    .map(|index| u32::try_from(index).unwrap_or(u32::MAX))
-                    .collect(),
-                group: row.group.map(Into::into),
-                summary: row.summary,
-                order,
-                stacked,
-            }
-        })
-        .collect()
-}
-
-/// A kind drawn as a thin line by main while another kind is in focus.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct TimelineLine {
-    pub group: RowGroup,
-    /// Drawn above main; audio is drawn below it.
-    pub above: bool,
-    /// The time its clips cover, in time order, as few spans as cover it.
-    pub spans: Vec<LineSpan>,
-}
-
-/// Time from `start_us` to `end_us` that a line marks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct LineSpan {
-    pub start_us: i64,
-    pub end_us: i64,
-}
-
-/// The kinds drawn as lines by main for `lanes` with `focus` in focus:
-/// every kind with a lane but the one in focus, none without a focus. The
-/// lines above main come first, top first, then audio's below it.
-#[uniffi::export]
-#[must_use]
-pub fn timeline_lines(lanes: Vec<Lane>, focus: Option<RowGroup>) -> Vec<TimelineLine> {
-    let kinds: Vec<_> = lanes
-        .iter()
-        .map(|lane| (lane.group.map(Into::into), lane.main))
-        .collect();
-    cutlass_ffi::kind_lines(&kinds, focus.map(Into::into))
-        .into_iter()
-        .map(|line| {
-            let spans: Vec<(i64, i64)> = line
-                .lanes
-                .iter()
-                .filter_map(|index| lanes.get(*index))
-                .flat_map(|lane| lane.clips.iter())
-                .map(|clip| {
-                    (
-                        clip.start_us,
-                        clip.start_us.saturating_add(clip.duration_us.max(0)),
-                    )
-                })
-                .collect();
-            TimelineLine {
-                group: line.group.into(),
-                above: line.above,
-                spans: cutlass_ffi::merge_spans(&spans)
-                    .into_iter()
-                    .map(|(start_us, end_us)| LineSpan { start_us, end_us })
-                    .collect(),
-            }
-        })
-        .collect()
-}
-
-/// The draw order and the stacked clips of the row drawing `rows` of
-/// `lanes`, as [`cutlass_ffi::stack_clips`] decides them.
-fn stack_row(lanes: &[Lane], rows: &[usize]) -> (Vec<String>, Vec<String>) {
-    let clips: Vec<&Clip> = rows
-        .iter()
-        .filter_map(|index| lanes.get(*index))
-        .flat_map(|lane| lane.clips.iter())
-        .collect();
-    let spans: Vec<cutlass_ffi::StackClip> = rows
-        .iter()
-        .enumerate()
-        .filter_map(|(place, index)| lanes.get(*index).map(|lane| (place, lane)))
-        .flat_map(|(place, lane)| {
-            lane.clips.iter().map(move |clip| cutlass_ffi::StackClip {
-                lane: place,
-                start: clip.start_us,
-                end: clip.start_us.saturating_add(clip.duration_us.max(0)),
-            })
-        })
-        .collect();
-    let mut order = Vec::with_capacity(clips.len());
-    let mut stacked = Vec::new();
-    for (index, covers) in cutlass_ffi::stack_clips(&spans) {
-        if let Some(clip) = clips.get(index) {
-            order.push(clip.id.clone());
-            if covers {
-                stacked.push(clip.id.clone());
-            }
-        }
-    }
-    (order, stacked)
-}
-
-/// The focus once `clip_id` is selected, after `previous`: nil with no
-/// clip, kept for a main clip, and the clip's own group otherwise. A clip
-/// no lane holds counts as none.
-#[uniffi::export]
-#[must_use]
-pub fn focus_after_select(
-    lanes: Vec<Lane>,
-    previous: Option<RowGroup>,
-    clip_id: Option<String>,
-) -> Option<RowGroup> {
-    let selected = clip_id.and_then(|id| {
-        lanes
-            .iter()
-            .find(|lane| lane.clips.iter().any(|clip| clip.id == id))
-            .map(|lane| (lane.group.map(Into::into), lane.main))
-    });
-    cutlass_ffi::focus_after_select(previous.map(Into::into), selected).map(Into::into)
 }
 
 /// What the phone redraws after an edit, read in one trip; see
@@ -3245,34 +3081,6 @@ impl Editor {
             .map_err(EditorError::from)
     }
 
-    /// Where a clip held at `row` (or the gap above it, with `between`) and
-    /// `start_us` would land if let go, as `move_clip` reads it. `None` when
-    /// it would miss the rows. Nothing changes.
-    pub fn move_landing(
-        &self,
-        clip_id: String,
-        row: u32,
-        between: bool,
-        start_us: i64,
-        snap_us: i64,
-        playhead_us: i64,
-    ) -> Result<Option<MoveLanding>, EditorError> {
-        let drag = Drag {
-            row,
-            time: Micros(start_us),
-            snap: Micros(snap_us),
-            playhead: Micros(playhead_us),
-        };
-        self.run(move |host| host.move_landing(&SegmentId::new(clip_id), drag, spot(between)))?
-            .map(|landing| {
-                landing.map(|landing| MoveLanding {
-                    row: landing.row,
-                    opens: landing.opens,
-                })
-            })
-            .map_err(EditorError::from)
-    }
-
     /// Drag a clip's start edge, or its end edge, to `time_us`, as one undo
     /// step. Returns where the edge landed.
     pub fn trim(
@@ -3997,31 +3805,32 @@ fn closed() -> EditorError {
 }
 
 fn lanes_of(host: &PhoneHost) -> Vec<Lane> {
-    host.lanes()
-        .into_iter()
-        .map(|lane| Lane {
-            id: lane.track_id.as_str().to_owned(),
-            kind: lane_kind(lane.kind),
-            main: lane.main,
-            group: lane.group.map(RowGroup::from),
-            locked: lane.locked,
-            muted: lane.muted,
-            off: lane.off,
-            clips: lane
-                .clips
-                .into_iter()
-                .map(|clip| Clip {
-                    id: clip.id.as_str().to_owned(),
-                    name: clip.name,
-                    start_us: clip.start.0,
-                    duration_us: clip.duration.0,
-                    volume: clip.volume,
-                    speed: clip.speed,
-                    beats_us: clip.beats.iter().map(|beat| beat.0).collect(),
-                })
-                .collect(),
-        })
-        .collect()
+    host.lanes().into_iter().map(lane_record).collect()
+}
+
+fn lane_record(lane: cutlass_ffi::PhoneLane) -> Lane {
+    Lane {
+        id: lane.track_id.as_str().to_owned(),
+        kind: lane_kind(lane.kind),
+        main: lane.main,
+        group: lane.group.map(RowGroup::from),
+        locked: lane.locked,
+        muted: lane.muted,
+        off: lane.off,
+        clips: lane
+            .clips
+            .into_iter()
+            .map(|clip| Clip {
+                id: clip.id.as_str().to_owned(),
+                name: clip.name,
+                start_us: clip.start.0,
+                duration_us: clip.duration.0,
+                volume: clip.volume,
+                speed: clip.speed,
+                beats_us: clip.beats.iter().map(|beat| beat.0).collect(),
+            })
+            .collect(),
+    }
 }
 
 fn cuts_of(host: &PhoneHost) -> Vec<Cut> {
@@ -4078,10 +3887,10 @@ mod tests {
         list_projects, list_templates, rename_project, save_as_template, start, use_template,
     };
 
-    struct Temp(PathBuf);
+    pub(crate) struct Temp(PathBuf);
 
     impl Temp {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
             let path =
@@ -4105,7 +3914,7 @@ mod tests {
                 .to_string()
         }
 
-        fn open(&self) -> Arc<Editor> {
+        pub(crate) fn open(&self) -> Arc<Editor> {
             Editor::open(self.root(), self.bundle(), self.project()).unwrap()
         }
     }
@@ -4116,7 +3925,7 @@ mod tests {
         }
     }
 
-    fn pattern() -> String {
+    pub(crate) fn pattern() -> String {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../engine/fixtures/pattern.png")
             .display()
@@ -4899,106 +4708,5 @@ mod tests {
                 .is_err()
         );
         assert!(editor.retouch("gone".into(), 0).unwrap().is_none());
-    }
-
-    fn lane(id: &str, main: bool, group: Option<super::RowGroup>, clip: &str) -> super::Lane {
-        super::Lane {
-            id: id.to_owned(),
-            kind: LaneKind::Other,
-            main,
-            group,
-            locked: false,
-            muted: false,
-            off: false,
-            clips: vec![super::Clip {
-                id: clip.to_owned(),
-                name: clip.to_owned(),
-                start_us: 0,
-                duration_us: 1,
-                volume: 1.0,
-                speed: 1.0,
-                beats_us: Vec::new(),
-            }],
-        }
-    }
-
-    #[test]
-    fn the_kinds_not_in_focus_are_lines_by_main() {
-        use super::RowGroup::{Audio, TextAndStickers};
-        use super::{LineSpan, timeline_lines};
-        let mut later = lane("t2", false, Some(TextAndStickers), "sticker");
-        later.clips[0].start_us = 5;
-        let lanes = vec![
-            lane("m", true, None, "main"),
-            lane("a", false, Some(Audio), "song"),
-            lane("t1", false, Some(TextAndStickers), "title"),
-            later,
-        ];
-        assert!(timeline_lines(lanes.clone(), None).is_empty());
-        let lines = timeline_lines(lanes.clone(), Some(Audio));
-        assert_eq!(lines.len(), 1, "audio in focus: text is the one line");
-        assert_eq!(lines[0].group, TextAndStickers);
-        assert!(lines[0].above);
-        assert_eq!(
-            lines[0].spans,
-            [
-                LineSpan {
-                    start_us: 0,
-                    end_us: 1
-                },
-                LineSpan {
-                    start_us: 5,
-                    end_us: 6
-                }
-            ]
-        );
-        let lines = timeline_lines(lanes, Some(TextAndStickers));
-        assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0].group, Audio);
-        assert!(!lines[0].above, "audio's line is below main");
-    }
-
-    #[test]
-    fn the_rows_follow_the_focus_the_selection_gives() {
-        use super::RowGroup::{Audio, TextAndStickers};
-        use super::{focus_after_select, timeline_rows};
-        let lanes = vec![
-            lane("t1", false, Some(TextAndStickers), "title"),
-            lane("m", true, None, "main"),
-            lane("a", false, Some(Audio), "song"),
-            lane("t2", false, Some(TextAndStickers), "sticker"),
-        ];
-        let rows = timeline_rows(lanes.clone(), None);
-        assert_eq!(
-            rows.iter().map(|row| row.lanes.clone()).collect::<Vec<_>>(),
-            [vec![1], vec![2], vec![0, 3]],
-            "main first, then audio, then text and stickers"
-        );
-        assert!(rows[2].summary);
-        assert_eq!(rows[2].order, ["title", "sticker"]);
-        assert_eq!(
-            rows[2].stacked,
-            ["sticker"],
-            "both start at 0: the lower lane's is drawn over the title"
-        );
-        assert!(rows[0].order.is_empty(), "a row of one lane draws in place");
-        let focus = focus_after_select(lanes.clone(), None, Some("sticker".to_owned()));
-        assert_eq!(focus, Some(TextAndStickers));
-        let rows = timeline_rows(lanes.clone(), focus);
-        assert_eq!(
-            rows.iter().map(|row| row.lanes.clone()).collect::<Vec<_>>(),
-            [vec![1], vec![0], vec![3]]
-        );
-        assert_eq!(
-            focus_after_select(lanes.clone(), focus, Some("main".to_owned())),
-            focus,
-            "a main clip keeps it"
-        );
-        assert_eq!(focus_after_select(lanes.clone(), focus, None), None);
-        assert_eq!(
-            focus_after_select(lanes, focus, Some("gone".to_owned())),
-            None,
-            "a clip no lane holds is none"
-        );
     }
 }

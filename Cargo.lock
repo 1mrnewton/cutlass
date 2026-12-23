@@ -1076,6 +1076,7 @@ dependencies = [
  "cutlass-vp9",
  "cutlass-webp",
  "ring",
+ "serde_json",
 ]
 
 [[package]]

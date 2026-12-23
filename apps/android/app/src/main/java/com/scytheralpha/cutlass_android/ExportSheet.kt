@@ -138,7 +138,9 @@ internal fun ExportSheet(
 
     // The screen stays on from the tap on Export to the movie's end: the
     // sounds can take minutes to clean before the first frame is written.
-    KeepScreenOn(busy)
+    // Not while only the model's question waits: nothing runs then, and a
+    // phone put down with it unanswered would stay lit until someone came.
+    KeepScreenOn(busy && question == null)
 
     DisposableEffect(Unit) {
         onDispose {
@@ -229,7 +231,7 @@ internal fun ExportSheet(
         phase = next
     }
 
-    /** Stop in the notification: the frames, the cleaning, or the question, whichever the export is at. */
+    /** Stop in the notification: the frames, the cleaning, or the sound check, whichever the export is at. */
     fun stopRun() {
         val listener = exportRun.listener
         val cleaner = exportRun.cleaner
@@ -240,7 +242,17 @@ internal fun ExportSheet(
                 question = null
                 giveBack(ExportSheetPhase.Choosing)
             }
+            // The sound check cannot be cut short; its answer is dropped.
+            else -> exportRun.stopAsked = true
         }
+    }
+
+    /**
+     * Hold the app up for the export. Called only at a tap, while the app
+     * is in front: Android refuses the service to an app that is not.
+     */
+    fun hold() {
+        ExportService.begin(context, name) { stopRun() }
     }
 
     /**
@@ -304,14 +316,25 @@ internal fun ExportSheet(
         // and holds the app up through the cleaning too. Started when the
         // cleaning ended, it was refused whenever the screen had slept or
         // the app had left the front by then, and that ended the app.
-        ExportService.begin(context, name) { stopRun() }
+        exportRun.stopAsked = false
+        hold()
         phase = ExportSheetPhase.Cleaning("Checking the sound", null)
         scope.launch {
             val due = withContext(Dispatchers.Default) { runCatching { sounds.due(editor) }.getOrDefault(0u) }
+            // The sheet left during the check and gave the editor back.
+            if (exportRun.editor !== editor) return@launch
             when {
+                exportRun.stopAsked -> giveBack(ExportSheetPhase.Choosing)
                 due == 0u -> write(editor)
                 sounds.ready(Places.root) -> clean(download = false)
-                else -> question = sounds.question()
+                else -> {
+                    // Nothing runs until the question is answered, so nothing
+                    // is held for it: a service kept up with no work shows a
+                    // progress that never moves and uses up the hours Android
+                    // gives one out of sight. The tap on Download takes it again.
+                    ExportService.end(context)
+                    question = sounds.question()
+                }
             }
         }
     }
@@ -331,7 +354,12 @@ internal fun ExportSheet(
             title = { Text("Download the model?") },
             text = { Text(asked) },
             confirmButton = {
-                TextButton(onClick = { clean(download = true) }) { Text("Download", color = Palette.accent) }
+                TextButton(
+                    onClick = {
+                        hold()
+                        clean(download = true)
+                    },
+                ) { Text("Download", color = Palette.accent) }
             },
             dismissButton = {
                 TextButton(onClick = decline) { Text("Not now", color = Palette.text) }
@@ -502,6 +530,9 @@ private class ExportSheetRun {
 
     /** The sheet has left the screen. */
     var closed = false
+
+    /** Stop was tapped in the notification while the sound was checked. */
+    var stopAsked = false
     var permission: CompletableDeferred<Boolean>? = null
 }
 

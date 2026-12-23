@@ -1,0 +1,102 @@
+//! Faults that only long runs of random edits reached, each kept as the
+//! shortest run that showed it. The runs themselves are the `random_edits`
+//! test of `cutlass-editor`.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use cutlass_model::{
+    Draft, MaterialAudio, MaterialVideo, Micros, Segment, TimeRange, Track, TrackFlag, TrackType,
+};
+use cutlass_session::{EditError, Request, Session, TrimEdge};
+
+/// A picture lane over an empty main lane and a sound lane under it, the
+/// magnet off, with a 20 s video `film`, which has sound, and a 20 s `song`.
+fn session() -> Session {
+    let mut draft = Draft::empty("D");
+    draft.config.maintrack_adsorb = false;
+    let mut film = MaterialVideo::new("film");
+    film.kind = "video".to_owned();
+    film.path = "/nowhere/film.mp4".to_owned();
+    film.duration = Micros(20_000_000);
+    film.has_audio = true;
+    draft.materials.videos.push(film);
+    draft.materials.audios.push(MaterialAudio {
+        id: "song".into(),
+        kind: "music".to_owned(),
+        duration: Micros(20_000_000),
+        ..MaterialAudio::default()
+    });
+    draft.tracks[0].id = "main".into();
+    let mut over = Track::main("over");
+    over.flag = TrackFlag::SubVideo;
+    draft.tracks.insert(0, over);
+    let mut music = Track::main("music");
+    music.kind = TrackType::Audio;
+    music.flag = TrackFlag::None;
+    draft.tracks.push(music);
+    Session::open(draft)
+}
+
+/// A clip of `material` on `track` that plays it from 5 s in.
+fn place(track: &str, id: &str, material: &str, start: i64, length: i64) -> Request {
+    let mut segment = Segment::new(id, material, TimeRange::new(start, length));
+    segment.source_range = Some(TimeRange::new(5_000_000, length));
+    Request::Place {
+        track_id: track.into(),
+        segment: Box::new(segment),
+    }
+}
+
+fn apply(session: &mut Session, requests: &[Request]) -> Result<(), EditError> {
+    let revision = session.revision();
+    session.apply(revision, requests).map(|_| ())
+}
+
+fn trim(id: &str, edge: TrimEdge, time: i64) -> Request {
+    Request::Trim {
+        segment_id: id.into(),
+        edge,
+        time: Micros(time),
+    }
+}
+
+fn clip<'a>(draft: &'a Draft, id: &str) -> &'a Segment {
+    draft
+        .tracks
+        .iter()
+        .flat_map(|track| &track.segments)
+        .find(|segment| segment.id.as_str() == id)
+        .unwrap()
+}
+
+#[test]
+fn no_trim_or_follow_starts_a_clip_before_the_timeline() {
+    let mut session = session();
+    apply(
+        &mut session,
+        &[
+            place("over", "a", "film", 2_000_000, 3_000_000),
+            place("music", "s", "song", 1_000_000, 4_000_000),
+            Request::Link {
+                owner: "a".into(),
+                dependent: "s".into(),
+            },
+        ],
+    )
+    .unwrap();
+    let before = session.draft().clone();
+    // The media has the footage; the timeline has no time for it.
+    let trimmed = apply(&mut session, &[trim("a", TrimEdge::Start, -1)]);
+    assert!(trimmed.is_err(), "{trimmed:?}");
+    // The clip fits at zero, and the sound that follows it would not.
+    let moved = apply(
+        &mut session,
+        &[Request::Move {
+            segment_id: "a".into(),
+            track_id: "over".into(),
+            start: Micros(0),
+        }],
+    );
+    assert!(moved.is_err(), "{moved:?}");
+    assert_eq!(session.draft(), &before);
+}

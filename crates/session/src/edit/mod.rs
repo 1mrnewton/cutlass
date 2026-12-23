@@ -2004,6 +2004,7 @@ pub fn apply_all(
     let mut held = BTreeSet::new();
     note_held_lanes(draft, &mut held);
     let blended = transition::on_cuts(draft);
+    let early = early_clips(draft);
     for request in requests {
         let before = linkage::segments_of(draft);
         let named = name_record(draft, request);
@@ -2017,6 +2018,10 @@ pub fn apply_all(
     transition::drop_parted(draft, &blended);
     drop_emptied_lanes(draft, &held);
     check_lengths(draft)?;
+    // A clip a project already had there does not stop every other edit.
+    if early_clips(draft).iter().any(|id| !early.contains(id)) {
+        return Err(EditError::BeforeZero);
+    }
     sync_duration(draft);
     Ok(())
 }
@@ -2125,6 +2130,18 @@ fn name_record(draft: &Draft, request: &Request) -> Option<Request> {
     }
     *slot = MaterialId::new(id);
     Some(named)
+}
+
+/// The clips that start before the timeline does. A trim, or a clip that
+/// follows another, may reach there on the way; the finished edit may not.
+fn early_clips(draft: &Draft) -> BTreeSet<SegmentId> {
+    draft
+        .tracks
+        .iter()
+        .flat_map(|track| &track.segments)
+        .filter(|segment| segment.target.start.0 < 0)
+        .map(|segment| segment.id.clone())
+        .collect()
 }
 
 /// Refuse a draft with a clip, at any depth, that ends past

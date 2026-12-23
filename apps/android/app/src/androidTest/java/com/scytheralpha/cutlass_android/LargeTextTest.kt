@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.test.SemanticsMatcher
@@ -18,6 +19,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
@@ -38,8 +40,11 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.cutlass_ffi_bindings.ExportQuality
+import uniffi.cutlass_ffi_bindings.SpeechStage
 import uniffi.cutlass_ffi_bindings.ToolBar
+import uniffi.cutlass_ffi_bindings.VoiceStage
 import uniffi.cutlass_ffi_bindings.createProject
+import uniffi.cutlass_ffi_bindings.deleteProject
 import uniffi.cutlass_ffi_bindings.listProjects
 import uniffi.cutlass_ffi_bindings.toolBar
 
@@ -148,6 +153,44 @@ class LargeTextTest {
 
     @Test
     fun export_choices_are_whole_with_the_largest_text() = choicesAreWhole(2f)
+
+    /** The banner of a long job on a narrow phone keeps the whole of its Stop. */
+    private fun bannerKeepsStop(begin: (EditorModel) -> Unit, banner: @Composable (EditorModel) -> Unit) {
+        lateinit var model: EditorModel
+        val project = createProject(Places.root)
+        compose.runOnUiThread { model = EditorModel(project, scope) }
+        compose.waitUntil(60_000) { !model.isOpening }
+        compose.runOnUiThread { begin(model) }
+        try {
+            shown(2f) { Box(Modifier.requiredWidth(360.dp).testTag("phone")) { banner(model) } }
+            val phone = compose.onNodeWithTag("phone").fetchSemanticsNode().boundsInRoot
+            val stop = compose.onNodeWithText("Stop", useUnmergedTree = true).fetchSemanticsNode()
+            assertTrue("Stop is cut: ${stop.size}", stop.layout().whole())
+            assertTrue("Stop ${stop.boundsInRoot} is off $phone", stop.boundsInRoot.right <= phone.right)
+        } finally {
+            compose.runOnUiThread {
+                aiJobs.remove(model)
+                voiceJobs.remove(model)
+                model.close()
+            }
+            runCatching { deleteProject(Places.root, project) }
+        }
+    }
+
+    @Test
+    fun the_captions_banner_keeps_stop_with_the_largest_text() = bannerKeepsStop(
+        begin = { it.speech = EditorModel.SpeechWork(SpeechStage.DOWNLOADING, 0.5f) },
+    ) { SpeechBanner(it) }
+
+    @Test
+    fun the_ai_banner_keeps_stop_with_the_largest_text() = bannerKeepsStop(
+        begin = { aiJobs[it] = AIWork("Remove background", "clip", "Reading the picture", 0.5) },
+    ) { AIBanner(it) }
+
+    @Test
+    fun the_voice_banner_keeps_stop_with_the_largest_text() = bannerKeepsStop(
+        begin = { voiceJobs[it] = VoiceWork(VoiceStage.DOWNLOADING, fraction = 0.5) },
+    ) { VoiceBanner(it, hidden = false) }
 
     @Test
     fun the_clock_and_the_title_keep_clear_of_the_buttons() {

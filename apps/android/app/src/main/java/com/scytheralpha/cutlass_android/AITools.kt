@@ -319,7 +319,8 @@ fun AIBanner(model: EditorModel, modifier: Modifier = Modifier) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 CircularProgressIndicator(color = Color.Black, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                // Measured after Stop, so long or large words never take its room.
+                Column(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     val percent = shown.fraction?.let { " ${(it * 100).roundToInt()}%" } ?: ""
                     Text(
                         "${shown.words}$percent",

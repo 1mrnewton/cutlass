@@ -644,6 +644,7 @@ dependencies = [
  "muda",
  "pollster",
  "rfd",
+ "rustix 1.1.6",
  "serde_json",
 ]
 

@@ -15,6 +15,7 @@ pub mod mcp;
 pub mod mcp_servers;
 mod menu;
 pub mod menubar;
+pub mod open_files;
 mod readers;
 pub mod sandbox;
 
@@ -177,6 +178,9 @@ pub fn boot(log_directory: Option<&Path>) -> Result<PathBuf, cutlass_logger::Ini
         std::env::consts::OS,
         std::env::consts::ARCH,
     );
+    if let Some((was, now)) = open_files::raise() {
+        cutlass_logger::info!("open files allowed raised from {was} to {now}");
+    }
     opened
 }
 

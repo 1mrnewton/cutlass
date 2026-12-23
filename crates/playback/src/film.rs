@@ -22,6 +22,8 @@ use cutlass_editor::{FilmTile, film_tiles};
 use cutlass_engine::{Thumb, ThumbKey, Thumbnails};
 use cutlass_model::{Draft, FrameRate, MaterialRef, MetaType, Micros, SegmentId};
 
+use crate::media_paths::FindMedia;
+
 /// One filmstrip tile of a clip, and its picture once stored.
 #[derive(Clone, Debug)]
 pub struct FilmCell {
@@ -57,13 +59,13 @@ fn film_time(source: Micros, span: i64) -> Micros {
 /// The cells of clip `id`, `clip_width` pixels wide and `height` tall, that
 /// meet `visible`, pixels from the clip's left edge. `pixel_size` is pixels
 /// per microsecond. A tile is as wide as the file's upright picture at that
-/// height. `project` resolves a file stored relative to the project. A clip
-/// with no picture file, or an unknown id, has no filmstrip.
+/// height. `media` finds a file stored relative to the project. A clip with
+/// no picture file, or an unknown id, has no filmstrip.
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn film_cells(
     draft: &Draft,
-    project: Option<&Path>,
+    media: impl FindMedia,
     thumbnails: &Thumbnails,
     id: &SegmentId,
     clip_width: f64,
@@ -82,7 +84,7 @@ pub fn film_cells(
     let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str()) else {
         return Vec::new();
     };
-    let Some(path) = media_file(project, cutlass_engine::media_path(draft, segment)) else {
+    let Some(path) = media.find(cutlass_engine::media_path(draft, segment)) else {
         return Vec::new();
     };
     let Ok(map) = cutlass_engine::placement_of(draft, segment) else {

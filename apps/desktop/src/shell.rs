@@ -35,7 +35,8 @@ use cutlass_model::{
     visible_beats, visible_marks,
 };
 use cutlass_playback::{
-    AudioHost, FilmCell, FrameCache, PLAY_FRAMES, Program, Transport, film_cells, media_file,
+    AudioHost, FilmCell, FindMedia, FrameCache, MediaPaths, PLAY_FRAMES, Program, Transport,
+    film_cells, media_file,
 };
 use cutlass_renderer_software::SoftwareDevice;
 use cutlass_session::{
@@ -1126,6 +1127,8 @@ pub struct Shell {
     cover_from: Option<cutlass_editor::CameraShots>,
     /// A move, scale or turn on the preview in flight.
     stage: Option<StageLive>,
+    /// Where the media files the timeline and the library draw lie.
+    media_paths: MediaPaths,
     /// Timeline thumbnails, once the window starts them.
     thumbnails: Option<Thumbnails>,
     /// Thumbnails this frame's clips asked for, nearest the view first.
@@ -1286,6 +1289,7 @@ impl Shell {
             refill: None,
             cover_from: None,
             stage: None,
+            media_paths: MediaPaths::default(),
             thumbnails: None,
             film_asks: Vec::new(),
             waveforms: None,
@@ -1350,7 +1354,7 @@ impl Shell {
         };
         let cells = film_cells(
             session.draft(),
-            self.path.as_deref(),
+            self.media_paths.of(self.path.as_deref()),
             thumbnails,
             id,
             clip_width,
@@ -1403,7 +1407,7 @@ impl Shell {
         let draft = self.session.as_ref().map(Session::draft)?;
         cutlass_playback::clip_wave(
             draft,
-            self.path.as_deref(),
+            self.media_paths.of(self.path.as_deref()),
             waveforms,
             id,
             self.pixel_size,
@@ -1422,7 +1426,8 @@ impl Shell {
         let Some(MaterialRef::Video(video)) = draft.materials.get(id) else {
             return None;
         };
-        let path = self.media_file(Some(&video.path))?;
+        let known = self.media_paths.of(self.path.as_deref());
+        let path = known.find(Some(&video.path))?;
         let key = ThumbKey {
             path,
             time: Micros(0),
@@ -1471,7 +1476,8 @@ impl Shell {
             return None;
         };
         let duration = audio.duration.0;
-        let path = self.media_file(Some(&audio.path))?;
+        let known = self.media_paths.of(self.path.as_deref());
+        let path = known.find(Some(&audio.path))?;
         let Some(peaks) = waveforms.get(&path) else {
             self.wave_asks.push(path);
             return None;
@@ -1909,6 +1915,7 @@ impl Shell {
         self.renders.forget();
         self.forget_cover_strip();
         self.film_asks.clear();
+        self.media_paths = MediaPaths::default();
         if let Some(thumbnails) = self.thumbnails.as_ref() {
             thumbnails.close_files();
         }

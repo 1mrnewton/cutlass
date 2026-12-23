@@ -173,6 +173,46 @@ impl ReadAhead {
             .cloned()
     }
 
+    /// The decoded picture nearest `source` that the clip has played since
+    /// it came on at `entry`: none from before it did. It is the one held
+    /// from here on.
+    ///
+    /// `None` is one still to come. A worker that has stopped decodes none,
+    /// which is an error.
+    pub(crate) fn since(
+        &self,
+        entry: Micros,
+        source: Micros,
+    ) -> Result<Option<HeldFrame>, EngineError> {
+        let mut state = lock(&self.shared.state);
+        let (from, to) = (entry.0.min(source.0), entry.0.max(source.0));
+        let held = state
+            .frames
+            .iter()
+            .filter(|held| held.end.0 > from && held.start.0 <= to)
+            .min_by_key(|held| held.start.0.abs_diff(source.0))
+            .cloned();
+        if held.is_some() {
+            state.shown.clone_from(&held);
+        } else if self.worker.as_ref().is_none_or(JoinHandle::is_finished) {
+            return Err(EngineError::NotReady);
+        }
+        Ok(held)
+    }
+
+    /// Drop every decoded picture and decode no more until asked again. The
+    /// file and its thread stay.
+    pub(crate) fn rest(&self) {
+        let mut state = lock(&self.shared.state);
+        state.want = None;
+        state.frames.clear();
+        state.answer = None;
+        state.failed = None;
+        state.shown = None;
+        state.backward = false;
+        count_backward(&mut state);
+    }
+
     /// Ask for the picture that covers `source` without waiting for it, so
     /// it is decoded by the time [`Self::picture`] asks.
     pub(crate) fn prefetch(&self, source: Micros) {

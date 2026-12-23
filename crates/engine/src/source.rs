@@ -42,6 +42,12 @@ pub struct VideoSource {
     patient: Cell<bool>,
     /// A read returned an earlier picture than the one asked for.
     stale: Cell<bool>,
+    /// The clip has just come on, at this source time, and has shown no
+    /// picture since. See [`Self::hold_from`].
+    entered: Cell<Option<Micros>>,
+    /// A read had no picture to give, and the caller should keep what it
+    /// has on screen.
+    missing: Cell<bool>,
     /// An animated GIF or WebP plays round and round for as long as its
     /// clip lasts: the length of one round.
     round: Option<i64>,
@@ -153,6 +159,32 @@ impl VideoSource {
         self.stale.replace(false)
     }
 
+    /// The clip comes on at `time`. Until a picture it plays from there is
+    /// decoded, a read that does not wait is [`EngineError::NotReady`] and
+    /// marks the clip missing, instead of returning a picture the clip
+    /// showed some other time or waiting for one. `None` ends that. A time
+    /// outside the clip, or a clip without a thread, changes nothing.
+    pub fn hold_from(&self, time: Option<Micros>) {
+        let from = time.filter(|_| self.ahead.is_some());
+        self.entered
+            .set(from.and_then(|time| self.source_at(time).ok()));
+    }
+
+    /// Whether a read since the last call had no picture to give. See
+    /// [`Self::hold_from`]. The flag clears.
+    pub fn take_missing(&self) -> bool {
+        self.missing.replace(false)
+    }
+
+    /// Drop the decoded pictures and stop decoding until the clip is read
+    /// or prefetched again. Its file stays open.
+    pub fn rest(&self) {
+        self.cache.borrow_mut().clear();
+        if let Some(ahead) = &self.ahead {
+            ahead.rest();
+        }
+    }
+
     /// Start decoding the picture at `time` on the clip's thread without
     /// waiting. A clip without a thread, or a time outside the clip, is left
     /// alone.
@@ -176,6 +208,7 @@ impl VideoSource {
         let source = self.source_at(time)?;
         let cached = self.cache.borrow().get(source.0).cloned();
         if let Some(frame) = cached {
+            self.entered.set(None);
             return Ok(frame);
         }
         if self.clock == ClockKind::Playback {
@@ -185,6 +218,15 @@ impl VideoSource {
             Some(ahead) if !self.patient.get() => match ahead.try_picture(source)? {
                 Some(held) => held,
                 None => {
+                    if let Some(entry) = self.entered.get() {
+                        let Some(held) = ahead.since(entry, source)? else {
+                            self.missing.set(true);
+                            return Err(EngineError::NotReady);
+                        };
+                        self.entered.set(None);
+                        self.stale.set(true);
+                        return Ok(held.frame);
+                    }
                     let shown = ahead
                         .nearest(source)
                         .map(|held| held.frame)
@@ -199,6 +241,7 @@ impl VideoSource {
             Some(ahead) => ahead.picture(source)?,
             None => self.decode(source)?,
         };
+        self.entered.set(None);
         let frame = held.frame.clone();
         self.cache
             .borrow_mut()
@@ -373,6 +416,8 @@ fn open_at(
         ahead: None,
         patient: Cell::new(true),
         stale: Cell::new(false),
+        entered: Cell::new(None),
+        missing: Cell::new(false),
         round,
     })
 }

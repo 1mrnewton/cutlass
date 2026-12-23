@@ -845,6 +845,45 @@ fn a_seek_back_shows_the_old_picture_until_the_asked_one_is_ready() {
     assert!(shown.iter().all(|start| *start == tick(150)), "{shown:?}");
 }
 
+#[test]
+fn a_clip_that_comes_on_shows_no_picture_from_before_it_did() {
+    let mut readers = ReaderFactory::new();
+    readers.register_container(probe_script, open_sparse_keyframes);
+    readers
+        .decoders_mut()
+        .register(CodecId::Jpeg, |_params| Ok(Box::new(SlowPicture)));
+    let media = readers.open(&fixture("pattern.jpg")).expect("open");
+    let tick = |ticks: i64| ticks_to_micros(ticks, Timescale::new(30)).expect("time");
+    let ahead = ReadAhead::start(media, TimeRange::new(0, 10_000_000), 2).expect("thread");
+    ahead.picture(Micros(tick(150).0 + 10)).expect("first");
+    // It comes on at 119, and by the time it has a picture is asked for 121.
+    let entry = Micros(tick(119).0 + 10);
+    let now = Micros(tick(121).0 + 10);
+    assert!(ahead.try_picture(entry).expect("decodes").is_none());
+    assert!(ahead.since(entry, now).expect("alive").is_none());
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let held = loop {
+        if let Some(held) = ahead.since(entry, now).expect("alive") {
+            break held;
+        }
+        assert!(std::time::Instant::now() < until, "nothing came");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
+    assert!(
+        tick(119) <= held.start && held.start <= tick(121),
+        "{held:?}"
+    );
+
+    // At rest it holds nothing and decodes nothing, and asked again it reads
+    // on from the open file.
+    ahead.rest();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    ahead.rest();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    assert!(ahead.nearest(now).is_none());
+    assert_eq!(ahead.picture(now).expect("again").start, tick(121));
+}
+
 /// While set, [`Failing`] refuses every packet.
 static REFUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 

@@ -8,7 +8,9 @@ pub(crate) struct SolidLayer {
     pub(crate) solid: SolidColor,
 }
 
-/// Solid color clips that cover part of the timeline.
+/// Solid color clips that cover `time`, and the ones in `partners`: the
+/// clips, by track and segment, that a transition running at `time` mixes
+/// in from the other side of its cut.
 ///
 /// A hidden track, an invisible segment, a gradient, and a color that is not
 /// a packed `0xAARRGGBB` value contribute nothing. The caller sorts them
@@ -20,6 +22,7 @@ pub(crate) fn solid_layers(
     width: u32,
     height: u32,
     time: cutlass_model::Micros,
+    partners: &[(usize, usize)],
 ) -> Vec<SolidLayer> {
     let painted = crate::media::painted(draft, time, (width, height));
     let mut layers = Vec::new();
@@ -29,6 +32,11 @@ pub(crate) fn solid_layers(
         }
         for (segment_index, segment) in track.segments.iter().enumerate() {
             if !segment.visible || carded(draft, segment) {
+                continue;
+            }
+            // Before the material is looked up: that searches every pool,
+            // and a project has hundreds of clips and captions elsewhere.
+            if !covers(segment, time) && !partners.contains(&(track_index, segment_index)) {
                 continue;
             }
             let Some(packed) =
@@ -54,6 +62,12 @@ pub(crate) fn solid_layers(
         }
     }
     layers
+}
+
+/// Whether `segment` is on screen at `time`.
+fn covers(segment: &cutlass_model::Segment, time: cutlass_model::Micros) -> bool {
+    let (start, duration) = (segment.target.start.0, segment.target.duration.0);
+    time.0 >= start && start.checked_add(duration).is_some_and(|end| time.0 < end)
 }
 
 /// `packed` faded by `segment`'s opacity at `time`, its alpha keys and
@@ -114,8 +128,7 @@ pub(crate) fn solid_cards(
             if !segment.visible || !carded(draft, segment) {
                 continue;
             }
-            let (start, duration) = (segment.target.start.0, segment.target.duration.0);
-            if time.0 < start || start.checked_add(duration).is_none_or(|end| time.0 >= end) {
+            if !covers(segment, time) {
                 continue;
             }
             let Some(packed) = solid_color(draft, segment) else {
@@ -173,4 +186,75 @@ const fn gcd(mut a: u32, mut b: u32) -> u32 {
         (a, b) = (b, a % b);
     }
     a
+}
+
+#[cfg(test)]
+mod tests {
+    use cutlass_model::{
+        Draft, MaterialColorConfig, MaterialText, Micros, Segment, TimeRange, Track, TrackId,
+    };
+
+    use super::solid_layers;
+
+    const SECOND: i64 = 1_000_000;
+
+    /// `count` colour clips of a second each, one after another.
+    fn colours(count: i64) -> Draft {
+        let mut draft = Draft::empty("draft");
+        for index in 0..count {
+            draft.materials.material_colors.push(MaterialColorConfig {
+                id: format!("color-{index}").as_str().into(),
+                is_color_clip: true,
+                solid_color: "0xFF0000FF".to_owned(),
+                ..MaterialColorConfig::default()
+            });
+            draft.tracks[0].segments.push(Segment::new(
+                format!("clip-{index}"),
+                format!("color-{index}"),
+                TimeRange::new(index * SECOND, SECOND),
+            ));
+        }
+        draft
+    }
+
+    fn at(draft: &Draft, time: i64, partners: &[(usize, usize)]) -> Vec<(usize, usize)> {
+        solid_layers(draft, 2, 2, Micros(time), partners)
+            .iter()
+            .map(|layer| (layer.track_index, layer.segment_index))
+            .collect()
+    }
+
+    #[test]
+    fn only_the_colour_clips_on_screen_and_a_transitions_other_side_are_layers() {
+        let draft = colours(4);
+        assert_eq!(at(&draft, 0, &[]), [(0, 0)]);
+        // A clip's end is the next one's start.
+        assert_eq!(at(&draft, SECOND, &[]), [(0, 1)]);
+        assert_eq!(at(&draft, 4 * SECOND, &[]), []);
+        // The clip across the cut is mixed in before it is on screen.
+        assert_eq!(at(&draft, SECOND - 1, &[(0, 1)]), [(0, 0), (0, 1)]);
+    }
+
+    #[test]
+    fn captions_off_screen_do_not_slow_a_frame() {
+        // Each caption looked up is a search past every one before it:
+        // twenty thousand are two hundred million ids, seconds of work.
+        let mut draft = colours(1);
+        let mut captions = Track::main(TrackId::new("captions"));
+        for index in 0..20_000 {
+            draft.materials.texts.push(MaterialText {
+                id: format!("text-{index}").as_str().into(),
+                ..MaterialText::default()
+            });
+            captions.segments.push(Segment::new(
+                format!("caption-{index}"),
+                format!("text-{index}"),
+                TimeRange::new((index + 1) * SECOND, SECOND),
+            ));
+        }
+        draft.tracks.push(captions);
+        let started = std::time::Instant::now();
+        assert_eq!(at(&draft, 0, &[]), [(0, 0)]);
+        assert!(started.elapsed() < std::time::Duration::from_millis(500));
+    }
 }

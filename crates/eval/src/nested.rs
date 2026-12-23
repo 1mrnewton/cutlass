@@ -8,7 +8,8 @@
 
 use cutlass_engine::{contributes_sound, track_is_muted};
 use cutlass_model::{
-    Draft, DraftId, MaterialRef, Segment, SegmentId, TimeRange, TrackAttribute, matte_sources,
+    Draft, DraftId, MaterialRef, Micros, Segment, SegmentId, TimeRange, TrackAttribute,
+    matte_sources,
 };
 
 use crate::nest::{descend, skips_child};
@@ -34,13 +35,41 @@ pub struct NestedClip<'a> {
 #[must_use]
 pub fn nested_clips<'a>(draft: &'a Draft, range: Option<&TimeRange>) -> Vec<NestedClip<'a>> {
     let mut clips = Vec::new();
-    walk(draft, range, (true, true), &[], &mut clips);
+    walk(draft, range, Inside::All, (true, true), &[], &mut clips);
     clips
+}
+
+/// Which clips of a compound clip played in a range are listed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Inside {
+    All,
+    /// Those it plays in that range itself.
+    Played,
+}
+
+/// The part of its own draft the compound clip `segment` of `draft` plays
+/// in `range` of the timeline, at its speed and in its direction. `None`
+/// when it plays nothing there.
+fn played_inside(draft: &Draft, segment: &Segment, range: &TimeRange) -> Option<TimeRange> {
+    let map = cutlass_engine::placement_of(draft, segment).ok()?;
+    let own = &map.target;
+    let first = range.start.0.max(own.start.0);
+    let end = |range: &TimeRange| range.start.0.saturating_add(range.duration.0);
+    let last = end(range).min(end(own)).checked_sub(1)?;
+    if last < first {
+        return None;
+    }
+    let at = |time: i64| Some(cutlass_engine::map_timeline(&map, Micros(time)).ok()?.0);
+    // Its time only ever runs one way, so the ends hold the rest between.
+    let (one, other) = (at(first)?, at(last)?);
+    let (from, to) = (one.min(other), one.max(other));
+    Some(TimeRange::new(from, (to - from).saturating_add(1)))
 }
 
 fn walk<'a>(
     draft: &'a Draft,
     range: Option<&TimeRange>,
+    inside: Inside,
     (drawn, heard): (bool, bool),
     ancestors: &[DraftId],
     clips: &mut Vec<NestedClip<'a>>,
@@ -70,7 +99,16 @@ fn walk<'a>(
                 && !skips_child(draft, child, ancestors)
             {
                 let chain = descend(ancestors, &draft.id);
-                walk(child, None, (drawn, heard), &chain, clips);
+                let part = match (inside, range) {
+                    (Inside::Played, Some(range)) => {
+                        let Some(part) = played_inside(draft, segment, range) else {
+                            continue;
+                        };
+                        Some(part)
+                    }
+                    _ => None,
+                };
+                walk(child, part.as_ref(), inside, (drawn, heard), &chain, clips);
             }
         }
     }
@@ -116,6 +154,25 @@ pub(crate) fn drawn_clips<'a>(
     nested_clips(draft, range)
         .into_iter()
         .filter(move |clip| all || clip.drawn)
+}
+
+/// The clips a picture of `draft` in `range` draws, a compound clip's only
+/// where it plays them in that range: what is about to be needed, and no
+/// more of a long compound clip than that.
+pub(crate) fn drawn_soon<'a>(
+    draft: &'a Draft,
+    range: &TimeRange,
+) -> impl Iterator<Item = NestedClip<'a>> {
+    let mut clips = Vec::new();
+    walk(
+        draft,
+        Some(range),
+        Inside::Played,
+        (true, true),
+        &[],
+        &mut clips,
+    );
+    clips.into_iter().filter(|clip| clip.drawn)
 }
 
 /// [`drawn_clips`] for the sound of `range`.

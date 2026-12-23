@@ -177,6 +177,48 @@ fn what_plays_soon_is_read_ahead_of_time_and_no_more() {
     assert!(*locked(&PLACES.taken) <= READERS);
 }
 
+#[test]
+fn a_long_compound_has_read_only_what_it_is_about_to_play() {
+    let folder = Folder::new();
+    let paths: Vec<PathBuf> = (0..5)
+        .map(|at| folder.file(&format!("{at}.glb"), &triangle().bytes()))
+        .collect();
+    let named: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    let mut inner = using(&named);
+    for (at, path) in (0..).zip(&paths) {
+        let id = path.to_string_lossy();
+        let target = cutlass_model::TimeRange::new(at * 2_000_000, 2_000_000);
+        let mut segment = cutlass_model::Segment::new(id.as_ref(), id.as_ref(), target);
+        segment.source_range = Some(cutlass_model::TimeRange::new(0, 2_000_000));
+        inner.tracks[0].segments.push(segment);
+    }
+    let mut outer = crate::nested::grouped(inner, "outer");
+    let group = &mut outer.tracks[0].segments[0];
+    group.target = cutlass_model::TimeRange::new(2_000_000, 10_000_000);
+    group.source_range = Some(cutlass_model::TimeRange::new(0, 10_000_000));
+    let models = Models::default();
+    let asked = Arc::new(AtomicU64::new(0));
+    models.set_gate(Some(Arc::new({
+        let asked = Arc::clone(&asked);
+        move |_| {
+            asked.fetch_add(1, Ordering::Relaxed);
+            true
+        }
+    })));
+    let read = || paths.iter().map(|path| reads(path)).collect::<Vec<_>>();
+    models.preroll(None, &outer, Micros(1_500_000), Micros(2_500_000));
+    assert_eq!(read(), [1, 0, 0, 0, 0]);
+    models.preroll(None, &outer, Micros(3_500_000), Micros(4_500_000));
+    assert_eq!(read(), [1, 1, 0, 0, 0]);
+    // The GPU is asked to have those alone, once they are read.
+    for path in &paths[..2] {
+        read_model(path).unwrap();
+    }
+    asked.store(0, Ordering::Relaxed);
+    models.preroll(None, &outer, Micros(3_500_000), Micros(4_500_000));
+    assert_eq!(asked.load(Ordering::Relaxed), 2);
+}
+
 /// A triangle with an animation of each length, called as it says.
 fn moving(list: &[(&str, f32)]) -> Glb {
     let mut glb = triangle();

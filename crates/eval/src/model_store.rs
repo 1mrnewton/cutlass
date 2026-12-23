@@ -446,7 +446,7 @@ impl Models {
             return;
         }
         let range = TimeRange::new(from.0, until.0.saturating_sub(from.0).max(1));
-        for clip in crate::nested::drawn_clips(draft, Some(&range)) {
+        for clip in crate::nested::drawn_soon(draft, &range) {
             let path = crate::model3d::model_video(clip.draft, clip.segment)
                 .and_then(|video| crate::media::stored_file(root, &video.path));
             if let Some(path) = path {

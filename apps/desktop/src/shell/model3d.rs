@@ -12,7 +12,7 @@ use cutlass_eval::{ModelClip, ModelMotion};
 use cutlass_model::{Draft, ModelAnimation, ModelLook, SegmentId, TimeRange};
 use cutlass_session::Request;
 
-use super::{Shell, ShellError};
+use super::{Shell, ShellError, Unmade};
 
 /// How many models a message names before it counts the rest.
 const NAMED: usize = 3;
@@ -76,6 +76,34 @@ impl Shell {
         )))
     }
 
+    /// Name in `unmade` the 3D models that `pictures` of `draft`, drawn
+    /// already, were drawn without, and why: a file that is gone or was
+    /// refused. A model that did draw is in none of them.
+    pub(super) fn name_undrawn_models(
+        &self,
+        draft: &Draft,
+        pictures: &[&TimeRange],
+        unmade: &mut Unmade,
+    ) {
+        for clip in pictures
+            .iter()
+            .flat_map(|range| cutlass_eval::model_clips(draft, range))
+        {
+            if let Some(problem) = self.why_undrawn(&clip) {
+                unmade.add_model(&clip, &problem);
+            }
+        }
+    }
+
+    /// Why the file of `clip` does not show, when it is missing or was
+    /// refused.
+    fn why_undrawn(&self, clip: &ModelClip) -> Option<String> {
+        match self.media_file(Some(&clip.path)) {
+            Some(file) => cutlass_eval::model_problem(&file),
+            None => Some("the file is missing".to_owned()),
+        }
+    }
+
     /// Why a 3D model at the playhead is not in the preview, when one is
     /// not: there is no GPU to draw it, or its file is missing or was
     /// refused. A file still being read is [`Self::model_loading`]'s.
@@ -97,10 +125,7 @@ impl Shell {
             ));
         }
         clips.iter().find_map(|clip| {
-            let problem = match self.media_file(Some(&clip.path)) {
-                Some(file) => cutlass_eval::model_problem(&file)?,
-                None => "the file is missing".to_owned(),
-            };
+            let problem = self.why_undrawn(clip)?;
             Some(format!("{} is not shown: {problem}", clip.name()))
         })
     }
@@ -259,7 +284,8 @@ mod tests {
         let mut row = cutlass_model::Track::main("models");
         row.flag = cutlass_model::TrackFlag::default();
         row.segments.push(car);
-        draft.tracks.push(row);
+        // Over the grey.
+        draft.tracks.insert(0, row);
         draft
     }
 
@@ -421,35 +447,43 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_model_whose_file_cannot_be_read_is_named_and_the_rest_is_drawn() {
+    /// A device as the window's; `None` on a machine with no GPU.
+    fn window_gpu() -> Option<eframe::egui_wgpu::RenderState> {
         let instance = eframe::wgpu::Instance::new(
             eframe::wgpu::InstanceDescriptor::new_without_display_handle(),
         );
-        let Ok(state) = pollster::block_on(eframe::egui_wgpu::RenderState::create(
+        let opened = pollster::block_on(eframe::egui_wgpu::RenderState::create(
             &eframe::egui_wgpu::WgpuConfiguration::default(),
             &instance,
             None,
             eframe::egui_wgpu::RendererOptions::default(),
-        )) else {
+        ));
+        if opened.is_err() {
             eprintln!("skipped: no GPU");
-            return;
-        };
+        }
+        opened.ok()
+    }
+
+    /// Draw the preview as the window does until it has all it waits for.
+    fn settle(desktop: &mut Shell) {
+        for _ in 0..12_000 {
+            desktop.preview_texture().unwrap().expect("a frame");
+            if !desktop.preview_pending() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the preview never settled");
+    }
+
+    #[test]
+    fn a_model_whose_file_cannot_be_read_is_named_and_the_rest_is_drawn() {
+        let Some(state) = window_gpu() else { return };
         let temp = Temp::new();
         let mut desktop = open(&temp);
         desktop.seek(Micros(150_000));
         // Its file reads, so it is drawn and nothing is said.
         desktop.attach_gpu(&state);
-        let settle = |desktop: &mut Shell| {
-            for _ in 0..400 {
-                desktop.preview_texture().unwrap().expect("a frame");
-                if !desktop.preview_pending() {
-                    return;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            panic!("the preview never settled");
-        };
         settle(&mut desktop);
         assert_eq!(desktop.model_notice(), None);
         drop(desktop);

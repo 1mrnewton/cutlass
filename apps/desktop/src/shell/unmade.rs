@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 use cutlass_ai::clean_voice::fits;
 use cutlass_encode::EncodeFactory;
 use cutlass_eval::{
-    EnhanceAsk, FacesAsk, MissingMatte, ReaderFactory, RelightAsk, RemoveAsk, VoiceAsk, kept_faces,
-    made_matte, missing_copies, missing_depths, missing_faces, missing_mattes, missing_removed,
-    missing_voices,
+    EnhanceAsk, FacesAsk, MissingMatte, ModelClip, ReaderFactory, RelightAsk, RemoveAsk, VoiceAsk,
+    kept_faces, made_matte, missing_copies, missing_depths, missing_faces, missing_mattes,
+    missing_removed, missing_voices,
 };
 use cutlass_model::{Draft, SegmentId, TimeRange};
 use cutlass_store::{find_enhanced, find_relight, find_removed};
@@ -228,6 +228,8 @@ impl Shell {
             unmade,
             made: false,
             failed: Vec::new(),
+            draft: cutlass_eval::has_model(draft).then(|| draft.clone()),
+            pictures: pictures.iter().map(|range| (*range).clone()).collect(),
         }
     }
 }
@@ -287,6 +289,10 @@ pub(super) struct ExportMakes {
     pub(super) unmade: Unmade,
     made: bool,
     failed: Vec<String>,
+    /// What is drawn, when it has a 3D model: only drawing it tells whether
+    /// each one's file can be read.
+    draft: Option<Draft>,
+    pictures: Vec<TimeRange>,
 }
 
 impl ExportMakes {
@@ -313,7 +319,11 @@ impl ExportMakes {
 
     /// Keep what the export found: what failed is not tried again, and the
     /// preview draws with what was made. The clips it was written without.
-    pub(super) fn land(self, shell: &mut Shell) -> Unmade {
+    pub(super) fn land(mut self, shell: &mut Shell) -> Unmade {
+        if let Some(draft) = &self.draft {
+            let pictures: Vec<&TimeRange> = self.pictures.iter().collect();
+            shell.name_undrawn_models(draft, &pictures, &mut self.unmade);
+        }
         shell.matte_failed.extend(self.failed);
         if self.made {
             shell.redraw_preview();
@@ -323,7 +333,8 @@ impl ExportMakes {
 }
 
 /// The clips a picture or a file was made without something they ask for:
-/// their background still in, not relit, their voice not cleaned.
+/// their background still in, not relit, their voice not cleaned, their 3D
+/// model not there.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Unmade {
     parts: Vec<Without>,
@@ -341,13 +352,22 @@ struct Without {
 impl Unmade {
     /// Name `lacked`'s clip, played without it because of `reason`.
     pub(super) fn add(&mut self, lacked: &Lacked, reason: &str) {
-        let without = lacked.ask.without();
-        match self.parts.iter_mut().find(|part| part.what == without) {
-            Some(part) if part.clips.contains(&lacked.segment_id) => {}
-            Some(part) => part.clips.push(lacked.segment_id.clone()),
+        self.put(lacked.ask.without(), &lacked.segment_id, reason);
+    }
+
+    /// Name `clip`, whose 3D model is not in the picture because of
+    /// `reason`.
+    pub(super) fn add_model(&mut self, clip: &ModelClip, reason: &str) {
+        self.put(format!("{} is not shown in", clip.name()), &clip.id, reason);
+    }
+
+    fn put(&mut self, what: String, clip: &SegmentId, reason: &str) {
+        match self.parts.iter_mut().find(|part| part.what == what) {
+            Some(part) if part.clips.contains(clip) => {}
+            Some(part) => part.clips.push(clip.clone()),
             None => self.parts.push(Without {
-                what: without,
-                clips: vec![lacked.segment_id.clone()],
+                what,
+                clips: vec![clip.clone()],
                 reason: reason.to_owned(),
             }),
         }

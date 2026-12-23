@@ -9144,7 +9144,7 @@ impl Shell {
         self.refuse_undrawn_models(draft, &[&export_request.range])?;
         let left_out = self.left_out(draft, &[&export_request.range]);
         // Written at once, so it cannot wait for a job as a movie does.
-        let (waiting, unmade) = self.wanted(draft, &[&export_request.range], &[]);
+        let (waiting, mut unmade) = self.wanted(draft, &[&export_request.range], &[]);
         if let Some(lacked) = waiting.first() {
             let waiting = lacked.waiting();
             // Look for it again: its job may have been stopped.
@@ -9177,6 +9177,7 @@ impl Shell {
             ));
         };
         write_replaced(&request.path, bytes)?;
+        self.name_undrawn_models(draft, &[&export_request.range], &mut unmade);
         self.export_left_out = left_out;
         self.export_unmade = unmade;
         Ok(())

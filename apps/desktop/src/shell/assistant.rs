@@ -474,12 +474,6 @@ impl Shell {
         for lacked in &waiting {
             unmade.add(lacked, "it is still being made; look again in a while");
         }
-        if !unmade.is_empty() {
-            if !missing.is_empty() {
-                missing.push(' ');
-            }
-            missing.push_str(&format!("In it {unmade}."));
-        }
         let (width, height, bytes) = cutlass_export::look_picture(
             &cutlass_export::MovieSources {
                 draft,
@@ -493,6 +487,14 @@ impl Shell {
             short_side,
         )
         .map_err(super::export_failure)?;
+        // Known once the picture has asked for their files.
+        self.name_undrawn_models(draft, &[&at], &mut unmade);
+        if !unmade.is_empty() {
+            if !missing.is_empty() {
+                missing.push(' ');
+            }
+            missing.push_str(&format!("In it {unmade}."));
+        }
         Ok(Frame {
             time_us: time.0,
             width,

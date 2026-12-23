@@ -1748,6 +1748,71 @@ mod tests {
         assert!(!project.0.join("refused.mp4").exists());
     }
 
+    /// With no window there is no preview to say it on: the picture and the
+    /// film were empty and the answers said all was well.
+    #[test]
+    fn a_picture_and_a_film_without_their_3d_model_say_so_and_why() {
+        if cutlass_render::Renderer::for_test()
+            .expect("a GPU is required")
+            .is_none()
+        {
+            eprintln!("skipped: no GPU");
+            return;
+        }
+        let whole = cutlass_glb::testing::triangle().bytes();
+        for (name, file, why) in [
+            ("gone", None, Some("the file is missing")),
+            ("junk", Some(&b"glTFjunk"[..]), Some("glTF 2.0")),
+            ("whole", Some(&whole[..]), None),
+        ] {
+            let project = Project::new(&format!("model-{name}"));
+            let mut draft = cutlass_model::Draft::empty("draft");
+            draft.canvas_config.width = 64;
+            draft.canvas_config.height = 64;
+            draft.materials.videos.push(cutlass_model::MaterialVideo {
+                kind: cutlass_model::MaterialVideo::MODEL.to_owned(),
+                path: "car.glb".to_owned(),
+                width: 64,
+                height: 64,
+                ..cutlass_model::MaterialVideo::new("car")
+            });
+            let range = cutlass_model::TimeRange::new(0, 66_000);
+            let mut clip = cutlass_model::Segment::new("robot", "car", range.clone());
+            clip.source_range = Some(range);
+            draft.tracks[0].segments.push(clip);
+            draft.duration = cutlass_model::Micros(66_000);
+            cutlass_store::Folder::new(draft).save(&project.0).unwrap();
+            if let Some(bytes) = file {
+                std::fs::write(project.0.join("car.glb"), bytes).unwrap();
+            }
+            let film = |name: &str| format!("new {}", project.0.join(name).display());
+            let asks = [
+                ("player_look", "0".to_owned()),
+                ("export_start", film("still.png")),
+                ("export_start", film("film.mp4")),
+            ];
+            let mut calls = vec![json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})];
+            for (at, (tool, input)) in asks.iter().enumerate() {
+                calls.push(json!({"jsonrpc":"2.0","id":at + 2,"method":"tools/call",
+                    "params":{"name":tool,"arguments":{"input": input}}}));
+            }
+            let mut output = Vec::new();
+            serve(
+                Some(&project.0),
+                std::io::Cursor::new(lines(&calls).into_bytes()),
+                &mut output,
+            )
+            .unwrap();
+            for (answer, (tool, input)) in answers(output)[1..].iter().zip(&asks) {
+                assert_eq!(answer["result"]["isError"], false, "{tool} {input}");
+                let said = answer["result"]["content"].to_string();
+                let named = said.contains("car.glb is not shown in robot (");
+                assert_eq!(named, why.is_some(), "{name}, {tool} {input}: {said}");
+                assert!(why.is_none_or(|why| said.contains(why)), "{name}: {said}");
+            }
+        }
+    }
+
     /// A one-second 1 kHz sine at full scale, 48 kHz mono 16-bit.
     fn write_sine(path: &std::path::Path) {
         let rate = 48_000_u32;

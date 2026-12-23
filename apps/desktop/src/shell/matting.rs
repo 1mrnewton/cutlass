@@ -491,10 +491,16 @@ impl Shell {
 
     /// The first clip's matte the project lacks whose model is here, and
     /// whether it is only for a body effect's subject. Clips inside
-    /// compound clips count, all the way down.
+    /// compound clips count, all the way down. A body effect among them
+    /// has the finder of its subject get ready.
     fn missing_matte(&self, root: &Path) -> Option<(MatteAsk, bool)> {
         missing_mattes(self.draft()?, root, None)
             .into_iter()
+            .inspect(|missing| {
+                if missing.body {
+                    super::subject::expect();
+                }
+            })
             .find(|missing| self.why_not_made(missing).is_none())
             .map(|missing| (missing.ask, missing.body))
     }

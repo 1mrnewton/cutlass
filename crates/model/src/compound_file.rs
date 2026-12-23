@@ -52,12 +52,16 @@ fn to_file(draft: &mut Draft) {
             to_file(inside);
         }
     }
+    if draft.materials.drafts.is_empty() {
+        return;
+    }
+    let materials = draft.materials.by_id();
     let played: Vec<MaterialId> = draft
         .tracks
         .iter()
         .flat_map(|track| &track.segments)
         .filter_map(
-            |segment| match draft.materials.get(segment.material_id.as_str()) {
+            |segment| match materials.get(segment.material_id.as_str()) {
                 Some(MaterialRef::Draft(material)) if material.draft.is_some() => {
                     Some(material.id.clone())
                 }
@@ -127,6 +131,10 @@ pub fn compounds_from_file(draft: &mut Draft) {
             compounds_from_file(inside);
         }
     }
+    if draft.materials.drafts.is_empty() {
+        return;
+    }
+    let materials = draft.materials.by_id();
     let mut moved: Vec<(MaterialId, MaterialId)> = Vec::new();
     for segment in draft
         .tracks
@@ -134,14 +142,14 @@ pub fn compounds_from_file(draft: &mut Draft) {
         .flat_map(|track| &mut track.segments)
     {
         if !matches!(
-            draft.materials.get(segment.material_id.as_str()),
+            materials.get(segment.material_id.as_str()),
             Some(MaterialRef::Video(_))
         ) {
             continue;
         }
         let Some(at) = segment.extra_material_refs.iter().position(|id| {
             matches!(
-                draft.materials.get(id.as_str()),
+                materials.get(id.as_str()),
                 Some(MaterialRef::Draft(material)) if material.draft.is_some()
             )
         }) else {
@@ -292,5 +300,37 @@ mod tests {
         assert_eq!(file.materials.drafts[0].name, "Compound clip7");
         assert!(file.materials.videos.is_empty());
         assert_eq!(file.tracks[0].segments[0].material_id.as_str(), "nest");
+    }
+
+    /// Every save and open lays the draft out this way. With a look through
+    /// the materials for each clip, this takes many times the bound in a
+    /// debug build.
+    #[test]
+    fn a_very_long_captioned_project_is_laid_out_and_read_at_once() {
+        let mut draft = with_compound();
+        let mut captions = crate::track::Track::main("captions");
+        captions.kind = crate::TrackType::Text;
+        for at in 0..20_000 {
+            let id = format!("text{at}");
+            let text = crate::materials::MaterialText::new(id.as_str());
+            draft.materials.texts.push(text);
+            let span = TimeRange::new(at * 1_000_000, 900_000);
+            captions
+                .segments
+                .push(Segment::new(format!("caption{at}"), id, span));
+        }
+        draft.tracks.push(captions);
+        let quickest = (0..3)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                let mut file = compounds_to_file(&draft);
+                compounds_from_file(&mut file);
+                let took = started.elapsed();
+                assert_eq!(file, draft);
+                took
+            })
+            .min()
+            .unwrap();
+        assert!(quickest < std::time::Duration::from_secs(2), "{quickest:?}");
     }
 }

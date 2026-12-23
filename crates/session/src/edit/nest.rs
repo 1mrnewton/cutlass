@@ -358,6 +358,11 @@ pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditErro
     let (from, to) = (window.start.0, end(&window));
     let shift = compound.target.start.0 - from;
 
+    // As when a clip goes into a compound: what followed it stays, and
+    // follows nothing. Its pairs left in, the followers would be deleted.
+    drop_pairs_where(draft, |pair| {
+        &pair.owner == segment_id || &pair.dependent == segment_id
+    });
     draft.tracks[host].segments.remove(index);
     let taken = |draft: &Draft, id: &SegmentId| locate(draft, id).is_ok();
     let mut rows: Vec<(usize, Vec<Segment>)> = Vec::new();

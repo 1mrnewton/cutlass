@@ -465,3 +465,39 @@ fn a_clip_a_compound_cuts_at_its_start_keeps_its_keys_on_their_moments() {
         Micros(2_000_000)
     );
 }
+
+#[test]
+fn ungrouping_leaves_the_clips_that_followed_the_compound() {
+    let mut session = session();
+    apply(
+        &mut session,
+        &[
+            place("over", "a", "film", 0, 2_000_000),
+            place("music", "s", "song", 0, 2_000_000),
+            Request::CreateCompound {
+                segment_ids: vec!["a".into()],
+                segment_id: "nest".into(),
+                material_id: "inside".into(),
+            },
+            Request::Link {
+                owner: "nest".into(),
+                dependent: "s".into(),
+            },
+            Request::Ungroup {
+                segment_id: "nest".into(),
+            },
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        clip(session.draft(), "s").target,
+        TimeRange::new(0, 2_000_000)
+    );
+    assert!(
+        session
+            .draft()
+            .relationships
+            .iter()
+            .all(|relationship| relationship.id_to_id.is_empty())
+    );
+}

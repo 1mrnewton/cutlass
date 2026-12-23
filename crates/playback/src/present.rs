@@ -159,6 +159,12 @@ impl FrameCache {
         self.clips.clear();
     }
 
+    /// How many clips are open now, those inside compounds too.
+    #[must_use]
+    pub fn open_clips(&self) -> usize {
+        self.clips.open_clips()
+    }
+
     /// Drops every stored picture and the faces read for retouched clips,
     /// keeping the open files: a face search landed, which changes no
     /// revision.

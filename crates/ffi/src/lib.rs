@@ -1121,6 +1121,10 @@ impl PhoneHost {
         self.close_all_compounds()?;
         self.refuse_uncleaned()?;
         self.refuse_uncut()?;
+        // The export opens every clip again at full size, and no picture is
+        // drawn until it is done, so the preview's own copies only add to
+        // the most memory it takes.
+        self.preview.close_clips();
         let draft = self.commands.draft();
         let readers = self.preview.readers().clone();
         let root = self.project.root().to_path_buf();
@@ -4286,6 +4290,25 @@ mod tests {
                 .iter()
                 .any(|video| video.id.as_str() == imported)
         );
+    }
+
+    /// The preview's open photos stayed under an export that opens them all
+    /// again: 384 MB more at the peak for twenty photos of 12 MP.
+    #[test]
+    fn an_export_starts_with_the_previews_clips_closed() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        two_stills(&mut host);
+        let before = host.frame(Micros(500_000)).unwrap();
+        assert!(host.preview.open_clips() > 0, "the preview opened a photo");
+        let out = temp.path.join("cut.mp4");
+        host.export(&out, 720, &mut |_, _| true).unwrap();
+        assert_eq!(host.preview.open_clips(), 0, "held under the export");
+        // The preview opens what it needs again and draws the same picture.
+        host.frame(Micros(1_800_000)).unwrap();
+        assert!(host.preview.open_clips() > 0);
+        assert_eq!(host.frame(Micros(500_000)).unwrap(), before);
     }
 
     #[test]

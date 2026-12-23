@@ -112,6 +112,19 @@ impl Preview {
         self.on_screen = None;
     }
 
+    /// Close every clip the pictures are drawn from, giving back their
+    /// memory. The view goes on showing its picture, and the next picture
+    /// drawn opens the clips it needs again.
+    pub(crate) fn close_clips(&mut self) {
+        self.cache.clear();
+    }
+
+    /// How many clips are open for the pictures now.
+    #[cfg(test)]
+    pub(crate) fn open_clips(&self) -> usize {
+        self.cache.open_clips()
+    }
+
     /// The readers playback mixes sound with.
     #[must_use]
     pub fn readers(&self) -> &ReaderFactory {

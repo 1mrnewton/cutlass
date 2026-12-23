@@ -18,9 +18,10 @@
 //!    header the scan looks [`MAX_RESYNC`] bytes ahead for the next one,
 //!    then gives up on that list.
 //!
-//! An index that is malformed, names one standard index twice, or that names a chunk outside every `movi`
-//! list, is dropped and the next source is tried; [`IndexSource`] says which
-//! one was used and [`Fallback`] why. Running out of the entry budget
+//! An index that is malformed, names one standard index twice, names a chunk
+//! outside every `movi` list, or names many times the bytes those lists hold
+//! is dropped and the next source is tried; [`IndexSource`] says which one was
+//! used and [`Fallback`] why. Running out of the entry budget
 //! ([`cutlass_container::Limits::max_index_entries`]) is an open error.
 
 use std::collections::BTreeMap;
@@ -96,7 +97,9 @@ pub(crate) fn build<R: Read + Seek>(
     let mut fallbacks = Vec::new();
     if tracks.iter().any(|track| track.super_index.is_some()) {
         let mut budget = u64::from(limits.max_index_entries);
-        match read_odml(source, tracks, layout, limits, &mut budget) {
+        match read_odml(source, tracks, layout, limits, &mut budget)
+            .and_then(|()| names_no_more_than(tracks, &layout.movi))
+        {
             Ok(()) => return Ok(finish(tracks, IndexSource::OpenDml, fallbacks, 0)),
             Err(Fail::Fatal(error)) => return Err(error),
             Err(Fail::Broken(reason)) => {
@@ -112,7 +115,9 @@ pub(crate) fn build<R: Read + Seek>(
         && let Some(first) = layout.movi.first()
     {
         let mut budget = u64::from(limits.max_index_entries);
-        match read_idx1(source, tracks, *first, at, len, &mut budget) {
+        match read_idx1(source, tracks, *first, at, len, &mut budget)
+            .and_then(|()| names_no_more_than(tracks, &layout.movi[..1]))
+        {
             Ok(()) if layout.movi.len() == 1 => {
                 return Ok(finish(tracks, IndexSource::Idx1, fallbacks, 0));
             }
@@ -133,6 +138,26 @@ pub(crate) fn build<R: Read + Seek>(
     let mut budget = u64::from(limits.max_index_entries);
     let resyncs = scan(source, tracks, &layout.movi, &mut budget)?;
     Ok(finish(tracks, IndexSource::Scan, fallbacks, resyncs))
+}
+
+/// Refuses an index whose chunks together are over twice as long as the
+/// lists they are in. Chunks do not overlap, so such an index names the same
+/// bytes again and again: 16 bytes of it would each time be a packet of up to
+/// 16 MiB, and reading a small file would not end.
+fn names_no_more_than(tracks: &[Track], movi: &[Movi]) -> Result<(), Fail> {
+    let named = tracks
+        .iter()
+        .flat_map(|track| &track.spans)
+        .fold(0_u64, |sum, span| {
+            sum.saturating_add(u64::from(span.size) + 8)
+        });
+    let held = movi.iter().fold(0_u64, |sum, movi| {
+        sum.saturating_add(movi.end.saturating_sub(movi.data()))
+    });
+    if named > held.saturating_mul(2) {
+        return Err(broken("the index names more bytes than movi holds"));
+    }
+    Ok(())
 }
 
 fn finish(

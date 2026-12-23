@@ -323,6 +323,29 @@ fn a_scan_reads_keyframes_from_the_bitstream_and_skips_rec_lists() {
 }
 
 #[test]
+fn an_index_that_names_the_same_chunks_again_and_again_falls_back_to_a_scan() {
+    let chunks = [
+        (b"00dc", vec![1; 5000], true),
+        (b"00dc", vec![2; 5000], true),
+    ];
+    let once = avi(&[mjpeg(1, 25)], &chunks, Idx1::Relative).bytes;
+    let rows = once.len() - 32;
+    // Each row again, in turn: a small file whose packets do not end.
+    let repeated = |times: usize| {
+        let mut bytes = once[..rows - 8].to_vec();
+        bytes.extend_from_slice(&chunk(b"idx1", &once[rows..].repeat(times)));
+        let size = le32(u32::try_from(bytes.len() - 8).unwrap());
+        bytes[4..8].copy_from_slice(&size);
+        bytes
+    };
+    assert_eq!(repeated(1), once);
+    let mut demux = open(&repeated(1000)).expect("open");
+    assert_eq!(demux.index_source(), IndexSource::Scan);
+    assert!(demux.fallbacks()[0].reason.contains("more bytes"));
+    assert_eq!(drain(&mut demux), drain(&mut open(&once).expect("open")));
+}
+
+#[test]
 fn an_idx1_pointing_outside_movi_falls_back_to_a_scan() {
     let mut file = interleaved_mjpeg_pcm(Idx1::Relative);
     let at = file.bytes.len() - 16 * 5 + 8;

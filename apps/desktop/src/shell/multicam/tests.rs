@@ -212,6 +212,78 @@ fn a_cut_is_captioned_from_the_sound_kept_under_it() {
 }
 
 #[test]
+fn picked_cuts_are_heard_in_one_go_and_each_gets_its_captions() {
+    let temp = Temp::new();
+    let mut desktop = made(&temp);
+    let whole = desktop.selected().unwrap().clone();
+    let clip = span(&desktop, &whole);
+    let recorder = clip.0 + angle(&desktop, 2).starts.0;
+    let at = |second: i64| cutlass_session::AngleCut {
+        at: Micros(recorder + second * SECOND),
+        angle: "angle-1".to_owned(),
+        segment_id: SegmentId::new(format!("cut-at-{second}")),
+    };
+    desktop
+        .apply(Request::CutAngles {
+            segment_id: whole.clone(),
+            cuts: vec![at(4), at(8), at(12)],
+            replace: false,
+        })
+        .unwrap();
+    let cuts = cutlass_session::cut_run(desktop.draft().unwrap(), &whole);
+    assert_eq!(cuts.len(), 4);
+    desktop.select(None);
+    for id in cuts.iter().rev() {
+        desktop.toggle_selected(id.clone());
+    }
+    assert_eq!(desktop.picked_cuts().len(), 4);
+    assert!(desktop.transcribe_enabled());
+    let heard = desktop.cuts_speech().unwrap().unwrap();
+    // The recorder is one unbroken stretch, not one for every cut.
+    assert_eq!(heard.sound.parts.len(), 1);
+    assert_eq!(heard.sound.parts[0].range.duration.0, 20 * SECOND);
+    let word = |second: i64| (recorder + second * SECOND - clip.0) / 1_000;
+    let words = cutlass_model::WordColumns {
+        text: ["one", "two", "four"].map(str::to_owned).to_vec(),
+        start_time: vec![word(1), word(5), word(13)],
+        end_time: vec![word(2), word(6), word(14)],
+        ..Default::default()
+    };
+    let before = desktop.draft().unwrap().clone();
+    desktop
+        .write_cut_captions(&heard, &words, &cutlass_session::HeardBy::default())
+        .unwrap();
+    assert_eq!(desktop.notice(), "Captioned 4 cuts");
+    let pairs = desktop.draft().unwrap().relationships.iter();
+    let mut owners: Vec<String> = pairs
+        .flat_map(|all| &all.id_to_id)
+        .map(|pair| pair.owner.to_string())
+        .collect();
+    owners.sort();
+    let mut wanted = [&cuts[0], &cuts[1], &cuts[3]].map(ToString::to_string);
+    wanted.sort();
+    assert_eq!(owners, wanted);
+    desktop.undo().unwrap();
+    assert!(desktop.draft().unwrap() == &before, "one step");
+    desktop.still_the_cuts(&heard).unwrap();
+    // One cut by itself says what the others need.
+    desktop.say_one_cut(&cuts[1]);
+    assert_eq!(
+        desktop.notice(),
+        "Captioned this cut only; pick all the cuts to caption them in one go"
+    );
+    desktop.select(Some(cuts[1].clone()));
+    desktop.set_multicam_sound(None, true).unwrap();
+    assert!(desktop.still_the_cuts(&heard).is_err());
+    desktop.undo().unwrap();
+    desktop.select(Some(cuts[1].clone()));
+    assert!(desktop.cuts_speech().unwrap().is_none());
+    desktop.toggle_selected(cuts[2].clone());
+    lock(&mut desktop, &cuts[1]);
+    assert!(desktop.cuts_speech().is_err(), "locked");
+}
+
+#[test]
 fn a_cut_with_no_sound_under_it_is_not_captioned() {
     let temp = Temp::new();
     let mut desktop = made(&temp);

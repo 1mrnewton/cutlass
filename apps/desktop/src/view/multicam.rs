@@ -757,6 +757,28 @@ mod tests {
     }
 
     #[test]
+    fn the_menu_of_several_cuts_captions_them() {
+        let temp = Temp::new();
+        let mut desktop = made(&temp);
+        let (first, second) = cut_at(&mut desktop, 10);
+        desktop.select(Some(first));
+        desktop.set_notice("");
+        let mut harness = window(desktop, Vec2::new(1280.0, 900.0));
+        harness.state_mut().0.toggle_selected(second);
+        menu(&mut harness);
+        keep(&mut harness, "multicam-cuts-menu");
+        // Panics when the row is not there.
+        let _ = row_at(&harness, "Transcript");
+        // With another clip in place of a cut there is nothing to join.
+        let shell = &mut harness.state_mut().0;
+        shell.close_clip_menu();
+        shell.select(Some(SegmentId::new("second-cut")));
+        shell.toggle_selected(SegmentId::new("other"));
+        assert_eq!(shell.selection().len(), 2);
+        assert_eq!(shell.picked_cuts().len(), 1);
+    }
+
+    #[test]
     fn a_cut_is_taken_out_from_the_menu_and_the_panel() {
         let temp = Temp::new();
         let mut desktop = made(&temp);

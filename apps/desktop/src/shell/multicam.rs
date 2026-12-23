@@ -15,6 +15,7 @@ use cutlass_speech::{LineUp, LineUpMiss, LineUpStage, Method, Take};
 use super::angle_files::FileTrouble;
 use super::{Shell, ShellError, locate};
 
+mod captions;
 pub(super) mod inside_words;
 
 /// The angles a notice names before it counts the rest.

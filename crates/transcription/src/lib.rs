@@ -21,6 +21,7 @@ mod captions;
 mod checkpoint;
 mod conformer;
 mod conformer_gpu;
+mod cuts;
 mod features;
 mod file;
 mod job;
@@ -59,6 +60,7 @@ pub use captions::{
     recaption_requests, rerun_requests, words_on_timeline,
 };
 pub use cutlass_ml::Precision;
+pub use cuts::{HeardCuts, cut_caption_requests, heard_cuts};
 pub use file::FileSource;
 pub use job::{Job, JobError};
 pub use lines::{

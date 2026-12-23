@@ -6407,6 +6407,10 @@ impl Shell {
         let Some(draft) = self.draft() else {
             return false;
         };
+        let cuts = self.picked_cuts();
+        if cuts.len() > 1 {
+            return cuts.iter().any(|cut| self.cut_sounds(cut));
+        }
         let Some(segment) = self.selected_segment() else {
             return false;
         };
@@ -6418,7 +6422,12 @@ impl Shell {
         matches!(
             draft.materials.get(segment.material_id.as_str()),
             Some(MaterialRef::Video(_) | MaterialRef::Audio(_))
-        ) || self.multicam_files(&segment.id).is_some_and(|files| {
+        ) || self.cut_sounds(&segment.id)
+    }
+
+    /// Whether the cut `segment_id` of a multi-camera clip has sound to hear.
+    fn cut_sounds(&self, segment_id: &SegmentId) -> bool {
+        self.multicam_files(segment_id).is_some_and(|files| {
             files
                 .iter()
                 .any(|file| self.file_sounds(file) != Some(false))
@@ -6444,7 +6453,8 @@ impl Shell {
     /// Hear the selected clip and place the words on a text track, lined up
     /// with that clip. One undo removes the caption. The local speech model
     /// runs as a job; the caption lands when it finishes, unless the clip
-    /// changed meanwhile.
+    /// changed meanwhile. Several cuts of multi-camera clips are heard in one
+    /// go; of other clips picked together, the last one is.
     pub fn transcribe(&mut self) -> Result<(), ShellError> {
         let choice = self.speech_choice();
         self.transcribe_as(choice.0, choice.1)
@@ -6458,13 +6468,20 @@ impl Shell {
         model: &'static cutlass_speech::model::SpeechModel,
         language: Option<String>,
     ) -> Result<(), ShellError> {
-        let clip = self.selected_speech()?;
         let language = language.filter(|code| model.multilingual() && model.hears(code));
+        if let Some(cuts) = self.cuts_speech()? {
+            return self.caption_cuts(cuts, (model, language));
+        }
+        let clip = self.selected_speech()?;
         self.hear_job(
             "Transcribe",
             clip,
             (model, language),
-            |shell, clip, words, heard| shell.write_caption(clip, words, &heard),
+            |shell, clip, words, heard| {
+                shell.write_caption(clip, words, &heard)?;
+                shell.say_one_cut(&clip.source_id);
+                Ok(())
+            },
         )
     }
 
@@ -6501,6 +6518,7 @@ impl Shell {
             "Re-run captions",
             clip,
             choice,
+            Self::still_heard,
             move |progress, clip, words, _heard| {
                 progress.stage(&format!("Translating into {language}"));
                 #[expect(
@@ -6567,18 +6585,21 @@ impl Shell {
             label,
             sound,
             choice,
+            Self::still_heard,
             |_, _, words, heard| Ok((words, heard)),
             move |shell, clip, (words, heard)| land(shell, clip, words, heard),
         )
     }
 
     /// [`Self::hear_job`] with `then` run on the job's thread after the
-    /// words are heard, such as translating them; what it makes is landed.
+    /// words are heard, such as translating them; what it makes is landed
+    /// when `still` finds the sound as it was.
     fn hear_job_then<T: Send + 'static>(
         &mut self,
         label: &str,
         sound: HeardSound,
         choice: (&'static cutlass_speech::model::SpeechModel, Option<String>),
+        still: impl FnOnce(&Shell, &HeardSound) -> Result<(), ShellError> + Send + 'static,
         then: impl FnOnce(&crate::jobs::Progress, &HeardClip, WordColumns, HeardBy) -> Result<T, String>
         + Send
         + 'static,
@@ -6612,7 +6633,7 @@ impl Shell {
                     shell.speech.replace(recognizer);
                 }
                 let made = made?;
-                shell.still_heard(&sound)?;
+                still(shell, &sound)?;
                 land(shell, &sound.clip, made)
             })
         })

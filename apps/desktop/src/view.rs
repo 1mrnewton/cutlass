@@ -8312,6 +8312,13 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
             shell.compound_selected(),
         )
     };
+    let with_transcript;
+    let entries = if shell.picked_cuts().len() > 1 {
+        with_transcript = crate::menu::with_transcript(entries);
+        &with_transcript
+    } else {
+        entries
+    };
     // Edit effects picks the clip's one effect, or opens a row for each
     // when it has several. The rows are made for this frame.
     let effects = shell.clip_effects();

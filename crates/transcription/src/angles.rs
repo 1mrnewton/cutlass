@@ -218,7 +218,7 @@ pub fn words_of_parts(sound: &HeardSound, heard: Vec<(usize, WordColumns)>) -> W
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use cutlass_model::{Angle, MaterialAudio, MaterialDraft, Multicam, Track, TrackType};
 
     use super::*;
@@ -226,7 +226,7 @@ mod tests {
     /// A multi-camera clip of a camera from 0 and a recorder from 2 s,
     /// whose file is heard from its first second, cut at 4 s and at 6 s of
     /// 10 and set 1 s into the timeline.
-    fn draft(follow: bool) -> Draft {
+    pub(crate) fn draft(follow: bool) -> Draft {
         let mut inside = Draft::empty("inside");
         inside.tracks.clear();
         for (id, start, from) in [("camera", 0, 0), ("recorder", 2_000_000, 1_000_000)] {

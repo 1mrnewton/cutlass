@@ -102,6 +102,21 @@ pub fn with_children<'a>(
         .collect()
 }
 
+/// `entries` with a row that captions the picked cuts of a multi-camera clip
+/// after Sync.
+#[must_use]
+pub fn with_transcript<'a>(entries: &[Entry<'a>]) -> Vec<Entry<'a>> {
+    let mut rows = entries.to_vec();
+    let sync = rows
+        .iter()
+        .position(|row| matches!(row, Entry::Item(item) if item.id == SYNC_ID));
+    rows.insert(
+        sync.map_or(rows.len(), |at| at + 1),
+        done("transcript", "Transcript", ""),
+    );
+    rows
+}
+
 const SEP: Entry<'static> = Entry::Separator;
 
 const COPY: Entry<'static> = done("copy", "Copy", "⌘C");
@@ -111,7 +126,8 @@ const PASTE_ATTRIBUTES: Entry<'static> = done("paste-attributes", "Paste attribu
 const DELETE: Entry<'static> = done("delete", "Delete", "⌫");
 const DEACTIVATE: Entry<'static> = done("deactivate", "Deactivate clip", "V");
 const REPLACE_SOUND: Entry<'static> = done("replace", "Replace", "");
-const SYNC: Entry<'static> = done("sync", "Sync video and audio", "");
+const SYNC_ID: &str = "sync";
+const SYNC: Entry<'static> = done(SYNC_ID, "Sync video and audio", "");
 const COMPOUND: Entry<'static> = done("compound", "Create compound clip (subproject)", "⌥G");
 const MULTICAM: Entry<'static> = done("multicam", "Create multi-camera clip", "");
 const SAVE_PRESET: Entry<'static> = done("save-preset", "Save preset", "");
@@ -1570,6 +1586,17 @@ mod tests {
                     labels(menu)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn picked_cuts_can_be_captioned_together() {
+        for entries in [MULTI, MULTI_SOUND, MULTI_COMPOUND, MULTI_SOUND_COMPOUND] {
+            let mut rows = ids(entries);
+            assert!(!rows.contains(&"transcript"));
+            let sync = rows.iter().position(|id| *id == "sync").unwrap();
+            rows.insert(sync + 1, "transcript");
+            assert_eq!(ids(&with_transcript(entries)), rows);
         }
     }
 

@@ -128,10 +128,22 @@ pub fn caption_requests(
     heard: &HeardBy,
     fresh: &mut dyn FnMut(&str) -> String,
 ) -> Result<Vec<Request>, HeardMiss> {
-    let lines = lines_on_clip(clip, &words)?;
     let track_id =
         caption_row(draft, &clip.target).unwrap_or_else(|| TrackId::new(fresh("captions")));
-    Ok(lines
+    caption_requests_on(&track_id, clip, &words, face, heard, fresh)
+}
+
+/// [`caption_requests`] on the row `track_id`, which is made when it is not
+/// there.
+pub(crate) fn caption_requests_on(
+    track_id: &TrackId,
+    clip: &HeardClip,
+    words: &WordColumns,
+    face: &str,
+    heard: &HeardBy,
+    fresh: &mut dyn FnMut(&str) -> String,
+) -> Result<Vec<Request>, HeardMiss> {
+    Ok(lines_on_clip(clip, words)?
         .into_iter()
         .map(|(span, words)| Request::AddCaption {
             source_id: clip.source_id.clone(),

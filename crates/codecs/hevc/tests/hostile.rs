@@ -4,7 +4,8 @@
 //! `wavefront-slices.hevc` is one 64x320 picture of FFmpeg's `testsrc2` from
 //! libx265 with 16x16 CTBs, wavefronts and four slices, and
 //! `wavefront-broken-row.hevc` one of 416x240 with one slice and one bit of
-//! its data flipped.
+//! its data flipped. `far-long-term.hevc` was built by hand, its slice
+//! data random bytes.
 
 // Test-only code, so the helpers may unwrap and panic like the tests.
 #[cfg(test)]
@@ -140,6 +141,30 @@ mod hostile {
             assert!(
                 matches!(errors[..], [CodecError::Malformed { .. }]),
                 "{split:?}: {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_term_picture_further_off_than_32_bits_does_not_overflow() {
+        // Each picture is its own packet, with the parameter sets again.
+        let mut packets: Vec<Vec<u8>> = Vec::new();
+        for nal in nals(include_bytes!("fixtures/far-long-term.hevc")) {
+            if (nal[4] >> 1) & 0x3f == 33 {
+                packets.push(Vec::new());
+            }
+            packets
+                .last_mut()
+                .expect("a parameter set first")
+                .extend(nal);
+        }
+        assert_eq!(packets.len(), 7);
+        let (_, errors) = decode(&packets, 2, None);
+        // What a panic in a picture's job is reported as.
+        for error in errors {
+            assert!(
+                !matches!(error, CodecError::Malformed { what, .. } if what == "picture decode stopped"),
+                "{error:?}"
             );
         }
     }

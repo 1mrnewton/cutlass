@@ -66,7 +66,9 @@ import UIKit
 /// - `readings`: a value on screen stays as read when many more are read, and
 ///   one let go is read again when it is shown again.
 /// - `targets`: each button of the row under the picture is 44 points or more
-///   each way, none lies over another, and Play stays in the middle. Upright,
+///   each way, none lies over another, and Play stays in the middle; the
+///   grip under it has 20 points of its own and asks for no finger outside
+///   them; Play over the full screen picture is 44 points each way. Upright,
 ///   on a phone 402 points wide or more.
 /// - `largetext`: the clock and Play stay apart, and in Basic the sliders'
 ///   names and values are shown whole. Launch it also with
@@ -487,24 +489,41 @@ enum ScreenBench {
                 expect(button.frame.width > 43.9 && button.frame.height > 43.9, "\(button.name) is 44 by 44")
             }
             apart(parts)
-            // The grip under the row takes fingers a little outside itself,
-            // and its frame here is that whole area.
+            // The area iOS reports for the grip is where it asks for
+            // fingers, which is not where it gets them: the strip under it
+            // is drawn later and takes what lies over it, and the row's
+            // buttons must keep what is theirs. So the height counted is
+            // of the grip as laid out, and the area may not leave it.
             let grip = find { $0.accessibilityLabel == "Timeline height" }
                 .flatMap { grip in top.map { place(grip, in: $0.window) } }
-            expect(grip != nil, "\(name): the grip is there")
-            if let grip {
-                say("the grip takes fingers in \(text(grip))")
+            let laid = Built.frames["grip"], strip = Built.frames["strip"]
+            expect(grip != nil && laid != nil && strip != nil, "\(name): the grip and the strip are there")
+            if let grip, let laid, let strip {
+                say("the grip asks for fingers in \(text(grip)), is laid out in \(text(laid)), the strip in \(text(strip))")
                 for button in buttons {
                     let lost = button.frame.intersection(grip)
                     expect(lost.isNull || lost.height < 0.5,
                            "all of \(button.name) is its own: the grip takes its lowest \(lost.isNull ? 0 : lost.height) points")
                 }
-                expect(grip.height >= 20, "the grip takes fingers over \(grip.height) points")
+                let under = grip.intersection(strip)
+                expect(under.isNull || under.height < 0.5,
+                       "the grip asks for none of the strip, which would take it: \(under.isNull ? 0 : under.height) points")
+                expect(laid.height >= 20, "the grip itself is \(laid.height) points high")
+                expect(abs(laid.maxY - strip.minY) < 0.5, "and the strip begins where it ends")
             }
             let middle = parts.first { $0.name == "Play" }?.frame.midX ?? 0
             expect(abs(middle - (top?.window.bounds.midX ?? 0)) < 0.6, "Play is in the middle: \(middle)")
             await picture("targets-\(count)")
         }
+        // Play over the full screen picture: a miss there hides the controls.
+        _ = find { $0.accessibilityLabel == "Full screen" }?.accessibilityActivate()
+        await nap(1.5)
+        let play = find { $0.accessibilityLabel == "Play" && $0.accessibilityTraits.contains(.button) }
+            .flatMap { play in top.map { place(play, in: $0.window) } }
+        expect(find { $0.accessibilityLabel == "Exit full screen" } != nil, "the picture fills the screen")
+        say("Play over the full screen picture \(play.map(text) ?? "is not there")")
+        expect((play?.width ?? 0) > 43.9 && (play?.height ?? 0) > 43.9, "Play there is 44 by 44")
+        await picture("targets-full")
     }
 
     private static func text(_ frame: CGRect) -> String {

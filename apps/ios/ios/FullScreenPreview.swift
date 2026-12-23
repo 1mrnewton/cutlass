@@ -54,7 +54,9 @@ struct FullScreenPreview: View {
         let duration = Double(max(model.durationUs, 1))
         return HStack(spacing: 12) {
             Button { model.togglePlay() } label: {
-                HugeIcon(model.isPlaying ? "pause" : "play", size: 24)
+                // A miss beside a bare icon is the screen's tap, which
+                // hides the controls.
+                HugeIcon(model.isPlaying ? "pause" : "play", size: 24).fingerSized()
             }
             .accessibilityLabel(model.isPlaying ? "Pause" : "Play")
             Text(clock(timeUs: Int64(dragging ?? Double(model.playheadUs))))

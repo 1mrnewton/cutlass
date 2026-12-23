@@ -386,6 +386,7 @@ struct EditorScreen: View {
                 .frame(maxHeight: .infinity)
                 .background(Color(white: 0.09))
                 .onGeometryChange(for: CGFloat.self, of: \.size.height) { timelineShown = $0 }
+                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { Built.laid("strip", $0) }
                 .editorPart(.strip)
             bottom
         }
@@ -453,9 +454,13 @@ struct EditorScreen: View {
         Capsule()
             .fill(Color(white: resizeFrom == nil ? 0.32 : 0.6))
             .frame(width: 36, height: 4)
-            .frame(maxWidth: .infinity, minHeight: 14)
+            // 20 points of its own for a finger. It reaches nowhere outside
+            // them: above, the row's buttons end, and a tap low on Undo was
+            // the grip's; under it the strip, drawn later, takes the touch.
+            .frame(maxWidth: .infinity, minHeight: 20)
             .background(Color(white: 0.09))
-            .contentShape(GripArea())
+            .contentShape(Rectangle())
+            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { Built.laid("grip", $0) }
             .gesture(
                 DragGesture(minimumDistance: 2, coordinateSpace: .global)
                     .onChanged { drag in
@@ -479,15 +484,6 @@ struct EditorScreen: View {
                 resizePreview(to: previewShown + step)
                 Self.keptPreviewHeight = previewHeight
             }
-    }
-
-    /// Where a finger takes the grip: the grip and a little of the strip
-    /// under it. Never above it, where the buttons of the row over it end: a
-    /// tap low on Undo was the grip's, and two of them its double tap.
-    private struct GripArea: Shape {
-        func path(in rect: CGRect) -> Path {
-            Path(CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height + 6))
-        }
     }
 
     /// Give the preview `height`, kept so neither it nor the timeline gets

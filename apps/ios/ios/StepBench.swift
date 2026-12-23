@@ -12,7 +12,16 @@ enum Built {
     static var templates = 0
     /// The clips each row of the strip was last built with.
     static var clips: [String: Int] = [:]
+    /// Where parts of the editor were last laid out, on the screen.
+    static var frames: [String: CGRect] = [:]
     #endif
+
+    /// The editor laid `part` out in `frame`, of the screen.
+    @inline(__always) static func laid(_ part: String, _ frame: CGRect) {
+        #if DEBUG
+        frames[part] = frame
+        #endif
+    }
 
     /// Launched with `-cutlassEveryClip`, a Debug build's strip builds the
     /// clips out of sight too, to compare.

@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 use cutlass_ai::clean_voice::fits;
 use cutlass_encode::EncodeFactory;
 use cutlass_eval::{
-    EnhanceAsk, FacesAsk, MissingMatte, ReaderFactory, RelightAsk, RemoveAsk, VoiceAsk, kept_faces,
-    made_matte, missing_copies, missing_depths, missing_faces, missing_mattes, missing_removed,
-    missing_voices,
+    EnhanceAsk, FacesAsk, MediaFile, MissingMatte, ReaderFactory, RelightAsk, RemoveAsk, VoiceAsk,
+    kept_faces, made_matte, media_files, missing_copies, missing_depths, missing_faces,
+    missing_mattes, missing_removed, missing_voices,
 };
 use cutlass_model::{Draft, SegmentId, TimeRange};
 use cutlass_store::{find_enhanced, find_relight, find_removed};
@@ -26,6 +26,42 @@ use crate::jobs::Progress;
 
 /// Why a clip lacks something nothing says more about.
 const NOT_MADE: &str = "it could not be made";
+
+/// What is wrong with a clip whose file is not there, to read before the
+/// clip's name: it draws nothing and is silent.
+const NOTHING_PLAYS: &str = "nothing plays in";
+/// And with one whose file went or changed while it was read.
+const MAY_BE_BROKEN: &str = "the picture or the sound may be broken in";
+
+/// A file's size and when it was last written, to tell whether it changed.
+type Stamp = (u64, Option<std::time::SystemTime>);
+
+/// `path`'s stamp, or `None` when no file is there.
+fn stamp(path: &Path) -> Option<Stamp> {
+    let meta = std::fs::metadata(path)
+        .ok()
+        .filter(std::fs::Metadata::is_file)?;
+    Some((meta.len(), meta.modified().ok()))
+}
+
+/// The files `draft` plays in the pictures of `pictures` and the sound of
+/// `sounds`, each clip once.
+fn played_files(
+    draft: &Draft,
+    root: Option<&Path>,
+    pictures: &[&TimeRange],
+    sounds: &[&TimeRange],
+) -> Vec<MediaFile> {
+    let mut files: Vec<MediaFile> = Vec::new();
+    for range in pictures.iter().chain(sounds) {
+        for file in media_files(draft, root, Some(range)) {
+            if !files.contains(&file) {
+                files.push(file);
+            }
+        }
+    }
+    files
+}
 
 /// One thing a clip lacks, by the clip's id.
 #[derive(Clone, Debug, PartialEq)]
@@ -160,6 +196,11 @@ impl Shell {
         sounds: &[&TimeRange],
     ) -> (Vec<Lacked>, Unmade) {
         let (mut wanted, mut unmade) = (Vec::new(), Unmade::default());
+        for file in played_files(draft, self.path.as_deref(), pictures, sounds) {
+            if file.is_missing() {
+                unmade.add_file(&file, NOTHING_PLAYS, "its file is missing");
+            }
+        }
         let Some(root) = self.path.as_deref() else {
             return (wanted, unmade);
         };
@@ -222,10 +263,15 @@ impl Shell {
         sounds: &[&TimeRange],
     ) -> ExportMakes {
         let (wanted, unmade) = self.wanted(draft, pictures, sounds);
+        let watched = played_files(draft, self.path.as_deref(), pictures, sounds)
+            .into_iter()
+            .filter_map(|file| Some((stamp(&file.path)?, file)))
+            .collect();
         ExportMakes {
             maker: self.path.clone().map(|root| self.maker(root)),
             wanted,
             unmade,
+            watched,
             made: false,
             failed: Vec::new(),
         }
@@ -285,6 +331,9 @@ pub(super) struct ExportMakes {
     maker: Option<Maker>,
     pub(super) wanted: Vec<Lacked>,
     pub(super) unmade: Unmade,
+    /// The files the export plays that were there when it started, each as
+    /// it was then.
+    watched: Vec<(Stamp, MediaFile)>,
     made: bool,
     failed: Vec<String>,
 }
@@ -313,10 +362,25 @@ impl ExportMakes {
 
     /// Keep what the export found: what failed is not tried again, and the
     /// preview draws with what was made. The clips it was written without.
-    pub(super) fn land(self, shell: &mut Shell) -> Unmade {
+    pub(super) fn land(mut self, shell: &mut Shell) -> Unmade {
         shell.matte_failed.extend(self.failed);
         if self.made {
             shell.redraw_preview();
+        }
+        // A file that went or changed while the export read it: what was
+        // written from it cannot be trusted, and nothing else says so.
+        for (before, file) in &self.watched {
+            let reason = match stamp(&file.path) {
+                None => "its file was moved or deleted during the export",
+                Some(after) if after != *before => "its file changed during the export",
+                Some(_) => continue,
+            };
+            cutlass_logger::warn!(
+                "export: clip {}: {reason}: {}",
+                file.segment_id.as_str(),
+                file.path.display()
+            );
+            self.unmade.add_file(file, MAY_BE_BROKEN, reason);
         }
         self.unmade
     }
@@ -327,6 +391,8 @@ impl ExportMakes {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Unmade {
     parts: Vec<Without>,
+    /// The clips whose file is gone or changed, read after the rest.
+    files: Vec<Without>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -341,21 +407,38 @@ struct Without {
 impl Unmade {
     /// Name `lacked`'s clip, played without it because of `reason`.
     pub(super) fn add(&mut self, lacked: &Lacked, reason: &str) {
-        let without = lacked.ask.without();
-        match self.parts.iter_mut().find(|part| part.what == without) {
-            Some(part) if part.clips.contains(&lacked.segment_id) => {}
-            Some(part) => part.clips.push(lacked.segment_id.clone()),
-            None => self.parts.push(Without {
-                what: without,
-                clips: vec![lacked.segment_id.clone()],
-                reason: reason.to_owned(),
-            }),
-        }
+        name(
+            &mut self.parts,
+            lacked.ask.without(),
+            &lacked.segment_id,
+            reason,
+        );
+    }
+
+    /// Name the clip that plays `file`: `what` is wrong with it, because of
+    /// `reason`, which the file's place follows.
+    fn add_file(&mut self, file: &MediaFile, what: &str, reason: &str) {
+        let reason = format!("{reason}: {}", file.path.display());
+        name(&mut self.files, what.to_owned(), &file.segment_id, &reason);
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.parts.is_empty()
+        self.parts.is_empty() && self.files.is_empty()
+    }
+}
+
+/// Put `clip` with the others of `parts` that have `without` wrong with
+/// them, or start that part with `reason`.
+fn name(parts: &mut Vec<Without>, without: String, clip: &SegmentId, reason: &str) {
+    match parts.iter_mut().find(|part| part.what == without) {
+        Some(part) if part.clips.contains(clip) => {}
+        Some(part) => part.clips.push(clip.clone()),
+        None => parts.push(Without {
+            what: without,
+            clips: vec![clip.clone()],
+            reason: reason.to_owned(),
+        }),
     }
 }
 
@@ -364,6 +447,7 @@ impl std::fmt::Display for Unmade {
         let parts: Vec<String> = self
             .parts
             .iter()
+            .chain(&self.files)
             .map(|part| {
                 let clips = super::offscreen::named(&part.clips);
                 format!("{} {clips} ({})", part.what, part.reason)
@@ -373,5 +457,7 @@ impl std::fmt::Display for Unmade {
     }
 }
 
+#[cfg(test)]
+mod media_tests;
 #[cfg(test)]
 mod tests;

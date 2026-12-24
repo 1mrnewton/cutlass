@@ -270,16 +270,54 @@ pub fn duplicate_project(path: &Path) -> Result<PathBuf, StoreError> {
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(io_error(&copy, &error)),
         }
-        // Windows does not move a folder over one that is there.
-        #[cfg(windows)]
-        let _ = fs::remove_dir(&copy);
-        if let Err(error) = fs::rename(&whole, &copy) {
-            let _ = fs::remove_dir(&copy);
-            return Err(io_error(&copy, &error));
+        match move_over_claim(&whole, &copy) {
+            Ok(true) => return Ok(copy),
+            // Another copy has the name: on to the next.
+            Ok(false) => {}
+            Err(error) => return Err(io_error(&copy, &error)),
         }
-        return Ok(copy);
     }
     Err(no_free_name(root))
+}
+
+/// Move the finished copy `whole` over `claim`, the empty folder made to
+/// claim its name, so the name is never free for another copy to take.
+/// `false` when another copy has the name after all, as can happen only
+/// where Windows has the claim removed first: `whole` is then still where
+/// it was.
+fn move_over_claim(whole: &Path, claim: &Path) -> std::io::Result<bool> {
+    match fs::rename(whole, claim) {
+        Ok(()) => Ok(true),
+        #[cfg(windows)]
+        Err(error) => move_to_freed(whole, claim, error),
+        #[cfg(not(windows))]
+        Err(error) => {
+            let _ = fs::remove_dir(claim);
+            Err(error)
+        }
+    }
+}
+
+/// [`move_over_claim`] where Windows does not move a folder over one that
+/// is there, as on a FAT drive, and failed with `error`: the claim is
+/// removed first. The name is free for that moment, so another copy may
+/// claim it, and this one then goes on to the next name.
+#[cfg(windows)]
+fn move_to_freed(whole: &Path, claim: &Path, error: std::io::Error) -> std::io::Result<bool> {
+    if fs::remove_dir(claim).is_err() {
+        // Another copy moved over the claim is told from the claim by the
+        // files in it, as Windows may say only that access is denied. A
+        // claim that is still there ends the copy: going on would leave
+        // one at every name.
+        let taken = fs::read_dir(claim).is_ok_and(|mut inside| inside.next().is_some());
+        return if taken { Ok(false) } else { Err(error) };
+    }
+    match fs::rename(whole, claim) {
+        Ok(()) => Ok(true),
+        // The claim was removed, so what is there now is another copy's.
+        Err(_) if claim.symlink_metadata().is_ok() => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// The folder in the projects folder that copies are made in. It holds no
@@ -531,6 +569,46 @@ mod tests {
                 .collect();
         assert_eq!(copies.len(), 8);
         assert_eq!(list_projects(&temp.path).len(), 72);
+    }
+
+    /// Where Windows does not move a folder over one that is there, the
+    /// claim is removed before the move and the name is free for a moment:
+    /// a copy that loses it there goes on to the next name.
+    #[cfg(windows)]
+    #[test]
+    fn copies_moved_to_names_freed_at_once_each_get_their_own_folder() {
+        let temp = Temp::new();
+        let refused = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let next = AtomicU64::new(0);
+        let copy = || {
+            let mark = next.fetch_add(1, Ordering::Relaxed);
+            let whole = temp.path.join(format!(".whole {mark}"));
+            fs::create_dir(&whole).unwrap();
+            fs::write(whole.join("draft_info.json"), mark.to_string()).unwrap();
+            (1..1_000)
+                .find_map(|index| {
+                    let claim = temp.path.join(format!("copy {index}"));
+                    fs::create_dir(&claim).ok()?;
+                    super::move_to_freed(&whole, &claim, refused())
+                        .unwrap()
+                        .then_some(claim)
+                })
+                .unwrap()
+        };
+        let made: Vec<PathBuf> = (0..8).flat_map(|_| at_once(copy)).collect();
+        let marks: std::collections::BTreeSet<_> = made
+            .iter()
+            .map(|copy| fs::read_to_string(copy.join("draft_info.json")).unwrap())
+            .collect();
+        assert_eq!(marks.len(), 64, "a copy was moved over another");
+        assert_eq!(shown(&temp.path).len(), 64, "a claim was left behind");
+
+        // A name another copy has whole is left to it.
+        let whole = temp.path.join(".whole late");
+        fs::create_dir(&whole).unwrap();
+        assert!(!super::move_to_freed(&whole, &made[0], refused()).unwrap());
+        assert!(whole.is_dir());
+        assert!(made[0].join("draft_info.json").is_file());
     }
 
     struct Temp {

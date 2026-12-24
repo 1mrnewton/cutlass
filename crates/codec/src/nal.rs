@@ -33,9 +33,12 @@ pub struct HevcConfig {
 
 /// Private envelope for HEVC parameter sets this crate writes.
 ///
-/// A real `hvcC` still parses through [`hevc_config`]. This envelope is what
-/// the Apple encoder attaches when it has the NAL units and not the profile
-/// fields a full configuration record needs.
+/// A real `hvcC` still parses through [`hevc_config`], which refuses this
+/// envelope. The Apple decoder builds one for a stream whose parameter sets
+/// come in band, and [`read_hevc_sets`] takes one from a file an earlier
+/// build exported. No encoder attaches it: a file holds what its encoder
+/// hands out, and no other player reads the envelope, so an encoder hands
+/// out [`write_hevc_config`].
 pub const HEVC_ENVELOPE: &[u8; 4] = b"HVCC";
 
 /// Split a buffer on 3-byte and 4-byte start codes.

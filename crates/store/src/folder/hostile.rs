@@ -234,13 +234,15 @@ fn opening_and_saving_writes_through_no_planted_link() {
     plant();
     let opened = open(&root).unwrap();
     assert_eq!(fs::read(&startup).unwrap(), b"mine", "opening");
+    // A save writes only the files that changed since.
+    let used = planted.map(|name| !root.join(name).is_symlink());
     plant();
     opened
         .folder
         .save_with_history(&root, Some(&Value::Null))
         .unwrap();
     assert_eq!(fs::read(&startup).unwrap(), b"mine", "saving");
-    for name in planted {
-        assert!(!root.join(name).is_symlink(), "{name} was not used");
+    for (name, used) in planted.into_iter().zip(used) {
+        assert!(used || !root.join(name).is_symlink(), "{name} was not used");
     }
 }

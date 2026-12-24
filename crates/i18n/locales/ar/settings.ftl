@@ -220,6 +220,9 @@ settings-remove = إزالة
 # en: a1733440
 settings-server-add = إضافة خادم
 
+# en: a9de2362
+settings-server-use = استخدام هذا الخادم
+
 # en: d01c5e56
 settings-skills = مجلدات المهارات
 

@@ -44,6 +44,10 @@ pub const EXPORT_LOG: &str = "export_log";
 pub const CHECK_UPDATES: &str = "check_updates";
 pub const CLEAR_HISTORY: &str = "clear_history";
 
+/// Quit in the macOS app menu while an export runs.
+#[cfg(target_os = "macos")]
+const QUIT: &str = "quit";
+
 /// The menus, in order. The app menu of macOS (About, Hide, Quit) comes
 /// before them there.
 pub const MENUS: &[Menu] = &[
@@ -100,6 +104,15 @@ pub const MENUS: &[Menu] = &[
             item("paste_attributes", Label::Id("action-paste-attributes")),
             None,
             item("speed_curves", Label::Id("action-speed-curves")),
+        ],
+    },
+    Menu {
+        id: "timeline",
+        title: Label::Id("menu-timeline"),
+        items: &[
+            item("zoom_in", Label::Id("menu-zoom-in")),
+            item("zoom_out", Label::Id("menu-zoom-out")),
+            item("zoom_fit", Label::Id("menu-zoom-fit")),
         ],
     },
     Menu {
@@ -175,7 +188,7 @@ pub fn is_window_command(id: &str) -> bool {
 
 /// A key binding from the settings, such as `primary+shift+s`, as the menu
 /// bar writes its keys: `cmd+shift+s`. The settings' `delete` is the
-/// Backspace key.
+/// Backspace key, and only the number pad's plus is written `+` there.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn accelerator(chord: &str) -> String {
     chord
@@ -183,6 +196,7 @@ fn accelerator(chord: &str) -> String {
         .map(|part| match part {
             "primary" => "cmd",
             "delete" => "backspace",
+            "plus" => "numadd",
             other => other,
         })
         .collect::<Vec<_>>()
@@ -241,6 +255,16 @@ pub struct Native {
     items: Vec<(&'static str, muda::MenuItem, String)>,
     /// All that has a name, for [`Native::rename`].
     names: Vec<(Label<'static>, Named)>,
+    /// The app menu, whose last item quits.
+    app: muda::Submenu,
+    /// The system's Quit, which ends the app at once.
+    quits: muda::PredefinedMenuItem,
+    /// The Quit in its place while quitting would lose something.
+    asks: muda::MenuItem,
+    /// `asks` is the one in the menu.
+    asking: bool,
+    /// `asks` was chosen.
+    quit: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The menus show keys only once AppKit leaves key presses to the
     /// window; until then an item with keys would take them.
     keys_shown: bool,
@@ -266,6 +290,11 @@ impl Native {
         let settings = Label::Id("menu-settings");
         let settings_row = MenuItem::with_id(SETTINGS, title(settings), true, None);
         names.push((settings, Named::Row(settings_row.clone())));
+        // Two rows of one name, of which the menu holds one at a time.
+        let quit_label = Label::Id("menu-app-quit");
+        let quits = system(&mut names, quit_label, PredefinedMenuItem::quit);
+        let asks = MenuItem::with_id(QUIT, title(quit_label), true, "cmd+q".parse().ok());
+        names.push((quit_label, Named::Row(asks.clone())));
         app.append_items(&[
             &system(&mut names, Label::Id("menu-app-about"), |text| {
                 PredefinedMenuItem::about(text, Some(about))
@@ -295,11 +324,7 @@ impl Native {
                 PredefinedMenuItem::show_all,
             ),
             &PredefinedMenuItem::separator(),
-            &system(
-                &mut names,
-                Label::Id("menu-app-quit"),
-                PredefinedMenuItem::quit,
-            ),
+            &quits,
         ])
         .ok()?;
         bar.append(&app).ok()?;
@@ -343,8 +368,14 @@ impl Native {
         window.set_as_windows_menu_for_nsapp();
         bar.init_for_nsapp();
         let (sender, chosen) = std::sync::mpsc::channel();
+        let quit = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let chose_quit = std::sync::Arc::clone(&quit);
         muda::MenuEvent::set_event_handler(Some(move |event: muda::MenuEvent| {
-            let _ = sender.send(event.id().0.clone());
+            if event.id().0 == QUIT {
+                chose_quit.store(true, std::sync::atomic::Ordering::Relaxed);
+            } else {
+                let _ = sender.send(event.id().0.clone());
+            }
             wake();
         }));
         Some(Self {
@@ -352,6 +383,11 @@ impl Native {
             chosen,
             items,
             names,
+            app,
+            quits,
+            asks,
+            asking: false,
+            quit,
             keys_shown: keys_left_to_the_window(),
         })
     }
@@ -374,6 +410,29 @@ impl Native {
     #[must_use]
     pub fn shows_keys(&self) -> bool {
         self.keys_shown
+    }
+
+    /// With `ask`, Quit in the app menu is told to the window, by
+    /// [`Self::quit_chosen`], for it to ask first; without, it is the
+    /// system's own, which ends the app at once. Quit in the Dock always is.
+    pub fn ask_before_quit(&mut self, ask: bool) {
+        if ask == self.asking {
+            return;
+        }
+        self.asking = ask;
+        let (goes, comes): (&dyn muda::IsMenuItem, &dyn muda::IsMenuItem) = if ask {
+            (&self.quits, &self.asks)
+        } else {
+            (&self.asks, &self.quits)
+        };
+        if let Err(error) = self.app.append(comes).and_then(|()| self.app.remove(goes)) {
+            cutlass_logger::warn!("the Quit menu item: {error}");
+        }
+    }
+
+    /// Whether the Quit that asks was chosen since the last call.
+    pub fn quit_chosen(&self) -> bool {
+        self.quit.swap(false, std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Show each item's keys from `keys_for`, the settings' bindings. Only

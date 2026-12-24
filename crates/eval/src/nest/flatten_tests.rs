@@ -19,7 +19,7 @@ use cutlass_session::{Request, Session};
 use crate::frame::{Snapshot, frame};
 use crate::heard::{ClipAsk, Heard};
 use crate::media::OpenClips;
-use crate::{MixWindow, audio_slice};
+use crate::{MixWindow, Nests, audio_slice_kept};
 
 const S: i64 = 1_000_000;
 const WIDTH: u32 = 64;
@@ -303,11 +303,12 @@ fn looks_the_same(before: &Draft, after: &Draft) {
 /// All of `draft`'s sound, in windows of `frames`.
 fn mixed(draft: &Draft, readers: &ReaderFactory, frames: u32) -> Vec<f32> {
     let mut heard = Heard::new();
+    let mut nests = Nests::new();
     let mut all: Vec<f32> = Vec::new();
     let length = draft.duration.0 * i64::from(RATE) / S;
     while i64::try_from(all.len()).unwrap() < length * 2 {
         let done = i64::try_from(all.len()).unwrap() / 2;
-        let mixed = audio_slice(
+        let mixed = audio_slice_kept(
             &Snapshot::new(draft),
             Micros(done * S / i64::from(RATE)),
             MixWindow {
@@ -316,6 +317,7 @@ fn mixed(draft: &Draft, readers: &ReaderFactory, frames: u32) -> Vec<f32> {
                 frames,
             },
             ClockKind::Export,
+            &mut nests,
             |segment, time, frames, rate| {
                 heard.clip(ClipAsk {
                     readers,

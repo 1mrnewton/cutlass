@@ -7,6 +7,18 @@ menu-edit = 編集
 # en: f4358b9c
 menu-clip = クリップ
 
+# en: 2f901b01
+menu-timeline = タイムライン
+
+# en: de07d890
+menu-zoom-in = 拡大
+
+# en: 4ba6f735
+menu-zoom-out = 縮小
+
+# en: 76ea1c79
+menu-zoom-fit = 全体を表示
+
 # en: eedf7f1f
 menu-playback = 再生
 

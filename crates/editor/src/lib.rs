@@ -46,6 +46,7 @@ mod media_place;
 mod multicam;
 mod other_names;
 mod pen;
+mod preset_file;
 mod project_choices;
 mod reorder;
 mod ripple;
@@ -149,7 +150,7 @@ pub use group_move::{
     plan_move_between_with, plan_move_with,
 };
 pub use hit::{BadScale, Hit, Pointer, TimelineScale, hit_test};
-pub use inside::with_inside;
+pub use inside::{try_with_inside, with_inside};
 pub use inspector::{
     BACKGROUND_ALPHA_START, BACKGROUND_ROUND_START, CURVE_START, GLOW_RANGE_START,
     GLOW_STRENGTH_START, LetterCase, OUTLINE_START, Panel, RAYS_RANGE_START, RAYS_STRENGTH_START,
@@ -183,6 +184,7 @@ pub use pen::{
     FREEHAND_TOLERANCE, PEN_DRAG_MIN, PenPath, PenPress, STROKE_COLORS, STROKE_WIDTHS, freehand,
     stroke_requests,
 };
+pub use preset_file::{read_preset_file, write_preset_file};
 pub use project_choices::{
     COLOR_SPACES, PROJECT_RATES, PROJECT_RATIOS, PROJECT_RESOLUTIONS, ProjectSettings,
     color_space_name, is_drop_rate, next_canvas, next_color_space, next_rate, project_canvas,

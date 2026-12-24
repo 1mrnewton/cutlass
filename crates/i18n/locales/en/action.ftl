@@ -88,3 +88,9 @@ action-paste-attributes = Paste attributes
 action-speed-curves = Show variable speed animation
 # Settings only. Opens the settings window.
 action-settings = Settings
+# Settings only, in the shortcut list. Makes the timeline show less time, larger.
+action-zoom-in = Zoom in on the timeline
+# Settings only, in the shortcut list. Makes the timeline show more time, smaller.
+action-zoom-out = Zoom out of the timeline
+# Settings only, in the shortcut list. Shows the whole timeline at once.
+action-zoom-fit = Fit the timeline

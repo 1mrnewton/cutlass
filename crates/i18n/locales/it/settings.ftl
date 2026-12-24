@@ -220,6 +220,9 @@ settings-remove = Rimuovi
 # en: a1733440
 settings-server-add = Aggiungi server
 
+# en: a9de2362
+settings-server-use = Usa questo server
+
 # en: d01c5e56
 settings-skills = Cartelle delle abilità
 

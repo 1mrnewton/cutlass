@@ -1,5 +1,6 @@
 Processing
 Stabilize
+camera {:?}
 only a video clip can be steadied
 only a video clip can be steadied
 save the project before steadying a clip

@@ -863,3 +863,23 @@ fn an_export_or_a_look_that_shows_a_grouped_clip_uncut_names_it() {
     assert_eq!(shell.look(None, None).unwrap().missing, "");
     let _ = std::fs::remove_dir_all(&temp);
 }
+
+#[test]
+fn a_held_slider_looks_for_missing_mattes_only_once_it_is_let_go() {
+    let (mut shell, temp) = open("held");
+    shell.poll_job();
+    let before = shell.matte_swept;
+    assert_eq!(before, shell.revision(), "looked for as the project opened");
+    shell.select(Some("v".into()));
+    shell.hold_edits(true);
+    for opacity in [0.9, 0.8, 0.7] {
+        shell.set_opacity(opacity).unwrap();
+        shell.poll_job();
+        assert_ne!(shell.revision(), before);
+        assert_eq!(shell.matte_swept, before, "at {opacity}");
+    }
+    shell.hold_edits(false);
+    shell.poll_job();
+    assert_eq!(shell.matte_swept, shell.revision());
+    let _ = std::fs::remove_dir_all(&temp);
+}

@@ -41,9 +41,11 @@ pub const ACCENT_INK: Color32 = shared(theme::ACCENT_INK);
 pub const ACCENT_HOVER: Color32 = shared(theme::ACCENT_HOVER);
 /// Primary text.
 pub const TEXT: Color32 = shared(theme::TEXT);
-/// Secondary text.
+/// Secondary text: the faintest ink for words people need, such as notes,
+/// headings and names.
 pub const MUTED: Color32 = shared(theme::MUTED);
-/// Tertiary text.
+/// What cannot be used, a text box's hint, and marks that are not words. Too
+/// dark for words people need.
 pub const FAINT: Color32 = shared(theme::FAINT);
 /// A ruler tick.
 pub const RULER_TICK: Color32 = Color32::from_rgb(0x5a, 0x5a, 0x5a);
@@ -65,8 +67,6 @@ pub const DIALOG_HEAD: Color32 = Color32::from_rgb(0x32, 0x32, 0x32);
 pub const FIELD: Color32 = Color32::from_rgb(0x1e, 0x1e, 0x1e);
 /// A switch track that is off.
 pub const SWITCH_OFF: Color32 = Color32::from_rgb(0x1a, 0x1a, 0x1a);
-/// A section heading in a dialog.
-pub const SECTION: Color32 = Color32::from_rgb(0x80, 0x80, 0x80);
 /// A problem: the red of the macOS close button.
 pub const CLOSE: Color32 = Color32::from_rgb(0xff, 0x5f, 0x57);
 /// The window's close button under the pointer, off macOS.
@@ -124,6 +124,11 @@ pub const RADIUS_MD: u8 = 8;
 pub const RADIUS_LG: u8 = 10;
 pub const DIALOG_RADIUS: u8 = 12;
 pub const ICON_RADIUS: u8 = 6;
+
+/// The ring round the control the keyboard is on: the space left between
+/// them, and how thick it is.
+pub const FOCUS_GAP: f32 = 1.0;
+pub const FOCUS_WIDTH: f32 = 2.0;
 pub const SELECTED_EDGE: f32 = 1.0;
 pub const STROKE: f32 = 1.5;
 
@@ -203,8 +208,17 @@ pub const INSPECTOR_MIN: f32 = 340.0;
 pub const TIMELINE_MIN: f32 = 160.0;
 pub const PREVIEW_MIN_WIDTH: f32 = 320.0;
 pub const PREVIEW_MIN_HEIGHT: f32 = 268.0;
+/// The least the window is made, on a screen with room for it.
 pub const MIN_WINDOW_WIDTH: f32 = 1100.0;
 pub const MIN_WINDOW_HEIGHT: f32 = 700.0;
+/// What a screen's height loses to the taskbar (48 on Windows) or the menu
+/// bar (up to 38 on a Mac), with some to spare. The window library tells a
+/// screen's whole size, not the part a window can use.
+pub const SCREEN_BARS: f32 = 64.0;
+/// The window's least on the smallest screen: below this it would not be
+/// worth fitting.
+pub const FLOOR_WINDOW_WIDTH: f32 = 640.0;
+pub const FLOOR_WINDOW_HEIGHT: f32 = 400.0;
 
 /// Lane height shared by drawing and hit testing.
 pub const LANE_HEIGHT: f64 = 48.0;
@@ -325,5 +339,25 @@ mod tests {
         assert_eq!(SPLIT, 6.0);
         assert_eq!(SELECTED_EDGE, 1.0);
         assert_eq!(STROKE, 1.5);
+    }
+
+    /// The WCAG bar for text is 4.5.
+    #[test]
+    fn secondary_words_stay_readable_on_every_ground() {
+        let light = |color: Color32| {
+            let [r, g, b, _] = egui::Rgba::from(color).to_array();
+            0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+        };
+        for (name, ground) in [
+            ("panel", PANEL),
+            ("bar", PROJECT_BAR),
+            ("raised", RAISED),
+            ("menu", MENU),
+            ("field", FIELD),
+            ("active", ACTIVE),
+        ] {
+            let found = light(MUTED) / light(ground);
+            assert!(found >= 4.5, "{name}: {found:.2}");
+        }
     }
 }

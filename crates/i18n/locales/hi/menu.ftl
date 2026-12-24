@@ -7,6 +7,18 @@ menu-edit = संपादन
 # en: f4358b9c
 menu-clip = क्लिप
 
+# en: 2f901b01
+menu-timeline = टाइमलाइन
+
+# en: de07d890
+menu-zoom-in = ज़ूम इन करें
+
+# en: 4ba6f735
+menu-zoom-out = ज़ूम आउट करें
+
+# en: 76ea1c79
+menu-zoom-fit = फ़िट करें
+
 # en: eedf7f1f
 menu-playback = प्लेबैक
 

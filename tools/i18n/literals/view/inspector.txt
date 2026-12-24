@@ -85,6 +85,7 @@ Bubble
 Camera
 Canvas
 Canvas
+Caption {}
 Captions
 Caret
 Caret color
@@ -93,6 +94,7 @@ Character
 Choose .cube…
 Choose a language
 Choose a language above
+Clip
 Clip
 Clip
 Clip
@@ -162,6 +164,7 @@ Font
 Font
 Font size
 Frame rate
+Frame rate
 Generate
 Generate {} lines
 Give every clip on this row this clip's colour, in place of its own
@@ -175,6 +178,7 @@ HSL
 Hear a few words in this voice
 Hear this caption's clip again, keeping its look
 Height
+Hide
 Import an image
 Intensity
 Intensity
@@ -196,6 +200,9 @@ Later: Cutlass has no edit for this yet
 Level
 Level
 Level
+Level
+Level
+Level
 Lightness
 Line spacing
 Line width
@@ -213,7 +220,9 @@ Mask
 Mask
 Mask
 Match to…
+Match to…
 Minimum cut
+Mode
 Mode
 Most stable
 Move blur
@@ -241,6 +250,7 @@ Out
 Out
 Out
 Own
+Paragraph {}
 Pattern
 Pick a clip to match, or import an image.
 Plain
@@ -254,6 +264,7 @@ Position
 Position
 Position & Size
 Position & Size
+Preset name
 Preset name
 Preset style
 Presets
@@ -319,6 +330,7 @@ Selected {selected}
 Shadow
 Shake
 Shake
+Show
 Shrink
 Shrink
 Slant
@@ -406,6 +418,7 @@ Vertical text, top
 Video
 Video
 Voice
+Voice
 Voice changer
 Voice changer
 Volume
@@ -414,6 +427,7 @@ Weak
 Width
 Wipe
 Wipe
+Word at {:.2} s
 Word styles
 Words
 X-offset
@@ -423,7 +437,6 @@ Y-offset
 Your presets
 Zoom in
 Zoom out
-caption line {}
 caption replace
 caption replace
 caption replace
@@ -456,6 +469,7 @@ transition {}
 typing delay
 typing rate
 word {index}
+{fps} fps
 {fps} fps
 {key} scrub start
 {key} scrub step

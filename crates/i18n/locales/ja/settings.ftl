@@ -220,6 +220,9 @@ settings-remove = 削除
 # en: a1733440
 settings-server-add = サーバーを追加
 
+# en: a9de2362
+settings-server-use = このサーバーを使う
+
 # en: d01c5e56
 settings-skills = スキルフォルダ
 

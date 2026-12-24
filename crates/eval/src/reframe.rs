@@ -10,16 +10,18 @@
 //! frame takes the place of the clip's crop, in preview and export alike.
 //! Until the track is there the clip keeps its own crop.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
 use cutlass_engine::{map_timeline, placement_of};
 use cutlass_model::{Crop, Draft, MaterialRef, Micros, Reframe, Segment, SegmentId, TimeRange};
 use cutlass_motion::{Follow, plan_reframe, window_size};
-use cutlass_store::{ReframeKey, load_subject_path};
+use cutlass_store::{ReframeKey, has_subject_path, load_subject_path};
 
 use crate::enhance::{EnhanceAsk, EnhanceError};
 use crate::media::OpenClips;
+use crate::nested::{Missing, drawn_clips, missing};
 use crate::stable::{StableError, stable_ask};
 
 /// The model and reading the subject is found with. A track found another
@@ -91,6 +93,35 @@ pub fn reframe_ask(
     })
 }
 
+/// The subjects the reframed clips of `draft` and of its compound clips
+/// follow that the project at `root` has no track of. With `range` only
+/// those a frame there draws, each kept track read to be sure of it;
+/// without, a file that is there will do. A clip whose file cannot be read
+/// is passed over.
+#[must_use]
+pub fn missing_subjects(
+    draft: &Draft,
+    root: &Path,
+    range: Option<&TimeRange>,
+) -> Vec<Missing<ReframeAsk>> {
+    missing(drawn_clips(draft, range), |draft, segment| {
+        let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str())
+        else {
+            return None;
+        };
+        if video.is_still() || video.reframe().is_none() {
+            return None;
+        }
+        let ask = reframe_ask(draft, Some(root), &segment.id).ok()?;
+        let found = if range.is_some() {
+            load_subject_path(root, &ask.key()).is_some()
+        } else {
+            has_subject_path(root, &ask.key())
+        };
+        (ask.source.is_file() && !found).then_some(ask)
+    })
+}
+
 /// A clip's planned window, and what it was planned from. An empty plan is
 /// a clip with no track yet.
 pub(crate) struct Reframed {
@@ -131,22 +162,33 @@ pub(crate) fn crop_at(
     time: Micros,
     canvas: (u32, u32),
 ) -> Option<Crop> {
+    let root = clips.root()?.to_path_buf();
+    window_at(clips.reframes(), &root, draft, segment, time, canvas)
+}
+
+/// [`crop_at`] in project folder `root`, its plans kept in `plans`.
+fn window_at(
+    plans: &mut HashMap<SegmentId, Arc<Reframed>>,
+    root: &Path,
+    draft: &Draft,
+    segment: &Segment,
+    time: Micros,
+    canvas: (u32, u32),
+) -> Option<Crop> {
     let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str()) else {
         return None;
     };
     let reframe = video.reframe()?;
-    let root = clips.root()?.to_path_buf();
-    let ask = reframe_ask(draft, Some(&root), &segment.id).ok()?;
-    let kept = clips
-        .reframes()
+    let ask = reframe_ask(draft, Some(root), &segment.id).ok()?;
+    let kept = plans
         .get(&segment.id)
         .filter(|kept| kept.ask == ask && kept.reframe == reframe && kept.canvas == canvas)
         .cloned();
     let kept = match kept {
         Some(kept) => kept,
         None => {
-            let kept = Arc::new(plan(&root, ask, reframe, canvas));
-            clips.reframes().insert(segment.id.clone(), kept.clone());
+            let kept = Arc::new(plan(root, ask, reframe, canvas));
+            plans.insert(segment.id.clone(), kept.clone());
             kept
         }
     };
@@ -194,6 +236,11 @@ fn plan(project: &Path, ask: ReframeAsk, reframe: Reframe, canvas: (u32, u32)) -
     reframed.middles = plan_reframe(&path.subjects, reframed.ask.rate, reframed.size, follow);
     reframed
 }
+
+mod cut;
+
+pub use cut::CutDraft;
+pub(crate) use cut::{Cut, windows_at};
 
 #[cfg(test)]
 mod tests;

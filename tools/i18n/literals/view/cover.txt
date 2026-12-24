@@ -4,6 +4,7 @@ Choose a picture first
 Choose picture
 Cover
 Cover
+Cover
 Local
 No picture chosen
 Pick the project's cover

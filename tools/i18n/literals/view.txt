@@ -11,6 +11,7 @@ Adapted
 Adapted
 Add marker at the playhead
 Add to timeline
+Add to timeline
 Added
 Adjust
 Adjust
@@ -20,6 +21,7 @@ All
 All
 Allow
 Allow this?
+An export is running
 As mixed
 Ask Cutlass to edit ({})
 Assistant
@@ -29,6 +31,7 @@ Audio
 Audio
 Back to the timeline the compound clip is on
 Background
+Beat
 Beat
 Beat
 Bitrate
@@ -49,11 +52,16 @@ Click the first point to close, Enter to finish, Esc to stop
 Click to put a point down, drag to curve it
 Close
 Close
+Close
+Close the window
 Codec
 Codec
 Color space
 Color space
+Color space
+Color {color}
 Compound clip
+Could not save
 Crop
 Crop
 Cropped
@@ -80,6 +88,7 @@ Draw freehand lines on the preview
 Drop a project folder to open it
 Drop frame
 Drop frame
+Drop frame
 Drop to import
 Effect
 Effect: {}
@@ -90,6 +99,7 @@ Export
 Export
 Export is always full quality.
 Export still frame
+Export still frame
 Exported the template to {}
 Exported {name}
 FLAC
@@ -99,6 +109,7 @@ Filters
 Filters
 Fit
 Fit the canvas
+Folder name
 Fonts
 Format
 Format
@@ -106,6 +117,8 @@ Frame rate
 Frame rate
 Frame rate
 Frame rate
+Frame rate
+Free layer
 Free layer
 Free layer
 Free stock
@@ -133,6 +146,7 @@ Import captions
 Import stickers
 In to out
 Keep a PNG, GIF, WebP or Lottie file here for every project
+Keyframe at {}
 Keyframe: click to pick it and go to it, Shift-click to pick more, drag to move, Delete to remove
 Language
 Later
@@ -166,6 +180,7 @@ Main
 Making a proxy: {:.0}%
 Marker
 Maximize
+Mbps
 Mbps
 Med
 Media
@@ -225,7 +240,6 @@ Picture clips stack by the order Arrange gives them, not by their tracks.
 Play
 Playhead
 Preview quality
-Preview quality
 ProRes
 Profile
 Project
@@ -234,9 +248,13 @@ Project settings
 Projects
 Proxy
 Proxy
+Proxy
 Quality
+Quit without saving
+Quitting now stops the export, and its file is not kept.
 Range
 Rate
+Ratio
 Ratio
 Ratio
 Recent, elsewhere
@@ -245,8 +263,11 @@ Redo
 Reduce noise (later)
 Remove
 Replace
-Replace the existing file?
 Replace transition
+Replace {last}?
+Replace {} and {last}?
+Resolution
+Resolution
 Resolution
 Resolution
 Resolution
@@ -307,6 +328,7 @@ Stickers
 Stickers
 Stickers
 Stickers
+Stop and quit
 TXT
 Tell from the speech
 Templates
@@ -314,11 +336,13 @@ Text
 Text
 Text
 The canvas's own size
+The update is installed, but your latest edits could not be saved ({error}). Cutlass stays open; quit and open it again to use the update.
 The update is installed. Open Cutlass again to use it ({error}).
 This cut has {old}. Replace it with {new}?
 This folder is empty.
 Timeline
 Tools
+Track name
 Transcribe
 Transcribe
 Transcribe
@@ -326,6 +350,7 @@ Transcribe options
 Transcribe with a model and language
 Transition
 Transitions
+Try again
 Try again
 Turned off
 Turned on
@@ -347,9 +372,11 @@ Waiting to make a proxy
 WebP
 Whole timeline
 Width
+Width
 With linkage on, the ticked kinds move, split and are deleted with the main-track clip they sit on. Audio includes sound effects.
 Word lists for Thai, Lao, Khmer and Burmese
 You have Cutlass {}. The update downloads, replaces this copy and opens again.
+Your latest edits are not saved. Quitting now loses them.
 Yours
 Zoom in
 Zoom in
@@ -363,6 +390,7 @@ type the bitrate in Mbps, like 16
 voice model license
 {:.0}%, about {} left
 {ceiling} dBTP
+{label} failed
 {name} quality
 {name} · double-click to rename
 {target} LUFS

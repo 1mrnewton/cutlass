@@ -1,6 +1,6 @@
 //! A frame as layers a GPU compositor draws, instead of composed pixels.
 //!
-//! A video clip with no effect is a decoded 4:2:0 picture and the maps that
+//! A video clip with no effect is a decoded Y′CbCr picture and the maps that
 //! place it, so the GPU converts and places it. Every other layer, and a
 //! clip the GPU path does not cover, is premultiplied RGBA from the CPU
 //! path. A recipe effect is a layer of its own that the GPU runs over the
@@ -16,13 +16,13 @@ use std::sync::Arc;
 
 use cutlass_decode::Surface;
 use cutlass_effects::{BlendMode, CanvasMasks, Colour, Lighting, Step, TransitionKind};
-use cutlass_gpu::{Affine, Placement, YuvTone};
+use cutlass_gpu::{Affine, Placement, YuvLayout, YuvTone};
 use cutlass_picture::CpuBytes;
 
 /// The pixels one layer draws.
 #[derive(Clone, Debug, PartialEq)]
 pub enum GpuSource {
-    /// 8-bit 4:2:0 in the range and matrix `tone` names, then its
+    /// Y′CbCr in the range and matrix `tone` names, then its
     /// transfer step, as the CPU conversion does.
     Yuv {
         width: u32,
@@ -448,11 +448,17 @@ pub struct SelectionCut {
     pub frame: cutlass_effects::MaskFrame,
 }
 
-/// Where a 4:2:0 layer's samples are.
+/// Where a Y′CbCr layer's samples are.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum YuvSamples {
-    /// Packed Y, then U, then V.
+    /// Packed Y, then U, then V, 8-bit 4:2:0.
     Bytes(Arc<Vec<u8>>),
+    /// Packed Y, then U, then V, as `layout` says: another chroma layout,
+    /// or wider samples.
+    Planar {
+        bytes: Arc<Vec<u8>>,
+        layout: YuvLayout,
+    },
     /// A platform GPU buffer. A renderer that cannot import it draws the
     /// bytes the surface copies out.
     Surface(Surface),
@@ -717,4 +723,71 @@ pub struct FrameLayers {
     pub width: u32,
     pub height: u32,
     pub layers: Vec<GpuLayer>,
+}
+
+impl FrameLayers {
+    /// Whether a layer here, or in a frame inside it, is worked in the
+    /// pixels of the picture it is drawn on, so that drawn on a larger
+    /// picture than the canvas it would look another way: a grain one pixel
+    /// a grain becomes finer, a sharpening one pixel wide becomes weaker.
+    /// A renderer asked for a picture larger than the canvas draws such a
+    /// frame at the canvas's size and enlarges it, as the preview shows it.
+    ///
+    /// Layers that are placed, cut, mixed, softened by a stated radius or
+    /// coloured a pixel at a time are not: the renderer scales those.
+    #[must_use]
+    pub fn works_in_pixels(&self) -> bool {
+        self.layers
+            .iter()
+            .any(|layer| layer.source.works_in_pixels())
+    }
+}
+
+impl GpuSource {
+    /// See [`FrameLayers::works_in_pixels`]. Every kind is named, so a new
+    /// one has to say which it is.
+    fn works_in_pixels(&self) -> bool {
+        match self {
+            Self::Yuv { .. }
+            | Self::Rgba(_)
+            | Self::Cut(_)
+            | Self::Select(_)
+            | Self::Edge(_)
+            | Self::Defocus(_)
+            | Self::MoveBlur(_)
+            | Self::Vector(_) => false,
+            // A recipe effect is as its steps are: most are sized in shares
+            // of the frame, a few count grains, outlines and scratches in
+            // pixels.
+            Self::Effect(steps, _) => steps.iter().any(Step::works_in_pixels),
+            // The body effects, the glass, the stand-ins, the relighting,
+            // the retouching and the 3D models have not been measured at
+            // another size.
+            Self::BodyEffect { .. }
+            | Self::Model(_)
+            | Self::Glass { .. }
+            | Self::Package(_)
+            | Self::Relight { .. }
+            | Self::Retouch(_) => true,
+            Self::Colour { colour, .. } => colour
+                .passes()
+                .iter()
+                .any(cutlass_effects::ColourPass::works_in_pixels),
+            Self::Nested(layers) | Self::Erase(layers) => layers.works_in_pixels(),
+            Self::Blend { layers, .. } | Self::Matte { layers, .. } => layers.works_in_pixels(),
+            // A recipe transition is as its steps and its swap are at
+            // this moment; the built-in ones move, mix and wipe by shares.
+            Self::Transition {
+                kind,
+                t,
+                outgoing,
+                incoming,
+            } => {
+                kind.recipe()
+                    .is_some_and(|recipe| recipe.at(*t).works_in_pixels())
+                    || outgoing.works_in_pixels()
+                    || incoming.works_in_pixels()
+            }
+        }
+    }
 }

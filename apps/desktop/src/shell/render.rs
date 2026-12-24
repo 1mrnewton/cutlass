@@ -4,8 +4,8 @@
 //! Preview renders at a small size, Full at the canvas's own. A render
 //! stands for the project as it was drawn: an edit leaves it behind, and
 //! an undo back to the same project finds it again, as do later runs while
-//! the file stays in the cache. The sound still comes from the timeline,
-//! and export never reads a render.
+//! the file stays in the cache, which is held to a size. The sound still
+//! comes from the timeline, and export never reads a render.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -15,6 +15,7 @@ use cutlass_model::{Micros, TimeRange};
 use cutlass_playback::FrameCache;
 use cutlass_session::Session;
 
+use super::render_space::{RENDER_BYTES, touch};
 use super::{ExportSpan, Shell, ShellError, export_failure};
 
 /// One render the preview can play.
@@ -25,9 +26,21 @@ pub(crate) struct Rendered {
     pub(crate) session: Session,
 }
 
+impl Rendered {
+    /// Its file is still in the cache.
+    fn is_there(&self) -> bool {
+        let movies = &self.session.draft().materials.videos;
+        movies
+            .first()
+            .is_some_and(|movie| Path::new(&movie.path).is_file())
+    }
+}
+
 /// The renders and what playing them needs.
 pub(crate) struct Renders {
     folder: PathBuf,
+    /// The most the folder keeps, in bytes.
+    budget: u64,
     list: Vec<Rendered>,
     /// Pictures of the renders, apart from the timeline's.
     pub(crate) cache: RefCell<FrameCache>,
@@ -39,10 +52,29 @@ impl Renders {
     pub(crate) fn new(folder: PathBuf) -> Self {
         Self {
             folder,
+            // A test that sets no folder of its own must not empty the
+            // person's.
+            budget: if cfg!(test) { u64::MAX } else { RENDER_BYTES },
             list: Vec::new(),
             cache: RefCell::new(FrameCache::new()),
             memo: RefCell::new(None),
         }
+    }
+
+    /// Forget the renders and close the ones open. Their files stay.
+    pub(crate) fn forget(&mut self) {
+        self.list.clear();
+        self.cache.borrow_mut().clear();
+        self.memo.borrow_mut().take();
+    }
+
+    pub(super) fn budget(&self) -> u64 {
+        self.budget
+    }
+
+    /// Forget the renders whose files are gone.
+    pub(super) fn forget_gone(&mut self) {
+        self.list.retain(Rendered::is_there);
     }
 
     /// The render of the draft keyed `key` the preview plays at `time`.
@@ -54,15 +86,7 @@ impl Renders {
                 let start = render.range.start.0;
                 (start..start + render.range.duration.0).contains(&time.0)
             })
-            .filter(|render| {
-                render
-                    .session
-                    .draft()
-                    .materials
-                    .videos
-                    .first()
-                    .is_some_and(|movie| Path::new(&movie.path).is_file())
-            })
+            .filter(|render| render.is_there())
             .max_by_key(|render| render.side)
     }
 
@@ -76,7 +100,10 @@ impl Renders {
             .filter_map(|entry| {
                 let name = entry.file_name().into_string().ok()?;
                 let (found, range, side) = cutlass_export::read_render_name(&name)?;
-                (found == key).then(|| rendered(draft, &entry.path(), key, range, side))
+                (found == key).then(|| {
+                    touch(&entry.path());
+                    rendered(draft, &entry.path(), key, range, side)
+                })
             })
             .collect()
     }
@@ -106,7 +133,7 @@ pub(super) fn drop_file(path: &Path) {
 
 impl Shell {
     /// The key of the project as the window shows it now.
-    fn render_key_now(&self) -> Option<u64> {
+    pub(super) fn render_key_now(&self) -> Option<u64> {
         let session = self.session.as_ref()?;
         let draft = session.draft();
         let id = draft.id.to_string();
@@ -153,7 +180,7 @@ impl Shell {
     /// end, for the ruler.
     #[must_use]
     pub fn rendered_spans(&self) -> Vec<(Micros, Micros)> {
-        let Some(key) = self.render_key_now() else {
+        let Some(key) = self.render_key_if_any() else {
             return Vec::new();
         };
         self.renders
@@ -169,13 +196,13 @@ impl Shell {
 
     /// Look in the cache for renders of the project as it opened.
     pub(super) fn find_renders(&mut self) {
-        self.renders.list.clear();
-        self.renders.cache.borrow_mut().clear();
+        self.renders.forget();
         let (Some(key), Some(draft)) = (self.render_key_now(), self.draft()) else {
             return;
         };
         let found = self.renders.found(key, draft);
         self.renders.list = found;
+        self.prune_renders();
     }
 
     /// Render the selected clips' stretch: at a small size for `full`
@@ -192,6 +219,7 @@ impl Shell {
             .folder
             .join(cutlass_export::render_name(key, &range, side));
         if path.is_file() {
+            touch(&path);
             self.keep_render(rendered(&draft, &path, key, range, side));
             self.set_notice("Rendered".to_owned());
             return Ok(());
@@ -245,6 +273,7 @@ impl Shell {
             Box::new(move |shell: &mut Shell| {
                 written?;
                 shell.keep_render(rendered(&draft, &path, key, range, side));
+                shell.prune_renders();
                 shell.set_notice("Rendered".to_owned());
                 Ok(())
             })
@@ -270,13 +299,55 @@ impl Shell {
         self.renders = Renders::new(folder);
         self.precompiled.forget();
     }
+
+    #[cfg(test)]
+    pub(super) fn set_renders_budget(&mut self, bytes: u64) {
+        self.renders.budget = bytes;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use cutlass_model::{Micros, SegmentId, TimeRange};
 
-    use crate::shell::tests::{Temp, land_job, movie_project, shell};
+    use crate::shell::tests::{Temp, land_job, movie_project, movie_project_sized, shell};
+
+    /// A preview render of a 16:9 canvas is 853 wide before the codec's
+    /// even edges, which the encoder check refused.
+    #[test]
+    fn a_preview_render_of_a_16_to_9_canvas_lands() {
+        let temp = Temp::new();
+        movie_project_sized(&temp.path, 64, 36);
+        let mut desktop = shell();
+        desktop.set_renders_folder(temp.path.join("renders"));
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.select(Some(SegmentId::new("two")));
+        desktop.render_selected(false).unwrap();
+        land_job(&mut desktop);
+        assert_eq!(desktop.notice(), "Rendered");
+        assert_eq!(desktop.rendered_spans().len(), 1);
+    }
+
+    /// Every frame of a drag is a new revision, so a key worked out here
+    /// writes the whole project as JSON each frame, for nothing.
+    #[test]
+    fn a_project_with_no_render_is_not_keyed_for_the_ruler() {
+        let temp = Temp::new();
+        movie_project(&temp.path);
+        let mut desktop = shell();
+        desktop.set_renders_folder(temp.path.join("renders"));
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.select(Some(SegmentId::new("two")));
+        desktop.remove_selected().unwrap();
+        let keyed = |desktop: &crate::shell::Shell| {
+            let revision = desktop.session.as_ref().unwrap().revision();
+            let memo = desktop.renders.memo.borrow();
+            memo.as_ref().is_some_and(|(_, at, _)| *at == revision)
+        };
+        assert!(!keyed(&desktop), "nothing has asked yet");
+        assert!(desktop.rendered_spans().is_empty());
+        assert!(!keyed(&desktop), "the ruler asked with nothing to show");
+    }
 
     #[test]
     fn a_render_plays_in_the_preview_until_an_edit_and_comes_back_on_undo() {

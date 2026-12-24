@@ -7,7 +7,7 @@
 //! copy only when it is newer and `last_modified_platform.os` is outside
 //! `windows`, `mac`, and `macOS`. Any other difference is reported and the
 //! timeline folder is what loads. A path that resolves outside the folder
-//! is refused.
+//! is refused. A damaged file is read from its copy, by [`damaged`].
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::StoreError;
-use crate::backup::copy_backup;
+use crate::backup::backup_path;
 use crate::json::{
     JsonLimit, MAX_FILE_BYTES, parse_draft, parse_struct, parse_value, write_draft, write_value,
 };
@@ -35,11 +35,16 @@ pub(crate) const TIMELINES_DIR: &str = "Timelines";
 const ATTACHMENT_DIR: &str = "common_attachment";
 const ID_MAP_FILE: &str = "attachment_id_mapping.json";
 pub(crate) const RESOURCES_DIR: &str = "Resources";
-const BIZ_CONFIG_FILE: &str = "draft_biz_config.json";
+pub(crate) const BIZ_CONFIG_FILE: &str = "draft_biz_config.json";
 /// Set for a timeline made from a template once its timeline was opened.
 const ON_TIMELINE: &str = "template_on_timeline";
 const VIRTUAL_STORE_FILE: &str = "draft_virtual_store.json";
 const DESKTOP_OS: &[&str] = &["windows", "mac", "macOS"];
+
+pub(crate) mod damaged;
+
+use damaged::{Damage, read_side};
+pub use damaged::{DamagedPart, damaged_part};
 
 fn default_next_index() -> i64 {
     1000
@@ -54,17 +59,31 @@ pub struct Opened {
 
 /// Parse the folder, upgrade every loaded draft, then report on the main timeline.
 pub fn open(path: &Path) -> Result<Opened, StoreError> {
-    let mut folder = Folder::read(path)?;
+    let (mut folder, damage) = Folder::read_past_damage(path)?;
     let root = canonicalize_root(path)?;
     let mut report = Vec::new();
+    damaged::keep(&root, &damage)?;
     if root.join(PROJECT_FILE).is_file() {
-        if name_main_timeline(&mut folder) {
+        // With a copy standing in there are no two versions to compare.
+        if name_main_timeline(&mut folder) && !damage.copies_stand_in {
             reconcile_main_copy(&root, &mut folder, &mut report)?;
         }
     } else {
+        // A damaged top file is not copied: what stood in for it is.
+        let bytes = if damage.copies_stand_in {
+            write_draft(&folder.draft)?
+        } else {
+            read_required(&root.join(DRAFT_FILE))?
+        };
         folder.draft = upgrade(&folder.draft)?;
-        promote_single_timeline(&root, &mut folder)?;
+        promote_single_timeline(&root, &mut folder, &bytes)?;
     }
+    report.extend(
+        damage
+            .files
+            .into_iter()
+            .map(|file| RepairNote::DamagedFile { file }),
+    );
     report.extend(skip_id_mismatches(&mut folder)?);
     load_main_timeline(&mut folder)?;
     upgrade_loaded(&mut folder)?;
@@ -92,6 +111,8 @@ pub struct Folder {
     pub virtual_store: Option<cutlass_model::VirtualStore>,
     /// One draft per timeline folder. The main id is also [`Self::draft`].
     pub timelines: BTreeMap<String, Draft>,
+    /// The damaged files this folder was read past, kept by its next save.
+    unkept: damaged::Unkept,
 }
 
 /// `project.json`: the main timeline id and the timeline list.
@@ -248,34 +269,97 @@ impl Folder {
             virtual_store: None,
             timelines,
             draft,
+            unkept: damaged::Unkept::default(),
         }
     }
 
-    /// Read the folder. Missing sidecars stay empty. `draft_info.json` is required.
+    /// Read the folder. Missing sidecars stay empty. `draft_info.json` is
+    /// required. A damaged file is read from its copy, or left empty when
+    /// it has none, and nothing is written. A save of what was read keeps
+    /// what was left of each damaged file before it writes over it.
     pub fn read(path: &Path) -> Result<Self, StoreError> {
+        Self::read_past_damage(path).map(|(folder, _)| folder)
+    }
+
+    /// [`Self::read`] with the cut [`open`] would load as [`Self::draft`],
+    /// and whether that is not the top file's: a crash inside a save can
+    /// leave the main timeline's file newer than the top one.
+    pub(crate) fn read_loaded(path: &Path) -> Result<(Self, bool), StoreError> {
         let root = canonicalize_root(path)?;
-        let draft_path = root.join(DRAFT_FILE);
-        let draft = parse_draft(&read_required(&draft_path)?, &draft_path)?;
-        let project = read_project(&root, &draft)?;
-        let layout = read_struct::<TimelineLayout>(&root, LAYOUT_FILE)?;
-        let meta = read_struct::<DraftMeta>(&root, META_FILE)?;
-        let (id_map, id_map_rest) = read_id_map(&root)?;
-        let sidecars = read_sidecars(&root)?;
-        let biz_config = read_biz_config(&root)?;
-        let virtual_store = read_virtual_store(&root)?;
-        let timelines = read_timelines(&root)?;
-        Ok(Self {
-            draft,
-            project,
-            layout,
-            meta,
+        let (mut folder, damage) = Self::read_past_damage(path)?;
+        let main_id = &folder.project.main_timeline_id;
+        let Some(timeline) = folder.timelines.get(main_id) else {
+            return Ok((folder, false));
+        };
+        if damage.copies_stand_in
+            || timeline.id.as_str() != main_id
+            || *timeline == folder.draft
+            || top_is_newer(&root, main_id, &folder.draft)?
+        {
+            return Ok((folder, false));
+        }
+        folder.draft = timeline.clone();
+        Ok((folder, true))
+    }
+
+    /// [`Self::read`], with the files that were damaged.
+    pub(crate) fn read_past_damage(path: &Path) -> Result<(Self, Damage), StoreError> {
+        let root = canonicalize_root(path)?;
+        let mut damage = Damage::default();
+        let cuts = damaged::read_cuts(&root, &mut damage)?;
+        let layout = read_side(&root, LAYOUT_FILE, &mut damage, parse_struct)?;
+        let meta = read_side(&root, META_FILE, &mut damage, parse_struct)?;
+        let id_file = format!("{ATTACHMENT_DIR}/{ID_MAP_FILE}");
+        let (id_map, id_map_rest) =
+            read_side(&root, &id_file, &mut damage, parse_struct::<IdMapFile>)?
+                .map(|file| (file.id_mapping, file.rest))
+                .unwrap_or_default();
+        let sidecars = read_sidecars(&root, &mut damage)?;
+        let biz_config = read_side(&root, BIZ_CONFIG_FILE, &mut damage, parse_value)?;
+        let virtual_store = read_side(&root, VIRTUAL_STORE_FILE, &mut damage, parse_struct)?;
+        // Started again and not left absent, so the next save writes them.
+        let biz_config = biz_config.or_else(|| {
+            damage
+                .holds(BIZ_CONFIG_FILE)
+                .then(|| Value::Object(Map::new()))
+        });
+        let virtual_store = virtual_store.or_else(|| {
+            damage
+                .holds(VIRTUAL_STORE_FILE)
+                .then(cutlass_model::VirtualStore::default)
+        });
+        let folder = Self {
+            draft: cuts.draft,
+            project: cuts.project,
+            layout: layout.unwrap_or_default(),
+            meta: meta.unwrap_or_default(),
             id_map,
             id_map_rest,
             sidecars,
             biz_config,
             virtual_store,
-            timelines,
-        })
+            timelines: cuts.timelines,
+            unkept: damage.unkept.clone(),
+        };
+        Ok((folder, damage))
+    }
+
+    /// Let the next save keep nothing of the damaged files this was read
+    /// past, for a copy whose original still holds them.
+    pub(crate) fn forget_damage(&mut self) {
+        self.unkept = damaged::Unkept::default();
+    }
+
+    /// Read the copy at `target` that is about to be handed to other
+    /// people, and take its damaged files out of it: what a damaged file
+    /// still says cannot be checked before it is shared.
+    pub(crate) fn read_to_share(target: &Path) -> Result<Self, StoreError> {
+        let (folder, damage) = Self::read_past_damage(target)?;
+        for file in &damage.files {
+            let file = target.join(file);
+            fs::remove_file(&file).map_err(|error| io_error(&file, error))?;
+        }
+        Ok(folder)
     }
 
     /// Record the linkage switch for this draft. Other keys in the file stay.
@@ -300,21 +384,7 @@ impl Folder {
     /// not called for it.
     #[must_use]
     pub fn opens_as_template(&self) -> bool {
-        let on_timeline = self
-            .biz_config
-            .as_ref()
-            .and_then(|biz| {
-                biz.get("timeline_settings")?
-                    .get(self.draft.id.as_str())?
-                    .get(ON_TIMELINE)?
-                    .as_bool()
-            })
-            .unwrap_or(false);
-        let mut clips = self.draft.tracks.iter().flat_map(|track| &track.segments);
-        let (Some(only), None) = (clips.next(), clips.next()) else {
-            return false;
-        };
-        !on_timeline && cutlass_model::template_clip(&self.draft, &only.id).is_some()
+        opens_as_template(&self.draft, self.biz_config.as_ref())
     }
 
     /// Record that the person went on from the template to the timeline, so
@@ -359,16 +429,19 @@ impl Folder {
         validate(self)?;
         fs::create_dir_all(path).map_err(|error| io_error(path, error))?;
         let root = canonicalize_root(path)?;
+        // Before anything is written over what a damaged file still held.
+        self.unkept.keep(&root)?;
         let main_id = &self.project.main_timeline_id;
         let bytes = write_draft(&self.draft)?;
         let main_path = root.join(TIMELINES_DIR).join(main_id).join(DRAFT_FILE);
         write_bytes(&root, &main_path, &bytes)?;
         let top = root.join(DRAFT_FILE);
         write_bytes(&root, &top, &bytes)?;
-        copy_backup(&top)?;
+        write_backup(&root, &top, &bytes)?;
         let project_path = root.join(PROJECT_FILE);
-        write_struct(&root, &project_path, &self.project)?;
-        copy_backup(&project_path)?;
+        let project = struct_bytes(&project_path, &self.project)?;
+        write_changed(&root, &project_path, &project)?;
+        write_backup(&root, &project_path, &project)?;
         write_struct(&root, &root.join(LAYOUT_FILE), &self.layout)?;
         write_struct(&root, &root.join(META_FILE), &self.meta)?;
         write_id_map(&root, self)?;
@@ -378,15 +451,14 @@ impl Folder {
         }
         if let Some(biz_config) = &self.biz_config {
             let path = root.join(BIZ_CONFIG_FILE);
-            let bytes = write_value(biz_config, &path)?;
-            write_bytes(&root, &path, &bytes)?;
+            write_changed(&root, &path, &write_value(biz_config, &path)?)?;
         }
         for (id, timeline) in &self.timelines {
             if id == main_id || marked_deleted(self, id) {
                 continue;
             }
             let draft_path = root.join(TIMELINES_DIR).join(id).join(DRAFT_FILE);
-            write_bytes(&root, &draft_path, &write_draft(timeline)?)?;
+            write_changed(&root, &draft_path, &write_draft(timeline)?)?;
         }
         let resources = root.join(RESOURCES_DIR);
         stay_inside(&root, &resources)?;
@@ -398,7 +470,7 @@ impl Folder {
             }
         }
         if let Some(history) = history {
-            crate::history::write_history(&root, main_id, &self.draft, history)?;
+            crate::history::write_history(&root, main_id, &self.draft, &bytes, history)?;
         }
         Ok(())
     }
@@ -430,58 +502,7 @@ fn validate(folder: &Folder) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn read_project(root: &Path, draft: &Draft) -> Result<ProjectIndex, StoreError> {
-    let path = root.join(PROJECT_FILE);
-    let Some(bytes) = read_optional(&path)? else {
-        return Ok(ProjectIndex {
-            main_timeline_id: draft.id.to_string(),
-            timelines: vec![TimelineEntry {
-                id: draft.id.to_string(),
-                name: draft.name.clone(),
-                ..TimelineEntry::default()
-            }],
-            rest: Map::new(),
-        });
-    };
-    let project: ProjectIndex = parse_struct(&bytes, &path)?;
-    if !project.main_timeline_id.is_empty() {
-        require_component(&project.main_timeline_id)?;
-    }
-    for entry in &project.timelines {
-        require_component(&entry.id)?;
-    }
-    Ok(project)
-}
-
-fn read_struct<T>(root: &Path, name: &str) -> Result<T, StoreError>
-where
-    T: for<'de> Deserialize<'de> + Default,
-{
-    let path = root.join(name);
-    let Some(bytes) = read_optional(&path)? else {
-        return Ok(T::default());
-    };
-    parse_struct(&bytes, &path)
-}
-
-fn read_virtual_store(root: &Path) -> Result<Option<cutlass_model::VirtualStore>, StoreError> {
-    let path = root.join(VIRTUAL_STORE_FILE);
-    let Some(bytes) = read_optional(&path)? else {
-        return Ok(None);
-    };
-    parse_struct(&bytes, &path).map(Some)
-}
-
-fn read_id_map(root: &Path) -> Result<(IdMap, Map<String, Value>), StoreError> {
-    let path = root.join(ATTACHMENT_DIR).join(ID_MAP_FILE);
-    let Some(bytes) = read_optional(&path)? else {
-        return Ok((IdMap::default(), Map::new()));
-    };
-    let file: IdMapFile = parse_struct(&bytes, &path)?;
-    Ok((file.id_mapping, file.rest))
-}
-
-fn read_sidecars(root: &Path) -> Result<BTreeMap<String, Value>, StoreError> {
+fn read_sidecars(root: &Path, damage: &mut Damage) -> Result<BTreeMap<String, Value>, StoreError> {
     let dir = root.join(ATTACHMENT_DIR);
     if !dir.exists() {
         return Ok(BTreeMap::new());
@@ -506,44 +527,23 @@ fn read_sidecars(root: &Path) -> Result<BTreeMap<String, Value>, StoreError> {
         }
         let path = entry.path();
         stay_inside(root, &path)?;
-        let value = parse_value(&read_existing(&path)?, &path)?;
-        sidecars.insert(name, value);
+        let file = format!("{ATTACHMENT_DIR}/{name}");
+        if let Some(value) = read_side(root, &file, damage, parse_value)? {
+            sidecars.insert(name, value);
+        }
     }
     Ok(sidecars)
 }
 
-fn read_timelines(root: &Path) -> Result<BTreeMap<String, Draft>, StoreError> {
-    let dir = root.join(TIMELINES_DIR);
-    if !dir.exists() {
-        return Ok(BTreeMap::new());
-    }
-    stay_inside(root, &dir)?;
-    let mut timelines = BTreeMap::new();
-    for entry in fs::read_dir(&dir).map_err(|error| io_error(&dir, error))? {
-        let entry = entry.map_err(|error| io_error(&dir, error))?;
-        let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
-            return Err(StoreError::PathEscapes {
-                name: entry.path().display().to_string(),
-            });
-        };
-        require_component(&id)?;
-        let draft_path = entry.path().join(DRAFT_FILE);
-        if !draft_path.exists() {
-            continue;
-        }
-        stay_inside(root, &draft_path)?;
-        let draft = parse_draft(&read_existing(&draft_path)?, &draft_path)?;
-        timelines.insert(id, draft);
-    }
-    Ok(timelines)
-}
-
-fn promote_single_timeline(root: &Path, folder: &mut Folder) -> Result<(), StoreError> {
+fn promote_single_timeline(
+    root: &Path,
+    folder: &mut Folder,
+    bytes: &[u8],
+) -> Result<(), StoreError> {
     let id = folder.draft.id.to_string();
     require_component(&id)?;
-    let bytes = read_required(&root.join(DRAFT_FILE))?;
     let timeline_path = root.join(TIMELINES_DIR).join(&id).join(DRAFT_FILE);
-    write_bytes(root, &timeline_path, &bytes)?;
+    write_bytes(root, &timeline_path, bytes)?;
     folder.project = ProjectIndex {
         main_timeline_id: id.clone(),
         timelines: vec![TimelineEntry {
@@ -620,8 +620,7 @@ fn reconcile_main_copy(
     if top_bytes == timeline_bytes {
         return Ok(());
     }
-    let newer = modified(&top_path)? > modified(&timeline_path)?;
-    if newer && outside_desktop(platform_os(&folder.draft)) {
+    if top_is_newer(root, &main_id, &folder.draft)? {
         let parsed = parse_draft(&top_bytes, &top_path)?;
         if parsed.id.as_str() != main_id {
             return Err(StoreError::TimelineIdMismatch {
@@ -636,6 +635,14 @@ fn reconcile_main_copy(
         report.push(RepairNote::OutwardCopyDiffers);
     }
     Ok(())
+}
+
+/// Whether the top file, holding `top`, replaces the main timeline's: it
+/// was written later, and not by a desktop.
+fn top_is_newer(root: &Path, main_id: &str, top: &Draft) -> Result<bool, StoreError> {
+    let timeline = root.join(TIMELINES_DIR).join(main_id).join(DRAFT_FILE);
+    let newer = modified(&root.join(DRAFT_FILE))? > modified(&timeline)?;
+    Ok(newer && outside_desktop(platform_os(top)))
 }
 
 fn skip_id_mismatches(folder: &mut Folder) -> Result<Vec<RepairNote>, StoreError> {
@@ -728,24 +735,16 @@ fn remove_timeline(root: &Path, id: &str) -> Result<(), StoreError> {
     fs::remove_dir_all(&dir).map_err(|error| io_error(&dir, error))
 }
 
-fn read_biz_config(root: &Path) -> Result<Option<Value>, StoreError> {
-    let path = root.join(BIZ_CONFIG_FILE);
-    let Some(bytes) = read_optional(&path)? else {
-        return Ok(None);
-    };
-    Ok(Some(parse_value(&bytes, &path)?))
-}
-
-fn write_struct<T>(root: &Path, path: &Path, value: &T) -> Result<(), StoreError>
-where
-    T: Serialize,
-{
+fn struct_bytes<T: Serialize>(path: &Path, value: &T) -> Result<Vec<u8>, StoreError> {
     let json = serde_json::to_value(value).map_err(|error| StoreError::Json {
         path: path.to_path_buf(),
         message: error.to_string(),
     })?;
-    let bytes = write_value(&json, path)?;
-    write_bytes(root, path, &bytes)
+    write_value(&json, path)
+}
+
+fn write_struct<T: Serialize>(root: &Path, path: &Path, value: &T) -> Result<(), StoreError> {
+    write_changed(root, path, &struct_bytes(path, value)?)
 }
 
 fn write_id_map(root: &Path, folder: &Folder) -> Result<(), StoreError> {
@@ -760,10 +759,30 @@ fn write_id_map(root: &Path, folder: &Folder) -> Result<(), StoreError> {
 fn write_sidecars(root: &Path, folder: &Folder) -> Result<(), StoreError> {
     for (name, value) in &folder.sidecars {
         let path = root.join(ATTACHMENT_DIR).join(name);
-        let bytes = write_value(value, &path)?;
-        write_bytes(root, &path, &bytes)?;
+        write_changed(root, &path, &write_value(value, &path)?)?;
     }
     Ok(())
+}
+
+/// [`write_bytes`], unless `path` already holds `bytes`: most files beside
+/// the draft stay the same from one save to the next, and each write waits
+/// for the disk.
+fn write_changed(root: &Path, path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    stay_inside(root, path)?;
+    let same_length = fs::symlink_metadata(path)
+        .is_ok_and(|there| there.is_file() && there.len() == bytes.len() as u64);
+    if same_length && fs::read(path).is_ok_and(|there| there == bytes) {
+        return Ok(());
+    }
+    write_bytes(root, path, bytes)
+}
+
+/// Write `bytes`, just written to `path`, to its `.bak` too.
+fn write_backup(root: &Path, path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    match backup_path(path) {
+        Some(backup) => write_changed(root, &backup, bytes),
+        None => Ok(()),
+    }
 }
 
 pub(crate) fn write_bytes(root: &Path, path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
@@ -775,6 +794,24 @@ pub(crate) fn write_bytes(root: &Path, path: &Path, bytes: &[u8]) -> Result<(), 
 }
 
 /// A single path component. `.`, `..`, a separator, or a null byte cannot be joined.
+/// [`Folder::opens_as_template`] for `draft` with `settings`, its folder's
+/// `draft_biz_config.json`.
+pub(crate) fn opens_as_template(draft: &Draft, settings: Option<&Value>) -> bool {
+    let on_timeline = settings
+        .and_then(|biz| {
+            biz.get("timeline_settings")?
+                .get(draft.id.as_str())?
+                .get(ON_TIMELINE)?
+                .as_bool()
+        })
+        .unwrap_or(false);
+    let mut clips = draft.tracks.iter().flat_map(|track| &track.segments);
+    let (Some(only), None) = (clips.next(), clips.next()) else {
+        return false;
+    };
+    !on_timeline && cutlass_model::template_clip(draft, &only.id).is_some()
+}
+
 fn component_ok(name: &str) -> bool {
     component_ok_on(name, cfg!(windows))
 }
@@ -912,6 +949,7 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, SystemTime};
 
     use cutlass_model::{Draft, Segment, TimeRange, Track};
     use serde_json::Value;
@@ -961,6 +999,67 @@ mod tests {
             assert_eq!(again.project.timelines.len(), 1);
             assert!(!again.project.timelines[0].is_marked_delete);
         }
+    }
+
+    #[test]
+    fn a_save_writes_the_draft_and_leaves_the_files_that_did_not_change() {
+        let temp = Temp::new();
+        let root = temp.path.join("project");
+        let mut folder = Folder::new(Draft::empty("D"));
+        folder.set_linkage_enabled(true);
+        folder.sidecars.insert("extra.json".to_owned(), Value::Null);
+        folder.save(&root).unwrap();
+        let drafts = [
+            "draft_info.json",
+            "draft_info.json.bak",
+            "Timelines/D/draft_info.json",
+        ];
+        let others = [
+            "project.json",
+            "project.json.bak",
+            "timeline_layout.json",
+            "draft_meta_info.json",
+            "draft_biz_config.json",
+            "common_attachment/attachment_id_mapping.json",
+            "common_attachment/extra.json",
+        ];
+        let long_ago = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let saved_again = |folder: &Folder| {
+            for file in drafts.iter().chain(&others) {
+                let file = fs::File::options().write(true).open(root.join(file));
+                file.unwrap().set_modified(long_ago).unwrap();
+            }
+            folder.save(&root).unwrap();
+            let mut written = Vec::new();
+            for file in drafts.iter().chain(&others) {
+                let there = fs::metadata(root.join(file)).unwrap();
+                if there.modified().unwrap() != long_ago {
+                    written.push(*file);
+                }
+            }
+            written
+        };
+        folder.draft.fps = 50.0;
+        assert_eq!(saved_again(&folder), drafts);
+        let top = fs::read(root.join("draft_info.json")).unwrap();
+        for file in drafts {
+            assert_eq!(fs::read(root.join(file)).unwrap(), top, "{file}");
+        }
+        // One that did change is written, and so is one of the same length
+        // that another program spoiled.
+        folder.layout.layout_orientation = 1;
+        let bak = root.join("project.json.bak");
+        let length = fs::read(&bak).unwrap().len();
+        fs::write(&bak, vec![0; length]).unwrap();
+        folder.draft.fps = 60.0;
+        let written = saved_again(&folder);
+        assert_eq!(written[..3], drafts);
+        assert_eq!(written[3..], ["project.json.bak", "timeline_layout.json"]);
+        assert_eq!(
+            fs::read(&bak).unwrap(),
+            fs::read(root.join("project.json")).unwrap()
+        );
+        assert_eq!(open(&root).unwrap().folder.draft.fps, 60.0);
     }
 
     #[test]
@@ -1268,6 +1367,43 @@ mod tests {
         assert_eq!(fs::read(root.join("draft_info.json")).unwrap(), bytes);
     }
 
+    /// A project saved by 0.9.1 after an assistant's set_inside holds a
+    /// compound clip's inside with no protocol, and it never opened
+    /// again. It opens, with the inside read at the project's protocol,
+    /// and the next save writes that down.
+    #[test]
+    fn a_saved_inside_with_no_protocol_opens_and_is_saved_with_the_projects() {
+        let temp = Temp::new();
+        let root = temp.path.join("project");
+        let mut inside = Draft::empty("inside");
+        inside.new_version.clear();
+        let mut draft = Draft::empty("D");
+        draft
+            .materials
+            .drafts
+            .push(cutlass_model::MaterialDraft::compound(
+                "nest".into(),
+                "Compound clip",
+                inside,
+            ));
+        Folder::new(draft).save(&root).unwrap();
+        let text = fs::read_to_string(root.join("draft_info.json")).unwrap();
+        assert!(
+            text.contains(r#""new_version":"""#),
+            "the file names a protocol"
+        );
+        let opened = open(&root).unwrap();
+        let nested = opened.folder.draft.materials.drafts[0]
+            .draft
+            .as_ref()
+            .unwrap();
+        assert_eq!(nested.new_version, "189.0.0");
+        opened.folder.save(&root).unwrap();
+        let text = fs::read_to_string(root.join("draft_info.json")).unwrap();
+        assert!(!text.contains(r#""new_version":"""#));
+        assert!(open(&root).is_ok());
+    }
+
     #[test]
     fn a_missing_or_truncated_draft_fails_closed() {
         let temp = Temp::new();
@@ -1281,12 +1417,12 @@ mod tests {
         let error = open(&root).unwrap_err();
         assert!(matches!(error, StoreError::Json { .. }));
         Folder::new(Draft::empty("D")).save(&root).unwrap();
+        // The index can be had from its backup, so it does not fail the rest.
         fs::write(root.join("project.json"), b"{").unwrap();
-        let error = open(&root).unwrap_err();
-        assert!(matches!(
-            error,
-            StoreError::Json { ref path, .. } if path.ends_with("project.json")
-        ));
+        let opened = open(&root).unwrap();
+        assert!(opened.report.contains(&RepairNote::DamagedFile {
+            file: "project.json".to_owned(),
+        }));
     }
 
     #[test]
@@ -1692,7 +1828,7 @@ mod tests {
 
     fn set_mtime(path: &std::path::Path, secs: u64) {
         let file = fs::File::options().write(true).open(path).unwrap();
-        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+        file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs))
             .unwrap();
     }
 }

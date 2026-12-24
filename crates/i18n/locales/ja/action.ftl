@@ -123,3 +123,12 @@ action-speed-curves = 速度カーブを表示
 
 # en: 4ff9e92f
 action-settings = 設定
+
+# en: aa22ac51
+action-zoom-in = タイムラインを拡大
+
+# en: c0a8dddc
+action-zoom-out = タイムラインを縮小
+
+# en: 0f716891
+action-zoom-fit = タイムライン全体を表示

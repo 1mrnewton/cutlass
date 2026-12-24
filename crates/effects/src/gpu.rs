@@ -106,6 +106,15 @@ impl<'a> ColourPass<'a> {
     pub fn sharpen(&self) -> f32 {
         self.values[3][2]
     }
+
+    /// Whether the pass looks a set number of pixels around each one, so
+    /// that the same picture with more pixels comes out another way:
+    /// sharpen's radius is one pixel, and a grain is one pixel. Clarity's
+    /// radius is a share of the picture and the vignette is too.
+    #[must_use]
+    pub fn works_in_pixels(&self) -> bool {
+        self.stage == ColourStage::Adjust && (self.sharpen() != 0.0 || self.values[4][0] != 0.0)
+    }
 }
 
 impl Colour {

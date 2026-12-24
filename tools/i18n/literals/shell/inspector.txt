@@ -34,6 +34,7 @@ pick an effect clip to keep as a preset
 skin keys belong on a video or photo clip
 switch Canvas on first
 switch Chroma key on first
+switch Fill on first
 switch Motion blur on first
 switch the glow on first
 that effect is not on the selected clip

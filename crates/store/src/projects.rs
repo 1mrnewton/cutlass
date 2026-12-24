@@ -4,12 +4,15 @@
 //! Each project is a folder under one root. The desktop and the phones list
 //! and create them the same way.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cutlass_model::{Draft, Micros};
 
+use crate::card::read_card;
 use crate::folder::DRAFT_FILE;
 use crate::{Folder, StoreError};
 
@@ -43,21 +46,22 @@ pub fn listed_project(path: &Path) -> Option<ListedProject> {
     if !path.is_dir() {
         return None;
     }
-    let folder = Folder::read(path).ok()?;
+    // Asked before the reading: a save that lands between the two leaves an
+    // older time on the card, so the next look finds it changed.
     let modified = saved_at(path).unwrap_or(UNIX_EPOCH);
-    let as_template = folder.opens_as_template();
-    let name = if folder.draft.name.is_empty() {
+    let (draft, as_template) = read_card(path)?;
+    let name = if draft.name.is_empty() {
         path.file_name()?.to_string_lossy().into_owned()
     } else {
-        folder.draft.name
+        draft.name
     };
     Some(ListedProject {
         path: path.to_path_buf(),
         name,
-        duration: folder.draft.duration,
+        duration: draft.duration,
         modified,
-        width: folder.draft.canvas_config.width,
-        height: folder.draft.canvas_config.height,
+        width: draft.canvas_config.width,
+        height: draft.canvas_config.height,
         as_template,
     })
 }
@@ -66,22 +70,76 @@ pub fn listed_project(path: &Path) -> Option<ListedProject> {
 /// is skipped, and a missing root lists nothing.
 #[must_use]
 pub fn list_projects(root: &Path) -> Vec<ListedProject> {
+    list_projects_again(root, &[])
+}
+
+/// [`list_projects`], reading only what was saved since `kept`, an earlier
+/// list, was made: a project in it whose draft file has the same time is
+/// taken from it as it is.
+#[must_use]
+pub fn list_projects_again(root: &Path, kept: &[ListedProject]) -> Vec<ListedProject> {
     let Ok(entries) = fs::read_dir(root) else {
         return Vec::new();
     };
+    let known: HashMap<&Path, &ListedProject> = kept
+        .iter()
+        .map(|project| (project.path.as_path(), project))
+        .collect();
     let mut projects = Vec::new();
+    let mut unread = Vec::new();
     for entry in entries.flatten() {
-        if let Some(project) = listed_project(&entry.path()) {
-            projects.push(project);
+        let path = entry.path();
+        match known.get(path.as_path()) {
+            Some(project) if saved_at(&path) == Some(project.modified) => {
+                projects.push((*project).clone());
+            }
+            _ => unread.push(path),
         }
     }
+    projects.extend(read_all(&unread));
     projects.sort_by(|left, right| {
         right
             .modified
             .cmp(&left.modified)
             .then_with(|| left.name.cmp(&right.name))
+            .then_with(|| left.path.cmp(&right.path))
     });
     projects
+}
+
+/// The most projects read side by side. Each holds its draft file while it
+/// is read, so a few large ones do not fill the memory together.
+const READERS: usize = 8;
+
+/// The cards of the folders `paths` that are projects. The window waits for
+/// them at its first frame, so several are read at once.
+fn read_all(paths: &[PathBuf]) -> Vec<ListedProject> {
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    let readers = cores.min(READERS).min(paths.len());
+    if readers < 2 {
+        return paths
+            .iter()
+            .filter_map(|path| listed_project(path))
+            .collect();
+    }
+    let next = AtomicUsize::new(0);
+    let read = || {
+        let mut found = Vec::new();
+        while let Some(path) = paths.get(next.fetch_add(1, Ordering::Relaxed)) {
+            found.extend(listed_project(path));
+        }
+        found
+    };
+    std::thread::scope(|scope| {
+        let others: Vec<_> = (1..readers)
+            .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, read).ok())
+            .collect();
+        let mut found = read();
+        for other in others {
+            found.extend(other.join().unwrap_or_default());
+        }
+        found
+    })
 }
 
 /// Write a new empty project under `root` and return its folder.
@@ -151,8 +209,8 @@ pub fn rename_project(path: &Path, name: &str) -> Result<(), StoreError> {
     if name.is_empty() {
         return Err(StoreError::EmptyName);
     }
-    let mut folder = Folder::read(path)?;
-    if folder.draft.name == name {
+    let (mut folder, top_is_old) = Folder::read_loaded(path)?;
+    if folder.draft.name == name && !top_is_old {
         return Ok(());
     }
     // The undo history goes on from the renamed draft. Its patches leave
@@ -166,23 +224,20 @@ pub fn rename_project(path: &Path, name: &str) -> Result<(), StoreError> {
 
 /// Copy the project at `path` beside it, named "… copy" (then "… copy
 /// 2", …) in a new folder, and return the new folder. Its media is copied
-/// too: a project keeps its files inside its folder.
+/// too: a project keeps its files inside its folder. A name no folder can
+/// have, such as one with a date's slashes, stays the copy's name; its
+/// folder gets [`folder_stem`].
 pub fn duplicate_project(path: &Path) -> Result<PathBuf, StoreError> {
-    let folder = Folder::read(path)?;
+    // Taken before the copy, whose files may not keep their times.
+    let (folder, _) = Folder::read_loaded(path)?;
     let root = path.parent().ok_or_else(|| StoreError::Io {
         path: path.to_path_buf(),
         message: "the project has no parent folder".to_owned(),
     })?;
-    let stem = format!("{} copy", folder.draft.name);
-    let numbered = |index: u32| {
-        if index == 1 {
-            stem.clone()
-        } else {
-            format!("{stem} {index}")
-        }
-    };
-    let (index, copy) = claim_folder(root, numbered)?;
-    let name = numbered(index);
+    let name = format!("{} copy", folder.draft.name);
+    let stem = folder_stem(&name, "Project copy");
+    let (index, copy) = claim_folder(root, |index| numbered(&stem, index))?;
+    let name = numbered(&name, index);
     if let Err(error) = copy_tree(path, &copy) {
         let _ = fs::remove_dir_all(&copy);
         return Err(error);
@@ -194,6 +249,9 @@ pub fn duplicate_project(path: &Path) -> Result<PathBuf, StoreError> {
             return Err(error);
         }
     };
+    // The project copied from still holds what was left of a damaged file.
+    copied.forget_damage();
+    copied.draft = folder.draft;
     copied.draft.name = name;
     let now = unix_millis();
     copied.draft.create_time = now;
@@ -203,6 +261,34 @@ pub fn duplicate_project(path: &Path) -> Result<PathBuf, StoreError> {
         return Err(error);
     }
     Ok(copy)
+}
+
+/// `stem` for the first of a name, then "… 2", "… 3", ….
+pub(crate) fn numbered(stem: &str, index: u32) -> String {
+    if index == 1 {
+        stem.to_owned()
+    } else {
+        format!("{stem} {index}")
+    }
+}
+
+/// `name` as one folder's name: what a path or a file system reads as more
+/// than a letter becomes a dash, and it does not start with a dot, so it
+/// cannot lead out of the folder it is made in. `empty` when nothing is
+/// left.
+pub(crate) fn folder_stem(name: &str, empty: &str) -> String {
+    let stem: String = name
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let stem = stem.trim().trim_start_matches('.').trim();
+    if stem.is_empty() { empty } else { stem }.to_owned()
 }
 
 /// Make the first folder under `root` whose name is free, trying
@@ -236,8 +322,11 @@ pub(crate) fn claim_folder(
 /// Every file and folder under `from` into `to`, a folder already claimed
 /// with [`claim_folder`]. A link is not
 /// followed: it would reach outside the project. The hold on the folder
-/// stays with it, and so does the undo history: a copy starts fresh, and
-/// what was deleted from the project does not travel with it.
+/// stays with it, and so do damaged files kept aside and the undo history:
+/// a copy starts fresh, and
+/// the edits undone or deleted in the project do not travel with it. Every
+/// other file does, played or not: a template leaves those out itself,
+/// with [`crate::unplayed`].
 pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<(), StoreError> {
     let io = |path: &Path, error: std::io::Error| StoreError::Io {
         path: path.to_path_buf(),
@@ -250,6 +339,10 @@ pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<(), StoreError> {
             .map_err(|error| io(&entry.path(), error))?;
         if entry.file_name() == crate::hold::LOCK_FILE
             || entry.file_name() == crate::history::HISTORY_FILE
+            || entry
+                .file_name()
+                .to_str()
+                .is_some_and(crate::folder::damaged::is_kept)
         {
             continue;
         }
@@ -293,10 +386,10 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use super::{
-        create_project, delete_project, duplicate_project, list_projects, listed_project,
-        rename_project, saved_at,
+        create_project, delete_project, duplicate_project, list_projects, list_projects_again,
+        listed_project, rename_project, saved_at,
     };
-    use crate::Folder;
+    use crate::{Folder, open};
 
     /// Run `make` on eight threads at the same moment and return what each
     /// made.
@@ -436,6 +529,98 @@ mod tests {
         assert_eq!(listed[1].path, older);
     }
 
+    /// Home looks once a second, and a list of long projects takes a while
+    /// to read: one save reads one project.
+    #[test]
+    fn listing_again_reads_only_what_was_saved_since() {
+        let temp = Temp::new();
+        let name = |path: &std::path::Path, name: &str, saved: SystemTime| {
+            let mut folder = Folder::read(path).unwrap();
+            folder.draft.name = name.to_owned();
+            folder.save(path).unwrap();
+            fs::File::options()
+                .append(true)
+                .open(path.join(crate::folder::DRAFT_FILE))
+                .and_then(|file| file.set_modified(saved))
+                .unwrap();
+        };
+        let names = |listed: &[crate::ListedProject]| -> Vec<String> {
+            listed.iter().map(|project| project.name.clone()).collect()
+        };
+        let start = SystemTime::now() - Duration::from_secs(3_600);
+        let later = start + Duration::from_secs(60);
+        let still = create_project(&temp.path).unwrap();
+        let saved = create_project(&temp.path).unwrap();
+        name(&still, "Still", start);
+        name(&saved, "Before", start - Duration::from_secs(1));
+        let first = list_projects(&temp.path);
+        assert_eq!(names(&first), ["Still", "Before"]);
+
+        // The words change under the same time, which only a reading sees.
+        name(&still, "Read again", start);
+        name(&saved, "After", later);
+        let again = list_projects_again(&temp.path, &first);
+        assert_eq!(names(&again), ["After", "Still"]);
+        assert_eq!(names(&list_projects(&temp.path)), ["After", "Read again"]);
+
+        // One deleted goes, one made comes, and nothing kept is still nothing.
+        delete_project(&still).unwrap();
+        let made = create_project(&temp.path).unwrap();
+        let third = list_projects_again(&temp.path, &again);
+        assert_eq!(third.len(), 2);
+        assert!(third.iter().any(|project| project.path == made));
+        assert!(list_projects_again(&temp.path.join("gone"), &third).is_empty());
+    }
+
+    #[test]
+    fn a_rename_or_a_copy_keeps_the_cut_a_crash_left_newer_than_the_top_file() {
+        let temp = Temp::new();
+        let project = create_project(&temp.path).unwrap();
+        let main = Folder::read(&project).unwrap().project.main_timeline_id;
+        let cut = project
+            .join("Timelines")
+            .join(&main)
+            .join("draft_info.json");
+        // A save that stopped after the timeline's file.
+        let half_saved = |name: &str, fps: f64| {
+            let mut draft = Folder::read(&project).unwrap().draft;
+            draft.name = name.to_owned();
+            draft.fps = fps;
+            fs::write(&cut, crate::write_draft(&draft).unwrap()).unwrap();
+        };
+        let name = Folder::read(&project).unwrap().draft.name;
+        half_saved(&name, 50.0);
+        assert_eq!(Folder::read(&project).unwrap().draft.fps, 30.0);
+        let copy = duplicate_project(&project).unwrap();
+        assert_eq!(open(&copy).unwrap().folder.draft.fps, 50.0);
+        assert_eq!(open(&project).unwrap().folder.draft.fps, 50.0);
+        rename_project(&project, "Holiday").unwrap();
+        let opened = open(&project).unwrap();
+        assert_eq!(opened.folder.draft.fps, 50.0);
+        assert_eq!(opened.folder.draft.name, "Holiday");
+        assert!(opened.report.is_empty(), "{:?}", opened.report);
+        // The name the list still shows is changed even when the newer cut
+        // has it already.
+        half_saved("Trip", 60.0);
+        rename_project(&project, "Trip").unwrap();
+        let top = Folder::read(&project).unwrap().draft;
+        assert_eq!((top.name.as_str(), top.fps), ("Trip", 60.0));
+
+        // A top file another device wrote later is the one that loads.
+        let mut later = top;
+        later.fps = 24.0;
+        let file = project.join("draft_info.json");
+        fs::write(&file, crate::write_draft(&later).unwrap()).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(SystemTime::now() + Duration::from_secs(5))
+            .unwrap();
+        rename_project(&project, "Later").unwrap();
+        assert_eq!(open(&project).unwrap().folder.draft.fps, 24.0);
+    }
+
     #[test]
     fn a_project_is_renamed_copied_with_its_media_and_deleted() {
         let temp = Temp::new();
@@ -469,6 +654,35 @@ mod tests {
         fs::create_dir(&notes).unwrap();
         assert!(delete_project(&notes).is_err());
         assert!(notes.exists());
+    }
+
+    #[test]
+    fn a_project_named_like_a_path_is_copied_beside_itself_under_its_own_name() {
+        let temp = Temp::new();
+        let root = temp.path.join("Projects");
+        let first = create_project(&root).unwrap();
+        for (name, folder) in [
+            ("Mum 60th 12/04", "Mum 60th 12-04 copy"),
+            ("../../Escaped", "-..-Escaped copy"),
+            ("/tmp/x", "-tmp-x copy"),
+            ("a\\b:c", "a-b-c copy"),
+        ] {
+            rename_project(&first, name).unwrap();
+            let copy = duplicate_project(&first).unwrap();
+            assert_eq!(copy, root.join(folder));
+            assert_eq!(
+                Folder::read(&copy).unwrap().draft.name,
+                format!("{name} copy")
+            );
+            let again = duplicate_project(&first).unwrap();
+            assert_eq!(again, root.join(format!("{folder} 2")));
+            assert_eq!(
+                Folder::read(&again).unwrap().draft.name,
+                format!("{name} copy 2")
+            );
+        }
+        assert_eq!(list_projects(&root).len(), 9);
+        assert_eq!(fs::read_dir(&temp.path).unwrap().count(), 1);
     }
 
     #[test]

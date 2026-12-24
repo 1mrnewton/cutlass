@@ -20,7 +20,12 @@
 //! [`OpenClips`] keeps a file open for one draft revision. A later time seeks
 //! that file. A failed open is not kept, so the next time tries again. A
 //! clip open at the last revision whose file and timing did not change is
-//! used again at the next one, with its decoded pictures and its thread.
+//! used again at the next one, with its decoded pictures and its thread,
+//! and so are the matte, depth and subject videos made from it.
+//! Besides the clips on screen, only the last few asked for stay open: the
+//! others are closed, and open again if a later time shows them. See
+//! [`preroll`]. A file that is there and will not open is named by
+//! [`OpenClips::take_failed`].
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -30,10 +35,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use cutlass_codec::access::{ColorPrimaries, ColorRange, PixelFormat, Transfer};
 use cutlass_color::{Matrix, Signal, SignalCurve};
 use cutlass_engine::{
-    ClockKind, DecodedFrame, DisplayQuarter, ReaderFactory, VideoSource, decoded_picture,
-    open_plan, open_segment_from, segment_plan_from, segment_plan_in,
+    ClockKind, DecodedFrame, DisplayQuarter, EngineError, ReaderFactory, VideoSource,
+    decoded_picture, open_plan, segment_plan_from, segment_plan_in,
 };
-use cutlass_gpu::{Affine, Placement, Projective, ToneCurve, YuvMatrix, YuvTone};
+use cutlass_gpu::{Affine, Placement, Projective, ToneCurve, YuvLayout, YuvMatrix, YuvTone};
 use cutlass_model::{
     CAMERA_FRAME_MM, CAMERA_LENS_MM, CameraAt, Clip, Crop, Draft, DraftId, GroupPose,
     MaterialCanvas, MaterialRef, Micros, Segment, SegmentId, TimeRange, TrackAttribute,
@@ -63,6 +68,25 @@ struct Reading {
     ahead: usize,
 }
 
+/// A clip whose file is there and did not open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FailedOpen {
+    pub segment: SegmentId,
+    /// The file asked for.
+    pub path: std::path::PathBuf,
+    /// Why it did not open.
+    pub cause: String,
+}
+
+/// Why [`open_clip`] has no clip.
+enum NotOpened {
+    /// The draft names no file to open for it, or the file is not there:
+    /// the clip is left out, as it always was.
+    Absent,
+    /// The file is there and did not open.
+    Failed(std::path::PathBuf, EngineError),
+}
+
 /// Open one clip and start its decode thread. A clip whose thread cannot
 /// start still decodes on the caller's thread.
 ///
@@ -76,7 +100,7 @@ fn open_clip(
     reading: Reading,
     still_edge: u32,
     kept: Option<VideoSource>,
-) -> Option<VideoSource> {
+) -> Result<VideoSource, NotOpened> {
     // A clip kept at another still size would show its photo at that size.
     let kept = kept.filter(|source| source.still_edge() == still_edge);
     // A clip with an enhanced copy, or else a filled one, draws from it;
@@ -87,23 +111,38 @@ fn open_clip(
     if let (Some(plan), Some(source)) = (&copy, &kept)
         && source.reads(media, plan)
     {
-        return kept.map(|source| patient_as(source, reading.patient));
+        return kept
+            .map(|source| patient_as(source, reading.patient))
+            .ok_or(NotOpened::Absent);
     }
     if let Some(plan) = copy
         && let Ok(mut source) = open_plan(media, plan, ClockKind::Export, 1)
     {
         source.set_still_edge(still_edge);
-        return Some(started(media, source, reading));
+        return Ok(started(media, source, reading));
     }
-    let own = segment_plan_in(draft, id, root).ok()?;
+    let own = segment_plan_in(draft, id, root).map_err(|_| NotOpened::Absent)?;
+    // An animated sticker's file is drawn by its own reader, never
+    // decoded: there is no clip to open for it, and nothing failed.
+    if own
+        .path
+        .to_str()
+        .is_some_and(cutlass_lottie::is_lottie_path)
+    {
+        return Err(NotOpened::Absent);
+    }
     if let Some(source) = kept
         && source.reads(media, &own)
     {
-        return Some(patient_as(source, reading.patient));
+        return Ok(patient_as(source, reading.patient));
     }
-    let mut source = open_plan(media, own, ClockKind::Export, 1).ok()?;
+    let path = own.path.clone();
+    let mut source = open_plan(media, own, ClockKind::Export, 1).map_err(|error| match error {
+        EngineError::MissingFile { .. } => NotOpened::Absent,
+        error => NotOpened::Failed(path, error),
+    })?;
     source.set_still_edge(still_edge);
-    Some(started(media, source, reading))
+    Ok(started(media, source, reading))
 }
 
 /// `source` with its decode thread started, read as `reading` says.
@@ -128,36 +167,37 @@ fn patient_as(source: VideoSource, patient: bool) -> VideoSource {
     source
 }
 
-/// Open the depth video that lights clip `id`, when it has one, decoding
-/// ahead like the clip.
-fn open_depth(
+/// Open a video made from clip `id`'s own, its matte or its depth: `made`
+/// names the file and where in the clip's file it starts. It decodes ahead
+/// like the clip.
+///
+/// `kept` is that video as the last revision opened it. When it reads the
+/// same file with the same timing, it is used again instead.
+fn open_made(
     media: &ReaderFactory,
     draft: &Draft,
     id: &SegmentId,
-    root: Option<&Path>,
+    made: Option<(std::path::PathBuf, Micros)>,
     reading: Reading,
+    kept: Option<VideoSource>,
 ) -> Option<VideoSource> {
-    let (path, from) = crate::relight::relight_depth(draft, root, id)?;
-    let mut source = open_segment_from(media, draft, id, ClockKind::Export, 1, path, from).ok()?;
-    let _ = source.read_ahead(media, reading.ahead);
-    source.set_patient(reading.patient);
-    Some(source)
+    let (path, from) = made?;
+    let plan = segment_plan_from(draft, id, path, from).ok()?;
+    if let Some(source) = kept
+        && source.reads(media, &plan)
+    {
+        return Some(patient_as(source, reading.patient));
+    }
+    let source = open_plan(media, plan, ClockKind::Export, 1).ok()?;
+    Some(started(media, source, reading))
 }
 
-/// Open the matte video that cuts clip `id`, when it has one, decoding
-/// ahead like the clip.
-fn open_matte(
-    media: &ReaderFactory,
-    draft: &Draft,
-    id: &SegmentId,
-    root: Option<&Path>,
-    reading: Reading,
-) -> Option<VideoSource> {
-    let (path, from) = crate::matte::matte_video(draft, root, id)?;
-    let mut source = open_segment_from(media, draft, id, ClockKind::Export, 1, path, from).ok()?;
-    let _ = source.read_ahead(media, reading.ahead);
-    source.set_patient(reading.patient);
-    Some(source)
+/// The videos that did open.
+fn opened(videos: HashMap<SegmentId, Option<VideoSource>>) -> HashMap<SegmentId, VideoSource> {
+    videos
+        .into_iter()
+        .filter_map(|(id, video)| Some((id, video?)))
+        .collect()
 }
 
 /// A shape drawn once and shown on every frame after: the shape as it was
@@ -169,6 +209,29 @@ pub(crate) struct KeptShape {
     pub(crate) wanted: f64,
     pub(crate) drawn: f64,
     pub(crate) raster: CpuBytes,
+}
+
+/// The videos made from clips' own that the last revision had open.
+#[derive(Default)]
+struct KeptMade {
+    relights: HashMap<SegmentId, VideoSource>,
+    mattes: HashMap<SegmentId, VideoSource>,
+    subjects: HashMap<SegmentId, VideoSource>,
+}
+
+impl KeptMade {
+    fn remove(&mut self, id: &SegmentId) {
+        self.relights.remove(id);
+        self.mattes.remove(id);
+        self.subjects.remove(id);
+    }
+
+    /// Keep only those of the clips `keep` says.
+    fn retain(&mut self, keep: impl Fn(&SegmentId) -> bool) {
+        for videos in [&mut self.relights, &mut self.mattes, &mut self.subjects] {
+            videos.retain(|id, _| keep(id));
+        }
+    }
 }
 
 /// Open video files for one draft revision.
@@ -184,6 +247,9 @@ pub struct OpenClips {
     kept: HashMap<SegmentId, VideoSource>,
     /// The compounds the last revision had open, waiting the same way.
     kept_nests: HashMap<NestKey, OpenClips>,
+    /// The depth, matte and subject videos the last revision had open,
+    /// waiting the same way.
+    kept_made: KeptMade,
     /// Relit clips' depth videos for this revision; `None` is a clip
     /// whose depth is not made yet.
     relights: HashMap<SegmentId, Option<VideoSource>>,
@@ -215,12 +281,17 @@ pub struct OpenClips {
     /// The longest edge a photo's picture is made at. See
     /// [`Self::set_still_edge`].
     still_edge: u32,
+    /// See [`Self::set_shown_scale`].
+    shown_scale: f64,
     /// Lottie files by stored path; `None` is a file that did not read.
     lotties: HashMap<String, Option<Arc<cutlass_lottie::Animation>>>,
     /// Steadied clips' plans, by segment.
     steadies: HashMap<SegmentId, Arc<crate::steady::Steady>>,
     /// Reframed clips' planned windows, by segment.
     reframes: HashMap<SegmentId, Arc<crate::reframe::Reframed>>,
+    /// The draft with those windows as crops, for the masks and cut-outs
+    /// measured over them.
+    cut: crate::reframe::Cut,
     /// Retouched clips' kept faces, by segment.
     faces: HashMap<SegmentId, Arc<crate::retouch::Faced>>,
     /// Photos with their own work done, shared with the compounds' clips.
@@ -250,6 +321,8 @@ pub struct OpenClips {
     /// A camera that has just come on and has no picture is left out and
     /// noted, so the caller can keep the picture before it.
     holding: bool,
+    /// The clips whose file is there and did not open this revision.
+    failed: HashMap<SegmentId, FailedOpen>,
 }
 
 impl OpenClips {
@@ -263,6 +336,7 @@ impl OpenClips {
             sources: HashMap::new(),
             kept: HashMap::new(),
             kept_nests: HashMap::new(),
+            kept_made: KeptMade::default(),
             relights: HashMap::new(),
             mattes: HashMap::new(),
             subjects: HashMap::new(),
@@ -275,9 +349,11 @@ impl OpenClips {
             patient: true,
             ahead: READ_AHEAD,
             still_edge: cutlass_gpu::MAX_EDGE,
+            shown_scale: 1.0,
             lotties: HashMap::new(),
             steadies: HashMap::new(),
             reframes: HashMap::new(),
+            cut: crate::reframe::Cut::default(),
             faces: HashMap::new(),
             worked: Arc::default(),
             compounds_left: Arc::new(AtomicU32::new(crate::nest::MAX_PLACED_COMPOUNDS)),
@@ -290,7 +366,31 @@ impl OpenClips {
             claimed: (0, HashSet::new()),
             looks: 0,
             holding: false,
+            failed: HashMap::new(),
         }
+    }
+
+    /// The clips whose file is there and did not open since the last call,
+    /// in these clips and their compounds', in segment order. Such a clip
+    /// was left out of the pictures drawn. A caller that must not write a
+    /// picture with a clip missing, as export must not, fails on one; a
+    /// file that is not there is not named here, and its clip is left out
+    /// as before.
+    pub fn take_failed(&mut self) -> Vec<FailedOpen> {
+        let mut failed: Vec<FailedOpen> = self.failed.drain().map(|(_, failed)| failed).collect();
+        for nest in self.nests.values_mut() {
+            failed.extend(nest.take_failed());
+        }
+        failed.sort_by(|a, b| a.segment.as_str().cmp(b.segment.as_str()));
+        failed
+    }
+
+    /// How many clips are open, those of compounds and those waiting to be
+    /// used again among them.
+    #[must_use]
+    pub fn open_count(&self) -> usize {
+        let nests = self.nests.values().chain(self.kept_nests.values());
+        self.sources.len() + self.kept.len() + nests.map(Self::open_count).sum::<usize>()
     }
 
     /// Finds body-effect subjects with `finder` in place of the one
@@ -332,6 +432,7 @@ impl OpenClips {
         self.sources.clear();
         self.kept.clear();
         self.kept_nests.clear();
+        self.kept_made = KeptMade::default();
         self.relights.clear();
         self.mattes.clear();
         self.subjects.clear();
@@ -349,6 +450,32 @@ impl OpenClips {
             patient: self.patient,
             ahead: self.ahead,
         }
+    }
+
+    /// How many times its size each way the canvas is shown at, for a
+    /// renderer that draws the frame's layers larger than the canvas:
+    /// titles, captions and shapes are drawn with that many more pixels, so
+    /// they stay sharp. 1, as it starts, for the canvas's own size or less.
+    pub fn set_shown_scale(&mut self, scale: f64) {
+        self.shown_scale = if scale.is_finite() {
+            scale.max(1.0)
+        } else {
+            1.0
+        };
+    }
+
+    /// The scale last given to [`Self::set_shown_scale`].
+    #[must_use]
+    pub fn shown_scale(&self) -> f64 {
+        self.shown_scale
+    }
+
+    /// The [`Self::set_shown_scale`] for a compound's clips, whose own
+    /// canvas is `child` and which is drawn on one of size `canvas`.
+    pub(crate) fn shown_scale_in(&self, canvas: (u32, u32), child: (u32, u32)) -> f64 {
+        let scale = self.shown_scale;
+        let shown = (f64::from(canvas.0) * scale, f64::from(canvas.1) * scale);
+        cutlass_gpu::grown_by(scale, shown, child)
     }
 
     /// The longest edge a photo's picture is made at.
@@ -423,6 +550,7 @@ impl OpenClips {
         self.sources.clear();
         self.kept.clear();
         self.kept_nests.clear();
+        self.kept_made = KeptMade::default();
         self.relights.clear();
         self.mattes.clear();
         self.subjects.clear();
@@ -439,6 +567,7 @@ impl OpenClips {
         self.faces.clear();
         self.worked.clear();
         self.models.clear();
+        self.failed.clear();
         self.draft = None;
         self.revision = 0;
         self.bound = false;
@@ -499,12 +628,13 @@ impl OpenClips {
     ) -> Option<cutlass_effects::Lighting> {
         let lit = crate::relight::light_at(draft, segment, time)?;
         if !self.relights.contains_key(&segment.id) {
-            let depth = open_depth(
+            let depth = open_made(
                 media,
                 draft,
                 &segment.id,
-                self.root.as_deref(),
+                crate::relight::relight_depth(draft, self.root.as_deref(), &segment.id),
                 self.reading(),
+                self.kept_made.relights.remove(&segment.id),
             );
             self.relights.insert(segment.id.clone(), depth);
         }
@@ -521,12 +651,13 @@ impl OpenClips {
     ) -> Option<cutlass_effects::Matting> {
         let matting = cutlass_effects::segment_matting(draft, segment)?;
         if !self.mattes.contains_key(&segment.id) {
-            let matte = open_matte(
+            let matte = open_made(
                 media,
                 draft,
                 &segment.id,
-                self.root.as_deref(),
+                crate::matte::matte_video(draft, self.root.as_deref(), &segment.id),
                 self.reading(),
+                self.kept_made.mattes.remove(&segment.id),
             );
             self.mattes.insert(segment.id.clone(), matte);
         }
@@ -563,23 +694,15 @@ impl OpenClips {
                     Subject::Live(crate::subject::LiveSubject::new(finder, self.patient))
                 });
             let found = live.or_else(|| {
-                crate::matte::subject_video(draft, self.root.as_deref(), &segment.id).and_then(
-                    |(path, from)| {
-                        let mut source = open_segment_from(
-                            media,
-                            draft,
-                            &segment.id,
-                            ClockKind::Export,
-                            1,
-                            path,
-                            from,
-                        )
-                        .ok()?;
-                        let _ = source.read_ahead(media, self.ahead);
-                        source.set_patient(self.patient);
-                        Some(Subject::Made(Box::new(source)))
-                    },
+                open_made(
+                    media,
+                    draft,
+                    &segment.id,
+                    crate::matte::subject_video(draft, self.root.as_deref(), &segment.id),
+                    self.reading(),
+                    self.kept_made.subjects.remove(&segment.id),
                 )
+                .map(|video| Subject::Made(Box::new(video)))
             });
             self.subjects.insert(segment.id.clone(), found);
         }
@@ -617,6 +740,11 @@ impl OpenClips {
         &mut self.reframes
     }
 
+    /// The draft as its reframed clips' windows cut it.
+    pub(crate) fn cut(&mut self) -> &mut crate::reframe::Cut {
+        &mut self.cut
+    }
+
     /// Read retouched clips' faces from the project again: a search
     /// landed.
     pub fn forget_faces(&mut self) {
@@ -629,9 +757,9 @@ impl OpenClips {
         &mut self.faces
     }
 
-    /// Shape rasters, kept across revisions.
-    pub(crate) fn shapes(&mut self) -> &mut HashMap<SegmentId, KeptShape> {
-        &mut self.shapes
+    /// Shape rasters, kept across revisions, and how many times its size the canvas is shown at.
+    pub(crate) fn shapes(&mut self) -> (&mut HashMap<SegmentId, KeptShape>, f64) {
+        (&mut self.shapes, self.shown_scale)
     }
 
     /// Title and caption rasters kept for this revision.
@@ -639,6 +767,7 @@ impl OpenClips {
         crate::text::KeptText {
             titles: &mut self.texts,
             captions: &mut self.captions,
+            shown_scale: self.shown_scale,
         }
     }
 
@@ -701,13 +830,14 @@ impl OpenClips {
 
     /// Open clip `id` unless it is open: used again from the last revision
     /// when it reads the same file the same way. `false` when it will not
-    /// open.
+    /// open; [`Self::take_failed`] then names it if its file is there.
     fn ensure_clip(&mut self, media: &ReaderFactory, draft: &Draft, id: &SegmentId) -> bool {
         if self.sources.contains_key(id) {
+            self.wanted.entry(id.clone()).or_default().last = self.drawn;
             return true;
         }
         let kept = self.kept.remove(id);
-        let Some(source) = open_clip(
+        let source = match open_clip(
             media,
             draft,
             id,
@@ -715,38 +845,74 @@ impl OpenClips {
             self.reading(),
             self.still_edge,
             kept,
-        ) else {
-            return false;
+        ) {
+            Ok(source) => source,
+            Err(NotOpened::Absent) => return false,
+            Err(NotOpened::Failed(path, error)) => {
+                if !self.failed.contains_key(id) {
+                    cutlass_logger::warn!(
+                        "clip {} did not open {}: {error}",
+                        id.as_str(),
+                        path.display()
+                    );
+                }
+                self.failed.insert(
+                    id.clone(),
+                    FailedOpen {
+                        segment: id.clone(),
+                        path,
+                        cause: error.to_string(),
+                    },
+                );
+                return false;
+            }
         };
+        self.failed.remove(id);
         self.wanted.entry(id.clone()).or_default().last = self.drawn;
         self.sources.insert(id.clone(), source);
         true
     }
 
+    /// Follow `draft` at `revision`: a new one sets the open clips aside
+    /// to be used again.
     pub(crate) fn prepare(&mut self, draft: &Draft, revision: u64) {
         if self.bound && self.draft.as_ref() == Some(&draft.id) && self.revision == revision {
             return;
         }
+        self.failed.clear();
         // Clips and compounds wait to be used again; a clip the new
         // revision does not ask for is dropped at the revision after.
         let (sources, nests) = (
             std::mem::take(&mut self.sources),
             std::mem::take(&mut self.nests),
         );
+        // So does what was made from a clip's file.
+        let made = KeptMade {
+            relights: opened(std::mem::take(&mut self.relights)),
+            mattes: opened(std::mem::take(&mut self.mattes)),
+            subjects: std::mem::take(&mut self.subjects)
+                .into_iter()
+                .filter_map(|(id, subject)| match subject? {
+                    Subject::Made(video) => Some((id, *video)),
+                    Subject::Live(_) => None,
+                })
+                .collect(),
+        };
         if self.cameras {
             // A live switch is a revision. The cameras it leaves stay open
             // for the next one, as long as the clip has them.
             self.kept.extend(sources);
             self.kept_nests.extend(nests);
+            self.kept_made.relights.extend(made.relights);
+            self.kept_made.mattes.extend(made.mattes);
+            self.kept_made.subjects.extend(made.subjects);
             self.drop_gone(draft);
         } else {
             self.kept = sources;
             self.kept_nests = nests;
+            self.kept_made = made;
             self.wanted.retain(|id, _| self.kept.contains_key(id));
         }
-        self.relights.clear();
-        self.mattes.clear();
-        self.subjects.clear();
         self.played.clear();
         self.images.clear();
         self.texts.clear();
@@ -1645,6 +1811,11 @@ fn placed_alone<'a>(
     let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str()) else {
         return None;
     };
+    // A 3D model is drawn from its mesh: there is no clip to open for it,
+    // and nothing failed.
+    if video.is_model() {
+        return None;
+    }
     let crop =
         crate::reframe::crop_at(clips, draft, segment, time, (width, height)).unwrap_or(video.crop);
     let crop_scale = video.crop_scale;
@@ -1747,7 +1918,10 @@ fn canvas_image(
     let decoded = if let Some(cached) = clips.images.get(path) {
         cached.clone()
     } else {
-        let decoded = decode_canvas_image(media, path)?;
+        // A template carries its background beside its media, named from
+        // the project's folder as they are.
+        let file = stored_file(clips.root.as_deref(), path)?;
+        let decoded = decode_canvas_image(media, &file)?;
         clips.images.insert(path.to_owned(), decoded.clone());
         decoded
     };
@@ -1791,8 +1965,8 @@ fn canvas_pattern(
     Some(drawn)
 }
 
-fn decode_canvas_image(media: &ReaderFactory, path: &str) -> Option<CpuBytes> {
-    let mut opened = media.open(Path::new(path)).ok()?;
+fn decode_canvas_image(media: &ReaderFactory, path: &Path) -> Option<CpuBytes> {
+    let mut opened = media.open(path).ok()?;
     let display = opened.info().display;
     let held = opened.decode_at(Micros(0), &TimeRange::new(0, 1)).ok()?;
     let Picture::Cpu(bytes) = decoded_picture(&held.frame).ok()? else {
@@ -2279,22 +2453,49 @@ struct GpuSamples {
     samples: YuvSamples,
 }
 
-/// The samples of a picture the GPU converts as the CPU does: 8-bit 4:2:0
-/// or a platform surface standing for it, whose matrix is BT.709 (or
-/// unnamed), BT.601 or BT.2020, in either range. `None` for every other
-/// picture: the CPU conversion reads its depth, chroma layout and matrix.
+/// The planes of a Y′CbCr picture the shader reads as they were decoded,
+/// or `None` for a layout it does not: GBR, grey and RGBA.
+fn yuv_layout(pixel: PixelFormat) -> Option<YuvLayout> {
+    let (half_width, half_height, bits) = match pixel {
+        PixelFormat::Yuv420p => (true, true, 8),
+        PixelFormat::Yuv420p10 => (true, true, 10),
+        PixelFormat::Yuv420p12 => (true, true, 12),
+        PixelFormat::Yuv422p => (true, false, 8),
+        PixelFormat::Yuv422p10 => (true, false, 10),
+        PixelFormat::Yuv422p12 => (true, false, 12),
+        PixelFormat::Yuv440p => (false, true, 8),
+        PixelFormat::Yuv440p10 => (false, true, 10),
+        PixelFormat::Yuv440p12 => (false, true, 12),
+        PixelFormat::Yuv444p => (false, false, 8),
+        PixelFormat::Yuv444p10 => (false, false, 10),
+        PixelFormat::Yuv444p12 => (false, false, 12),
+        _ => return None,
+    };
+    Some(YuvLayout {
+        half_width,
+        half_height,
+        bits,
+    })
+}
+
+/// The samples of a picture the GPU converts as the CPU does: planar
+/// Y′CbCr of any chroma layout and depth decoded here, or a platform
+/// surface, whose matrix is BT.709 (or unnamed), BT.601 or BT.2020, in
+/// either range. `None` for every other picture, which the CPU converts:
+/// at 4K that takes most of a second, on the thread that draws.
 fn gpu_samples(frame: DecodedFrame) -> Option<GpuSamples> {
     match frame {
         DecodedFrame::Coded {
             width,
             height,
-            pixel: PixelFormat::Yuv420p,
+            pixel,
             primaries,
             transfer,
             matrix,
             range,
             bytes,
         } => {
+            let layout = yuv_layout(pixel)?;
             let matrix = match Matrix::from_matrix(matrix).ok()? {
                 Matrix::Identity => return None,
                 named => named,
@@ -2306,7 +2507,11 @@ fn gpu_samples(frame: DecodedFrame) -> Option<GpuSamples> {
                 transfer,
                 matrix,
                 full_range: range == ColorRange::Full,
-                samples: YuvSamples::Bytes(bytes),
+                samples: if layout == YuvLayout::YUV420 {
+                    YuvSamples::Bytes(bytes)
+                } else {
+                    YuvSamples::Planar { bytes, layout }
+                },
             })
         }
         DecodedFrame::Surface {
@@ -2332,7 +2537,7 @@ fn gpu_samples(frame: DecodedFrame) -> Option<GpuSamples> {
                 samples: YuvSamples::Surface(surface),
             })
         }
-        DecodedFrame::Coded { .. } | DecodedFrame::Platform { .. } | DecodedFrame::Still(_) => None,
+        DecodedFrame::Platform { .. } | DecodedFrame::Still(_) => None,
     }
 }
 
@@ -3075,7 +3280,7 @@ fn frame_at(
             })
             .flatten();
         let shape = keyed.as_ref().unwrap_or(stored);
-        let wanted = crate::lottie::shape_wanted(shape, &clip, &uniform, transform, canvas);
+        let wanted = crate::lottie::shape_wanted(shape, &clip, &uniform, transform, canvas, 1.0);
         return shape_frame(shape, transform, wanted, canvas);
     }
     // The picture as it is drawn: a cropped clip (a fill, or a crop by
@@ -4297,8 +4502,30 @@ mod tests {
             };
             assert_eq!(tone.matrix, shader);
         }
-        // A matrix the shader has no weights for, another depth or chroma
-        // layout, and GBR planes: the CPU conversion draws those.
+        // Other depths and chroma layouts go up as they were decoded.
+        for (pixel, half_width, half_height, bits) in [
+            (PixelFormat::Yuv420p10, true, true, 10),
+            (PixelFormat::Yuv420p12, true, true, 12),
+            (PixelFormat::Yuv422p, true, false, 8),
+            (PixelFormat::Yuv422p10, true, false, 10),
+            (PixelFormat::Yuv440p, false, true, 8),
+            (PixelFormat::Yuv444p, false, false, 8),
+            (PixelFormat::Yuv444p12, false, false, 12),
+        ] {
+            let frame = coded(pixel, ColorMatrix::Bt2020, ColorRange::Limited);
+            let gpu = gpu_samples(frame).expect("taken");
+            let YuvSamples::Planar { layout, .. } = gpu.samples else {
+                panic!("{pixel:?} is not planar");
+            };
+            assert_eq!(
+                (layout.half_width, layout.half_height, layout.bits),
+                (half_width, half_height, bits),
+                "{pixel:?}"
+            );
+            assert_eq!(Some(layout.chroma(6, 4)), pixel.chroma_wh(6, 4));
+        }
+        // A matrix the shader has no weights for, and GBR planes: the CPU
+        // conversion draws those.
         for (pixel, matrix, range) in [
             (
                 PixelFormat::Yuv420p,
@@ -4311,13 +4538,8 @@ mod tests {
                 ColorRange::Full,
             ),
             (
-                PixelFormat::Yuv420p10,
-                ColorMatrix::Bt709,
-                ColorRange::Limited,
-            ),
-            (
-                PixelFormat::Yuv444p,
-                ColorMatrix::Bt709,
+                PixelFormat::Yuv444p10,
+                ColorMatrix::Ycgco,
                 ColorRange::Limited,
             ),
             (PixelFormat::Gbrp, ColorMatrix::Identity, ColorRange::Full),
@@ -5944,7 +6166,8 @@ mod tests {
         use cutlass_png::PngDecoder;
         use cutlass_still::{StillDemux, StillProbe, still_limits};
 
-        use super::super::OpenClips;
+        use super::super::preroll::{AHEAD_OPEN, IDLE_OPEN};
+        use super::super::{NestKey, OpenClips};
 
         thread_local! {
             /// The files this test opened. Each test runs on a thread of
@@ -6019,6 +6242,289 @@ mod tests {
             clips.prepare(&draft, 5);
             assert!(clips.ensure_clip(&media, &draft, &id));
             assert!(opens() > 0, "a clip left out is opened again");
+        }
+
+        /// A draft of `count` clips of 100 microseconds, one after another,
+        /// each showing the fixture photo.
+        fn cuts(count: usize) -> Draft {
+            cuts_of(count, 100)
+        }
+
+        /// The same with each clip `length` microseconds long.
+        fn cuts_of(count: usize, length: i64) -> Draft {
+            let path =
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../engine/fixtures/pattern.png");
+            let mut draft = Draft::empty("cuts");
+            let mut video = MaterialVideo::new("still");
+            video.path = path.display().to_string();
+            draft.materials.videos.push(video);
+            for place in 0..count {
+                let start = i64::try_from(place).expect("place") * length;
+                let mut segment = Segment::new(
+                    format!("cut{place}"),
+                    "still",
+                    TimeRange::new(start, length),
+                );
+                segment.source_range = Some(TimeRange::new(0, length));
+                draft.tracks[0].segments.push(segment);
+            }
+            draft
+        }
+
+        fn counted_media() -> ReaderFactory {
+            let mut media = ReaderFactory::new();
+            media.register_container(probe_still, open_counted);
+            media.decoders_mut().register(CodecId::Png, open_png);
+            media
+        }
+
+        /// Start a frame of `draft`.
+        fn begin(clips: &mut OpenClips, draft: &Draft) {
+            clips.begin_frame();
+            clips.prepare(draft, 1);
+        }
+
+        /// Draw clip `id` in the frame begun. Whether it is open.
+        fn draw(
+            clips: &mut OpenClips,
+            media: &ReaderFactory,
+            draft: &Draft,
+            id: &SegmentId,
+        ) -> bool {
+            let open = clips.ensure_clip(media, draft, id);
+            clips.note_drawn(id, cutlass_model::Micros(0));
+            open
+        }
+
+        #[test]
+        fn a_long_run_of_cuts_keeps_few_clips_open_and_every_clip_opens() {
+            let media = counted_media();
+            let draft = cuts(300);
+            let mut clips = OpenClips::new();
+            let mut most = 0;
+            // One revision from end to end, as an export draws it.
+            for place in 0..300 {
+                begin(&mut clips, &draft);
+                let id = SegmentId::new(format!("cut{place}"));
+                assert!(draw(&mut clips, &media, &draft, &id), "clip {place}");
+                most = most.max(clips.open_count());
+            }
+            // The one drawn and the one before it are on screen.
+            assert_eq!(most, IDLE_OPEN + 2, "clips behind the playhead close");
+            assert!(clips.take_failed().is_empty());
+            // The latest clips are the ones still open, and one closed
+            // long ago opens again when a time shows it.
+            opens();
+            begin(&mut clips, &draft);
+            assert!(draw(&mut clips, &media, &draft, &SegmentId::new("cut299")));
+            assert_eq!(opens(), 0, "the clip just drawn is still open");
+            assert!(draw(&mut clips, &media, &draft, &SegmentId::new("cut0")));
+            assert!(opens() > 0, "a closed clip opens again");
+            assert!(clips.open_count() <= IDLE_OPEN + 2);
+        }
+
+        #[test]
+        fn a_run_of_compounds_keeps_few_of_them_and_few_of_their_clips() {
+            let media = counted_media();
+            let inside = cuts(3);
+            let outer = Draft::empty("outer");
+            let mut clips = OpenClips::new();
+            for place in 0..60 {
+                begin(&mut clips, &outer);
+                let nest = NestKey::Clip(format!("nest{place}").as_str().into());
+                let child = clips.child(&nest);
+                child.prepare(&inside, 1);
+                for cut in ["cut0", "cut1", "cut2"] {
+                    assert!(draw(child, &media, &inside, &SegmentId::new(cut)));
+                }
+                assert!(clips.open_count() <= IDLE_OPEN + 6, "compound {place}");
+                assert!(clips.nests.len() <= IDLE_OPEN + 2, "compound {place}");
+            }
+            opens();
+        }
+
+        #[test]
+        fn a_frame_keeps_every_clip_it_asks_for_past_the_most_kept_open() {
+            let media = counted_media();
+            let draft = cuts(IDLE_OPEN * 2 + 1);
+            let mut clips = OpenClips::new();
+            // One frame that draws all but the last: none is closed under it.
+            begin(&mut clips, &draft);
+            for place in 0..IDLE_OPEN * 2 {
+                let id = SegmentId::new(format!("cut{place}"));
+                assert!(draw(&mut clips, &media, &draft, &id));
+            }
+            assert_eq!(clips.open_count(), IDLE_OPEN * 2);
+            for place in 0..IDLE_OPEN * 2 {
+                assert!(
+                    clips
+                        .sources
+                        .contains_key(&SegmentId::new(format!("cut{place}")))
+                );
+            }
+            // The next frame comes to one more first: the clips the frame
+            // before drew are not closed and opened again under it.
+            begin(&mut clips, &draft);
+            let last = SegmentId::new(format!("cut{}", IDLE_OPEN * 2));
+            assert!(draw(&mut clips, &media, &draft, &last));
+            assert_eq!(clips.open_count(), IDLE_OPEN * 2 + 1);
+            opens();
+            for place in 0..IDLE_OPEN * 2 {
+                let id = SegmentId::new(format!("cut{place}"));
+                assert!(draw(&mut clips, &media, &draft, &id));
+            }
+            assert_eq!(opens(), 0, "only the new clip was opened");
+            // Two frames on they are no longer on screen, and only as many
+            // as may wait stay.
+            begin(&mut clips, &draft);
+            assert!(draw(&mut clips, &media, &draft, &last));
+            assert_eq!(clips.open_count(), IDLE_OPEN * 2 + 1);
+            begin(&mut clips, &draft);
+            assert!(draw(&mut clips, &media, &draft, &last));
+            assert_eq!(clips.open_count(), IDLE_OPEN + 1);
+            assert!(clips.sources.contains_key(&last));
+            opens();
+        }
+
+        #[test]
+        fn opening_ahead_closes_no_clip_that_is_on_screen_or_coming_up() {
+            use cutlass_model::Micros;
+
+            let media = counted_media();
+            let draft = cuts(AHEAD_OPEN * 2);
+            let mut clips = OpenClips::new();
+            begin(&mut clips, &draft);
+            let first = SegmentId::new("cut0");
+            assert!(draw(&mut clips, &media, &draft, &first));
+            // Every later cut starts within the horizon: the soonest open,
+            // and none makes room for another.
+            for _ in 0..3 {
+                clips.preroll(&media, &draft, 1, Micros(0), Micros(1_000_000));
+                for place in 0..AHEAD_OPEN * 2 {
+                    let id = SegmentId::new(format!("cut{place}"));
+                    let open = clips.sources.contains_key(&id);
+                    assert_eq!(open, place <= AHEAD_OPEN, "cut{place}");
+                }
+            }
+            opens();
+        }
+
+        #[test]
+        fn playing_a_long_run_of_cuts_finds_every_next_clip_open_at_its_cut() {
+            use cutlass_model::Micros;
+
+            const SECOND: i64 = 1_000_000;
+            let media = counted_media();
+            let count = IDLE_OPEN * 2 + 8;
+            let draft = cuts_of(count, SECOND);
+            let mut clips = OpenClips::new();
+            let mut cold = Vec::new();
+            let mut most = 0;
+            // Playback: one revision, and each tick opens ahead, then draws.
+            let frames = i64::try_from(count).expect("count") * 30;
+            for frame in 0..frames {
+                let time = Micros(frame * SECOND / 30);
+                let place = usize::try_from(time.0 / SECOND).expect("place");
+                let id = SegmentId::new(format!("cut{place}"));
+                clips.preroll(&media, &draft, 1, time, Micros(SECOND));
+                if !clips.sources.contains_key(&id) && !cold.contains(&place) {
+                    cold.push(place);
+                }
+                begin(&mut clips, &draft);
+                assert!(draw(&mut clips, &media, &draft, &id), "clip {place}");
+                most = most.max(clips.open_count());
+            }
+            // Only the clip playback starts on opens on its own frame.
+            assert_eq!(cold, [0], "cuts whose clip was not open when they came");
+            assert!(most <= IDLE_OPEN + 2, "{most} clips open at once");
+            assert!(clips.take_failed().is_empty());
+            opens();
+        }
+
+        #[test]
+        fn opening_ahead_closes_the_clips_passed_longest_ago() {
+            use cutlass_model::Micros;
+
+            const SECOND: i64 = 1_000_000;
+            let media = counted_media();
+            let draft = cuts_of(IDLE_OPEN + 4, SECOND / 4);
+            let mut clips = OpenClips::new();
+            // Sixteen clips drawn one after another, a quarter second each.
+            for place in 0..IDLE_OPEN {
+                begin(&mut clips, &draft);
+                let id = SegmentId::new(format!("cut{place}"));
+                assert!(draw(&mut clips, &media, &draft, &id));
+            }
+            let time = Micros(i64::try_from(IDLE_OPEN).expect("place") * SECOND / 4 - 1);
+            clips.preroll(&media, &draft, 1, time, Micros(SECOND));
+            // The two drawn last are on screen, so two of the four ahead
+            // took the place of the two passed longest ago.
+            for place in 0..IDLE_OPEN + 4 {
+                let open = clips
+                    .sources
+                    .contains_key(&SegmentId::new(format!("cut{place}")));
+                assert_eq!(open, place >= 2, "cut{place}");
+            }
+            opens();
+        }
+
+        #[test]
+        fn an_animated_sticker_has_no_clip_to_open_and_is_not_a_failure() {
+            let sticker = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../lottie/tests/fixtures/sticker.json");
+            assert!(sticker.exists());
+            let mut draft = cuts(1);
+            draft.materials.videos[0].path = sticker.display().to_string();
+            let id = SegmentId::new("cut0");
+            let mut clips = OpenClips::new();
+            clips.prepare(&draft, 0);
+            // A transition beside it asks for its clip like any other.
+            assert!(!clips.ensure_clip(&counted_media(), &draft, &id));
+            assert!(clips.take_failed().is_empty(), "nothing failed to open");
+            opens();
+        }
+
+        fn open_refused(_: &Path) -> Result<Box<dyn Demux>, OpenError> {
+            Err(OpenError::Source {
+                message: "too many open files".to_owned(),
+            })
+        }
+
+        #[test]
+        fn a_file_that_is_there_and_does_not_open_is_named_and_a_missing_one_is_not() {
+            let mut media = ReaderFactory::new();
+            media.register_container(probe_still, open_refused);
+            media.decoders_mut().register(CodecId::Png, open_png);
+            let mut draft = cuts(2);
+            let id = SegmentId::new("cut0");
+            let mut clips = OpenClips::new();
+            clips.prepare(&draft, 0);
+            assert!(!clips.ensure_clip(&media, &draft, &id));
+            assert!(!clips.ensure_clip(&media, &draft, &id), "asked for twice");
+            let failed = clips.take_failed();
+            assert_eq!(failed.len(), 1, "{failed:?}");
+            assert_eq!(failed[0].segment, id);
+            assert!(failed[0].path.ends_with("pattern.png"), "{failed:?}");
+            assert!(
+                failed[0].cause.contains("too many open files"),
+                "{failed:?}"
+            );
+            assert!(clips.take_failed().is_empty(), "named once");
+
+            // A file that is not there leaves its clip out, as before.
+            draft.materials.videos[0].path = "/no/such/folder/gone.png".to_owned();
+            clips.prepare(&draft, 1);
+            assert!(!clips.ensure_clip(&media, &draft, &id));
+            assert!(clips.take_failed().is_empty());
+
+            // A clip that opens after all is no longer named.
+            let draft = cuts(1);
+            let mut clips = OpenClips::new();
+            clips.prepare(&draft, 0);
+            assert!(!clips.ensure_clip(&media, &draft, &id));
+            assert!(clips.ensure_clip(&counted_media(), &draft, &id));
+            assert!(clips.take_failed().is_empty());
+            opens();
         }
 
         #[test]
@@ -6125,7 +6631,7 @@ mod tests {
             segment.source_range = Some(TimeRange::new(0, 100));
             draft.tracks[0].segments.push(segment);
             let id = SegmentId::new("still");
-            let nest = super::super::NestKey::Clip("nest".into());
+            let nest = NestKey::Clip("nest".into());
 
             let mut clips = OpenClips::new();
             assert_eq!(clips.read_ahead(), super::super::READ_AHEAD);

@@ -81,7 +81,7 @@ pub(super) fn template_section(
             let mut next = None;
             if kind == MarkKind::Picture {
                 label_row(ui, "Takes", |ui| {
-                    egui::ComboBox::from_id_salt("template-takes")
+                    let pick = egui::ComboBox::from_id_salt("template-takes")
                         .selected_text(takes_label(takes))
                         .show_ui(ui, |ui| {
                             for choice in [SlotTakes::Either, SlotTakes::Video, SlotTakes::Photo] {
@@ -96,10 +96,11 @@ pub(super) fn template_section(
                                 }
                             }
                         });
+                    widgets::named_pick(&pick.response, "Takes", takes_label(takes));
                 });
             }
             label_row(ui, "Fill together", |ui| {
-                egui::ComboBox::from_id_salt("template-group")
+                let pick = egui::ComboBox::from_id_salt("template-group")
                     .selected_text(group_label(group))
                     .show_ui(ui, |ui| {
                         for choice in 0..=GROUPS {
@@ -111,6 +112,7 @@ pub(super) fn template_section(
                             }
                         }
                     });
+                widgets::named_pick(&pick.response, "Fill together", &group_label(group));
             });
             label_row(ui, "New media", |ui| {
                 ui::Segmented::show(ui, |ui| {
@@ -253,6 +255,8 @@ pub(crate) struct TemplateView {
     pub(super) pending: Option<TemplateAsk>,
     listed: Vec<ListedTemplate>,
     listed_at: Option<Instant>,
+    /// What the folder held when `listed` was read.
+    listed_stamp: Option<String>,
     /// The template whose package file the save picker is asking for.
     pub(super) exporting: Option<PathBuf>,
     /// A file picker the Templates tab asked for this frame.
@@ -283,13 +287,18 @@ pub(super) struct SaveSheet {
 
 impl TemplateView {
     /// The user's templates under `projects`' sibling folder, read again
-    /// at most once a second.
+    /// only when a look, once a second, finds one added, removed or saved.
     pub(super) fn listed(&mut self, projects: &Path) -> &[ListedTemplate] {
         if self
             .listed_at
             .is_none_or(|at| at.elapsed() >= TEMPLATES_CHECK)
         {
-            self.listed = Shell::list_templates(&templates_root(projects));
+            let root = templates_root(projects);
+            let stamp = Some(folder_stamp(&root));
+            if self.listed_stamp != stamp {
+                self.listed = Shell::list_templates(&root);
+                self.listed_stamp = stamp;
+            }
             self.listed_at = Some(Instant::now());
         }
         &self.listed
@@ -298,6 +307,7 @@ impl TemplateView {
     /// Read the folder again on the next frame.
     pub(super) fn refresh(&mut self) {
         self.listed_at = None;
+        self.listed_stamp = None;
     }
 
     pub(super) fn open_save(&mut self, shell: &Shell) {
@@ -313,6 +323,29 @@ impl TemplateView {
             cover_here: shell.playhead().0 > 0,
         });
     }
+}
+
+/// Each template under `root` with when its draft and its template file
+/// were saved, to notice a change without reading them.
+fn folder_stamp(root: &Path) -> String {
+    let stamp = |time: Option<std::time::SystemTime>| {
+        time.and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_nanos())
+    };
+    let mut lines: Vec<String> = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| {
+            let path = entry.path();
+            let draft = stamp(cutlass_store::saved_at(&path));
+            let info = std::fs::metadata(path.join(cutlass_store::TEMPLATE_FILE));
+            let info = stamp(info.and_then(|info| info.modified()).ok());
+            format!("{}:{draft}:{info}", path.display())
+        })
+        .collect();
+    lines.sort();
+    format!("{}\n{}", root.display(), lines.join("\n"))
 }
 
 /// Where the user's templates live: beside the projects folder.
@@ -649,6 +682,7 @@ pub(super) fn slot_strip(shell: &mut Shell, ui: &Ui, template: &TemplateClip, cl
 /// One slot's tile; true when it was clicked.
 fn slot_tile(shell: &mut Shell, ui: &mut Ui, index: usize, slot: &SlotView) -> bool {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(TILE), Sense::click());
+    widgets::named(&response, &format!("Replace clip {}", index + 1));
     let painter = ui.painter().with_clip_rect(rect);
     let round = CornerRadius::same(5);
     painter.rect_filled(rect, round, tokens::FIELD);
@@ -1107,6 +1141,21 @@ mod tests {
         let ctx = egui::Context::default();
         frame(&ctx, &mut shell, &mut view);
         assert_eq!(view.template.listed.len(), 1);
+        assert_eq!(view.template.listed[0].name, "Beach");
+
+        // A look a second later reads nothing again until one is saved.
+        view.template.listed[0].name = "Kept".to_owned();
+        view.template.listed_at = None;
+        frame(&ctx, &mut shell, &mut view);
+        assert_eq!(view.template.listed[0].name, "Kept");
+        let info = view.template.listed[0]
+            .path
+            .join(cutlass_store::TEMPLATE_FILE);
+        let later = std::time::SystemTime::now() + super::Duration::from_secs(5);
+        let info = std::fs::File::options().write(true).open(info).unwrap();
+        info.set_modified(later).unwrap();
+        view.template.listed_at = None;
+        frame(&ctx, &mut shell, &mut view);
         assert_eq!(view.template.listed[0].name, "Beach");
 
         // Using it opens a project that holds the template as one clip,

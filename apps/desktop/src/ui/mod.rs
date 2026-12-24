@@ -8,6 +8,7 @@ mod button;
 mod choice;
 mod dial;
 mod field;
+pub mod focus;
 mod names;
 mod scroll;
 mod slider;

@@ -23,7 +23,7 @@ use cutlass_model::{FollowWith, LockWith};
 use cutlass_vision::Part;
 
 use crate::shell::Shell;
-use crate::ui;
+use crate::{ui, widgets};
 
 use super::inspector::{
     InspectorState, ROW_GAP, body, label_row, later_badge, note, section, send, switch_row,
@@ -438,7 +438,7 @@ fn direction_row(ui: &mut Ui, current: TrackSpan) -> Option<TrackSpan> {
         .map_or("Both", |(_, name)| *name);
     let mut picked = None;
     label_row(ui, "Direction", |ui| {
-        egui::ComboBox::from_id_salt("track direction")
+        let pick = egui::ComboBox::from_id_salt("track direction")
             .width(ui.available_width())
             .selected_text(name)
             .show_ui(ui, |ui| {
@@ -451,6 +451,7 @@ fn direction_row(ui: &mut Ui, current: TrackSpan) -> Option<TrackSpan> {
                     }
                 }
             });
+        widgets::named_pick(&pick.response, "Direction", name);
     });
     picked
 }

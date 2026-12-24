@@ -220,6 +220,9 @@ settings-remove = Entfernen
 # en: a1733440
 settings-server-add = Server hinzufügen
 
+# en: a9de2362
+settings-server-use = Diesen Server verwenden
+
 # en: d01c5e56
 settings-skills = Skill-Ordner
 

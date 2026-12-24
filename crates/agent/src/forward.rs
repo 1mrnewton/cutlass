@@ -79,6 +79,13 @@ impl Forwarded {
     pub fn caller_left(&self) -> bool {
         self.left.load(Ordering::Acquire)
     }
+
+    /// Set once the caller stops waiting, for a call that runs on another
+    /// thread and can be given up part-way.
+    #[must_use]
+    pub fn left(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.left)
+    }
 }
 
 /// The loopback socket an app that holds a project listens on.

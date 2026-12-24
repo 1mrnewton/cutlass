@@ -35,7 +35,8 @@ use cutlass_model::{
     visible_beats, visible_marks,
 };
 use cutlass_playback::{
-    AudioHost, FilmCell, FrameCache, PLAY_FRAMES, Program, Transport, film_cells, media_file,
+    AudioHost, FilmCell, FindMedia, FrameCache, MediaPaths, PLAY_FRAMES, Program, Transport,
+    film_cells, media_file,
 };
 use cutlass_renderer_software::SoftwareDevice;
 use cutlass_session::{
@@ -67,7 +68,9 @@ mod follow;
 mod group;
 pub(crate) use follow::clip_path;
 mod enhance;
+mod found;
 mod hear;
+mod idle;
 mod inspector;
 mod listen;
 mod masks;
@@ -77,6 +80,7 @@ pub(crate) use model_import::keep_model;
 mod model_thumb;
 pub(crate) mod multicam;
 mod offscreen;
+mod outside;
 
 use model_import::bring_in;
 #[cfg(test)]
@@ -98,6 +102,7 @@ mod reframe;
 mod relight;
 mod removal;
 mod render;
+mod render_space;
 mod retouch;
 mod roll;
 mod scene;
@@ -122,6 +127,9 @@ pub use voiceover::{FASTEST as SPEECH_FASTEST, SLOWEST as SPEECH_SLOWEST, Speech
 
 pub use assistant::AgentRun;
 pub(crate) use assistant::log_tool_call;
+#[cfg(test)]
+#[cfg(unix)]
+pub(crate) use outside::tests as outside_tests;
 pub use update::RUNNING_VERSION;
 
 pub use camera::CameraSettings;
@@ -143,15 +151,25 @@ pub const SHORT_SIDES: [i32; 6] = [480, 720, 1080, 1440, 2160, 4320];
 
 pub use cutlass_editor::{TransitionOffer, transition_offers};
 
+/// What a job that writes a movie, a sound or a GIF is called.
+pub const EXPORT_JOB: &str = "Export";
+
 /// How long a notice of a few words shows, its fade in and out included.
-/// One with more to read shows longer: see [`Shell::notice_shown`].
+/// One with more to read shows longer: see [`notice_shown`].
 pub const NOTICE_SHOWN: Duration = Duration::from_millis(2_160);
 
-/// How many words [`NOTICE_SHOWN`] is enough for, how much longer each one
-/// past them keeps a notice, and the longest any notice shows.
-const NOTICE_WORDS: usize = 7;
-const NOTICE_WORD: Duration = Duration::from_millis(300);
-const NOTICE_LONGEST: Duration = Duration::from_secs(30);
+/// How long `text` shows as a notice: [`NOTICE_SHOWN`] up to about six
+/// words, and from there the time it takes to read, 60 ms a letter, to half
+/// a minute at most. Letters are counted, not words: some languages put no
+/// space between them. A long one also goes when it is clicked.
+#[must_use]
+pub fn notice_shown(text: &str) -> Duration {
+    const GLANCE: usize = 36;
+    const LONGEST: Duration = Duration::from_secs(30);
+    let more = text.chars().count().saturating_sub(GLANCE);
+    let reading = Duration::from_millis(60 * u64::try_from(more).unwrap_or(u64::MAX / 60));
+    NOTICE_SHOWN.saturating_add(reading).min(LONGEST)
+}
 
 /// How long a notice takes to fade out at its end.
 pub const NOTICE_FADE: Duration = Duration::from_millis(160);
@@ -171,7 +189,8 @@ pub enum ShellError {
     Edit(EditError),
     Probe(String),
     MissingFolder(PathBuf),
-    Overwrite(PathBuf),
+    /// Every file the export would write over, the main file first.
+    Overwrite(Vec<PathBuf>),
     CodecDeclined(String),
     ExportUnavailable,
     Unavailable(String),
@@ -209,6 +228,9 @@ impl std::fmt::Display for ShellError {
             }
             Self::Edit(EditError::TemplateMark) => {
                 formatter.write_str("that template mark does not fit this clip")
+            }
+            Self::Edit(EditError::CompoundDepth) => {
+                formatter.write_str("compound clips nest at most 16 deep")
             }
             Self::Edit(EditError::ClosedTemplate) => {
                 formatter.write_str("a template stays one clip")
@@ -299,6 +321,9 @@ impl std::fmt::Display for ShellError {
             Self::Edit(EditError::Compound) => {
                 formatter.write_str("that is not a compound clip played at its own speed")
             }
+            Self::Edit(EditError::InsideProtocol) => {
+                formatter.write_str("the draft inside names a format this version does not read")
+            }
             Self::Edit(EditError::NotEffect) => {
                 formatter.write_str("a strength belongs on an effect, filter, or adjustment")
             }
@@ -345,8 +370,12 @@ impl std::fmt::Display for ShellError {
             Self::MissingFolder(path) => {
                 write!(formatter, "the folder {} is missing", path.display())
             }
-            Self::Overwrite(path) => {
-                write!(formatter, "replace {} before writing", path.display())
+            Self::Overwrite(taken) => {
+                let names: Vec<String> = taken
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect();
+                write!(formatter, "replace {} before writing", names.join(", "))
             }
             Self::CodecDeclined(message) => write!(formatter, "the encoder declined: {message}"),
             Self::ExportUnavailable => formatter.write_str("export is not available"),
@@ -720,6 +749,22 @@ pub const MAX_BITRATE: u32 = 400_000_000;
 pub const RECOVERED_NOTICE: &str =
     "Cutlass did not close last time; this is the project as it was last saved";
 
+/// The damaged files a project's opening found, each with what became of it.
+fn damaged_files(
+    report: &[cutlass_store::RepairNote],
+    main: &str,
+) -> Vec<(String, cutlass_store::DamagedPart)> {
+    report
+        .iter()
+        .filter_map(|note| match note {
+            cutlass_store::RepairNote::DamagedFile { file } => {
+                Some((file.clone(), cutlass_store::damaged_part(file, main)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// How much of the timeline a movie holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ExportSpan {
@@ -942,16 +987,24 @@ pub struct Shell {
     proxies: proxy::Proxies,
     /// The lanes as last built, with the revision they were built at.
     lanes_cache: RefCell<Option<(u64, Arc<[LaneView]>)>>,
+    /// The draft as Auto reframe cuts it, for handles and clicks.
+    cut_draft: RefCell<cutlass_eval::CutDraft>,
     /// The transitions on cuts, kept with the lanes: built again when the
     /// revision moves and dropped wherever the lanes are.
     bars_cache: RefCell<Option<(u64, Arc<[cutlass_editor::TransitionBar]>)>>,
     settings: Settings,
     /// Where the settings are saved, and the generation on disk.
     settings_file: Option<(PathBuf, u64)>,
+    /// The speech speed in the settings is a held slider's, not yet in the
+    /// file.
+    speech_speed_held: bool,
     /// The looks saved with "Save as preset", and their file.
     saved_looks: cutlass_editor::LookShelf,
     /// Where the colour presets are kept, and the ones read from it.
     grades_file: Option<PathBuf>,
+    /// The colour preset file was there and did not read, so
+    /// `saved_grades` is not what it holds.
+    grades_unread: bool,
     saved_grades: Vec<cutlass_editor::SavedGrade>,
     /// Where your own stickers are kept, and the ones found there.
     stickers_folder: Option<PathBuf>,
@@ -977,6 +1030,8 @@ pub struct Shell {
     /// They are not undo steps, so they count apart from the session.
     library_edits: u64,
     library_saved: u64,
+    /// The open project's files that were damaged when it opened.
+    damaged_files: Vec<(String, cutlass_store::DamagedPart)>,
     hold: Option<Hold>,
     /// The loopback socket other hosts reach the held project on.
     socket: Option<cutlass_agent::ProjectSocket>,
@@ -984,6 +1039,8 @@ pub struct Shell {
     wake: Option<cutlass_agent::Wake>,
     /// The session revision the project folder holds, and when it was written.
     saved: Option<(u64, Instant)>,
+    /// The last write of the project failed.
+    save_failed: bool,
     path: Option<PathBuf>,
     playhead: Micros,
     playing: bool,
@@ -1062,8 +1119,9 @@ pub struct Shell {
     /// caption on that row, as "Apply to all main captions" says.
     all_captions: bool,
     next_id: u64,
-    /// The local speech model, loaded on the first transcript that can hear a clip.
-    speech: RefCell<Option<cutlass_speech::model::Speech>>,
+    /// The local speech model, loaded on the first transcript that can hear
+    /// a clip and let go when the project closes or none follows for a while.
+    speech: idle::Loaned<cutlass_speech::model::Speech>,
     /// The selection model, loaded on the first click-to-select.
     vision: Option<select::VisionModel>,
     /// The face, body and hand detectors loaded so far.
@@ -1125,6 +1183,8 @@ pub struct Shell {
     agent_export: Option<assistant::AgentExport>,
     /// Work running off the window thread, and the project it was started in.
     job: Option<RunningJob>,
+    /// The jobs that failed and were not closed yet, the oldest first.
+    failed_jobs: Vec<FailedJob>,
     /// The movie the last export wrote.
     exported: Option<PathBuf>,
     /// Bumped when the cover file is written or removed.
@@ -1151,6 +1211,11 @@ pub struct Shell {
     cover_from: Option<cutlass_editor::CameraShots>,
     /// A move, scale or turn on the preview in flight.
     stage: Option<StageLive>,
+    /// Where the media files the timeline and the library draw lie.
+    media_paths: MediaPaths,
+    /// Times the project's markers or beats were read.
+    #[cfg(test)]
+    pub(crate) notes_read: std::cell::Cell<usize>,
     /// Timeline thumbnails, once the window starts them.
     thumbnails: Option<Thumbnails>,
     /// Thumbnails this frame's clips asked for, nearest the view first.
@@ -1215,11 +1280,14 @@ impl Shell {
             precompiled: precompile::Precompiled::default(),
             proxies: proxy::Proxies::new(proxy::home_folder()),
             lanes_cache: RefCell::new(None),
+            cut_draft: RefCell::default(),
             bars_cache: RefCell::new(None),
             settings,
             settings_file: None,
+            speech_speed_held: false,
             saved_looks: cutlass_editor::LookShelf::default(),
             grades_file: None,
+            grades_unread: false,
             saved_grades: Vec::new(),
             stickers_folder: None,
             effects_folder: None,
@@ -1234,6 +1302,7 @@ impl Shell {
             folder: None,
             library_edits: 0,
             library_saved: 0,
+            damaged_files: Vec::new(),
             hold: None,
             socket: None,
             wake: None,
@@ -1278,9 +1347,10 @@ impl Shell {
             notice_since: Instant::now(),
             preview_black: true,
             saved: None,
+            save_failed: false,
             all_captions: true,
             next_id: 0,
-            speech: RefCell::new(None),
+            speech: idle::Loaned::none(),
             vision: None,
             detectors: Vec::new(),
             picking: None,
@@ -1309,6 +1379,7 @@ impl Shell {
             agent_exports: 0,
             agent_export: None,
             job: None,
+            failed_jobs: Vec::new(),
             exported: None,
             cover_version: 0,
             cover_strip: None,
@@ -1321,6 +1392,9 @@ impl Shell {
             refill: None,
             cover_from: None,
             stage: None,
+            media_paths: MediaPaths::default(),
+            #[cfg(test)]
+            notes_read: std::cell::Cell::default(),
             thumbnails: None,
             film_asks: Vec::new(),
             waveforms: None,
@@ -1405,7 +1479,7 @@ impl Shell {
         };
         let cells = film_cells(
             session.draft(),
-            self.path.as_deref(),
+            self.media_paths.of(self.path.as_deref()),
             thumbnails,
             id,
             clip_width,
@@ -1458,7 +1532,7 @@ impl Shell {
         let draft = self.session.as_ref().map(Session::draft)?;
         cutlass_playback::clip_wave(
             draft,
-            self.path.as_deref(),
+            self.media_paths.of(self.path.as_deref()),
             waveforms,
             id,
             self.pixel_size,
@@ -1477,7 +1551,8 @@ impl Shell {
         let Some(MaterialRef::Video(video)) = draft.materials.get(id) else {
             return None;
         };
-        let path = self.media_file(Some(&video.path))?;
+        let known = self.media_paths.of(self.path.as_deref());
+        let path = known.find(Some(&video.path))?;
         // A 3D model's file has no frame to read, only a picture drawn of it.
         if video.is_model() && !thumbnails.draws(&path) {
             return None;
@@ -1530,7 +1605,8 @@ impl Shell {
             return None;
         };
         let duration = audio.duration.0;
-        let path = self.media_file(Some(&audio.path))?;
+        let known = self.media_paths.of(self.path.as_deref());
+        let path = known.find(Some(&audio.path))?;
         let Some(peaks) = waveforms.get(&path) else {
             self.wave_asks.push(path);
             return None;
@@ -1586,6 +1662,15 @@ impl Shell {
         self.settings_file = Some((path, generation));
     }
 
+    /// Where a settings file that did not read was moved to, for the
+    /// window to say once. Whichever program found the file wrote the place
+    /// into the settings; it is taken out here, and out of the file.
+    pub fn take_settings_aside(&mut self) -> Option<PathBuf> {
+        let aside = self.settings.set_aside.take()?;
+        self.save_settings();
+        Some(aside)
+    }
+
     /// Read and save the looks kept with "Save as preset" at `path` from
     /// now on. A file that is not there yet holds none.
     pub fn keep_presets_file(&mut self, path: PathBuf) {
@@ -1595,10 +1680,30 @@ impl Shell {
     /// Read and save the colour presets at `path` from now on. A file that
     /// is not there yet holds none.
     pub fn keep_grades_file(&mut self, path: PathBuf) {
-        self.saved_grades = std::fs::read(&path)
+        self.grades_file = Some(path);
+        self.grades_unread = true;
+        // One that is there and does not read shows none, and is read
+        // again before anything is written to it.
+        let _ = self.read_grades_again();
+    }
+
+    /// Read a colour preset file that has not been read, or did not read
+    /// the last time. `Err` when it is there and does not read, so that
+    /// nothing is written over it.
+    fn read_grades_again(&mut self) -> Result<(), ShellError> {
+        let (true, Some(path)) = (self.grades_unread, &self.grades_file) else {
+            return Ok(());
+        };
+        let bytes = cutlass_editor::read_preset_file(path).map_err(|error| {
+            ShellError::Unavailable(format!(
+                "the presets were not saved: the file they are kept in could not be read: {error}"
+            ))
+        })?;
+        self.saved_grades = bytes
             .map(|bytes| cutlass_editor::read_grades(&bytes))
             .unwrap_or_default();
-        self.grades_file = Some(path);
+        self.grades_unread = false;
+        Ok(())
     }
 
     /// The colour presets, oldest first.
@@ -1620,13 +1725,18 @@ impl Shell {
     /// many there are, for every project.
     pub fn save_grade_preset(&mut self) -> Result<(), ShellError> {
         let segment_id = self.adjust_segment()?;
+        self.read_grades_again()?;
         let name = format!("Preset {}", self.saved_grades.len() + 1);
         let grade = cutlass_editor::saved_grade(self.session_draft()?, &segment_id, &name)
             .ok_or_else(|| {
                 ShellError::Unavailable("the clip has no colour work to keep".to_owned())
             })?;
         self.saved_grades.push(grade);
-        self.write_grades()?;
+        // A preset that was not written is not in the list either.
+        if let Err(error) = self.write_grades() {
+            self.saved_grades.pop();
+            return Err(error);
+        }
         self.set_notice(format!("Saved {name}"));
         Ok(())
     }
@@ -1657,11 +1767,17 @@ impl Shell {
 
     /// Forget colour preset `index`.
     pub fn delete_grade_preset(&mut self, index: usize) -> Result<(), ShellError> {
+        self.read_grades_again()?;
         if index >= self.saved_grades.len() {
             return Err(ShellError::Unavailable("no such preset".to_owned()));
         }
-        self.saved_grades.remove(index);
-        self.write_grades()
+        let grade = self.saved_grades.remove(index);
+        // One that is still in the file stays in the list.
+        let written = self.write_grades();
+        if written.is_err() {
+            self.saved_grades.insert(index, grade);
+        }
+        written
     }
 
     /// Give the selected clip colour preset `index`'s colour work in place
@@ -1681,15 +1797,10 @@ impl Shell {
         let Some(path) = &self.grades_file else {
             return Ok(());
         };
-        let failed = |error: std::io::Error| {
+        let bytes = cutlass_editor::write_grades(&self.saved_grades);
+        cutlass_editor::write_preset_file(path, &bytes).map_err(|error| {
             ShellError::Unavailable(format!("the presets were not saved: {error}"))
-        };
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(failed)?;
-        }
-        // In one step, so a full disk leaves the presets as they were.
-        cutlass_files::replace(path, &cutlass_editor::write_grades(&self.saved_grades))
-            .map_err(failed)
+        })
     }
 
     /// Keep the assistant's notes at `path` from now on.
@@ -1762,7 +1873,8 @@ impl Shell {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(failed)?;
         }
-        cutlass_files::replace(path, notes.as_bytes()).map_err(failed)
+        // The only copy, so it is replaced in one step and never cut short.
+        cutlass_agent::replace_private(path, notes).map_err(failed)
     }
 
     /// The looks saved with "Save as preset", oldest first.
@@ -1841,6 +1953,12 @@ impl Shell {
         if let Err(cutlass_settings::SettingsError::GenerationMismatch { actual, .. }) = written {
             written = cutlass_settings::save(&path, actual, &self.settings);
         }
+        // Damaged since it was read: what this window holds takes its place.
+        if let Err(cutlass_settings::SettingsError::Json { .. }) = written {
+            written = cutlass_settings::open(&path).and_then(|opened| {
+                cutlass_settings::save(&path, opened.loaded.generation, &self.settings)
+            });
+        }
         match written {
             Ok(next) => self.settings_file = Some((path, next)),
             Err(error) => cutlass_logger::warn!("settings: {error}"),
@@ -1913,6 +2031,12 @@ impl Shell {
         cutlass_store::list_projects(root)
     }
 
+    /// [`Self::list_projects`], reading only what was saved since `kept`.
+    #[must_use]
+    pub fn list_projects_again(root: &Path, kept: &[ListedProject]) -> Vec<ListedProject> {
+        cutlass_store::list_projects_again(root, kept)
+    }
+
     /// Write a new empty project under `root` and return its folder.
     pub fn create_project(root: &Path) -> Result<PathBuf, ShellError> {
         cutlass_store::create_project(root).map_err(ShellError::Store)
@@ -1927,10 +2051,14 @@ impl Shell {
             cutlass_logger::info!("close project {}", path.display());
         }
         self.session = None;
+        self.speech = idle::Loaned::none();
+        self.close_media();
         self.close_proxies();
         self.let_pictures_go();
         self.waiting_imports.clear();
+        self.failed_jobs.retain(|failed| failed.anywhere);
         self.lanes_cache.replace(None);
+        self.cut_draft.take();
         self.bars_cache.replace(None);
         self.card_waves.clear();
         self.folder = None;
@@ -1955,7 +2083,6 @@ impl Shell {
         self.cancel_clip_drag();
         self.fitted = false;
         self.notice.clear();
-        self.transport.forget_files();
         self.silence();
         Ok(())
     }
@@ -1963,7 +2090,7 @@ impl Shell {
     /// Hold nothing of what the preview showed: the open files, the read 3D
     /// models and what the GPU has of them, which can be a gigabyte.
     fn let_pictures_go(&mut self) {
-        self.preview_cache.borrow_mut().clear();
+        self.forget_drawn();
         self.renders.cache.borrow_mut().clear();
         self.precompiled.forget();
         self.forget_lent();
@@ -1973,6 +2100,25 @@ impl Shell {
         if let Some(gpu) = self.gpu.as_mut() {
             gpu.rest();
         }
+    }
+
+    /// Close every file open for the project that is going, with its
+    /// decoders, their threads and the pictures drawn from it: none of it
+    /// serves the Projects page or another project, and on Windows an open
+    /// file cannot be moved or deleted.
+    fn close_media(&mut self) {
+        self.redraw_preview();
+        self.forget_lent();
+        self.precompiled.forget();
+        self.renders.forget();
+        self.forget_cover_strip();
+        self.film_asks.clear();
+        self.media_paths = MediaPaths::default();
+        if let Some(thumbnails) = self.thumbnails.as_ref() {
+            thumbnails.close_files();
+        }
+        self.transport.forget_mixer();
+        self.transport.forget_files();
     }
 
     pub fn playing(&self) -> bool {
@@ -2051,6 +2197,7 @@ impl Shell {
         self.session = Some(session);
         self.follow_faces();
         self.lanes_cache.replace(None);
+        self.cut_draft.take();
         self.bars_cache.replace(None);
         Ok(())
     }
@@ -2126,6 +2273,9 @@ impl Shell {
             self.let_pictures_go();
         }
         self.path = Some(path.to_path_buf());
+        // One project opened straight over another: the other's failures are not this one's.
+        self.failed_jobs
+            .retain(|failed| failed.anywhere || failed.project.as_deref() == Some(path));
         let has_pairs = draft_has_linkage(&opened.folder.draft);
         let linkage = linkage_from_biz(
             opened.folder.biz_config.as_ref(),
@@ -2152,6 +2302,7 @@ impl Shell {
         self.saved = Some((session.revision(), Instant::now()));
         self.session = Some(session);
         self.lanes_cache.replace(None);
+        self.cut_draft.take();
         self.bars_cache.replace(None);
         self.folder = Some(opened.folder);
         self.library_edits = 0;
@@ -2190,13 +2341,27 @@ impl Shell {
                 "{} was not closed cleanly last time; recovered",
                 path.display()
             );
-            self.set_notice(RECOVERED_NOTICE.to_owned());
         }
-        if let Some(note) = self.missing_fonts_note() {
+        self.damaged_files = self.folder.as_ref().map_or_else(Vec::new, |folder| {
+            damaged_files(&opened.report, &folder.project.main_timeline_id)
+        });
+        // One notice shows at a time, so all there is to say goes in it, a
+        // line each.
+        let mut said = Vec::new();
+        if unclean {
+            said.push(RECOVERED_NOTICE.to_owned());
+        }
+        for note in [self.damaged_note(), self.missing_fonts_note()]
+            .into_iter()
+            .flatten()
+        {
             cutlass_logger::warn!("{}: {note}", path.display());
-            self.set_notice(note);
+            said.push(note);
         }
-        self.transport.forget_files();
+        if !said.is_empty() {
+            self.set_notice(said.join("\n"));
+        }
+        self.close_media();
         self.silence();
         self.find_renders();
         self.open_proxies();
@@ -2204,6 +2369,12 @@ impl Shell {
     }
 
     pub fn save(&mut self) -> Result<(), ShellError> {
+        let saved = self.save_now();
+        self.save_failed = saved.is_err();
+        saved
+    }
+
+    fn save_now(&mut self) -> Result<(), ShellError> {
         // A write already under way finishes first, so two never overlap.
         self.finish_background_save();
         let (path, folder, revision, history) = match self.save_snapshot() {
@@ -2235,7 +2406,7 @@ impl Shell {
         let session = self.session.as_ref().ok_or(ShellError::NoProject)?;
         let linkage = session.linkage();
         let revision = session.revision();
-        let draft = self.root_draft().ok_or(ShellError::NoProject)?;
+        let draft = self.root_draft()?;
         let history = self.root_history().ok_or(ShellError::NoProject)?;
         let folder = self.folder.as_mut().ok_or(ShellError::NoProject)?;
         let main = folder.project.main_timeline_id.clone();
@@ -2287,6 +2458,7 @@ impl Shell {
         let error = match written {
             Ok(Ok(())) => {
                 cutlass_logger::debug!("autosaved revision {revision}");
+                self.save_failed = false;
                 self.saved = Some((revision, Instant::now()));
                 return;
             }
@@ -2300,6 +2472,7 @@ impl Shell {
     /// restarts so a failing disk is tried once per gap.
     fn autosave_failed(&mut self, error: &ShellError) {
         cutlass_logger::error!("autosave: {error}");
+        self.save_failed = true;
         if let Some((saved, _)) = self.saved {
             self.saved = Some((saved, Instant::now()));
         }
@@ -2361,6 +2534,29 @@ impl Shell {
                 session.revision() != saved || self.library_edits != self.library_saved
             }
             _ => false,
+        }
+    }
+
+    /// Whether edits are waiting that the last write could not put on the
+    /// disk, so quitting now would lose them.
+    #[must_use]
+    pub fn save_stuck(&self) -> bool {
+        self.save_failed && self.unsaved()
+    }
+
+    /// The app is ending: write what is not saved. When that fails, `retry`
+    /// is given the reason and says whether to try once more.
+    pub fn save_at_exit(&mut self, mut retry: impl FnMut(&str) -> bool) {
+        // A slider still held when the app ends.
+        self.keep_speech_speed();
+        while self.unsaved() {
+            let Err(error) = self.save() else {
+                return;
+            };
+            cutlass_logger::error!("save on quit: {error}");
+            if !retry(&error.to_string()) {
+                return;
+            }
         }
     }
 
@@ -2645,6 +2841,7 @@ impl Shell {
         let project = self.path.clone().ok_or(ShellError::NoProject)?;
         let link = self.settings.import.link;
         let (probed, stored, mut copy) = bring_in(&project, path, None, link)?;
+        self.media_paths.forget_missing();
         self.import_medium(probed, stored)?;
         copy.keep();
         Ok(())
@@ -2706,8 +2903,7 @@ impl Shell {
                     })?;
                 copy.keep();
                 // The pictures and waves drawn for the missing file are stale.
-                shell.preview_cache.borrow_mut().clear();
-                shell.angles.reload();
+                shell.forget_drawn();
                 shell.transport.forget_files();
                 shell.set_notice(match count {
                     1 => format!("Linked to {name}"),
@@ -2754,6 +2950,7 @@ impl Shell {
                     Request::ReplaceMedia {
                         segment_id,
                         material_id,
+                        keep: cutlass_session::ReplaceKeep::All,
                     },
                 ])?;
                 copy.keep();
@@ -3524,6 +3721,9 @@ impl Shell {
                 self.toggle_speed_curves();
                 Ok(())
             }
+            Some("zoom_in") => self.zoom_in(),
+            Some("zoom_out") => self.zoom_out(),
+            Some("zoom_fit") => self.zoom_fit(),
             Some("shuttle_back") => {
                 self.shuttle(cutlass_editor::Shuttle::Back);
                 Ok(())
@@ -3576,6 +3776,11 @@ impl Shell {
                 changed_settings(&before, &self.settings).join(", ")
             );
             self.save_settings();
+            // A server taken out, switched off or pointed elsewhere stops
+            // now, with a call still waiting on it, not at the next call.
+            if self.settings.mcp_servers != before.mcp_servers {
+                self.mcp_servers.configure(&self.settings.mcp_servers);
+            }
         }
     }
 
@@ -5039,13 +5244,25 @@ impl Shell {
         Ok(())
     }
 
+    /// Drop every picture the preview has drawn of the open draft and close
+    /// the files they were read from, whichever copy of the draft drew
+    /// them: the draft itself, its copy with pre-processed clips, or the
+    /// open inside seen through a camera above. Each keeps what it read of
+    /// a clip (its file, matte, depth, proxy) for as long as the revision
+    /// stands, so all of them go when that changes underneath.
+    pub(crate) fn forget_drawn(&mut self) {
+        self.preview_cache.borrow_mut().clear();
+        self.angles.reload();
+        self.precompiled.cache.borrow_mut().clear();
+        self.lent.cache.borrow_mut().clear();
+    }
+
     /// Draw the preview again from its files: a job that just landed, such
     /// as a matte or a depth map, makes the same revision and time draw
     /// differently, so neither the stored frames nor the shown canvas is
     /// current.
     pub(crate) fn redraw_preview(&mut self) {
-        self.preview_cache.borrow_mut().clear();
-        self.angles.reload();
+        self.forget_drawn();
         if let Some(gpu) = self.gpu.as_mut() {
             gpu.forget();
         }
@@ -6088,9 +6305,8 @@ impl Shell {
             .map_err(|error| ShellError::Io(error.to_string()))?;
         let name = freeze_file_name(segment_id, freeze.timestamp);
         let destination = unique_file(&resources, std::ffi::OsStr::new(&name))?;
-        cutlass_files::create_new(&destination)
-            .and_then(|mut file| std::io::Write::write_all(&mut file, &image.png))
-            .map_err(|error| ShellError::Io(error.to_string()))?;
+        let file = cutlass_files::create_new(&destination);
+        write_or_remove(file, &destination, &image.png)?;
         let stored = destination
             .file_name()
             .map(|file| format!("Resources/{}", file.to_string_lossy()))
@@ -6349,9 +6565,17 @@ impl Shell {
         let segment_id = self.letterbox_segment()?;
         self.refuse_locked(&segment_id)?;
         let canvas_id = MaterialId::new(self.fresh("canvas"));
-        let mut requests = letterbox_requests(self.session_draft()?, segment_id, color, canvas_id);
+        // The request takes a drawn background's place, and the color keys
+        // hidden under one off with it; so does clearing the color.
+        let drawn = self.letterbox_pattern().is_some();
+        let mut requests = vec![Request::SetLetterbox {
+            segment_id,
+            color: color.to_owned(),
+            canvas_id,
+        }];
         // A keyed color plays its keys, so a new one keys it here.
         if !color.is_empty()
+            && !drawn
             && let Some(key) = self.key_setting_here(
                 KeyedSetting::CanvasColor,
                 inspector::unit_rgb(color).to_vec(),
@@ -6423,8 +6647,11 @@ impl Shell {
                     canvas_id,
                 });
             } else {
-                let draft = self.session_draft()?;
-                requests.extend(letterbox_requests(draft, segment_id, &color, canvas_id));
+                requests.push(Request::SetLetterbox {
+                    segment_id,
+                    color: color.clone(),
+                    canvas_id,
+                });
             }
         }
         self.apply_requests(&requests)?;
@@ -6674,10 +6901,17 @@ impl Shell {
             let (recognizer, words) = match recognizer {
                 Ok(recognizer) => {
                     progress.stage("Listening");
-                    let words = heard_words(&recognizer, &sound, &mut |at, part| {
-                        let file = files.get(at).ok_or(PrepareError::Open)?;
-                        cutlass_speech::MediaSource::new(&readers, file).read(&part.range)
-                    })
+                    let stop = || progress.cancelled();
+                    let words = heard_words(
+                        &recognizer,
+                        &sound,
+                        &mut |at, part| {
+                            let file = files.get(at).ok_or(PrepareError::Open)?;
+                            cutlass_speech::MediaSource::new(&readers, file)
+                                .read_until(&part.range, &stop)
+                        },
+                        &stop,
+                    )
                     .map(|words| (words, recognizer.heard_by()));
                     (Some(recognizer), words)
                 }
@@ -6687,8 +6921,8 @@ impl Shell {
                 then(progress, &sound.clip, words, heard).map_err(ShellError::Unavailable)
             });
             Box::new(move |shell: &mut Shell| {
-                if recognizer.is_some() {
-                    shell.speech.replace(recognizer);
+                if let Some(recognizer) = recognizer {
+                    shell.speech.give_back(recognizer);
                 }
                 let made = made?;
                 still(shell, &sound)?;
@@ -6796,12 +7030,36 @@ impl Shell {
         label: &str,
         work: impl FnOnce(&crate::jobs::Progress) -> Landing + Send + 'static,
     ) -> Result<(), ShellError> {
+        self.start_job_for(label, false, work)
+    }
+
+    /// [`Self::start_job`] for work that is the app's own and not an open
+    /// project's, such as a download. Its landing runs whatever project is
+    /// open by then, so it must not edit one. An export is one too: its
+    /// draft is a copy, and its file belongs to no project.
+    pub(crate) fn start_app_job(
+        &mut self,
+        label: &str,
+        work: impl FnOnce(&crate::jobs::Progress) -> Landing + Send + 'static,
+    ) -> Result<(), ShellError> {
+        self.start_job_for(label, true, work)
+    }
+
+    fn start_job_for(
+        &mut self,
+        label: &str,
+        anywhere: bool,
+        work: impl FnOnce(&crate::jobs::Progress) -> Landing + Send + 'static,
+    ) -> Result<(), ShellError> {
         self.refuse_busy()?;
         let job = crate::jobs::Job::start(label, work)
             .map_err(|_| ShellError::Unavailable(format!("{label} could not start")))?;
+        // Another try takes the place of the last one's failure.
+        self.failed_jobs.retain(|failed| failed.label != label);
         self.job = Some(RunningJob {
             job,
             project: self.path.clone(),
+            anywhere,
             stopping: false,
         });
         Ok(())
@@ -6831,10 +7089,41 @@ impl Shell {
         }
     }
 
+    /// An export is being written and has not been asked to stop.
+    #[must_use]
+    pub fn exporting(&self) -> bool {
+        self.job
+            .as_ref()
+            .is_some_and(|running| !running.stopping && running.job.view().label == EXPORT_JOB)
+    }
+
+    /// The app is quitting: ask the running job to stop, and wait for it at
+    /// most `limit`, so an export takes its unfinished file with it.
+    pub fn stop_job(&mut self, limit: Duration) {
+        self.cancel_job();
+        let until = Instant::now() + limit;
+        while let Some(running) = self.job.as_ref() {
+            if !matches!(running.job.poll(), crate::jobs::Poll::Running) {
+                self.job = None;
+            } else if Instant::now() >= until {
+                cutlass_logger::warn!("job {} was still running at quit", running.job.view().label);
+                return;
+            } else {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
     /// Land the job if it finished. True while one still runs.
     pub fn poll_job(&mut self) -> bool {
         let Some(running) = self.job.as_ref() else {
+            // A job the app starts for the next clip is not another try at
+            // the last one: a clip whose job failed is not tried again, so
+            // its failure stays told while the others are made.
+            let failed = std::mem::take(&mut self.failed_jobs);
             self.sweep_mattes();
+            let later = std::mem::replace(&mut self.failed_jobs, failed);
+            self.failed_jobs.extend(later);
             return self.job.is_some();
         };
         let landing = match running.job.poll() {
@@ -6844,14 +7133,19 @@ impl Shell {
         };
         let label = running.job.view().label;
         let elapsed = running.job.elapsed();
-        let same_project = running.project == self.path;
-        let stopping = running.stopping;
+        let lands_here = running.anywhere || running.project == self.path;
+        let (stopping, anywhere) = (running.stopping, running.anywhere);
+        let project = running.project.clone();
         self.job = None;
-        // Another clip may still lack its matte.
-        self.matte_swept = None;
+        // A job may have put a file where one was missing.
+        self.media_paths.forget_missing();
+        // Another clip may still lack its matte. Steadying or reframing that
+        // was stopped by hand waits for the next edit, or for an export.
+        let held = stopping && [stable::STABILIZE_JOB, reframe::REFRAME_JOB].contains(&&*label);
+        self.matte_swept = self.revision().filter(|_| held);
         let result = match landing {
             _ if stopping => Ok(()),
-            Some(_) if !same_project => Err(ShellError::Unavailable(format!(
+            Some(_) if !lands_here => Err(ShellError::Unavailable(format!(
                 "{label} finished after its project closed"
             ))),
             Some(landing) => landing(self),
@@ -6870,11 +7164,26 @@ impl Shell {
         }
         if let Err(error) = result {
             self.notice_error(&error);
+            // Whoever left it running may not be looking when it fails. One
+            // dropped because its project closed did not fail.
+            if lands_here {
+                self.keep_failed(FailedJob {
+                    label,
+                    reason: error.to_string(),
+                    anywhere,
+                    project,
+                });
+            }
         }
         if stopping {
             self.waiting_imports.clear();
         } else if let Some(next) = self.waiting_imports.pop_front() {
-            if let Err(error) = self.start_import(&next) {
+            // The next file of a batch is not another try at the last one:
+            // a file that failed stays told while the rest go in.
+            let failed = std::mem::take(&mut self.failed_jobs);
+            let started = self.start_import(&next);
+            self.failed_jobs = failed;
+            if let Err(error) = started {
                 self.waiting_imports.clear();
                 self.notice_error(&error);
             }
@@ -6943,7 +7252,8 @@ impl Shell {
         heard: &HeardBy,
     ) -> Result<(), ShellError> {
         let sound = self.selected_speech()?;
-        let words = heard_words(recognizer, &sound, &mut |_, part| source.read(&part.range))?;
+        let mut read = |_: usize, part: &HeardClip| source.read(&part.range);
+        let words = heard_words(recognizer, &sound, &mut read, &|| false)?;
         self.write_caption(&sound.clip, words, heard)
     }
 
@@ -6956,7 +7266,8 @@ impl Shell {
         source: &mut dyn PcmSource,
     ) -> Result<(), ShellError> {
         let (caption, sound) = self.rerun_target()?;
-        let words = heard_words(recognizer, &sound, &mut |_, part| source.read(&part.range))?;
+        let mut read = |_: usize, part: &HeardClip| source.read(&part.range);
+        let words = heard_words(recognizer, &sound, &mut read, &|| false)?;
         let clip = sound.clip;
         let Some(language) = self.translated_lane(&caption) else {
             return self.write_rerun(&caption, &clip, &words, &HeardBy::default());
@@ -7493,6 +7804,44 @@ impl Shell {
         self.face = self.faces.now();
     }
 
+    /// The files of the open project that were damaged when it opened, and
+    /// what became of each, in words; `None` when all were whole. Only a
+    /// file that has a copy is said to be read from one: what has none was
+    /// lost, and the person is told so and where what was left of it lies.
+    #[must_use]
+    pub fn damaged_note(&self) -> Option<String> {
+        use cutlass_store::DamagedPart;
+        if self.damaged_files.is_empty() {
+            return None;
+        }
+        let named = |part: DamagedPart| {
+            let files: Vec<&str> = self
+                .damaged_files
+                .iter()
+                .filter(|(_, became)| *became == part)
+                .map(|(file, _)| file.as_str())
+                .collect();
+            (!files.is_empty()).then(|| files.join(", "))
+        };
+        let mut said = vec!["Part of this project was damaged.".to_owned()];
+        if let Some(files) = named(DamagedPart::FromCopy) {
+            said.push(format!("Read from the last good copy: {files}."));
+        }
+        if let Some(files) = named(DamagedPart::Lost) {
+            said.push(format!(
+                "Lost, and started empty: {files}. What was left is kept beside each, \
+                 ending in .damaged."
+            ));
+        }
+        if let Some(files) = named(DamagedPart::LeftOut) {
+            said.push(format!(
+                "Left out of the project, and left as it is on disk: {files}."
+            ));
+        }
+        said.push("Check the project before you go on.".to_owned());
+        Some(said.join(" "))
+    }
+
     /// The fonts the open project's text is set in that are not here, in
     /// words; `None` when every one is.
     #[must_use]
@@ -7513,6 +7862,36 @@ impl Shell {
             root: self.path.as_deref(),
         };
         cutlass_editor::stage_box(draft, segment_id, self.playhead, &sizes)
+    }
+
+    /// The boxes the preview draws for the selection: of every selected clip
+    /// at the playhead, and of the clip selected last and the one being
+    /// moved wherever they are. A clip elsewhere is not in the picture, and
+    /// measuring each caption of a long selection took most of a frame.
+    #[must_use]
+    pub fn selected_stage_boxes(&self) -> Vec<cutlass_editor::StageBox> {
+        let Some(seen) = self.seen_draft() else {
+            return Vec::new();
+        };
+        let first = [self.stage_moving(), self.selected()];
+        let selected: std::collections::HashSet<&SegmentId> = self.selection.iter().collect();
+        let at = self.playhead;
+        seen.tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .filter(|segment| {
+                first.contains(&Some(&segment.id))
+                    || (segment.target.start.0 <= at.0
+                        && at.0
+                            < segment
+                                .target
+                                .start
+                                .0
+                                .saturating_add(segment.target.duration.0)
+                        && selected.contains(&segment.id))
+            })
+            .filter_map(|segment| self.stage_box(&segment.id))
+            .collect()
     }
 
     /// Start moving, scaling or turning picture or title `segment_id` on the
@@ -8872,6 +9251,8 @@ impl Shell {
     /// Markers currently drawn. A clip mark past the clip is omitted.
     #[must_use]
     pub fn markers(&self) -> Vec<MarkerView> {
+        #[cfg(test)]
+        self.notes_read.set(self.notes_read.get() + 1);
         let Some(draft) = self.draft() else {
             return Vec::new();
         };
@@ -9006,6 +9387,8 @@ impl Shell {
     /// Beats currently drawn. A beat outside the clip is omitted.
     #[must_use]
     pub fn beats(&self) -> Vec<BeatView> {
+        #[cfg(test)]
+        self.notes_read.set(self.notes_read.get() + 1);
         let Some(draft) = self.draft() else {
             return Vec::new();
         };
@@ -9244,11 +9627,7 @@ impl Shell {
     /// enough to read it.
     #[must_use]
     pub fn notice_shown(&self) -> Duration {
-        let words = self.notice.split_whitespace().count();
-        let more = u32::try_from(words.saturating_sub(NOTICE_WORDS)).unwrap_or(u32::MAX);
-        NOTICE_SHOWN
-            .saturating_add(NOTICE_WORD.saturating_mul(more))
-            .min(NOTICE_LONGEST)
+        notice_shown(&self.notice)
     }
 
     /// Drop the notice once it has faded out.
@@ -9280,9 +9659,14 @@ impl Shell {
             return self.export_png(request);
         }
         let plan = self.export_plan(&request)?;
-        if !request.replace
-            && let Some(taken) = plan.paths().into_iter().find(|path| path.exists())
-        {
+        // Every file in the way is named, the GIF and the caption file
+        // beside the movie too: a yes covers what was asked about.
+        let taken: Vec<PathBuf> = plan
+            .paths()
+            .into_iter()
+            .filter(|path| path.exists())
+            .collect();
+        if !request.replace && !taken.is_empty() {
             return Err(ShellError::Overwrite(taken));
         }
         self.run_export(plan)
@@ -9330,7 +9714,7 @@ impl Shell {
             ));
         }
         if request.path.exists() && !request.replace {
-            return Err(ShellError::Overwrite(request.path));
+            return Err(ShellError::Overwrite(vec![request.path]));
         }
         let root = self.path.clone();
         let draft = self.session_draft()?;
@@ -9634,7 +10018,9 @@ impl Shell {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         self.exported = None;
-        self.start_job("Export", move |progress| {
+        // The file goes where the user asked, whatever project is open by
+        // the time it is written.
+        self.start_app_job(EXPORT_JOB, move |progress| {
             let renderer = gpu.map(|(device, queue)| cutlass_render::Renderer::new(device, queue));
             // GIF and WebP pictures come from the Rust encoders, whose
             // packets the animation is built from.
@@ -9862,9 +10248,56 @@ impl Shell {
             .is_ok()
     }
 
+    /// The jobs that failed, the oldest first: what each was and why, until
+    /// it is closed, the user starts a job of its name again, or its
+    /// project closes or gives way to another. A job the app starts by
+    /// itself, for the next file of a batch or the next clip that lacks
+    /// something, clears none. A later job's failure does
+    /// not take an earlier one's place, and neither hides a finished export.
+    pub fn failed_jobs(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.failed_jobs
+            .iter()
+            .map(|failed| (failed.label.as_str(), failed.reason.as_str()))
+    }
+
+    /// The last job that failed.
+    #[must_use]
+    pub fn failed_job(&self) -> Option<(&str, &str)> {
+        self.failed_jobs().last()
+    }
+
+    /// The user has read why the failed job at `index` of
+    /// [`Self::failed_jobs`] failed.
+    pub fn forget_failed_job(&mut self, index: usize) {
+        if index < self.failed_jobs.len() {
+            self.failed_jobs.remove(index);
+        }
+    }
+
+    /// Keep `failed` for the window to show. Past [`MOST_FAILED`] the
+    /// oldest goes, and an export's last of all: it is the one most often
+    /// left running alone.
+    fn keep_failed(&mut self, failed: FailedJob) {
+        self.failed_jobs.push(failed);
+        if self.failed_jobs.len() > MOST_FAILED {
+            let oldest = self
+                .failed_jobs
+                .iter()
+                .position(|failed| failed.label != EXPORT_JOB)
+                .unwrap_or(0);
+            self.failed_jobs.remove(oldest);
+        }
+    }
+
     /// The movie the last export wrote, until the next export starts.
     pub fn exported(&self) -> Option<&Path> {
         self.exported.as_deref()
+    }
+
+    /// Offer `path` as a finished export does, for a test of the window.
+    #[cfg(test)]
+    pub(crate) fn set_exported(&mut self, path: PathBuf) {
+        self.exported = Some(path);
     }
 
     /// Save the picture at the playhead to `path` at the canvas size, as
@@ -9919,7 +10352,7 @@ impl Shell {
         let makes = self.export_makes(&draft, &[&at], &[]);
         let destination = path.to_path_buf();
         self.exported = None;
-        self.start_job("Still", move |progress| {
+        self.start_app_job("Still", move |progress| {
             let (makes, ready) = makes.make(progress);
             progress.stage(&format!("Writing {name}"));
             let renderer = gpu.map(|(device, queue)| cutlass_render::Renderer::new(device, queue));
@@ -10573,6 +11006,25 @@ fn place_or_keep(staged: &Path, path: &Path) -> Result<(), cutlass_export::Expor
         .map_err(|error| cutlass_export::keep_finished(staged, path, error.to_string()))
 }
 
+/// Write `bytes` to `file`, just made at `path` by the caller. A write that
+/// fails part way, as on a full disk, takes what it wrote with it; a file
+/// that could not be made is left as it is there.
+fn write_or_remove(
+    file: std::io::Result<std::fs::File>,
+    path: &Path,
+    bytes: &[u8],
+) -> Result<(), ShellError> {
+    let failed = |error: std::io::Error| ShellError::Io(error.to_string());
+    let mut file = file.map_err(failed)?;
+    let written = std::io::Write::write_all(&mut file, bytes).and_then(|()| file.sync_all());
+    // Windows removes no file that is open.
+    drop(file);
+    written.map_err(|error| {
+        let _ = std::fs::remove_file(path);
+        failed(error)
+    })
+}
+
 fn write_replaced(path: &Path, bytes: &[u8]) -> Result<(), ShellError> {
     if path.is_dir() {
         return Err(ShellError::Io("the export path is a folder".to_owned()));
@@ -10594,9 +11046,7 @@ fn write_replaced(path: &Path, bytes: &[u8]) -> Result<(), ShellError> {
     temp_name.push(file_name);
     temp_name.push(".part");
     let temp = parent.join(temp_name);
-    if let Err(error) = cutlass_files::write_fresh(&temp, bytes) {
-        return Err(ShellError::Io(error.to_string()));
-    }
+    write_or_remove(cutlass_files::create_fresh(&temp), &temp, bytes)?;
     if let Err(error) = std::fs::rename(&temp, path) {
         let _ = std::fs::remove_file(&temp);
         return Err(ShellError::Io(error.to_string()));
@@ -10759,11 +11209,26 @@ pub fn reveal(path: &Path) -> Result<(), ShellError> {
         .map_err(|error| ShellError::Io(format!("the folder could not be shown: {error}")))
 }
 
+/// The most failed jobs kept on screen at once.
+const MOST_FAILED: usize = 3;
+
+/// A job that failed, kept for the window to show.
+struct FailedJob {
+    label: String,
+    reason: String,
+    /// It was the app's own and not its project's.
+    anywhere: bool,
+    /// The project it was started in.
+    project: Option<PathBuf>,
+}
+
 /// A job in flight, the project it started in, and whether it was asked
 /// to stop.
 struct RunningJob {
     job: crate::jobs::Job<Landing>,
     project: Option<PathBuf>,
+    /// It lands whatever project is open by then.
+    anywhere: bool,
     stopping: bool,
 }
 
@@ -10870,13 +11335,15 @@ fn load_speech(
     Ok(speech)
 }
 
-/// The words of `clip`, heard through the shared speech crate.
+/// The words of `sound`, each of its parts read by `read`, heard through
+/// the shared speech crate until `stop` answers true.
 fn heard_words(
     recognizer: &dyn Recognizer,
     sound: &HeardSound,
     read: &mut dyn FnMut(usize, &HeardClip) -> Result<Pcm, PrepareError>,
+    stop: &dyn Fn() -> bool,
 ) -> Result<WordColumns, ShellError> {
-    cutlass_speech::hear_sound(recognizer, sound, read).map_err(hear_message)
+    cutlass_speech::hear_sound(recognizer, sound, read, stop).map_err(hear_message)
 }
 
 /// The words of one clip's file, with `None` for a clip whose file has no sound in it.
@@ -10884,8 +11351,9 @@ fn heard_words_or_silence(
     recognizer: &dyn Recognizer,
     source: &mut dyn PcmSource,
     clip: &HeardClip,
+    stop: &dyn Fn() -> bool,
 ) -> Result<Option<WordColumns>, ShellError> {
-    cutlass_speech::hear_or_silence(recognizer, source, clip).map_err(hear_message)
+    cutlass_speech::hear_or_silence(recognizer, source, clip, stop).map_err(hear_message)
 }
 
 fn hear_message(error: cutlass_speech::HearError) -> ShellError {
@@ -11025,32 +11493,6 @@ fn letterbox_pattern<'a>(
         .filter(|canvas| canvas.kind == "canvas_pattern")?
         .pattern
         .as_ref()
-}
-
-/// The requests that color the bars around a clip. A drawn background would
-/// cover the color, so it comes off first.
-fn letterbox_requests(
-    draft: &Draft,
-    segment_id: SegmentId,
-    color: &str,
-    canvas_id: MaterialId,
-) -> Vec<Request> {
-    let drawn = placed(draft, &segment_id)
-        .is_some_and(|(segment, _)| letterbox_pattern(draft, segment).is_some());
-    let mut requests = Vec::with_capacity(2);
-    if drawn {
-        requests.push(Request::SetLetterboxPattern {
-            segment_id: segment_id.clone(),
-            pattern: None,
-            canvas_id: canvas_id.clone(),
-        });
-    }
-    requests.push(Request::SetLetterbox {
-        segment_id,
-        color: color.to_owned(),
-        canvas_id,
-    });
-    requests
 }
 
 fn fade_durations(draft: &Draft, segment: &Segment) -> (i64, i64) {
@@ -11633,7 +12075,27 @@ pub(crate) mod tests {
         })
     }
 
+    /// The movies [`open_held`] opened that are still open.
+    static HELD_OPEN: AtomicU32 = AtomicU32::new(0);
+
+    /// A movie that is open for as long as this is.
+    struct HeldOpen;
+
+    impl Drop for HeldOpen {
+        fn drop(&mut self) {
+            HELD_OPEN.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    fn open_held(_path: &Path) -> Result<Box<dyn Demux>, OpenError> {
+        HELD_OPEN.fetch_add(1, Ordering::SeqCst);
+        let mut kept = kept_demux();
+        kept.held = Some(HeldOpen);
+        Ok(Box::new(kept))
+    }
+
     struct Kept {
+        held: Option<HeldOpen>,
         streams: Vec<Stream>,
         packet: FilePacket,
         cursor: usize,
@@ -11647,6 +12109,7 @@ pub(crate) mod tests {
         let packet =
             FilePacket::try_new(1, b"unit".to_vec(), timestamp, scale, true).expect("packet");
         Kept {
+            held: None,
             streams: vec![Stream::new(
                 TrackId::new(1),
                 StreamParams::video(StreamCodec::Known(CodecId::Jpeg), size, Vec::new()),
@@ -13018,7 +13481,7 @@ pub(crate) mod tests {
             "no caption landed"
         );
         // The model stays loaded for the next transcript.
-        assert!(desktop.speech.borrow().is_some());
+        assert!(desktop.speech.get().is_some());
 
         // Re-run hears the same project-relative file again.
         let caption = draft
@@ -13056,6 +13519,13 @@ pub(crate) mod tests {
             .find(|text| !text.words.text.is_empty())
             .expect("the caption keeps words");
         assert_eq!(text.caption_style, "pop");
+
+        // The window looks again to let the model go once it is idle, and
+        // it does not outlive the project.
+        assert!(desktop.speech.get().is_some());
+        assert!(desktop.rest_idle().is_some());
+        desktop.close_project().unwrap();
+        assert!(desktop.speech.get().is_none(), "the model is still held");
     }
 
     #[test]
@@ -13232,6 +13702,53 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_settings_file_damaged_while_the_window_is_open_is_written_whole_again() {
+        let temp = Temp::new();
+        let file = temp.path.join("settings.json");
+        let mut desktop = shell();
+        desktop.keep_settings_file(file.clone(), 0);
+        desktop.update_settings(|settings| settings.step_cap = 9);
+        std::fs::write(&file, b"{\"generation\":1,\"st").unwrap();
+        desktop.update_settings(|settings| settings.playback.loop_playback = true);
+        let kept = cutlass_settings::load(&file).unwrap().settings;
+        assert_eq!(kept.step_cap, 9);
+        assert!(kept.playback.loop_playback);
+        desktop.update_settings(|settings| settings.step_cap = 10);
+        assert_eq!(cutlass_settings::load(&file).unwrap().settings.step_cap, 10);
+    }
+
+    #[test]
+    fn a_window_says_once_that_another_program_moved_a_damaged_settings_file() {
+        let temp = Temp::new();
+        let file = temp.path.join("settings.json");
+        std::fs::write(
+            &file,
+            br#"{"generation":2,"shortcuts":"split","step_cap":9}"#,
+        )
+        .unwrap();
+        // A program that never saves settings, as `cutlass mcp`, starts
+        // first and finds the file.
+        let first = crate::load_settings_file(&file);
+        assert_eq!(first.settings.step_cap, 9);
+        let aside = temp.path.join("settings.json.damaged");
+        // The window starts after it, on a file that reads.
+        let opened = crate::open_settings_file(&file);
+        assert_eq!(opened.set_aside, None);
+        let (decoders, encoders) = crate::register_codecs();
+        let mut desktop = Shell::new(decoders, encoders, opened.loaded.settings);
+        desktop.keep_settings_file(file.clone(), opened.loaded.generation);
+        assert_eq!(desktop.settings().step_cap, 9);
+        assert_eq!(desktop.take_settings_aside(), Some(aside.clone()));
+        assert!(crate::settings_note(&aside).contains("settings.json.damaged"));
+        // Said once: the next start has nothing to say, and keeps the rest.
+        assert_eq!(desktop.take_settings_aside(), None);
+        let next = crate::open_settings_file(&file);
+        assert_eq!(next.loaded.settings.set_aside, None);
+        assert_eq!(next.loaded.settings.step_cap, 9);
+        assert!(aside.is_file());
+    }
+
+    #[test]
     fn opening_a_project_notes_it_as_recent_and_says_when_the_last_app_did_not_close() {
         let temp = Temp::new();
         let elsewhere = temp.path.join("elsewhere");
@@ -13262,6 +13779,38 @@ pub(crate) mod tests {
         .unwrap();
         desktop.open_folder(&elsewhere).unwrap();
         assert_eq!(desktop.notice(), super::RECOVERED_NOTICE);
+    }
+
+    #[test]
+    fn a_recovered_project_that_is_damaged_and_lacks_a_font_says_all_three() {
+        let temp = Temp::new();
+        let mut draft = Draft::empty("draft");
+        let mut text = MaterialText::new("words");
+        text.font_path = "Zz Gone.ttf".to_owned();
+        draft.materials.texts.push(text);
+        Folder::new(draft).save(&temp.path).unwrap();
+        let unclean = || {
+            std::fs::write(
+                temp.path.join(".locked"),
+                b"{\"address\":null,\"open\":true}\n",
+            )
+            .unwrap();
+        };
+        let mut desktop = shell();
+        unclean();
+        desktop.open_folder(&temp.path).unwrap();
+        let font = desktop.missing_fonts_note().unwrap();
+        assert!(font.contains("Zz Gone.ttf"), "{font}");
+        let both = format!("{}\n{font}", super::RECOVERED_NOTICE);
+        assert_eq!(desktop.notice(), both);
+        desktop.close_project().unwrap();
+
+        std::fs::write(temp.path.join("draft_info.json"), "{\"id\":").unwrap();
+        unclean();
+        desktop.open_folder(&temp.path).unwrap();
+        let damaged = desktop.damaged_note().unwrap();
+        let all = format!("{}\n{damaged}\n{font}", super::RECOVERED_NOTICE);
+        assert_eq!(desktop.notice(), all);
     }
 
     #[test]
@@ -14068,6 +14617,39 @@ pub(crate) mod tests {
         std::thread::sleep(wait);
         assert_eq!(desktop.autosave(), Some(super::AUTOSAVE_GAP));
         assert!(desktop.unsaved());
+    }
+
+    #[test]
+    fn a_save_that_fails_at_exit_is_asked_about_until_it_works_or_is_given_up() {
+        let temp = Temp::new();
+        empty_project(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        // Nothing to save asks nothing.
+        desktop.save_at_exit(|_| panic!("nothing was unsaved"));
+        desktop.apply(red("one")).unwrap();
+        assert!(!desktop.save_stuck());
+        // A folder in the way of the file a save writes first.
+        let block = temp.path.join(".draft_info.json.saving");
+        std::fs::create_dir(&block).unwrap();
+        // Given up: the reason was told, once.
+        let mut told = Vec::new();
+        desktop.save_at_exit(|reason| {
+            told.push(reason.to_owned());
+            false
+        });
+        assert_eq!(told.len(), 1);
+        assert!(!told[0].is_empty());
+        assert!(desktop.save_stuck());
+        // There is room by the time it is tried again.
+        desktop.save_at_exit(|_| {
+            std::fs::remove_dir(&block).unwrap();
+            true
+        });
+        assert!(!desktop.unsaved() && !desktop.save_stuck());
+        drop(desktop);
+        let kept = Folder::read(&temp.path).unwrap();
+        assert_eq!(kept.draft.tracks[0].segments.len(), 1);
     }
 
     #[test]
@@ -17488,6 +18070,90 @@ pub(crate) mod tests {
         assert_eq!(hidden.rgba, vec![0; 16]);
     }
 
+    /// A project of one movie, played with [`open_held`]'s readers, with
+    /// its picture drawn and its thumbnail made.
+    fn held_movie(desktop: &mut Shell, folder: &Path) {
+        let movie = folder.join("clip.bin");
+        std::fs::write(&movie, b"12345678").unwrap();
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 2;
+        draft.canvas_config.height = 2;
+        let mut video = MaterialVideo::new("movie");
+        video.path = movie.display().to_string();
+        draft.materials.videos.push(video);
+        let mut segment = Segment::new("movie", "movie", TimeRange::new(0, 1_000_000));
+        segment.source_range = Some(TimeRange::new(0, 1_000_000));
+        draft.tracks[0].segments.push(segment);
+        Folder::new(draft).save(folder).unwrap();
+        desktop.open_folder(folder).unwrap();
+        assert!(
+            desktop
+                .preview_bytes()
+                .unwrap()
+                .rgba
+                .iter()
+                .any(|&byte| byte != 0)
+        );
+        desktop
+            .thumbnails
+            .as_ref()
+            .unwrap()
+            .want([cutlass_engine::ThumbKey {
+                path: movie,
+                time: Micros(0),
+            }]);
+    }
+
+    /// Whether the open movies come to `count` within ten seconds; the
+    /// decode and thumbnail threads close theirs on their own time.
+    fn held_come_to(count: impl Fn(u32) -> bool) -> bool {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < until {
+            if count(HELD_OPEN.load(Ordering::SeqCst)) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        false
+    }
+
+    #[test]
+    fn closing_a_project_or_opening_another_closes_its_media_files() {
+        let mut desktop = shell();
+        let mut readers = ReaderFactory::new();
+        readers.register_container(probe_counted, open_held);
+        readers.decoders_mut().register(CodecId::Jpeg, open_flat);
+        desktop.set_readers(readers);
+        let (made, thumbs) = std::sync::mpsc::channel();
+        desktop.start_thumbnails(move || {
+            let _ = made.send(());
+        });
+        let wait = std::time::Duration::from_secs(10);
+
+        let (first, second, other) = (Temp::new(), Temp::new(), Temp::new());
+        held_movie(&mut desktop, &first.path);
+        thumbs.recv_timeout(wait).expect("a thumbnail");
+        assert!(HELD_OPEN.load(Ordering::SeqCst) > 0, "the movie is open");
+        desktop.close_project().unwrap();
+        assert!(
+            held_come_to(|open| open == 0),
+            "{} still open on the Projects page",
+            HELD_OPEN.load(Ordering::SeqCst)
+        );
+
+        // Another project opened over it, as another host asks, too.
+        held_movie(&mut desktop, &second.path);
+        thumbs.recv_timeout(wait).expect("a thumbnail");
+        assert!(HELD_OPEN.load(Ordering::SeqCst) > 0);
+        empty_project(&other.path);
+        desktop.open_folder(&other.path).unwrap();
+        assert!(
+            held_come_to(|open| open == 0),
+            "{} still open in the next project",
+            HELD_OPEN.load(Ordering::SeqCst)
+        );
+    }
+
     #[test]
     fn undo_uses_the_stored_shortcut_and_does_not_restore_it() {
         let temp = Temp::new();
@@ -18150,6 +18816,228 @@ pub(crate) mod tests {
         assert_eq!(desktop.shape().unwrap().glass, Some(bent));
         desktop.toggle_shape_glass().unwrap();
         assert_eq!(desktop.shape().unwrap().glass, None);
+    }
+
+    #[test]
+    fn a_keyed_shape_fill_takes_a_new_colour_the_glass_tint_and_fill_off() {
+        use super::KeyedSetting;
+        let temp = Temp::new();
+        Folder::new(Draft::empty("draft")).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.add_shape("shape:Rectangle").unwrap();
+        desktop.set_shape_fill("#ff0000", 1.0).unwrap();
+        // Red to green over two seconds, as the assistant keys it.
+        let segment_id = desktop.selected().unwrap().clone();
+        for (at, rgb) in [(0, [1.0, 0.0, 0.0]), (2_000_000, [0.0, 1.0, 0.0])] {
+            let values = cutlass_model::SHAPE_FILL_COLOR_KEYS
+                .iter()
+                .zip(rgb)
+                .map(|(name, value)| ((*name).to_owned(), value))
+                .collect();
+            desktop
+                .apply(cutlass_session::Request::KeyValues {
+                    segment_id: segment_id.clone(),
+                    offset: Micros(at),
+                    values,
+                })
+                .unwrap();
+        }
+        let color = |desktop: &Shell| desktop.shape().unwrap().color;
+        let keys = |desktop: &Shell| {
+            desktop
+                .setting_keys(KeyedSetting::ShapeFillColor)
+                .unwrap()
+                .times
+                .len()
+        };
+        desktop.seek(Micros(1_000_000));
+        assert_eq!(color(&desktop), "#808000");
+
+        // The opacity alone keys no colour.
+        desktop.set_shape_fill("#808000", 0.9).unwrap();
+        assert_eq!(keys(&desktop), 2);
+        desktop.set_shape_fill("#0000ff", 0.9).unwrap();
+        assert_eq!((color(&desktop).as_str(), keys(&desktop)), ("#0000ff", 3));
+        desktop.undo().unwrap();
+        assert_eq!((color(&desktop).as_str(), keys(&desktop)), ("#808000", 2));
+
+        desktop.toggle_shape_glass().unwrap();
+        assert_eq!(color(&desktop), super::shape::GLASS_TINT.0);
+        desktop.undo().unwrap();
+
+        desktop.toggle_shape_fill().unwrap();
+        assert_eq!((color(&desktop).as_str(), keys(&desktop)), ("", 0));
+        desktop.toggle_shape_fill().unwrap();
+        assert_eq!(color(&desktop), cutlass_model::SHAPE_FILL);
+        desktop.undo().unwrap();
+        desktop.undo().unwrap();
+        assert_eq!((color(&desktop).as_str(), keys(&desktop)), ("#808000", 2));
+    }
+
+    /// A split moves the right half's keys before its start, where they
+    /// still play over what is stored. A change to the setting there is
+    /// keyed as it is on a clip whose keys are on it.
+    #[test]
+    fn a_setting_whose_keys_a_split_left_outside_the_clip_still_takes_a_change() {
+        use super::KeyedSetting;
+        let temp = Temp::new();
+        Folder::new(Draft::empty("draft")).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.add_shape("shape:Rectangle").unwrap();
+        desktop.set_shape_fill("#ff0000", 1.0).unwrap();
+        let whole = desktop.selected().unwrap().clone();
+        let start = desktop.selected_segment().unwrap().target.start.0;
+        let length = desktop.selected_segment().unwrap().target.duration.0;
+        assert!(length >= 2_000_000, "the shape is long enough to split");
+        // Red to green and solid to half over the first quarter.
+        let quarter = length / 4;
+        for (at, rgb, alpha) in [(0, [1.0, 0.0, 0.0], 1.0), (quarter, [0.0, 1.0, 0.0], 0.5)] {
+            let mut values: Vec<(String, f64)> = cutlass_model::SHAPE_FILL_COLOR_KEYS
+                .iter()
+                .zip(rgb)
+                .map(|(name, value)| ((*name).to_owned(), value))
+                .collect();
+            values.push((cutlass_model::ALPHA_KEY.to_owned(), alpha));
+            desktop
+                .apply(cutlass_session::Request::KeyValues {
+                    segment_id: whole.clone(),
+                    offset: Micros(at),
+                    values,
+                })
+                .unwrap();
+        }
+        desktop.seek(Micros(start + length / 2));
+        desktop.split_selected().unwrap();
+        let right = desktop
+            .draft()
+            .unwrap()
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.target.start.0 == start + length / 2)
+            .unwrap()
+            .id
+            .clone();
+        desktop.select(Some(right));
+        let late = Micros(start + length / 2 + quarter);
+        desktop.seek(late);
+        let color = |desktop: &Shell| desktop.shape().unwrap().color;
+        let opacity = |desktop: &Shell| desktop.inspection().unwrap().opacity;
+        // Every key is before the half's start: none is marked on it, and
+        // the last still holds.
+        for setting in [KeyedSetting::ShapeFillColor, KeyedSetting::Opacity] {
+            let keys = desktop.setting_keys(setting).unwrap();
+            assert!(keys.times.is_empty() && keys.is_keyed());
+        }
+        assert_eq!(
+            (color(&desktop).as_str(), opacity(&desktop)),
+            ("#00ff00", 0.5)
+        );
+
+        desktop.set_shape_fill("#0000ff", 1.0).unwrap();
+        assert_eq!(color(&desktop), "#0000ff");
+        assert_eq!(
+            desktop
+                .setting_keys(KeyedSetting::ShapeFillColor)
+                .unwrap()
+                .times,
+            [late]
+        );
+        desktop.undo().unwrap();
+        assert_eq!(color(&desktop), "#00ff00", "one undo step");
+
+        desktop.toggle_shape_glass().unwrap();
+        assert_eq!(color(&desktop), super::shape::GLASS_TINT.0);
+        desktop.undo().unwrap();
+        assert_eq!(color(&desktop), "#00ff00");
+
+        desktop.set_opacity(0.25).unwrap();
+        assert_eq!(opacity(&desktop), 0.25);
+        desktop.undo().unwrap();
+        assert_eq!(opacity(&desktop), 0.5);
+    }
+
+    /// Split one frame after a key, and the right half holds that key a
+    /// frame before its start with the playhead left on its first frame.
+    /// A change there is keyed on that first frame, not on the key outside,
+    /// which the session refuses and the whole edit with it.
+    #[test]
+    fn a_setting_changed_at_a_cut_one_frame_after_its_last_key_takes_the_change() {
+        use super::KeyedSetting;
+        let temp = Temp::new();
+        Folder::new(Draft::empty("draft")).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.add_shape("shape:Rectangle").unwrap();
+        desktop.set_shape_fill("#ff0000", 1.0).unwrap();
+        let whole = desktop.selected().unwrap().clone();
+        let start = desktop.selected_segment().unwrap().target.start.0;
+        let length = desktop.selected_segment().unwrap().target.duration.0;
+        assert!(length >= 2_000_000, "the shape is long enough to split");
+        // The cut, and the last key one frame before it.
+        desktop.seek(Micros(start + 1_033_333));
+        let cut = desktop.playhead.0;
+        let last = cut - start - 33_333;
+        assert!(last > 0);
+        for (at, rgb, alpha) in [(0, [1.0, 0.0, 0.0], 1.0), (last, [0.0, 1.0, 0.0], 0.5)] {
+            let mut values: Vec<(String, f64)> = cutlass_model::SHAPE_FILL_COLOR_KEYS
+                .iter()
+                .zip(rgb)
+                .map(|(name, value)| ((*name).to_owned(), value))
+                .collect();
+            values.push((cutlass_model::ALPHA_KEY.to_owned(), alpha));
+            desktop
+                .apply(cutlass_session::Request::KeyValues {
+                    segment_id: whole.clone(),
+                    offset: Micros(at),
+                    values,
+                })
+                .unwrap();
+        }
+        desktop.split_selected().unwrap();
+        let right = desktop
+            .draft()
+            .unwrap()
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.target.start.0 == cut)
+            .unwrap()
+            .id
+            .clone();
+        desktop.select(Some(right));
+        assert_eq!(desktop.playhead.0, cut, "the playhead stays at the cut");
+        let color = |desktop: &Shell| desktop.shape().unwrap().color;
+        let opacity = |desktop: &Shell| desktop.inspection().unwrap().opacity;
+        for setting in [KeyedSetting::ShapeFillColor, KeyedSetting::Opacity] {
+            let keys = desktop.setting_keys(setting).unwrap();
+            assert!(keys.times.is_empty() && keys.here.is_none() && keys.is_keyed());
+        }
+        assert_eq!(
+            (color(&desktop).as_str(), opacity(&desktop)),
+            ("#00ff00", 0.5)
+        );
+
+        desktop.set_shape_fill("#0000ff", 1.0).unwrap();
+        assert_eq!(color(&desktop), "#0000ff");
+        assert_eq!(
+            desktop
+                .setting_keys(KeyedSetting::ShapeFillColor)
+                .unwrap()
+                .times,
+            [Micros(cut)]
+        );
+        desktop.undo().unwrap();
+        assert_eq!(color(&desktop), "#00ff00", "one undo step");
+
+        desktop.toggle_shape_glass().unwrap();
+        assert_eq!(color(&desktop), super::shape::GLASS_TINT.0);
+        desktop.undo().unwrap();
+
+        desktop.set_opacity(0.25).unwrap();
+        assert_eq!(opacity(&desktop), 0.25);
     }
 
     #[test]
@@ -20022,6 +20910,32 @@ pub(crate) mod tests {
         assert!(!desktop.setting_keyed(color));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn only_the_owner_reads_the_assistants_notes() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = Temp::new();
+        let file = temp.path.join("home").join("Assistant").join("notes.md");
+        let mut desktop = one_letter_title(&temp);
+        desktop.keep_notes_file(file.clone());
+        desktop.set_assistant_notes("call the client Ama").unwrap();
+        assert_eq!(desktop.assistant_notes(), "call the client Ama");
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        // New notes never write into the old file, the only copy: a
+        // second name for it still holds all it held.
+        let old = file.with_file_name("old");
+        std::fs::hard_link(&file, &old).unwrap();
+        desktop.set_assistant_notes("call the client Efua").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&old).unwrap(),
+            "call the client Ama"
+        );
+        assert_eq!(desktop.assistant_notes(), "call the client Efua");
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
     #[test]
     fn a_saved_preset_is_kept_for_every_project_and_gives_its_look() {
         let temp = Temp::new();
@@ -20523,6 +21437,79 @@ pub(crate) mod tests {
         assert!(desktop.set_letterbox_design(design).is_err());
     }
 
+    /// Keys on the canvas colour play over the stored one. Canvas off takes
+    /// them off, or the bars would go on drawing them; so does a colour
+    /// picked over a design that hid them.
+    #[test]
+    fn canvas_off_or_a_colour_over_a_design_leaves_no_colour_keys_drawing() {
+        use super::KeyedSetting;
+        let (mut desktop, _temp) = three_stills();
+        // What the bars draw at the playhead: the keyed colour, else the
+        // stored one.
+        let drawn = |desktop: &Shell| {
+            let draft = desktop.draft().unwrap();
+            let (segment, _) = super::placed(draft, desktop.selected().unwrap()).unwrap();
+            cutlass_model::hex_color_at(
+                segment,
+                &draft.keyframe_graph_list,
+                &cutlass_model::CANVAS_COLOR_KEYS,
+                desktop.playhead,
+            )
+            .unwrap_or_else(|| super::letterbox_color(draft, segment))
+        };
+        let start = desktop.playhead;
+        let later = Micros(start.0 + 400_000);
+        desktop.set_letterbox("#FF0000").unwrap();
+        desktop
+            .toggle_setting_key(KeyedSetting::CanvasColor)
+            .unwrap();
+        desktop.seek(later);
+        desktop.set_letterbox("#0000FF").unwrap();
+        assert_eq!(
+            desktop
+                .setting_keys(KeyedSetting::CanvasColor)
+                .unwrap()
+                .times,
+            [start, later]
+        );
+        desktop.seek(start);
+        assert_eq!(drawn(&desktop), "#ff0000");
+        let keyed = desktop.draft().unwrap().clone();
+
+        // Canvas off: the inspector reads off, and nothing is left to draw.
+        desktop.set_letterbox("").unwrap();
+        assert_eq!(desktop.inspection().unwrap().letterbox, "");
+        assert_eq!(drawn(&desktop), "");
+        assert!(
+            !desktop
+                .setting_keys(KeyedSetting::CanvasColor)
+                .unwrap()
+                .is_keyed()
+        );
+        desktop.undo().unwrap();
+        assert_eq!(desktop.draft().unwrap(), &keyed, "one undo step");
+
+        // A design hides the keys; a colour over it is that colour all along.
+        let design = &cutlass_backgrounds::presets()[0].name;
+        desktop.set_letterbox_design(design).unwrap();
+        let hidden = desktop.draft().unwrap().clone();
+        desktop.set_letterbox("#00FF00").unwrap();
+        assert!(desktop.letterbox_pattern().is_none());
+        assert!(
+            !desktop
+                .setting_keys(KeyedSetting::CanvasColor)
+                .unwrap()
+                .is_keyed()
+        );
+        for at in [start, later] {
+            desktop.seek(at);
+            assert_eq!(drawn(&desktop), "#00FF00");
+            assert_eq!(desktop.inspection().unwrap().letterbox, "#00FF00");
+        }
+        desktop.undo().unwrap();
+        assert_eq!(desktop.draft().unwrap(), &hidden, "one undo step");
+    }
+
     #[test]
     fn a_colour_preset_is_kept_for_every_project_and_given_to_a_clip() {
         use cutlass_effects::{AdjustKey, segment_adjust};
@@ -20558,8 +21545,48 @@ pub(crate) mod tests {
         let mut again = shell();
         again.keep_grades_file(old);
         assert_eq!(again.saved_grades().len(), 1);
-        again.keep_grades_file(file);
+        again.keep_grades_file(file.clone());
         assert!(again.saved_grades().is_empty());
+
+        // A file cut short is kept beside when the next preset is saved.
+        std::fs::write(&file, b"{\"presets\": [{").unwrap();
+        other.save_grade_preset().unwrap();
+        assert!(file.with_file_name("colour.json.damaged").exists());
+
+        // A file that is there and does not read is not taken for empty:
+        // no preset is saved over it, and once it reads the new preset
+        // joins the ones it held.
+        let held = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(&file).unwrap();
+        let (mut closed, _closed_temp) = three_stills();
+        closed.keep_grades_file(file.clone());
+        assert!(closed.saved_grades().is_empty());
+        closed.set_adjust(AdjustKey::Contrast, 0.25).unwrap();
+        let refused = closed.save_grade_preset().unwrap_err().to_string();
+        assert!(refused.contains("could not be read"), "{refused}");
+        assert!(closed.delete_grade_preset(0).is_err());
+        assert!(file.is_dir());
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::write(&file, held).unwrap();
+        closed.save_grade_preset().unwrap();
+        assert_eq!(closed.notice(), "Saved Preset 2");
+        let mut after = shell();
+        after.keep_grades_file(file.clone());
+        assert_eq!(after.saved_grades().len(), 2);
+
+        // The file reads and the write beside it cannot be made: the list
+        // shows no preset that was not saved and hides none still kept.
+        let taken = file.with_file_name(".colour.json.saving");
+        std::fs::create_dir_all(&taken).unwrap();
+        let refused = closed.save_grade_preset().unwrap_err().to_string();
+        assert!(refused.contains("were not saved"), "{refused}");
+        assert_eq!(closed.saved_grades().len(), 2);
+        assert!(closed.delete_grade_preset(0).is_err());
+        assert_eq!(closed.saved_grades().len(), 2);
+        std::fs::remove_dir(&taken).unwrap();
+        closed.save_grade_preset().unwrap();
+        assert_eq!(closed.notice(), "Saved Preset 3");
     }
 
     #[test]
@@ -21268,6 +22295,324 @@ pub(crate) mod tests {
             land_job(&mut desktop);
             assert_eq!(desktop.notice(), "Exported hevc.mp4");
             assert_eq!(&std::fs::read(&hevc).unwrap()[4..8], b"ftyp");
+        }
+    }
+
+    #[test]
+    fn an_export_lands_after_its_project_closes_and_in_another() {
+        let (temp, other) = (Temp::new(), Temp::new());
+        movie_project(&temp.path);
+        empty_project(&other.path);
+        let mut desktop = shell();
+        for reopen in [false, true] {
+            desktop.open_folder(&temp.path).unwrap();
+            let destination = temp.path.join(format!("cut-{reopen}.mp4"));
+            desktop
+                .export(ExportRequest {
+                    path: destination.clone(),
+                    short_side: 480,
+                    ..ExportRequest::default()
+                })
+                .unwrap();
+            assert!(desktop.exporting());
+            desktop.close_project().unwrap();
+            if reopen {
+                desktop.open_folder(&other.path).unwrap();
+            }
+            land_job(&mut desktop);
+            assert!(!desktop.exporting());
+            assert_eq!(desktop.notice(), format!("Exported cut-{reopen}.mp4"));
+            assert_eq!(desktop.exported(), Some(destination.as_path()));
+            assert!(destination.is_file());
+        }
+    }
+
+    #[test]
+    fn quitting_stops_an_export_and_leaves_no_part_of_it() {
+        let temp = Temp::new();
+        movie_project(&temp.path);
+        // Hours of it, so it is still being written when the app quits.
+        let mut folder = Folder::read(&temp.path).unwrap();
+        let long = 4 * 3_600 * 1_000_000;
+        folder.draft.tracks[0].segments[1].target = TimeRange::new(1_000_000, long);
+        folder.draft.duration = Micros(1_000_000 + long);
+        folder.save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let destination = temp.path.join("out");
+        std::fs::create_dir_all(&destination).unwrap();
+        desktop
+            .export(ExportRequest {
+                path: destination.join("cut.mp4"),
+                short_side: 480,
+                sound: false,
+                ..ExportRequest::default()
+            })
+            .unwrap();
+        let files = || std::fs::read_dir(&destination).unwrap().count();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while files() == 0 {
+            assert!(desktop.poll_job(), "{}", desktop.notice());
+            assert!(std::time::Instant::now() < until, "nothing was written");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        desktop.stop_job(std::time::Duration::from_secs(60));
+        assert!(desktop.job().is_none());
+        assert_eq!(files(), 0, "a part of the movie was left");
+    }
+
+    #[test]
+    fn a_quit_does_not_wait_for_a_job_that_will_not_stop() {
+        let mut desktop = shell();
+        desktop.stop_job(std::time::Duration::from_secs(60));
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        desktop
+            .start_job("Deaf", move |_| {
+                let _ = gate.recv();
+                Box::new(|_: &mut Shell| Ok(()))
+            })
+            .unwrap();
+        desktop.stop_job(std::time::Duration::from_millis(30));
+        assert!(desktop.job().is_some());
+        go.send(()).unwrap();
+        land(&mut desktop);
+    }
+
+    #[test]
+    fn a_failed_job_is_kept_until_it_is_closed_or_tried_again() {
+        let temp = Temp::new();
+        empty_project(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let fail = |desktop: &mut Shell, label: &str, app: bool| {
+            let landing = |_: &crate::jobs::Progress| -> super::Landing {
+                Box::new(|_: &mut Shell| Err(ShellError::Io("the disk is full".to_owned())))
+            };
+            if app {
+                desktop.start_app_job(label, landing).unwrap();
+            } else {
+                desktop.start_job(label, landing).unwrap();
+            }
+        };
+        fail(&mut desktop, "Import", false);
+        land(&mut desktop);
+        let reason = ShellError::Io("the disk is full".to_owned()).to_string();
+        assert_eq!(desktop.failed_job(), Some(("Import", reason.as_str())));
+        assert_eq!(desktop.notice(), reason);
+        // It stands long after the notice has gone.
+        desktop.notice_since = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(60))
+            .unwrap();
+        desktop.expire_notice();
+        assert_eq!(desktop.notice(), "");
+        assert!(desktop.failed_job().is_some());
+        desktop.forget_failed_job(0);
+        assert_eq!(desktop.failed_job(), None);
+        // Another try forgets the last one's failure; another job does not.
+        fail(&mut desktop, "Import", false);
+        land(&mut desktop);
+        let fine = |desktop: &mut Shell, label: &str| {
+            desktop
+                .start_job(label, |_| Box::new(|_: &mut Shell| Ok(())))
+                .unwrap();
+        };
+        fine(&mut desktop, "Sync");
+        assert!(desktop.failed_job().is_some());
+        land(&mut desktop);
+        fine(&mut desktop, "Import");
+        assert_eq!(desktop.failed_job(), None);
+        land(&mut desktop);
+        // A project's failure goes with it, and an export's does not.
+        fail(&mut desktop, "Import", false);
+        land(&mut desktop);
+        desktop.close_project().unwrap();
+        assert_eq!(desktop.failed_job(), None);
+        fail(&mut desktop, super::EXPORT_JOB, true);
+        land(&mut desktop);
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.close_project().unwrap();
+        assert!(desktop.failed_job().is_some());
+        // One that was cancelled did not fail.
+        fail(&mut desktop, super::EXPORT_JOB, true);
+        desktop.cancel_job();
+        land(&mut desktop);
+        assert_eq!(desktop.failed_job(), None);
+    }
+
+    /// The three ways a result went missing with one place for a failure.
+    #[test]
+    fn a_failure_is_not_lost_to_a_later_job_a_batch_or_another_project() {
+        let temp = Temp::new();
+        empty_project(&temp.path);
+        let other = Temp::new();
+        empty_project(&other.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let fail = |desktop: &mut Shell, label: &str, app: bool| {
+            let landing = |_: &crate::jobs::Progress| -> super::Landing {
+                Box::new(|_: &mut Shell| Err(ShellError::Io("the disk is full".to_owned())))
+            };
+            if app {
+                desktop.start_app_job(label, landing).unwrap();
+            } else {
+                desktop.start_job(label, landing).unwrap();
+            }
+            land(desktop);
+        };
+        let labels = |desktop: &Shell| -> Vec<String> {
+            desktop
+                .failed_jobs()
+                .map(|(label, _)| label.to_owned())
+                .collect()
+        };
+
+        // A job that fails after an export does not take its failure away.
+        fail(&mut desktop, super::EXPORT_JOB, true);
+        fail(&mut desktop, "Remove BG", false);
+        assert_eq!(labels(&desktop), [super::EXPORT_JOB, "Remove BG"]);
+        // An export that then works is offered, and the old failure of
+        // another job stays beside it.
+        desktop
+            .start_app_job(super::EXPORT_JOB, |_| {
+                Box::new(|shell: &mut Shell| {
+                    shell.exported = Some(PathBuf::from("cut.mp4"));
+                    Ok(())
+                })
+            })
+            .unwrap();
+        land(&mut desktop);
+        assert_eq!(labels(&desktop), ["Remove BG"]);
+        assert!(desktop.exported().is_some());
+        desktop.forget_failed_job(0);
+
+        // Two files that cannot be read, dropped at once: the second is
+        // started from the queue, and both failures are kept.
+        let bad = ["first.xyz", "second.xyz"].map(|name| {
+            let path = other.path.join(name);
+            std::fs::write(&path, b"not media").unwrap();
+            path
+        });
+        desktop.drop_files(&bad).unwrap();
+        land(&mut desktop);
+        assert_eq!(labels(&desktop), ["Import", "Import"]);
+        // The user's own next import is another try, and clears them.
+        desktop.drop_files(&bad[..1]).unwrap();
+        land(&mut desktop);
+        assert_eq!(labels(&desktop), ["Import"]);
+
+        // However many fail, a few are kept, and an export's among them.
+        fail(&mut desktop, super::EXPORT_JOB, true);
+        for label in ["Sync", "Still", "Remove BG", "Captions"] {
+            fail(&mut desktop, label, false);
+        }
+        assert_eq!(
+            labels(&desktop),
+            [super::EXPORT_JOB, "Remove BG", "Captions"]
+        );
+
+        // Another project opened straight over this one shows none of this
+        // project's failures, and still the export's.
+        desktop.open_folder(&other.path).unwrap();
+        assert_eq!(labels(&desktop), [super::EXPORT_JOB]);
+    }
+
+    #[test]
+    fn a_long_notice_shows_for_as_long_as_it_takes_to_read() {
+        use super::{NOTICE_SHOWN, notice_shown};
+        assert_eq!(notice_shown(""), NOTICE_SHOWN);
+        assert_eq!(notice_shown("the edit was refused"), NOTICE_SHOWN);
+        let reason = "the movie file could not be written: No space left on device (os error 28)";
+        let shown = notice_shown(reason).as_secs_f32();
+        assert!((4.0..5.0).contains(&shown), "{shown}");
+        assert_eq!(
+            notice_shown(&"long ".repeat(1_000)),
+            std::time::Duration::from_secs(30)
+        );
+    }
+
+    #[test]
+    fn a_project_with_a_damaged_file_opens_and_says_so() {
+        let temp = Temp::new();
+        movie_project(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        assert_eq!(desktop.damaged_note(), None);
+        desktop.close_project().unwrap();
+        std::fs::write(temp.path.join("draft_info.json"), "{\"id\":").unwrap();
+        desktop.open_folder(&temp.path).unwrap();
+        assert_eq!(desktop.draft().unwrap().tracks[0].segments.len(), 2);
+        let note = desktop.damaged_note().unwrap();
+        assert!(note.contains("draft_info.json"), "{note}");
+        assert_eq!(desktop.notice(), note);
+    }
+
+    /// Only the cut and the index have a copy to open from. A layout or a
+    /// bins file has none, so the notice must not say it was read from one.
+    #[test]
+    fn a_damaged_file_with_no_copy_is_told_as_lost_and_where_it_is_kept() {
+        let temp = Temp::new();
+        movie_project(&temp.path);
+        std::fs::write(temp.path.join("timeline_layout.json"), "{\"dock").unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let note = desktop.damaged_note().unwrap();
+        assert_eq!(
+            note,
+            "Part of this project was damaged. Lost, and started empty: \
+             timeline_layout.json. What was left is kept beside each, ending in .damaged. \
+             Check the project before you go on."
+        );
+        assert_eq!(
+            std::fs::read(temp.path.join("timeline_layout.json.damaged")).unwrap(),
+            b"{\"dock"
+        );
+        desktop.close_project().unwrap();
+
+        // Each kind is told apart when a project has all three.
+        std::fs::write(temp.path.join("draft_info.json"), "{\"id\":").unwrap();
+        std::fs::write(temp.path.join("draft_meta_info.json"), "{\"draft").unwrap();
+        std::fs::create_dir_all(temp.path.join("common_attachment")).unwrap();
+        std::fs::write(temp.path.join("common_attachment/notes.json"), "{").unwrap();
+        desktop.open_folder(&temp.path).unwrap();
+        let note = desktop.damaged_note().unwrap();
+        assert!(
+            note.contains("Read from the last good copy: draft_info.json."),
+            "{note}"
+        );
+        assert!(
+            note.contains("draft_meta_info.json. What was left is kept"),
+            "{note}"
+        );
+        assert!(
+            note.contains("left as it is on disk: common_attachment/notes.json."),
+            "{note}"
+        );
+    }
+
+    /// A 16:9 canvas is 853 wide at 480 and a 9:16 one 853 high. The file is
+    /// written 852, so the check before the export must ask for 852 too.
+    #[test]
+    fn a_480p_export_of_a_16_to_9_canvas_lands_either_way_up() {
+        for (width, height, coded) in [(64, 36, (852, 480)), (36, 64, (480, 852))] {
+            let temp = Temp::new();
+            movie_project_sized(&temp.path, width, height);
+            let mut desktop = shell();
+            desktop.open_folder(&temp.path).unwrap();
+            let path = temp.path.join("cut.mp4");
+            desktop
+                .export(ExportRequest {
+                    path: path.clone(),
+                    short_side: 480,
+                    sound: false,
+                    ..ExportRequest::default()
+                })
+                .unwrap();
+            land_job(&mut desktop);
+            assert_eq!(desktop.notice(), "Exported cut.mp4");
+            let bytes = std::fs::read(&path).unwrap();
+            let file = cutlass_isobmff::IsoBmffFile::open(std::io::Cursor::new(bytes)).unwrap();
+            let size = file.streams()[0].params().size().unwrap();
+            assert_eq!((size.width(), size.height()), coded);
         }
     }
 
@@ -22400,7 +23745,9 @@ pub(crate) mod tests {
             gif: Some(gif),
             ..ExportRequest::default()
         });
-        assert!(matches!(taken, Err(ShellError::Overwrite(path)) if path.ends_with("loop.gif")));
+        assert!(
+            matches!(taken, Err(ShellError::Overwrite(taken)) if taken == [temp.path.join("loop.gif")])
+        );
 
         // The same animation as a WebP.
         run(
@@ -22427,6 +23774,48 @@ pub(crate) mod tests {
         });
         assert!(nothing.is_err());
         assert!(!temp.path.join("loop.mp4").exists());
+    }
+
+    /// The limit on a file's size is the whole process's, so the writes run
+    /// in this test started again under one.
+    #[cfg(unix)]
+    #[test]
+    fn a_picture_that_runs_out_of_room_leaves_nothing_behind() {
+        const FOLDER: &str = "CUTLASS_TEST_NO_ROOM";
+        if let Some(folder) = std::env::var_os(FOLDER) {
+            let folder = PathBuf::from(folder);
+            let bytes = vec![7; 1 << 20];
+            super::write_replaced(&folder.join("still.png"), &bytes).unwrap_err();
+            let freeze = folder.join("freeze.png");
+            super::write_or_remove(cutlass_files::create_new(&freeze), &freeze, &bytes)
+                .unwrap_err();
+            return;
+        }
+        let temp = Temp::new();
+        std::fs::create_dir_all(&temp.path).unwrap();
+        std::fs::write(temp.path.join("still.png"), b"before").unwrap();
+        let name = "shell::tests::a_picture_that_runs_out_of_room_leaves_nothing_behind";
+        let run = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                "trap '' XFSZ; ulimit -f 64; exec \"$0\" --exact \"$1\"",
+            ])
+            .arg(std::env::current_exe().unwrap())
+            .arg(name)
+            .env(FOLDER, &temp.path)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success() && said.contains("1 passed"), "{said}");
+        let left: Vec<_> = std::fs::read_dir(&temp.path)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["still.png"]);
+        assert_eq!(
+            std::fs::read(temp.path.join("still.png")).unwrap(),
+            b"before"
+        );
     }
 
     #[test]

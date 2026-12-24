@@ -203,26 +203,26 @@ fn a_transition_between_a_model_and_a_movie_shows_both_and_exports() {
         let out = folder.join(format!("{}.mp4", clips.join("-")));
         let from = 3 * SECOND / 2;
         export(&joined, Some(&renderer), TimeRange::new(from, SECOND), &out);
-        // The file keeps the project's own times.
+        // The file's times start with the range.
         let mut played = empty();
-        played.duration = Micros(from + SECOND);
+        played.duration = Micros(SECOND);
         played.materials.videos.push(MaterialVideo {
             id: "out".into(),
             kind: "video".to_owned(),
             path: out.to_string_lossy().into_owned(),
             width: WIDTH as i32,
             height: HEIGHT as i32,
-            duration: Micros(from + SECOND),
+            duration: Micros(SECOND),
             ..MaterialVideo::default()
         });
-        let mut clip = Segment::new("out", "out", TimeRange::new(0, from + SECOND));
-        clip.source_range = Some(TimeRange::new(0, from + SECOND));
+        let mut clip = Segment::new("out", "out", TimeRange::new(0, SECOND));
+        clip.source_range = Some(TimeRange::new(0, SECOND));
         played.tracks[0].segments.push(clip);
         // Before the transition, by the cut on each side of it, and after.
         for frame in [0, 13, 17, 29] {
-            let time = from + frame * SECOND / 30;
+            let time = frame * SECOND / 30;
             let (preview, file) = (
-                seen(&renderer, &joined, time),
+                seen(&renderer, &joined, from + time),
                 seen(&renderer, &played, time + 1000),
             );
             for (a, b) in preview.into_iter().zip(file) {

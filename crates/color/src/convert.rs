@@ -35,22 +35,38 @@ pub(crate) fn working(picture: &Picture<'_>, request: &Request) -> Result<Workin
     require_plane(picture.u, c_stride, chroma.1)?;
     require_plane(picture.v, c_stride, chroma.1)?;
 
-    let mut index = 0_usize;
-    for row in 0..picture.height {
-        for col in 0..picture.width {
-            let encoded = encoded_rgb(picture, y_stride, c_stride, col, row)?;
-            let mut signal = primary.map(encoded);
-            if let Some(other) = &blend {
-                let base = other.map(encoded);
-                signal = lerp(base, signal, request.segment.intensity);
+    let limited = limited(picture.range);
+    let colour = |[luma, cb, cr]: [u16; 3]| {
+        let encoded = ycbcr_to_rgb(luma, cb, cr, picture.depth, limited, picture.matrix);
+        let mut signal = primary.map(encoded);
+        if let Some(other) = &blend {
+            signal = lerp(other.map(encoded), signal, request.segment.intensity);
+        }
+        let [red, green, blue] = quantize(signal);
+        [red, green, blue, 255]
+    };
+
+    if let Some([cb, cr]) = one_chroma(picture, c_stride, chroma) {
+        // A colour is worked out from its own samples alone, so with one
+        // chroma there are only as many as there are luma codes.
+        let codes: [[u8; 4]; 256] =
+            std::array::from_fn(|luma| colour([luma as u16, u16::from(cb), u16::from(cr)]));
+        let width = usize::try_from(picture.width).map_err(|_| Error::Limit)?;
+        let rows = rgba.chunks_exact_mut(width * 4);
+        for (out, luma) in rows.zip(picture.y.chunks(y_stride)) {
+            for (slot, luma) in out.as_chunks_mut::<4>().0.iter_mut().zip(luma) {
+                *slot = codes[usize::from(*luma)];
             }
-            let rgb = quantize(signal);
-            let slot = rgba.get_mut(index..index + 4).ok_or(Error::Length)?;
-            slot[0] = rgb[0];
-            slot[1] = rgb[1];
-            slot[2] = rgb[2];
-            slot[3] = 255;
-            index += 4;
+        }
+    } else {
+        let mut index = 0_usize;
+        for row in 0..picture.height {
+            for col in 0..picture.width {
+                let samples = samples_at(picture, y_stride, c_stride, col, row)?;
+                let slot = rgba.get_mut(index..index + 4).ok_or(Error::Length)?;
+                slot.copy_from_slice(&colour(samples));
+                index += 4;
+            }
         }
     }
 
@@ -123,25 +139,46 @@ fn require_plane(samples: &[u8], stride: usize, height: u32) -> Result<(), Error
     Ok(())
 }
 
-fn encoded_rgb(
+/// The chroma codes of an 8-bit picture that has the same two throughout, as
+/// every grey one does: a Remove BG matte or a Relight depth video, or a
+/// black and white film. The planes hold their rows, `chroma` samples wide.
+fn one_chroma(picture: &Picture<'_>, stride: usize, chroma: (u32, u32)) -> Option<[u8; 2]> {
+    if picture.depth != Depth::Eight {
+        return None;
+    }
+    let width = usize::try_from(chroma.0).ok()?;
+    let height = usize::try_from(chroma.1).ok()?;
+    let one = |plane: &[u8]| {
+        let first = *plane.first()?;
+        plane
+            .chunks(stride)
+            .take(height)
+            .all(|row| {
+                let differs = row
+                    .iter()
+                    .take(width)
+                    .fold(0, |all, code| all | (code ^ first));
+                differs == 0
+            })
+            .then_some(first)
+    };
+    Some([one(picture.u)?, one(picture.v)?])
+}
+
+/// The luma and the two chroma samples of the pixel at `x`, `y`.
+fn samples_at(
     picture: &Picture<'_>,
     y_stride: usize,
     c_stride: usize,
     x: u32,
     y: u32,
-) -> Result<[f64; 3], Error> {
+) -> Result<[u16; 3], Error> {
     let (cx, cy) = chroma_at(picture.layout, x, y);
-    let luma = sample(picture.y, y_stride, x, y, picture.depth)?;
-    let cb = sample(picture.u, c_stride, cx, cy, picture.depth)?;
-    let cr = sample(picture.v, c_stride, cx, cy, picture.depth)?;
-    Ok(ycbcr_to_rgb(
-        luma,
-        cb,
-        cr,
-        picture.depth,
-        limited(picture.range),
-        picture.matrix,
-    ))
+    Ok([
+        sample(picture.y, y_stride, x, y, picture.depth)?,
+        sample(picture.u, c_stride, cx, cy, picture.depth)?,
+        sample(picture.v, c_stride, cx, cy, picture.depth)?,
+    ])
 }
 
 fn chroma_at(layout: Layout, x: u32, y: u32) -> (u32, u32) {

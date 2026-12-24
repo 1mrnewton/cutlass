@@ -423,7 +423,10 @@ fn the_windows_menus_follow_the_language_there_and_back_twice() {
     let mut harness = bench.window("en");
     let english = window_menus(&mut harness);
     let titles: Vec<&str> = english.iter().map(|(title, _)| title.as_str()).collect();
-    assert_eq!(titles, ["File", "Edit", "Clip", "Playback", "Help"]);
+    assert_eq!(
+        titles,
+        ["File", "Edit", "Clip", "Timeline", "Playback", "Help"]
+    );
     let file = &english[0].1;
     for row in ["Open…", "Settings…", "Save", "Import…", "Import captions…"] {
         assert!(file.iter().any(|text| text == row), "no {row} in {file:?}");

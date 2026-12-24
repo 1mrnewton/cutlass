@@ -123,3 +123,12 @@ action-speed-curves = Показать кривую скорости
 
 # en: 4ff9e92f
 action-settings = Настройки
+
+# en: aa22ac51
+action-zoom-in = Увеличить масштаб таймлайна
+
+# en: c0a8dddc
+action-zoom-out = Уменьшить масштаб таймлайна
+
+# en: 0f716891
+action-zoom-fit = Показать весь таймлайн

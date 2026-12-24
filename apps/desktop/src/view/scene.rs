@@ -273,7 +273,7 @@ pub(super) fn scene_layer(shell: &mut Shell, ui: &mut Ui, state: &mut SceneMapSt
     let response = ui.interact(
         room.expand(MAP_MARGIN * 0.5),
         ui.scope_id().with("scene-map"),
-        Sense::click_and_drag(),
+        Sense::CLICK | Sense::DRAG,
     );
     let reach = f64::from(PICK_REACH / fit.scale.max(1e-6));
     // A camera pinned at the edge is picked where it is drawn.

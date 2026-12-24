@@ -649,6 +649,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "pollster",
  "rfd",
+ "rustix 1.1.6",
  "serde_json",
  "sys-locale",
 ]
@@ -690,6 +691,7 @@ dependencies = [
  "cutlass-model",
  "cutlass-session",
  "cutlass-settings",
+ "memory-stats",
  "pulldown-cmark",
  "rhai",
  "serde",
@@ -872,7 +874,6 @@ version = "0.9.1"
 dependencies = [
  "cutlass-captions",
  "cutlass-effects",
- "cutlass-files",
  "cutlass-fonts",
  "cutlass-logger",
  "cutlass-model",
@@ -1001,6 +1002,7 @@ dependencies = [
  "cutlass-pcm",
  "cutlass-picture",
  "cutlass-playback",
+ "cutlass-png",
  "cutlass-render",
  "cutlass-renderer-software",
  "cutlass-riff",
@@ -1011,6 +1013,7 @@ dependencies = [
  "cutlass-vp8",
  "cutlass-webp",
  "image",
+ "rayon",
  "serde_json",
 ]
 
@@ -3068,6 +3071,16 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "memory-stats"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c73f5c649995a115e1a0220b35e4df0a1294500477f97a91d0660fb5abeb574a"
+dependencies = [
+ "libc",
+ "windows-sys 0.52.0",
+]
 
 [[package]]
 name = "miniz_oxide"

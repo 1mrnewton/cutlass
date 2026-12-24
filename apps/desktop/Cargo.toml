@@ -117,6 +117,11 @@ cutlass-container = { version = "0.9.1", path = "../../crates/container" }
 cutlass-codec = { path = "../../crates/codec", version = "0.9.1" }
 ctrlc = { version = "3.5.2", features = ["termination"] }
 
+[target.'cfg(unix)'.dependencies]
+# Already in the tree under tempfile: the safe call that raises the limit on
+# open files at start.
+rustix = { version = "1.1.6", features = ["process"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 cutlass-platform-apple = { path = "../../crates/platform-apple", version = "0.9.1" }
 muda = { version = "0.21.2", default-features = false }

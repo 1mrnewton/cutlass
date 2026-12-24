@@ -203,7 +203,7 @@ fn curve_graph(
 ) -> Option<Vec<SpeedPoint>> {
     let width = ui.available_width().min(280.0);
     let size = Vec2::new(width, 140.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+    let (rect, response) = ui.allocate_exact_size(size, Sense::CLICK | Sense::DRAG);
     let frame = Frame { rect };
     let mut points: Vec<(f64, f64)> = state.speed_drag.as_ref().map_or_else(
         || stored.iter().map(|point| (point.x, point.y)).collect(),
@@ -317,7 +317,7 @@ fn draw(ui: &Ui, frame: &Frame, points: &[(f64, f64)]) {
             },
             label,
             egui::FontId::proportional(10.0),
-            tokens::FAINT,
+            tokens::MUTED,
         );
     }
     let line: Vec<Pos2> = curve_line(points)

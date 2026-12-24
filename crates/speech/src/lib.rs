@@ -20,7 +20,8 @@ mod sound;
 mod sync;
 
 pub use hear::{
-    HearError, hear, hear_or_silence, hear_sound, miss_message, same_sound, same_sounds, words_of,
+    HearError, hear, hear_or_silence, hear_sound, hear_until, miss_message, same_sound,
+    same_sounds, words_of,
 };
 pub use languages::WHISPER_LANGUAGES;
 pub use sound::MediaSource;

@@ -656,6 +656,143 @@ mod tests {
         }
     }
 
+    /// Two grey clips of a second each with a 0.8 s dissolve across their
+    /// cut, and the clip at `graded` darkened by its Brightness slider.
+    fn one_graded(graded: usize) -> Draft {
+        let mut draft = palette(100, 100, 80, true);
+        for segment in &mut draft.tracks[0].segments {
+            segment.target.start.0 *= 10_000;
+            segment.target.duration.0 *= 10_000;
+        }
+        draft.materials.transitions[0].duration.0 *= 10_000;
+        draft.materials.transitions[0].effect_id = "cutlass-dissolve".to_owned();
+        for color in &mut draft.materials.material_colors {
+            color.solid_color = "0xFFC8C8C8".to_owned();
+        }
+        let brightness = cutlass_effects::AdjustKey::Brightness.keyframe();
+        let segment = &mut draft.tracks[0].segments[graded];
+        let start = segment.target.start;
+        cutlass_model::put_key(segment, brightness, start, -1.0);
+        draft
+    }
+
+    #[test]
+    fn a_grade_stays_on_its_own_side_of_a_transition() {
+        const PLAIN: u8 = 200;
+        for graded in [0, 1] {
+            let draft = one_graded(graded);
+            let red = |time: i64| pixels(&draft, None, time)[0];
+            // Away from the transition each clip has its own look.
+            let dark = red(if graded == 0 { 100_000 } else { 1_900_000 });
+            assert!(dark < PLAIN - 40, "the grade darkens: {dark}");
+            assert_eq!(red(if graded == 0 { 1_900_000 } else { 100_000 }), PLAIN);
+            // Through it the picture goes from one look to the other, a
+            // step at a time, on both sides of the cut: the covering
+            // clip's grade is not run over the other clip, and the other
+            // clip's is not left out.
+            let through: Vec<u8> = [
+                650_000, 750_000, 850_000, 950_000, 999_999, 1_000_000, 1_050_000, 1_150_000,
+                1_250_000, 1_350_000,
+            ]
+            .into_iter()
+            .map(red)
+            .collect();
+            let (low, high) = (dark, PLAIN);
+            assert!(
+                through.iter().all(|value| *value > low && *value < high),
+                "clip {graded} graded, between the two looks: {through:?} ({low}..{high})"
+            );
+            let rising = through.windows(2).all(|pair| pair[0] <= pair[1]);
+            let falling = through.windows(2).all(|pair| pair[0] >= pair[1]);
+            assert!(
+                if graded == 0 { rising } else { falling },
+                "clip {graded} graded, one way all through: {through:?}"
+            );
+            let step = through
+                .windows(2)
+                .map(|pair| pair[0].abs_diff(pair[1]))
+                .max()
+                .unwrap_or(0);
+            assert!(
+                step <= 12,
+                "clip {graded} graded, no jump at the cut: {through:?}"
+            );
+            // Half of each at the cut.
+            let middle = (u16::from(dark) + u16::from(PLAIN)) / 2;
+            assert!(
+                u16::from(red(1_000_000)).abs_diff(middle) <= 3,
+                "clip {graded} graded: {through:?}"
+            );
+            // On the GPU the grade is a pass over its own side, and none
+            // is run over the mix.
+            for time in [800_000, 1_200_000] {
+                let layers = crate::frame::layers_in(
+                    &Snapshot::new(&draft),
+                    Micros(time),
+                    &mut SoftwareDevice::new(),
+                    &ReaderFactory::new(),
+                    &mut OpenClips::new(),
+                    0,
+                    None,
+                )
+                .expect("layers");
+                let grades = |layers: &crate::FrameLayers| {
+                    layers
+                        .layers
+                        .iter()
+                        .filter(|layer| matches!(layer.source, crate::GpuSource::Colour { .. }))
+                        .count()
+                };
+                let [layer] = &layers.layers[..] else {
+                    panic!("the mix alone at {time}: {:?}", layers.layers);
+                };
+                let crate::GpuSource::Transition {
+                    outgoing, incoming, ..
+                } = &layer.source
+                else {
+                    panic!("a transition at {time}: {layer:?}");
+                };
+                assert_eq!(
+                    (grades(outgoing), grades(incoming)),
+                    if graded == 0 { (1, 0) } else { (0, 1) },
+                    "clip {graded} graded, at {time}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_ungraded_transition_is_built_as_before() {
+        // Neither side has colour work: each is its picture and nothing
+        // else, so the common case costs no extra pass.
+        let mut draft = one_graded(0);
+        draft.tracks[0].segments[0].common_keyframes.clear();
+        draft.keyframe_graph_list.clear();
+        for time in [800_000, 1_200_000] {
+            let layers = crate::frame::layers_in(
+                &Snapshot::new(&draft),
+                Micros(time),
+                &mut SoftwareDevice::new(),
+                &ReaderFactory::new(),
+                &mut OpenClips::new(),
+                0,
+                None,
+            )
+            .expect("layers");
+            let [layer] = &layers.layers[..] else {
+                panic!("the mix alone at {time}: {:?}", layers.layers);
+            };
+            let crate::GpuSource::Transition {
+                outgoing, incoming, ..
+            } = &layer.source
+            else {
+                panic!("a transition at {time}: {layer:?}");
+            };
+            assert_eq!((outgoing.layers.len(), incoming.layers.len()), (1, 1));
+            assert_eq!(pixels(&draft, None, time)[0], 200);
+        }
+    }
+
     /// The colour of a side drawn from one colour clip, in a compound or
     /// not.
     fn colour(side: &crate::FrameLayers) -> Vec<u8> {

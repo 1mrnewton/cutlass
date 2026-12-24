@@ -17,10 +17,12 @@ pulldown-cmark = { version = "0.13.4", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 rhai = { version = "=1.27.0", default-features = false, features = ["std", "serde", "no_module"], optional = true }
+# How much memory a script holds, on every system, behind a safe call.
+memory-stats = { version = "=1.2.0", features = ["always_use_statm"], optional = true }
 
 [features]
 # The local sandbox's language: Rhai, run by `run_script` and `serve_script`.
-script = ["dep:rhai"]
+script = ["dep:rhai", "dep:memory-stats"]
 
 [dev-dependencies]
 cutlass-agent = { path = ".", features = ["script"] }

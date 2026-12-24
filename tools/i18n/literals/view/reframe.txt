@@ -1,5 +1,6 @@
 Apply
 Aspect ratio
+Aspect ratio
 Auto reframe
 Camera moving speed
 Cut the clip to this shape around its subject

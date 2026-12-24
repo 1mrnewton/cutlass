@@ -174,7 +174,7 @@ fn a_switch_to_a_camera_not_decoded_yet_keeps_the_picture_before_it() {
 }
 
 #[test]
-fn a_switch_runs_the_sound_on_and_a_change_of_volume_starts_it_again() {
+fn a_switch_and_a_change_of_volume_run_the_sound_on() {
     let temp = Temp::new();
     Folder::new(cameras(&temp.path)).save(&temp.path).unwrap();
     let mut desktop = shell();
@@ -222,7 +222,8 @@ fn a_switch_runs_the_sound_on_and_a_change_of_volume_starts_it_again() {
     step(&mut desktop);
     assert_eq!(desktop.transport.mix_revision(), Some(revision(&desktop)));
     assert!(desktop.transport.heard_frames() >= heard, "it ran on");
-    // A change that is heard does.
+    // A change that is heard goes on in the same stream too.
+    heard = desktop.transport.heard_frames();
     desktop
         .apply(Request::SetVolume {
             segment_id: "cut".into(),
@@ -231,6 +232,6 @@ fn a_switch_runs_the_sound_on_and_a_change_of_volume_starts_it_again() {
         .unwrap();
     step(&mut desktop);
     assert_eq!(desktop.transport.mix_revision(), Some(revision(&desktop)));
-    assert!(desktop.transport.heard_frames() < heard, "it started over");
+    assert!(desktop.transport.heard_frames() >= heard, "it ran on");
     desktop.pause();
 }

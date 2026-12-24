@@ -45,7 +45,9 @@ pub use approval::{ApprovalAction, ApprovalError, Approver, authorize, authorize
 pub use chat::{
     ChatModel, ChatTransport, LoopbackHttp, SYSTEM_PROMPT, parse_reply, prompt_context,
 };
-pub use chat_file::{ChatMiss, load_chat, load_chat_of, save_chat, save_chat_of};
+pub use chat_file::{
+    ChatMiss, load_chat, load_chat_of, replace_private, save_chat, save_chat_of, write_private,
+};
 pub use delegate::{
     CHILD_TOOLS, DELEGATE, Delegating, definitions_with_delegate, delegate_definition,
 };
@@ -80,7 +82,8 @@ pub use tools::{
     Catalog, Cuts, EXPORT_SIDES, Export, ExportAsk, Frame, HearAsk, Invocation, KeptModel, Media,
     MediaInfo, Packages, Player, RESULT_LIMIT, Registry, SayAsk, SelectAsk, SelectEdge, Selected,
     SoundAsk, Speech, SpeechJob, SpeechPoll, TOOL_NAMES, ToolError, TrackAsk, TrackJob, Tracking,
-    assistant_approvals, catalog_answer, pending_approvals, tool_definitions,
+    assistant_approvals, catalog_answer, is_outside, pending_approvals, run_outside,
+    tool_definitions,
 };
 pub use translate::{
     Line as CaptionLine, MAX_LINE as MAX_TRANSLATED_LINE, TRANSLATE_BATCH, TRANSLATE_PROMPT,

@@ -84,7 +84,7 @@ pub fn panel(shell: &mut Shell, ui: &mut Ui, assistant: &mut Assistant, rect: Re
     });
     // The model the next turn runs on, as the turn itself chooses it.
     let source = crate::assistant::model_source(shell.settings());
-    ui.label(RichText::new(source).size(11.0).color(tokens::FAINT));
+    ui.label(RichText::new(source).size(11.0).color(tokens::MUTED));
     ui.add_space(8.0);
 
     let can_undo_turn = assistant.can_undo_turn(shell);
@@ -265,6 +265,7 @@ fn command_box(shell: &Shell, ui: &mut Ui, assistant: &mut Assistant) {
                     .desired_width(f32::INFINITY)
                     .frame(Frame::NONE)
             });
+            crate::widgets::named_text(&response, "Message", &assistant.draft);
             // Enter sends; Shift+Enter starts a new line.
             let enter = response.has_focus()
                 && ui.input(|input| input.key_pressed(Key::Enter) && !input.modifiers.shift);

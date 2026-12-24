@@ -50,7 +50,6 @@ pub fn run() -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Cutlass")
         .with_inner_size([1280.0, 800.0])
-        .with_min_inner_size([tokens::MIN_WINDOW_WIDTH, tokens::MIN_WINDOW_HEIGHT])
         // eframe takes one transparency setting from the main window for
         // every window it opens. Menus need it for their rounded corners and
         // shadow; the main window still looks solid, since the view paints
@@ -84,7 +83,8 @@ pub fn run() -> eframe::Result {
         },
         Box::new(move |creation| {
             let file = Shell::settings_path();
-            let loaded = crate::load_settings_file(&file);
+            let opened = crate::open_settings_file(&file);
+            let loaded = opened.loaded;
             // Before anything has words: a notice made below, the menu bar
             // and the first frame are all in the user's language.
             crate::direction::install(&creation.egui_ctx);
@@ -108,6 +108,9 @@ pub fn run() -> eframe::Result {
             let named = crate::cli::named_files(std::env::args_os().skip(1));
             if let Err(error) = shell.drop_files(&named) {
                 shell.notice_error(&error);
+            } else if let Some(aside) = shell.take_settings_aside() {
+                // This start found the damaged file, or `cutlass mcp` did.
+                shell.set_notice(crate::settings_note(&aside));
             }
             if let Some(state) = creation.wgpu_render_state.as_ref() {
                 shell.attach_gpu(state);
@@ -135,6 +138,7 @@ pub fn run() -> eframe::Result {
                 last_time: None,
                 language,
                 fonts,
+                least: None,
                 #[cfg(target_os = "macos")]
                 menu_bar: None,
             }))
@@ -194,12 +198,83 @@ pub(crate) fn advance_if_playing(shell: &mut Shell, last_time: &mut Option<f64>,
     *last_time = Some(now);
 }
 
+/// What runs before every pass, the window shown or not: the close button
+/// is caught even while the window is minimised, and while it is minimised
+/// or covered, when no ui runs, the work the ui would have done for other
+/// hosts, finished jobs and saving goes on.
+pub(crate) fn logic(shell: &mut Shell, view: &mut ViewState, ctx: &egui::Context) {
+    crate::view::close_to_projects(shell, view, ctx);
+    crate::unseen::work(shell, view, ctx);
+}
+
+/// The least size of the window on a screen of `monitor` points: a screen
+/// with large scaling has few points, and a window that cannot be made as
+/// small as the screen keeps its foot or its right side out of sight.
+fn least_size(monitor: Option<egui::Vec2>) -> egui::Vec2 {
+    let wanted = egui::vec2(tokens::MIN_WINDOW_WIDTH, tokens::MIN_WINDOW_HEIGHT);
+    match monitor {
+        Some(screen) if screen.x > 1.0 && screen.y > 1.0 => wanted
+            .min(screen - egui::vec2(0.0, tokens::SCREEN_BARS))
+            .max(egui::vec2(
+                tokens::FLOOR_WINDOW_WIDTH,
+                tokens::FLOOR_WINDOW_HEIGHT,
+            )),
+        _ => wanted,
+    }
+}
+
+/// The least size the window was last given, in points, and the pixels in
+/// a point when it was given.
+type Given = Option<(egui::Vec2, f32)>;
+
+/// Keep the window's least size to what its screen has room for, as it
+/// opens and when it moves to another. A window that opens taller than the
+/// room is made to fit it.
+///
+/// The size is sent again when the pixels in a point change, though the
+/// size in points is the same: the window library takes the least size in
+/// pixels, and on Windows keeps those pixels when the window moves to a
+/// screen of another scaling. Left alone, a least size given on a screen at
+/// 200% is twice as many points on a screen at 100% beside it, more than
+/// that screen has, and half as many the other way round.
+fn fit_screen(given: &mut Given, ctx: &egui::Context) {
+    let (monitor, inner, spread) = ctx.input(|input| {
+        let window = input.viewport();
+        let spread = window.maximized == Some(true) || window.fullscreen == Some(true);
+        (window.monitor_size, window.inner_rect, spread)
+    });
+    let least = least_size(monitor);
+    let scale = ctx.pixels_per_point();
+    // Windows takes a window out of maximised when its least size is set,
+    // so that waits until the user has done so.
+    if *given == Some((least, scale)) || spread {
+        return;
+    }
+    ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(least));
+    if given.is_none()
+        && let (Some(monitor), Some(inner)) = (monitor, inner)
+    {
+        let room = monitor - egui::vec2(0.0, tokens::SCREEN_BARS);
+        let fitted = inner.size().min(room).max(least);
+        if fitted != inner.size() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(fitted));
+        }
+    }
+    *given = Some((least, scale));
+}
+
+/// The longest a quit waits for the running job to stop. An export looks
+/// for it before every frame.
+const QUIT_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 struct DesktopWindow {
     shell: Shell,
     view: ViewState,
     last_time: Option<f64>,
     language: crate::language::Follower,
     fonts: crate::ui_fonts::WindowFonts,
+    /// The least size the window was last given, and at what scaling.
+    least: Given,
     /// The system menu bar, kept for as long as the window is up.
     #[cfg(target_os = "macos")]
     menu_bar: Option<crate::menubar::Native>,
@@ -212,10 +287,16 @@ impl eframe::App for DesktopWindow {
         [0.0; 4]
     }
 
-    /// Runs before every pass, the window shown or not, so the close
-    /// button is caught even while the window is minimised.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        crate::view::close_to_projects(&mut self.shell, &mut self.view, ctx);
+        #[cfg(target_os = "macos")]
+        if let Some(bar) = self.menu_bar.as_mut() {
+            bar.ask_before_quit(self.shell.exporting() || self.shell.save_stuck());
+            if bar.quit_chosen() {
+                crate::view::quit(&mut self.shell, &mut self.view, ctx);
+            }
+        }
+        fit_screen(&mut self.least, ctx);
+        logic(&mut self.shell, &mut self.view, ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -281,14 +362,18 @@ impl eframe::App for DesktopWindow {
         if let Some(wait) = self.shell.autosave() {
             ui.ctx().request_repaint_after(wait);
         }
+        if let Some(wait) = self.shell.rest_idle() {
+            ui.ctx().request_repaint_after(wait);
+        }
     }
 
     fn on_exit(&mut self) {
-        if self.shell.unsaved()
-            && let Err(error) = self.shell.save()
-        {
-            cutlass_logger::error!("save on quit: {error}");
-        }
+        // The Dock's Quit, and a computer shutting down, end the app without
+        // asking the window, so what cannot be saved is asked about here.
+        let decided = self.view.quit_without_saving;
+        self.shell
+            .save_at_exit(|reason| !decided && crate::dialogs::save_again(reason));
+        self.shell.stop_job(QUIT_WAIT);
     }
 }
 
@@ -313,6 +398,147 @@ mod tests {
     #[test]
     fn a_file_that_is_not_a_png_gives_no_icon() {
         assert!(icon(b"not a png").is_none());
+    }
+
+    /// The sizes a frame asked of the window.
+    fn sizes_asked(output: &egui::FullOutput) -> Vec<egui::ViewportCommand> {
+        use egui::ViewportCommand::{InnerSize, MinInnerSize};
+        output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .iter()
+            .filter(|command| matches!(command, InnerSize(_) | MinInnerSize(_)))
+            .cloned()
+            .collect()
+    }
+
+    /// The commands `fit_screen` sends for a window of `inner` on `monitor`.
+    fn fitted(
+        given: &mut super::Given,
+        monitor: Option<egui::Vec2>,
+        inner: egui::Vec2,
+    ) -> Vec<egui::ViewportCommand> {
+        fitted_at(given, monitor, inner, 1.0)
+    }
+
+    /// [`fitted`] on a screen with `scale` pixels in a point.
+    fn fitted_at(
+        given: &mut super::Given,
+        monitor: Option<egui::Vec2>,
+        inner: egui::Vec2,
+        scale: f32,
+    ) -> Vec<egui::ViewportCommand> {
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        let window = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        window.native_pixels_per_point = Some(scale);
+        window.monitor_size = monitor;
+        window.inner_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, inner));
+        let mut output = ctx.run_ui(input, |ui| super::fit_screen(given, ui.ctx()));
+        output.textures_delta.clear();
+        sizes_asked(&output)
+    }
+
+    #[test]
+    fn the_windows_least_size_fits_a_screen_with_large_scaling() {
+        use egui::{ViewportCommand, vec2};
+        let wanted = vec2(
+            crate::tokens::MIN_WINDOW_WIDTH,
+            crate::tokens::MIN_WINDOW_HEIGHT,
+        );
+        // 1920x1080 at 150%, 1366x768 at 125%, both over a 48 point
+        // taskbar, and a Mac set to its larger text, under its menu bar.
+        for (screen, bar) in [
+            (vec2(1280.0, 720.0), 48.0),
+            (vec2(1092.8, 614.4), 48.0),
+            (vec2(1024.0, 640.0), 38.0),
+        ] {
+            let least = super::least_size(Some(screen));
+            assert!(
+                least.x <= screen.x && least.y <= screen.y - bar,
+                "{least:?} on {screen:?}"
+            );
+        }
+        // A screen with room, or none known, keeps the size the layout is
+        // made for, and a nonsense one does not shrink it to nothing.
+        assert_eq!(super::least_size(Some(vec2(1440.0, 900.0))), wanted);
+        assert_eq!(super::least_size(None), wanted);
+        assert_eq!(super::least_size(Some(egui::Vec2::ZERO)), wanted);
+        assert!(super::least_size(Some(vec2(2.0, 2.0))).y >= 400.0);
+
+        // It is sent once as the window opens, which is made to fit too,
+        // and again on another screen, which leaves the window's size be.
+        let mut given = None;
+        let small = Some(vec2(1280.0, 720.0));
+        let opened = fitted(&mut given, small, vec2(1280.0, 720.0));
+        assert_eq!(
+            opened,
+            [
+                ViewportCommand::MinInnerSize(vec2(1100.0, 656.0)),
+                ViewportCommand::InnerSize(vec2(1280.0, 656.0)),
+            ]
+        );
+        assert_eq!(fitted(&mut given, small, vec2(1280.0, 656.0)), []);
+        let large = Some(vec2(2560.0, 1440.0));
+        assert_eq!(
+            fitted(&mut given, large, vec2(1280.0, 656.0)),
+            [ViewportCommand::MinInnerSize(wanted)]
+        );
+        // A maximised window is left alone until it no longer is.
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        let window = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        window.monitor_size = small;
+        window.maximized = Some(true);
+        let mut output = ctx.run_ui(input, |ui| super::fit_screen(&mut given, ui.ctx()));
+        output.textures_delta.clear();
+        assert_eq!(sizes_asked(&output), []);
+        assert_eq!(given, Some((wanted, 1.0)));
+        // A window with room opens as it was asked for.
+        assert_eq!(
+            fitted(&mut None, large, vec2(1280.0, 800.0)),
+            [ViewportCommand::MinInnerSize(wanted)]
+        );
+    }
+
+    /// A 3840x2160 screen at 200% beside a 1920x1080 screen at 100%: both
+    /// are 1920x1080 points, so the least size in points is the same on
+    /// each, but the window library holds it in pixels, 2200x1400 from the
+    /// first, which is more than the second has.
+    #[test]
+    fn the_least_size_is_sent_again_on_a_screen_of_another_scaling() {
+        use egui::{ViewportCommand, vec2};
+        let wanted = vec2(
+            crate::tokens::MIN_WINDOW_WIDTH,
+            crate::tokens::MIN_WINDOW_HEIGHT,
+        );
+        let screen = Some(vec2(1920.0, 1080.0));
+        let window = vec2(1280.0, 800.0);
+        let again = [ViewportCommand::MinInnerSize(wanted)];
+        let mut given = None;
+        assert_eq!(fitted_at(&mut given, screen, window, 2.0), again);
+        assert_eq!(fitted_at(&mut given, screen, window, 2.0), []);
+        // Dragged to the screen at 100%, and back.
+        assert_eq!(fitted_at(&mut given, screen, window, 1.0), again);
+        assert_eq!(fitted_at(&mut given, screen, window, 1.0), []);
+        assert_eq!(fitted_at(&mut given, screen, window, 2.0), again);
+        // A 2880x1800 laptop at 200% to a 1920x1080 monitor at 100%: the
+        // points differ too, and it is sent once, not twice.
+        let mut given = None;
+        let laptop = Some(vec2(1440.0, 900.0));
+        assert_eq!(fitted_at(&mut given, laptop, window, 2.0), again);
+        assert_eq!(fitted_at(&mut given, screen, window, 1.0), again);
+        assert_eq!(fitted_at(&mut given, screen, window, 1.0), []);
+        // While maximised nothing is sent, and what is owed is sent after.
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        let root = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        root.native_pixels_per_point = Some(2.0);
+        root.monitor_size = screen;
+        root.maximized = Some(true);
+        let mut output = ctx.run_ui(input, |ui| super::fit_screen(&mut given, ui.ctx()));
+        output.textures_delta.clear();
+        assert_eq!(sizes_asked(&output), []);
+        assert_eq!(fitted_at(&mut given, screen, window, 2.0), again);
     }
 
     #[test]

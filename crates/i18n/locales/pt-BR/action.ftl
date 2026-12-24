@@ -123,3 +123,12 @@ action-speed-curves = Mostrar curva de velocidade
 
 # en: 4ff9e92f
 action-settings = Ajustes
+
+# en: aa22ac51
+action-zoom-in = Aumentar o zoom da linha do tempo
+
+# en: c0a8dddc
+action-zoom-out = Diminuir o zoom da linha do tempo
+
+# en: 0f716891
+action-zoom-fit = Ajustar a linha do tempo

@@ -7,6 +7,18 @@ menu-edit = 编辑
 # en: f4358b9c
 menu-clip = 片段
 
+# en: 2f901b01
+menu-timeline = 时间线
+
+# en: de07d890
+menu-zoom-in = 放大
+
+# en: 4ba6f735
+menu-zoom-out = 缩小
+
+# en: 76ea1c79
+menu-zoom-fit = 适合窗口
+
 # en: eedf7f1f
 menu-playback = 播放
 

@@ -128,6 +128,10 @@ impl<E: SandboxExecutor> Sandbox for LocalSandbox<E> {
     }
 }
 
+/// The longest answer a script may give, in bytes of JSON. The runner
+/// refuses a longer one, and no more than this is read from a runner.
+pub(crate) const ANSWER_LIMIT: usize = 8 << 20;
+
 /// What one call to the runner process carries on its stdin.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct ScriptCall {
@@ -244,34 +248,53 @@ impl ProcessExecutor {
                 let _ = stdin.write_all(call.as_bytes());
             }
         });
-        let mut stdout = child
+        let stdout = child
             .stdout
             .take()
             .ok_or_else(|| failed("no stdout".to_owned()))?;
-        let reader = std::thread::spawn(move || {
-            let mut text = String::new();
-            stdout.read_to_string(&mut text).map(|_| text)
+        // No more than the longest answer is read, whatever the runner
+        // writes: one byte past it is enough to know it is too long.
+        let (read, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let most = ANSWER_LIMIT as u64 + ANSWER_WRAP;
+            let took = stdout.take(most + 1).read_to_end(&mut bytes);
+            let _ = read.send(took.map(|_| bytes));
         });
+        let bytes = loop {
+            match answer.recv_timeout(Duration::from_millis(5)) {
+                Ok(bytes) => break bytes.map_err(|error| failed(error.to_string()))?,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(failed("the reader stopped".to_owned()));
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            if Instant::now() >= deadline {
+                return Err(self.past_limit());
+            }
+        };
+        if bytes.len() as u64 > ANSWER_LIMIT as u64 + ANSWER_WRAP {
+            // The caller stops the runner, which may still be writing.
+            return Err(failed(format!(
+                "the script's answer is larger than {} MB; end the script with less",
+                ANSWER_LIMIT >> 20
+            )));
+        }
+        // The answer is whole once the runner has closed its output; it
+        // is then given until the limit to end.
         loop {
             match child.try_wait() {
                 Ok(Some(_)) => break,
                 Ok(None) if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(5));
                 }
-                Ok(None) => {
-                    return Err(failed(format!(
-                        "the script ran past {} s and was stopped",
-                        self.limit.as_secs_f32()
-                    )));
-                }
+                Ok(None) => return Err(self.past_limit()),
                 Err(error) => return Err(failed(error.to_string())),
             }
         }
         let _ = writer.join();
-        let text = reader
-            .join()
-            .map_err(|_| failed("the reader stopped".to_owned()))?
-            .map_err(|error| failed(error.to_string()))?;
+        let text =
+            String::from_utf8(bytes).map_err(|_| failed("the runner did not answer".to_owned()))?;
         let answer: serde_json::Value = serde_json::from_str(&text)
             .map_err(|_| failed("the runner did not answer".to_owned()))?;
         if let Some(ok) = answer.get("ok") {
@@ -286,6 +309,18 @@ impl ProcessExecutor {
         ))
     }
 }
+
+impl ProcessExecutor {
+    fn past_limit(&self) -> SandboxError {
+        failed(format!(
+            "the script ran past {} s and was stopped",
+            self.limit.as_secs_f32()
+        ))
+    }
+}
+
+/// The bytes a runner writes around its answer: `{"ok":` and `}`.
+const ANSWER_WRAP: u64 = 7;
 
 /// A different scratch folder for each call in this process.
 fn next_call() -> u64 {
@@ -1005,6 +1040,26 @@ mod path_tests {
         );
         assert!(
             asked.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            asked.elapsed()
+        );
+        // One that never stops writing is stopped as soon as it has written
+        // more than an answer may be, not read to the end or to the limit.
+        let mut endless = ProcessExecutor::new(
+            PathBuf::from("/usr/bin/yes"),
+            Vec::new(),
+            Duration::from_secs(60),
+        );
+        let asked = Instant::now();
+        let error = endless.execute("1 + 1", "{}").unwrap_err();
+        assert_eq!(
+            error,
+            SandboxError::Executor(
+                "the script's answer is larger than 8 MB; end the script with less".to_owned()
+            )
+        );
+        assert!(
+            asked.elapsed() < Duration::from_secs(30),
             "{:?}",
             asked.elapsed()
         );

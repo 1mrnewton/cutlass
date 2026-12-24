@@ -393,7 +393,7 @@ impl Shell {
     /// while it writes, the file once written, or why it failed.
     pub(crate) fn agent_export_now(&mut self) -> Option<(String, Result<Option<String>, String>)> {
         self.poll_job();
-        let writing = self.job().is_some_and(|job| job.label == "Export");
+        let writing = self.job().is_some_and(|job| job.label == super::EXPORT_JOB);
         let export = self.agent_export.as_mut()?;
         // A job that landed has answered already. One that is neither
         // writing nor landed was stopped, or its project closed under it.
@@ -526,9 +526,10 @@ impl Shell {
         let run = self.run_agent_tool_in(call, allowed);
         match &run.wants {
             Some(action) => cutlass_logger::info!(
-                "assistant tool {}{} waits for the user's allow: {action:?}",
+                "assistant tool {}{} waits for the user's allow: {}",
                 call.name,
-                call_id(call)
+                call_id(call),
+                action.name()
             ),
             None => log_tool_call("assistant", call, &run.outcome, started.elapsed()),
         }
@@ -644,6 +645,7 @@ impl Shell {
             );
             self.settings = settings_now.settings;
             self.settings_file = Some((path, settings_now.generation));
+            self.mcp_servers.configure(&self.settings.mcp_servers);
         }
         self.agent_speech_jobs = jobs;
         self.agent_sync_jobs = sync_jobs;

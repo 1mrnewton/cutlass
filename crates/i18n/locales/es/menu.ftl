@@ -7,6 +7,18 @@ menu-edit = Edición
 # en: f4358b9c
 menu-clip = Clip
 
+# en: 2f901b01
+menu-timeline = Línea de tiempo
+
+# en: de07d890
+menu-zoom-in = Acercar
+
+# en: 4ba6f735
+menu-zoom-out = Alejar
+
+# en: 76ea1c79
+menu-zoom-fit = Ajustar a la ventana
+
 # en: eedf7f1f
 menu-playback = Reproducción
 

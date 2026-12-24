@@ -954,6 +954,7 @@ fn a_still_that_starts_at_the_end_of_time_takes_other_media() {
             Request::ReplaceMedia {
                 segment_id: "a".into(),
                 material_id: "film".into(),
+                keep: cutlass_session::ReplaceKeep::default(),
             },
         ],
     )
@@ -1041,8 +1042,8 @@ fn compounds_go_only_as_deep_as_a_project_file_reads_back() {
         }],
     };
     apply(&mut session, &[film, keys]).unwrap();
-    nest(&mut session, 24).unwrap();
-    assert_eq!(nest(&mut session, 1), Err(EditError::TooDeep));
+    nest(&mut session, 16).unwrap();
+    assert_eq!(nest(&mut session, 1), Err(EditError::CompoundDepth));
     // Room is left for the files that hold a draft a few levels down.
     let mut kept = serde_json::to_value(session.draft()).unwrap();
     for _ in 0..12 {
@@ -1069,7 +1070,7 @@ fn compounds_go_only_as_deep_as_a_project_file_reads_back() {
         right_id: "p".into(),
     };
     apply(&mut session, &[split]).unwrap();
-    assert_eq!(nest(&mut session, 1), Err(EditError::TooDeep));
+    assert_eq!(nest(&mut session, 1), Err(EditError::CompoundDepth));
 }
 
 /// Each material was found by copying the whole library, twice.

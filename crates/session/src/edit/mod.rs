@@ -25,6 +25,7 @@ mod freeze;
 mod grade;
 mod group;
 mod import;
+mod in_place;
 mod keyframe;
 mod lane;
 mod layer;
@@ -186,6 +187,11 @@ pub enum EditError {
     TemplateMark,
     /// A project template is one closed clip: it is not ungrouped.
     ClosedTemplate,
+    /// A draft handed over to play inside a clip names a protocol
+    /// (`new_version`) that is not three numbers, or is newer than this
+    /// build reads. Saved, it would refuse the whole project at the next
+    /// open.
+    InsideProtocol,
     /// A track with this id is already on the draft, or this type cannot be a lane.
     TrackKind,
     /// A colour clip's colour is not `#RRGGBB`.
@@ -363,6 +369,8 @@ pub enum EditError {
     /// The clip is not a compound clip, or it plays its inside at another
     /// speed, or a cut inside would split a speed curve.
     Compound,
+    /// The edit would nest compound clips more than [`MAX_NESTED`] deep.
+    CompoundDepth,
     /// The clip is not an effect, a filter, or an adjustment.
     NotEffect,
     /// A mask goes on a clip whose row takes one: `row` is the kind of row
@@ -419,8 +427,6 @@ pub enum EditError {
     /// A clip would end past [`MAX_TIMELINE`], or its length or start
     /// does not fit a time at all.
     TooLong,
-    /// The edit would nest compound clips more than [`MAX_NESTED`] deep.
-    TooDeep,
     /// Clip `clip` was placed with a source range that plays `plays` of the
     /// `needs` its length takes at its speed, so it would run out before it
     /// ends and draw nothing.
@@ -474,8 +480,9 @@ pub const MAX_TIMELINE: i64 = 24 * 60 * 60 * 1_000_000;
 
 /// How deep compound clips may go, one inside another. Each takes four of
 /// the 128 levels a project file is read to, and what the innermost clips
-/// hold takes the rest: a deeper project was saved and never opened again.
-pub const MAX_NESTED: usize = 24;
+/// hold takes the rest: a much deeper project was saved and never opened
+/// again.
+pub const MAX_NESTED: usize = nest::MAX_COMPOUND_DEPTH;
 
 /// `time` in seconds, as few decimals as it needs: 1260000 is `1.26`.
 fn seconds(time: Micros) -> String {
@@ -590,7 +597,13 @@ impl std::fmt::Display for EditError {
             Self::AlreadyExtracted => "the clip's sound is already its own clip",
             Self::SoundNotSeparate => "the clip still has its own sound",
             Self::TemplateMark => "that template mark does not fit this kind of clip",
+            Self::CompoundDepth => {
+                "compound clips nest at most 16 deep; group the clips without putting them in one more"
+            }
             Self::ClosedTemplate => "a template stays one clip and is not ungrouped",
+            Self::InsideProtocol => {
+                "the inside draft's new_version is not one this version reads; leave it out or use the project's"
+            }
             Self::TrackKind => "the track id is already used, or that kind cannot be a track",
             Self::SolidColor => "a colour clip's colour is #RRGGBB",
             Self::RowKind { row, wants } => {
@@ -867,7 +880,6 @@ impl std::fmt::Display for EditError {
                     "clip \"{clip}\" is in no group; group the clips with set_group first, or use the project scope"
                 );
             }
-            Self::TooDeep => "compound clips go at most 24 deep, one inside another",
             Self::Multicam(why) => return why.fmt(formatter),
             Self::Flatten(why) => return why.fmt(formatter),
             Self::Roll(why) => return why.fmt(formatter),
@@ -1949,7 +1961,8 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
         Request::ReplaceMedia {
             segment_id,
             material_id,
-        } => replace::replace_media(draft, segment_id, material_id),
+            keep,
+        } => replace::replace_media(draft, segment_id, material_id, *keep),
         Request::ReplaceMediaEverywhere {
             segment_id,
             material_id,
@@ -2116,20 +2129,54 @@ pub(crate) fn test_draft(id: &str) -> Draft {
     draft
 }
 
+/// [`apply_all_under`] on a project's own draft, for the tests here.
+#[cfg(test)]
 pub fn apply_all(
     draft: &mut Draft,
     requests: &[Request],
     linkage: &LinkageSettings,
-    outside: usize,
 ) -> Result<(), EditError> {
+    apply_all_under(draft, requests, linkage, 0)
+}
+
+/// Apply every request to `draft`, the inside of a compound clip `above`
+/// levels down from the project: 0 for the project's own draft, 1 for a
+/// compound clip on its timeline. The levels above count toward how deep
+/// compound clips nest, as the edit is stored up through each of them.
+pub(crate) fn apply_all_under(
+    draft: &mut Draft,
+    requests: &[Request],
+    linkage: &LinkageSettings,
+    above: usize,
+) -> Result<(), EditError> {
+    let depth = nest::depth(draft);
     let mut held = BTreeSet::new();
     note_held_lanes(draft, &mut held);
     let blended = transition::on_cuts(draft);
     let early = early_clips(draft);
-    let nested = nest::depth(draft);
     let rows = draft.tracks.iter().map(|track| track.id.clone()).collect();
     let mut carried = BTreeSet::new();
+    // Whether the main lane is packed as it stands.
+    let mut packed = false;
     for request in requests {
+        if in_place::keeps_every_clip_in_place(request) {
+            // No clip moved, came or went: nothing follows, no lane's
+            // clips changed, and a packed lane is still packed. The walk
+            // of every clip is left out, as a look change for every
+            // caption would make it once a caption.
+            let named = name_record(draft, request);
+            apply_request(draft, named.as_ref().unwrap_or(request))?;
+            if !packed {
+                let before = carry::Before::of(draft);
+                magnet::pack(draft, &before, &carry::Waiting::default(), linkage)?;
+                early::note_carried(draft, linkage, &mut carried);
+                note_held_lanes(draft, &mut held);
+                packed = true;
+            }
+            continue;
+        }
+        #[cfg(test)]
+        in_place::count_walk();
         let mut before = carry::Before::of(draft);
         let named = name_record(draft, request);
         let links = multicam::links_taken_in(draft, request);
@@ -2168,6 +2215,7 @@ pub fn apply_all(
             before = carry::Before::of(draft);
         }
         magnet::pack(draft, &before, &waiting, linkage)?;
+        packed = true;
         early::note_carried(draft, linkage, &mut carried);
         note_held_lanes(draft, &mut held);
     }
@@ -2181,9 +2229,9 @@ pub fn apply_all(
     transition::drop_parted(draft, &blended);
     drop_emptied_lanes(draft, &held);
     check_lengths(draft)?;
-    // A project that is deeper already opens and is edited as it was.
-    if nest::depth(draft) > nested.max(MAX_NESTED.saturating_sub(outside)) {
-        return Err(EditError::TooDeep);
+    // A project already deeper, from before the limit, is still edited.
+    if nest::depth(draft) > depth.max(nest::MAX_COMPOUND_DEPTH.saturating_sub(above)) {
+        return Err(EditError::CompoundDepth);
     }
     sync_duration(draft);
     Ok(())

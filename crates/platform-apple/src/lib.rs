@@ -24,14 +24,14 @@ pub use apple::{
     register_surface_decoders_with,
 };
 
+#[cfg(target_os = "macos")]
+pub use apple::{
+    Awake, listen_for_opened_files, menu_keys_shown_only, take_opened_files, wake_on_opened_files,
+    window_buttons_at_right,
+};
 #[cfg(target_vendor = "apple")]
 pub use apple::{
     ComputeUnits, CoreMlError, CoreMlModel, MetalLayer, OutputQueue, QueueError, StreamSink,
     decode_file, encode_file, import_surface, os_version, release_buffer,
     run_at_interface_priority, to_cpu, with_pixel_buffer,
-};
-#[cfg(target_os = "macos")]
-pub use apple::{
-    listen_for_opened_files, menu_keys_shown_only, take_opened_files, wake_on_opened_files,
-    window_buttons_at_right,
 };

@@ -13,8 +13,8 @@
 mod placement;
 mod tone;
 
-pub use placement::{Affine, Placement, Projective};
-pub use tone::{ToneCurve, YuvMatrix, YuvTone};
+pub use placement::{Affine, Placement, Projective, grown_by};
+pub use tone::{ToneCurve, YuvLayout, YuvMatrix, YuvTone};
 
 /// The longest edge a framebuffer or a drawn picture may have.
 pub const MAX_EDGE: u32 = 8_192;

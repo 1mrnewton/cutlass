@@ -21,8 +21,11 @@ Translate uses the assistant's model, and both are off. Turn on the local model 
 Translated by {} in the cloud: the captions' words are sent to {} with your key and leave this computer.
 Translated by {} on this machine. The captions stay on this computer.
 stopped before it ran
+stopped while it was running: the request had already been sent, so it may have taken effect. Find out whether it did before doing it again.
+stopped while its helper was working: the helper gave no answer. A helper only reads, so nothing in the project was changed by it.
 the assistant did not start: {error}
 the assistant ended without an answer
+the call ended without an answer
 the user said no: {}
 the user stopped the turn
 {error}. Pick a model the server has with Find models in Settings › Assistant.

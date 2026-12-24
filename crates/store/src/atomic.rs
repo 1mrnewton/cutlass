@@ -14,8 +14,9 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 
-/// Replace `path` with `bytes` in one step.
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// Replace `path` with `bytes` in one step. A write that fails, as on a full
+/// disk, leaves the file that was there.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_checked(path, bytes, None)
 }
 

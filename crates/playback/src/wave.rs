@@ -2,12 +2,12 @@
 //! shell so the desktop and the phones draw the same sound.
 
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use cutlass_engine::Waveforms;
 use cutlass_model::{Draft, MaterialRef, Micros, SegmentId, TrackAttribute};
 
-use crate::film::media_file;
+use crate::media_paths::FindMedia;
 
 /// Columns one wave carries at most.
 const MAX_COLUMNS: usize = 16_384;
@@ -40,7 +40,7 @@ pub struct ClipWave {
 #[must_use]
 pub fn clip_wave(
     draft: &Draft,
-    project: Option<&Path>,
+    media: impl FindMedia,
     waveforms: &Waveforms,
     id: &SegmentId,
     pixel_size: f64,
@@ -66,7 +66,7 @@ pub fn clip_wave(
         Some(MaterialRef::Video(video)) if video.has_frames() => true,
         _ => return None,
     };
-    let path = media_file(project, cutlass_engine::media_path(draft, segment))?;
+    let path = media.find(cutlass_engine::media_path(draft, segment))?;
     let map = cutlass_engine::placement_of(draft, segment).ok()?;
     let Some(peaks) = waveforms.get(&path) else {
         asks.push(path);

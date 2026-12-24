@@ -72,7 +72,8 @@ pub fn diff(from: &Value, to: &Value) -> Option<Patch> {
     (!ops.is_empty()).then_some(Patch(ops))
 }
 
-fn changes(from: &Value, to: &Value, at: &mut Vec<Part>, ops: &mut Vec<Op>) {
+/// Add to `ops` what turns `from` into `to`, both at the path `at`.
+pub(crate) fn changes(from: &Value, to: &Value, at: &mut Vec<Part>, ops: &mut Vec<Op>) {
     if from == to {
         return;
     }

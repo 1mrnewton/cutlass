@@ -22,6 +22,11 @@ fn color(id: &str, argb: &str) -> MaterialColorConfig {
 /// over it a compound clip `box` holding a red clip at half size, so the
 /// blue shows around it.
 fn project(dir: &Path) {
+    Folder::new(boxed()).save(dir).unwrap();
+}
+
+/// The draft of [`project`].
+fn boxed() -> Draft {
     let mut inside = Draft::empty("inside");
     inside.canvas_config.width = 64;
     inside.canvas_config.height = 32;
@@ -66,7 +71,59 @@ fn project(dir: &Path) {
     // Rows are kept top first.
     draft.tracks.insert(0, above);
     draft.duration = Micros(2_000_000);
+    draft
+}
+
+/// [`project`] run on to four seconds, with a second compound clip `box2`
+/// over its last two: a wider rectangle, so its inside is another one.
+fn two_boxes(dir: &Path) {
+    let mut draft = boxed();
+    let mut inside = draft.materials.drafts[0].draft.as_deref().unwrap().clone();
+    inside.id = "inside2".into();
+    inside.materials.shapes[0] = cutlass_model::MaterialShape::preset(
+        "rect".into(),
+        cutlass_model::ShapeKind::Rectangle,
+        30.0,
+        12.0,
+    );
+    draft.materials.drafts.push(MaterialDraft::compound(
+        MaterialId::new("inside2"),
+        "Box 2",
+        inside,
+    ));
+    let mut boxed = Segment::new("box2", "inside2", TimeRange::new(2_000_000, 2_000_000));
+    boxed.source_range = Some(TimeRange::new(0, 2_000_000));
+    draft.tracks[0].segments.push(boxed);
+    let blue = draft
+        .tracks
+        .iter_mut()
+        .flat_map(|track| &mut track.segments)
+        .find(|segment| segment.id.as_str() == "blue")
+        .unwrap();
+    blue.target = TimeRange::new(0, 4_000_000);
+    draft.duration = Micros(4_000_000);
     Folder::new(draft).save(dir).unwrap();
+}
+
+/// The files in `folder` whose name starts with `prefix`.
+fn files(folder: &Path, prefix: &str) -> Vec<std::path::PathBuf> {
+    let mut files: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let name = path.file_name().and_then(|name| name.to_str());
+            name.is_some_and(|name| name.starts_with(prefix))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+fn pre_process(desktop: &mut Shell, clip: &str) {
+    desktop.select(Some(SegmentId::new(clip)));
+    desktop.precompile_selected().unwrap();
+    land_job(desktop);
+    assert_eq!(desktop.notice(), "Pre-processed");
 }
 
 /// The preview's pixel at `(x, y)`.
@@ -219,4 +276,114 @@ fn a_multi_camera_clip_is_not_pre_processed_and_ignores_a_file_made_before() {
         inside.materials.shapes.len()
     };
     assert_eq!((shapes(0), shapes(1)), (1, 0));
+}
+
+/// A render made inside an open compound clip pushed the folder past its
+/// budget, and the files of the level above went: Back showed a clip the
+/// preview could no longer draw.
+#[test]
+fn a_render_inside_a_compound_keeps_what_the_level_above_plays() {
+    let temp = Temp::new();
+    two_boxes(&temp.path);
+    let renders = temp.path.join("renders");
+    let mut desktop = shell();
+    desktop.set_renders_folder(renders.clone());
+    // Room for nothing: all that stays is what the project plays.
+    desktop.set_renders_budget(1);
+    desktop.open_folder(&temp.path).unwrap();
+    // What the second clip draws from its inside.
+    desktop.seek(Micros(2_500_000));
+    let live = pixel(&desktop, 32, 16);
+    assert!(
+        !near(live, [0x33, 0x66, 0x99]),
+        "the box is drawn: {live:?}"
+    );
+    pre_process(&mut desktop, "box");
+    pre_process(&mut desktop, "box2");
+    assert_eq!(files(&renders, "compound-").len(), 2);
+    // Only the first is looked at, so the second's file is not open yet.
+    desktop.seek(Micros(1_000_000));
+    assert!(!near(pixel(&desktop, 32, 16), [0x33, 0x66, 0x99]));
+    assert!(desktop.precompiled_session().is_some());
+
+    desktop.select(Some(SegmentId::new("box")));
+    desktop.open_compound().unwrap();
+    let id = desktop.draft().unwrap().tracks[0].segments[0].id.clone();
+    desktop.select(Some(id));
+    desktop.render_selected(false).unwrap();
+    land_job(&mut desktop);
+    assert_eq!(desktop.notice(), "Rendered");
+    assert_eq!(desktop.rendered_spans().len(), 1, "the new render plays");
+    assert_eq!(
+        files(&renders, "compound-").len(),
+        2,
+        "the level above still plays both"
+    );
+    desktop.close_compound().unwrap();
+    for time in [2_500_000, 3_000_000, 3_700_000] {
+        desktop.seek(Micros(time));
+        let got = pixel(&desktop, 32, 16);
+        assert!(near(got, live), "at {time}: {got:?}, not {live:?}");
+    }
+}
+
+/// A copy that names a file another Cutlass deleted for room is not held:
+/// the clip is drawn from its inside again within a moment.
+#[test]
+fn a_pre_processed_file_that_goes_is_missed_and_the_clip_drawn_live() {
+    use std::time::{Duration, Instant};
+
+    let temp = Temp::new();
+    project(&temp.path);
+    let renders = temp.path.join("renders");
+    let mut desktop = shell();
+    desktop.set_renders_folder(renders.clone());
+    desktop.open_folder(&temp.path).unwrap();
+    pre_process(&mut desktop, "box");
+    assert!(desktop.precompiled_session().is_some());
+    for file in files(&renders, "compound-") {
+        std::fs::remove_file(file).unwrap();
+    }
+    // Not asked of the disk on every frame.
+    let soon = Instant::now() + super::FILE_LOOK - Duration::from_millis(100);
+    assert!(desktop.precompiled_session_at(soon).is_some());
+    let later = Instant::now() + super::FILE_LOOK;
+    assert!(desktop.precompiled_session_at(later).is_none());
+    assert!(desktop.precompiled_session().is_none());
+}
+
+/// A pre-processed clip a project plays is used, so it outlasts renders
+/// left behind since: only choosing Pre-process again marked it before.
+#[test]
+fn a_pre_processed_file_played_counts_as_used() {
+    use std::time::{Duration, SystemTime};
+
+    let age = |file: &Path| {
+        let used = std::fs::metadata(file).unwrap().modified().unwrap();
+        SystemTime::now().duration_since(used).unwrap()
+    };
+    let temp = Temp::new();
+    project(&temp.path);
+    let renders = temp.path.join("renders");
+    let mut desktop = shell();
+    desktop.set_renders_folder(renders.clone());
+    desktop.open_folder(&temp.path).unwrap();
+    pre_process(&mut desktop, "box");
+    drop(desktop);
+    let file = files(&renders, "compound-").remove(0);
+    let ten_days = Duration::from_secs(10 * 24 * 60 * 60);
+    std::fs::File::options()
+        .append(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(SystemTime::now() - ten_days)
+        .unwrap();
+    assert!(age(&file) >= ten_days);
+
+    let mut again = shell();
+    again.set_renders_folder(renders.clone());
+    again.open_folder(&temp.path).unwrap();
+    again.seek(Micros(1_000_000));
+    again.preview_bytes().unwrap();
+    assert!(age(&file) < Duration::from_secs(60), "{:?}", age(&file));
 }

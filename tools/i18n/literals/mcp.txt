@@ -1,4 +1,5 @@
 "{name}" ({id}) is open in another Cutlass, so it was not deleted: it is held by {holder}. Open another project in that process (project_open) or close it, then delete this one
+"{name}" ({id}) was not deleted: project_delete only deletes projects this connection made with project_new. If the user wants it gone, they can remove its folder: {}
 "{name}" ({id}) was not deleted: {other}
 , open here
 , open in {}
@@ -20,7 +21,7 @@ no project is open yet: project_list names Cutlass's projects, project_open open
 no project's name holds those words
 no projects yet; project_new makes one
 nothing deleted: no project is called "{asked}"; project_list names them
-opened "{name}" ({id}). Read it with draft_query.{missing}
+opened "{name}" ({id}). Read it with draft_query.{notes}
 opened "{name}" ({id}); the Cutlass window has it open, so calls go to the window. Read it with draft_query.
 the Cutlass window
 the app that held the project stopped answering ({error}), so this call did not come back. Call again: the project is found where it is now. Read it first, as its revision starts again.

@@ -597,12 +597,17 @@ impl Whisper {
         ))
     }
 
-    /// The words of 16 kHz `samples`, timed in seconds from their start.
+    /// The words of 16 kHz `samples`, timed in seconds from their start,
+    /// or `None` once `stop`, asked before each window, answers true.
     fn transcribe(
         &self,
         samples: &[f32],
         stages: &mut WhisperStages,
-    ) -> Result<Transcript, ModelError> {
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Option<Transcript>, ModelError> {
+        if stop() {
+            return Ok(None);
+        }
         let started = Instant::now();
         let mel = audio::log_mel(samples);
         stages.mel += started.elapsed();
@@ -611,6 +616,9 @@ impl Whisper {
         let mut last_speech = 0.0f32;
         let mut all = Vec::new();
         while seek < mel.content {
+            if stop() {
+                return Ok(None);
+            }
             let offset = seek as f32 / FRAMES_A_SECOND;
             let size = WINDOW.min(mel.content - seek);
             let started = Instant::now();
@@ -698,10 +706,10 @@ impl Whisper {
         if let Ok(mut heard) = self.heard.lock() {
             *heard = language;
         }
-        Ok(Transcript {
+        Ok(Some(Transcript {
             segments: all,
             spaced: !language.is_some_and(|language| self.tokens.unspaced(language)),
-        })
+        }))
     }
 
     /// Times the words of a window's segments, then trims words that run
@@ -868,21 +876,31 @@ impl Recognizer for Whisper {
     }
 
     fn recognize(&self, pcm: &Pcm) -> Result<Vec<Utterance>, RecognizeError> {
-        self.recognize_timed(pcm, &mut WhisperStages::default())
+        self.recognize_until(pcm, &|| false)
+    }
+
+    fn recognize_until(
+        &self,
+        pcm: &Pcm,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Vec<Utterance>, RecognizeError> {
+        self.recognize_timed(pcm, &mut WhisperStages::default(), stop)
     }
 }
 
 impl Whisper {
-    /// [`Recognizer::recognize`], adding each stage's time to `stages`.
+    /// [`Recognizer::recognize_until`], adding each stage's time to
+    /// `stages`.
     ///
     /// # Errors
     ///
-    /// As [`Recognizer::recognize`].
+    /// As [`Recognizer::recognize_until`].
     #[doc(hidden)]
     pub fn recognize_timed(
         &self,
         pcm: &Pcm,
         stages: &mut WhisperStages,
+        stop: &dyn Fn() -> bool,
     ) -> Result<Vec<Utterance>, RecognizeError> {
         if pcm.sample_rate != self.sample_rate() {
             return Err(RecognizeError::SampleRate {
@@ -891,8 +909,9 @@ impl Whisper {
             });
         }
         let transcript = self
-            .transcribe(&pcm.samples, stages)
-            .map_err(|_| RecognizeError::Model)?;
+            .transcribe(&pcm.samples, stages, stop)
+            .map_err(|_| RecognizeError::Model)?
+            .ok_or(RecognizeError::Stopped)?;
         let mut words: Vec<RecognizedWord> = Vec::new();
         let mut last_start = 0;
         for word in transcript

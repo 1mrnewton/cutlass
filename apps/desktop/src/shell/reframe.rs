@@ -4,20 +4,74 @@
 //! `Resources/video_reframe`, and the preview and export cut the clip
 //! around its subject as soon as the job lands. Another shape or setting,
 //! a trim or a split reuses the track, since it covers the whole file.
+//!
+//! A clip reframed some other way, by the assistant, over `cutlass mcp` or in
+//! a project made on another machine, has its subject found by
+//! [`Shell::sweep_subjects`] once no job runs.
 
-use cutlass_ai::AiModel;
-use cutlass_eval::{ReframeAsk, reframe_ask};
-use cutlass_model::{MaterialRef, Reframe, SegmentId};
+use std::path::{Path, PathBuf};
+
+use cutlass_eval::{ReframeAsk, missing_subjects, reframe_ask};
+use cutlass_model::{Draft, MaterialRef, Micros, Reframe, Segment, SegmentId};
 use cutlass_session::Request;
 use cutlass_store::load_subject_path;
 
 use super::enhance::ai_model_dir;
+use super::relight::depth_model_here;
+use super::unmade::{Maker, stopped_or_why};
 use super::{Landing, Shell, ShellError};
+use crate::jobs::Progress;
 
 /// The job's label, which the inspector looks for to show its progress.
 pub(crate) const REFRAME_JOB: &str = "Auto reframe";
 
+/// The key a search that failed is remembered by, so a sweep does not start
+/// it again.
+pub(super) fn failure_key(ask: &ReframeAsk) -> String {
+    format!("subject {:?}", ask.key())
+}
+
+impl Maker {
+    /// Find `ask`'s subject into the project. The GPU is used when this
+    /// build has one.
+    pub(super) fn subject(
+        &self,
+        ask: &ReframeAsk,
+        progress: &Progress,
+    ) -> Result<(), Option<String>> {
+        cutlass_ai::depth::make_subject(
+            &self.readers,
+            &ai_model_dir,
+            crate::gpu_trust::compute(),
+            ask,
+            &self.root,
+            progress,
+        )
+        .map_err(stopped_or_why)
+    }
+}
+
 impl Shell {
+    /// Start finding the subject of the first reframed clip the project has
+    /// no track for, as [`Self::sweep_mattes`] does for mattes, which it is
+    /// called from once nothing else is missing. One that could not be
+    /// started, or whose job failed, is not tried again.
+    pub(super) fn sweep_subjects(&mut self, root: &Path) {
+        let Some(ask) = self.draft().and_then(|draft| {
+            missing_subjects(draft, root, None)
+                .into_iter()
+                .map(|missing| missing.ask)
+                .find(|ask| !self.matte_failed.contains(&failure_key(ask)))
+        }) else {
+            return;
+        };
+        let tried = failure_key(&ask);
+        if let Err(error) = self.start_subjects(root.to_path_buf(), ask) {
+            self.matte_failed.insert(tried);
+            cutlass_logger::warn!("{REFRAME_JOB}: {error}");
+        }
+    }
+
     /// The selected clip, when it is a movie that can be reframed.
     fn reframe_segment(&self) -> Result<SegmentId, ShellError> {
         let refusal = "only a video clip can be reframed";
@@ -77,34 +131,16 @@ impl Shell {
 
     /// Find `ask`'s subject on a job, which keeps the track and redraws the
     /// preview when it lands. The GPU is used when this build has one.
-    fn start_subjects(
-        &mut self,
-        root: std::path::PathBuf,
-        ask: ReframeAsk,
-    ) -> Result<(), ShellError> {
-        if !ai_model_dir(AiModel::Depth)
-            .join(AiModel::Depth.weights())
-            .is_file()
-        {
+    fn start_subjects(&mut self, root: PathBuf, ask: ReframeAsk) -> Result<(), ShellError> {
+        if !depth_model_here() {
             return Err(ShellError::Unavailable(format!(
                 "the {REFRAME_JOB} model is not on this machine"
             )));
         }
-        let readers = self.readers.clone();
+        let tried = failure_key(&ask);
+        let maker = self.maker(root);
         self.start_job(REFRAME_JOB, move |progress| {
-            let compute = crate::gpu_trust::compute();
-            let found = cutlass_ai::depth::make_subject(
-                &readers,
-                &ai_model_dir,
-                compute,
-                &ask,
-                &root,
-                progress,
-            )
-            .map_err(|error| match error {
-                cutlass_ai::JobError::Stopped => None,
-                cutlass_ai::JobError::Failed(reason) => Some(reason),
-            });
+            let found = maker.subject(&ask, progress);
             let landing: Landing = Box::new(move |shell: &mut Shell| match found {
                 Ok(()) => {
                     shell.redraw_preview();
@@ -113,6 +149,7 @@ impl Shell {
                 Err(None) => Ok(()),
                 Err(Some(reason)) => {
                     cutlass_logger::error!("{REFRAME_JOB}: {reason}");
+                    shell.matte_failed.insert(tried);
                     Err(ShellError::Unavailable(format!(
                         "the clip's subject could not be found: {reason}"
                     )))
@@ -120,6 +157,22 @@ impl Shell {
             });
             landing
         })
+    }
+
+    /// What `read` finds in the open draft with clip `segment_id` cropped as
+    /// it is drawn at `time`, to its window when it is reframed: where its
+    /// masks and cut-out are measured. `None` when the clip is gone.
+    pub(super) fn as_drawn<T>(
+        &self,
+        segment_id: &SegmentId,
+        time: Micros,
+        read: impl FnOnce(&Draft, &Segment) -> T,
+    ) -> Option<T> {
+        let (draft, revision) = (self.draft()?, self.revision()?);
+        let mut cut = self.cut_draft.borrow_mut();
+        let draft = cut.at(draft, revision, self.path.as_deref(), segment_id, time);
+        let (segment, _) = super::placed(draft, segment_id)?;
+        Some(read(draft, segment))
     }
 
     /// The selected clip's Auto reframe, `None` when it is off.

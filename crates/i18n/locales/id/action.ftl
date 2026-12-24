@@ -123,3 +123,12 @@ action-speed-curves = Tampilkan kurva kecepatan
 
 # en: 4ff9e92f
 action-settings = Pengaturan
+
+# en: aa22ac51
+action-zoom-in = Perbesar timeline
+
+# en: c0a8dddc
+action-zoom-out = Perkecil timeline
+
+# en: 0f716891
+action-zoom-fit = Paskan timeline

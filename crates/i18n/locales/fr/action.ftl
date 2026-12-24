@@ -123,3 +123,12 @@ action-speed-curves = Afficher la courbe de vitesse
 
 # en: 4ff9e92f
 action-settings = Réglages
+
+# en: aa22ac51
+action-zoom-in = Zoom avant sur la timeline
+
+# en: c0a8dddc
+action-zoom-out = Zoom arrière sur la timeline
+
+# en: 0f716891
+action-zoom-fit = Ajuster la timeline

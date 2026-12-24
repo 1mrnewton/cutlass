@@ -44,6 +44,8 @@ pub enum KeyedSetting {
     TextStyle(cutlass_model::TextStyleKey),
     /// One of a shape's own settings.
     ShapeStyle(cutlass_model::ShapeStyleKey),
+    /// A shape's fill colour.
+    ShapeFillColor,
     /// A picture clip's corners, border width or border colour.
     ClipEdge(cutlass_model::ClipEdgeKey),
     /// One HSL slider: the colour, 0 red to 7 magenta, and the part, 0
@@ -132,6 +134,7 @@ impl KeyedSetting {
             Self::EffectControl(name) => std::slice::from_ref(name),
             Self::TextStyle(key) => key.names(),
             Self::ShapeStyle(key) => key.names(),
+            Self::ShapeFillColor => &cutlass_model::SHAPE_FILL_COLOR_KEYS,
             Self::ClipEdge(key) => key.names(),
             Self::Hsl(color, part) => {
                 cutlass_effects::hsl_keys(usize::from(*color), usize::from(*part))
@@ -750,6 +753,7 @@ impl Shell {
                 KeyedSetting::EffectControl(_) => "this setting cannot be keyed".to_owned(),
                 KeyedSetting::TextStyle(_) => "a text style key belongs on text".to_owned(),
                 KeyedSetting::ShapeStyle(_) => "a shape key belongs on a shape".to_owned(),
+                KeyedSetting::ShapeFillColor => "switch Fill on first".to_owned(),
                 KeyedSetting::ClipEdge(_) => {
                     "corners and a border belong on a video, photo or compound clip".to_owned()
                 }
@@ -846,6 +850,11 @@ impl Shell {
                 vec![keyed.unwrap_or_else(|| key.get(text))]
             }
             KeyedSetting::ShapeStyle(key) => key.get(&self.shape()?),
+            KeyedSetting::ShapeFillColor => {
+                let color = self.shape()?.color;
+                (!color.is_empty()).then_some(())?;
+                unit_rgb(&color).to_vec()
+            }
             KeyedSetting::ClipEdge(key) => self.card_edge()?.get(key),
             KeyedSetting::RelightStrength => vec![self.relight()?.strength],
             KeyedSetting::RelightColor => {
@@ -956,9 +965,11 @@ impl Shell {
         setting: KeyedSetting,
         values: Vec<f64>,
     ) -> Option<Request> {
+        // Keys a split or trim left outside the clip play over a stored
+        // value as those on it do.
         let keys = self
             .setting_keys(setting)
-            .filter(|keys| !keys.times.is_empty())?;
+            .filter(cutlass_editor::ClipKeys::is_keyed)?;
         let offset = keys.offset_at(self.playhead)?;
         Some(Request::KeyValues {
             segment_id: self.selected()?.clone(),

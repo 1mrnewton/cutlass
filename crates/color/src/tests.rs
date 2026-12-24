@@ -938,3 +938,117 @@ fn a_decoded_matrix_maps_to_the_weights_this_crate_has() {
         assert_eq!(Matrix::from_matrix(other), Err(Error::Matrix));
     }
 }
+
+/// Every luma code eight times, in rows of 64, with `chroma` for each plane.
+fn every_luma<'a>(y: &'a [u8], u: &'a [u8], v: &'a [u8], layout: Layout) -> Picture<'a> {
+    planes(layout, Depth::Eight, 64, 32, y, u, v)
+}
+
+#[test]
+fn a_picture_of_one_chroma_is_the_colours_each_pixel_has_alone() {
+    let y: Vec<u8> = (0..64 * 32).map(|at| (at % 256) as u8).collect();
+    for (layout, chroma) in [
+        (Layout::Yuv420, 32 * 16),
+        (Layout::Yuv422, 32 * 32),
+        (Layout::Yuv440, 64 * 16),
+        (Layout::Yuv444, 64 * 32),
+    ] {
+        for (cb, cr) in [(128, 128), (90, 200), (0, 255)] {
+            let (u, v) = (vec![cb; chroma], vec![cr; chroma]);
+            for matrix in [
+                Matrix::Bt709,
+                Matrix::Bt601,
+                Matrix::Bt2020,
+                Matrix::Identity,
+            ] {
+                for (curve, range) in [
+                    (Curve::Unspecified, ColorRange::Limited),
+                    (Curve::Rec709, ColorRange::Full),
+                    (Curve::Hlg, ColorRange::Limited),
+                    (Curve::Pq, ColorRange::Full),
+                ] {
+                    let mut whole = every_luma(&y, &u, &v, layout);
+                    (whole.matrix, whole.curve, whole.range) = (matrix, curve, range);
+                    for request in [
+                        Request::draft(0),
+                        Request {
+                            draft: 0,
+                            segment: SegmentHdr {
+                                mode: 4,
+                                intensity: 0.4,
+                                nits: 200.0,
+                            },
+                        },
+                    ] {
+                        let Outcome::Working(made) =
+                            convert(Input::Cpu(whole), &request).expect("convert")
+                        else {
+                            panic!("platform");
+                        };
+                        // One chroma sample changed at the far corner sends
+                        // the picture down the way every other takes.
+                        let mut other = u.clone();
+                        other[chroma - 1] ^= 1;
+                        let mut mixed = whole;
+                        mixed.u = &other;
+                        let Outcome::Working(slow) =
+                            convert(Input::Cpu(mixed), &request).expect("convert")
+                        else {
+                            panic!("platform");
+                        };
+                        // All but the last two rows, which that sample colours.
+                        let same = 64 * 30 * 4;
+                        assert!(
+                            made.rgba[..same] == slow.rgba[..same],
+                            "{layout:?} {matrix:?} {curve:?} {cb} {cr}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn one_chroma_is_read_inside_the_rows_and_not_from_their_padding() {
+    // A row is two samples and two of padding, and each chroma row one and
+    // three.
+    let y = [16, 235, 1, 2, 126, 60, 3, 4];
+    let mut picture = planes(
+        Layout::Yuv420,
+        Depth::Eight,
+        2,
+        2,
+        &y,
+        &[128, 7, 8, 9],
+        &[128, 1, 2, 3],
+    );
+    (picture.y_stride, picture.chroma_stride) = (4, 4);
+    let request = Request::draft(0);
+    assert_eq!(at(picture, &request, 0, 0), [0, 0, 0, 255]);
+    assert_eq!(at(picture, &request, 1, 0), [255, 255, 255, 255]);
+    assert_eq!(at(picture, &request, 0, 1), [128, 128, 128, 255]);
+    assert_eq!(at(picture, &request, 1, 1), [51, 51, 51, 255]);
+}
+
+#[test]
+fn a_grey_picture_takes_a_fraction_of_the_time_a_coloured_one_does() {
+    let (width, height) = (640_u32, 360_u32);
+    let y: Vec<u8> = (0..width * height).map(|at| (at % 251) as u8).collect();
+    let grey = vec![128_u8; y.len() / 4];
+    let mut coloured = grey.clone();
+    *coloured.last_mut().expect("chroma") = 129;
+    let best = |u: &[u8]| {
+        (0..5)
+            .map(|_| {
+                let picture = planes(Layout::Yuv420, Depth::Eight, width, height, &y, u, &grey);
+                let start = std::time::Instant::now();
+                convert(Input::Cpu(picture), &Request::draft(0)).expect("convert");
+                start.elapsed()
+            })
+            .min()
+            .expect("five runs")
+    };
+    let (fast, slow) = (best(&grey), best(&coloured));
+    assert!(fast * 3 < slow, "{fast:?} is not a third of {slow:?}");
+}

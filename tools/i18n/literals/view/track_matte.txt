@@ -1,7 +1,9 @@
 Alpha
 Alpha
 Inside
+Inside
 Invert
+Keep by
 Keep by
 Luma
 Show this clip only inside another clip on the timeline.

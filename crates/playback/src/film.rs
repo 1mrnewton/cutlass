@@ -25,6 +25,8 @@ use cutlass_model::{
     Draft, FrameRate, MaterialRef, MaterialVideo, MetaType, Micros, Segment, SegmentId, TimeRange,
 };
 
+use crate::media_paths::FindMedia;
+
 /// One filmstrip tile of a clip, and its picture once stored.
 #[derive(Clone, Debug)]
 pub struct FilmCell {
@@ -66,14 +68,16 @@ struct Reel<'a> {
 }
 
 impl<'a> Reel<'a> {
-    fn of(draft: &'a Draft, project: Option<&Path>, segment: &Segment) -> Option<Self> {
+    fn of(draft: &'a Draft, media: &mut impl FindMedia, segment: &Segment) -> Option<Self> {
         let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str())
         else {
             return None;
         };
         Some(Self {
             video,
-            path: media_file(project, cutlass_engine::media_path(draft, segment))?,
+            path: media
+                .again()
+                .find(cutlass_engine::media_path(draft, segment))?,
             map: cutlass_engine::placement_of(draft, segment).ok()?,
             speed: speed_of(segment),
         })
@@ -93,7 +97,7 @@ fn speed_of(segment: &Segment) -> f64 {
 /// other clip.
 fn angle_reels<'a>(
     draft: &'a Draft,
-    project: Option<&Path>,
+    media: &mut impl FindMedia,
     segment: &Segment,
 ) -> Option<(TimelineMap, Vec<Reel<'a>>)> {
     let Some(MaterialRef::Draft(compound)) = draft.materials.get(segment.material_id.as_str())
@@ -118,7 +122,7 @@ fn angle_reels<'a>(
         .segments
         .iter()
         .filter(|clip| clip.visible && clip.target.start < to && from < clip.target.end())
-        .filter_map(|clip| Reel::of(inside, project, clip))
+        .filter_map(|clip| Reel::of(inside, media, clip))
         .collect();
     Some((map, reels))
 }
@@ -126,15 +130,15 @@ fn angle_reels<'a>(
 /// The cells of clip `id`, `clip_width` pixels wide and `height` tall, that
 /// meet `visible`, pixels from the clip's left edge. `pixel_size` is pixels
 /// per microsecond. A tile is as wide as the file's upright picture at that
-/// height. `project` resolves a file stored relative to the project. A clip
-/// with no picture file, a 3D model nothing here draws, or an unknown id, has
-/// no filmstrip. A cut of a multi-camera clip has that of the angle it shows,
+/// height. `media` finds a file stored relative to the project. A clip with
+/// no picture file, a 3D model nothing here draws, or an unknown id, has no
+/// filmstrip. A cut of a multi-camera clip has that of the angle it shows,
 /// with no tile where that camera had stopped.
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn film_cells(
     draft: &Draft,
-    project: Option<&Path>,
+    mut media: impl FindMedia,
     thumbnails: &Thumbnails,
     id: &SegmentId,
     clip_width: f64,
@@ -150,11 +154,11 @@ pub fn film_cells(
     else {
         return Vec::new();
     };
-    let (cut, mut reels) = match angle_reels(draft, project, segment) {
+    let (cut, mut reels) = match angle_reels(draft, &mut media, segment) {
         Some((map, reels)) => (Some(map), reels),
         None => (
             None,
-            Reel::of(draft, project, segment).into_iter().collect(),
+            Reel::of(draft, &mut media, segment).into_iter().collect(),
         ),
     };
     // A 3D model's file has no frames to read, only a picture drawn of it.

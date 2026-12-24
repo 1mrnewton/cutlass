@@ -15,19 +15,24 @@ use cutlass_model::{
     Track, TrackId,
 };
 
-use super::OpenClips;
+use super::{OpenClips, Subject};
 use crate::nest::{MAX_WALKED_COMPOUNDS, descend, skips_child};
 use crate::transition::{drawn_until, first_drawn, has_transition};
 
 /// Frames a camera goes undrawn before its decoded pictures are dropped.
 /// Its file stays open.
 const REST_AFTER: u64 = 8;
-/// Files left open that nothing has wanted for that long, over all of a
-/// project's clips and compounds. A file holds two handles and a thread, and
-/// a Mac gives a process 256 handles: without a limit, a long row of short
-/// takes, times nine cameras side by side, runs out of them. The ones wanted
-/// last stay, so going back over a cut or to a camera opens nothing.
-const IDLE_OPEN: usize = 16;
+/// Clips left open besides those on screen, over all of a project's clips
+/// and compounds. An open clip holds its file open twice, a decode thread
+/// and the pictures decoded ahead, and a Mac gives a process 256 files:
+/// without a limit, a long row of short takes, times nine cameras side by
+/// side, runs out of them. The ones wanted last stay, so going back over a
+/// cut or to a camera opens nothing.
+pub(super) const IDLE_OPEN: usize = 16;
+/// Clips opened before they are drawn, the soonest first, over the project
+/// too. More than [`IDLE_OPEN`], so nine cameras side by side can each have
+/// their next two takes ready; clips that have played close for them.
+pub(super) const AHEAD_OPEN: usize = 24;
 /// Cuts whose inside times are this close play on from one to the next.
 const RUNS_ON: u64 = 50_000;
 
@@ -139,6 +144,19 @@ pub(super) struct Wanted {
 }
 
 impl Wanted {
+    /// Neither frame `now` nor the one before it drew it. The one before
+    /// counts, as `now` most likely draws the same and may not have come to
+    /// it yet.
+    fn off_screen(&self, now: u64) -> bool {
+        self.drawn.is_none_or(|drawn| drawn.saturating_add(1) < now)
+    }
+
+    /// Neither frame `now` nor the one before it drew it or looked ahead at
+    /// it.
+    fn passed(&self, now: u64) -> bool {
+        self.last.saturating_add(1) < now
+    }
+
     /// Nothing has wanted it for a while at frame `now`.
     fn idle(&self, now: u64) -> bool {
         self.last.saturating_add(REST_AFTER) < now
@@ -162,6 +180,8 @@ struct Look<'a> {
     count: u64,
     /// How many more compound clips are gone into.
     left: Cell<u32>,
+    /// How many more clips may be open ahead of the time they are drawn.
+    ahead: Cell<usize>,
 }
 
 /// A clip a sweep reaches.
@@ -232,7 +252,9 @@ impl OpenClips {
     /// decoding each one's first picture, so playback reaching a cut finds
     /// it ready instead of opening and seeking on that frame. A compound
     /// clip's are its inside's, at the inside times it will play, on the
-    /// rows it will draw.
+    /// rows it will draw. Past [`AHEAD_OPEN`] clips the later ones wait. This
+    /// draws no frame: the clips the last one drew still count as on screen,
+    /// and none of them closes for one opened ahead.
     pub fn preroll(
         &mut self,
         media: &ReaderFactory,
@@ -251,6 +273,7 @@ impl OpenClips {
             revision,
             count: self.looks,
             left: Cell::new(MAX_WALKED_COMPOUNDS),
+            ahead: Cell::new(AHEAD_OPEN),
         };
         let sweep = Sweep {
             from: time.0,
@@ -258,6 +281,8 @@ impl OpenClips {
             seen: true,
         };
         self.look_ahead(&look, draft, &PlayedRows::plain(), &[], sweep);
+        // What was opened takes the place of what has played.
+        self.close_passed(self.drawn);
     }
 
     fn look_ahead(
@@ -301,12 +326,20 @@ impl OpenClips {
     /// drawn or a sooner cut has its file.
     fn look_at(&mut self, look: &Look<'_>, draft: &Draft, clip: &Reached<'_>, sweep: Sweep) {
         let id = &clip.segment.id;
-        let first = self.claimed.1.insert(id.clone());
+        let first = !self.claimed.1.contains(id);
+        // Drawn now, not only held at its first frame by a transition.
+        let seen = clip.now && sweep.seen && clip.segment.target.start.0 <= sweep.from;
+        if first && !seen {
+            let Some(left) = look.ahead.get().checked_sub(1) else {
+                return;
+            };
+            look.ahead.set(left);
+        }
+        self.claimed.1.insert(id.clone());
         let wanted = self.wanted.entry(id.clone()).or_default();
         wanted.last = self.drawn;
         wanted.resting = false;
-        // Drawn now, not only held at its first frame by a transition.
-        if clip.now && sweep.seen && clip.segment.target.start.0 <= sweep.from {
+        if seen {
             return;
         }
         if self.ensure_clip(look.media, draft, id)
@@ -388,37 +421,70 @@ impl OpenClips {
     }
 
     /// A frame of the project starts. Cameras nothing has wanted for a
-    /// while drop their decoded pictures, and of all the clips nothing has
-    /// wanted, only the last [`IDLE_OPEN`] stay open.
+    /// while drop their decoded pictures, and of all the clips not on
+    /// screen, only the last [`IDLE_OPEN`] wanted stay open.
     pub(crate) fn begin_frame(&mut self) {
         self.drawn = self.drawn.wrapping_add(1);
         self.rest_idle(self.drawn);
-        self.close_idle(self.drawn);
+        self.close_passed(self.drawn);
     }
 
-    fn close_idle(&mut self, now: u64) {
-        let mut idle = Vec::new();
-        self.idle(now, &mut idle);
-        if idle.len() <= IDLE_OPEN {
-            return;
+    /// Close the clips wanted longest ago at frame `now`, until no more than
+    /// [`IDLE_OPEN`] are open besides those on screen. One that was wanted
+    /// on this frame or the one before stays, whatever the count.
+    fn close_passed(&mut self, now: u64) {
+        let mut others = Vec::new();
+        self.off_screen(now, &mut others);
+        if others.len() > IDLE_OPEN {
+            others.sort_unstable_by_key(|other| std::cmp::Reverse(other.last));
+            let mut over = others.iter().skip(IDLE_OPEN).filter(|one| one.passed(now));
+            if let Some(newest) = over.next().map(|wanted| wanted.last) {
+                // Of those last wanted on that same frame only some may go.
+                let mut same = 1 + over.filter(|wanted| wanted.last == newest).count();
+                self.close_before(newest, &mut same);
+            }
         }
-        idle.sort_unstable_by(|a, b| b.cmp(a));
-        // Those last wanted on the same frame go together.
-        if let Some(oldest) = idle.get(IDLE_OPEN) {
-            self.close_before(*oldest);
-        }
+        self.drop_passed_nests(now);
     }
 
-    /// When each open clip that is idle at frame `now` was last wanted.
-    fn idle(&self, now: u64, found: &mut Vec<u64>) {
+    /// Each open clip that is not on screen at frame `now`.
+    fn off_screen(&self, now: u64, found: &mut Vec<Wanted>) {
         found.extend(
             self.wanted
                 .iter()
-                .filter(|(id, wanted)| wanted.idle(now) && self.is_open(id))
-                .map(|(_, wanted)| wanted.last),
+                .filter(|(id, wanted)| wanted.off_screen(now) && self.is_open(id))
+                .map(|(_, wanted)| *wanted),
         );
         for nest in self.nests.values().chain(self.kept_nests.values()) {
-            nest.idle(now, found);
+            nest.off_screen(now, found);
+        }
+    }
+
+    /// Whether neither frame `now` nor the one before it asked for this
+    /// compound, whose count of frames stands at the last that did.
+    fn unasked(&self, now: u64) -> bool {
+        self.drawn.saturating_add(1) < now
+    }
+
+    /// Let go of the compounds asked for longest ago at frame `now`, past
+    /// [`IDLE_OPEN`] of them in one draft: each keeps the titles, shapes and
+    /// backgrounds drawn in it.
+    fn drop_passed_nests(&mut self, now: u64) {
+        for nests in [&mut self.nests, &mut self.kept_nests] {
+            let mut asked: Vec<u64> = nests
+                .values()
+                .filter(|nest| nest.unasked(now))
+                .map(|nest| nest.drawn)
+                .collect();
+            if asked.len() > IDLE_OPEN {
+                asked.sort_unstable_by(|a, b| b.cmp(a));
+                if let Some(oldest) = asked.get(IDLE_OPEN).copied() {
+                    nests.retain(|_, nest| !nest.unasked(now) || nest.drawn > oldest);
+                }
+            }
+            for nest in nests.values_mut() {
+                nest.drop_passed_nests(now);
+            }
         }
     }
 
@@ -426,25 +492,37 @@ impl OpenClips {
         self.sources.contains_key(id) || self.kept.contains_key(id)
     }
 
-    /// Close every clip last wanted at frame `oldest` or before, with the
-    /// videos that light and cut it.
-    fn close_before(&mut self, oldest: u64) {
-        let gone: Vec<SegmentId> = self
+    /// Close every clip last wanted before frame `newest`, and `same` of
+    /// those last wanted on it, with the videos that light and cut them.
+    fn close_before(&mut self, newest: u64, same: &mut usize) {
+        let mut gone: Vec<(u64, SegmentId)> = self
             .wanted
             .iter()
-            .filter(|(_, wanted)| wanted.last <= oldest)
-            .map(|(id, _)| id.clone())
+            .filter(|(_, wanted)| wanted.last <= newest)
+            .map(|(id, wanted)| (wanted.last, id.clone()))
             .collect();
-        for id in &gone {
+        gone.sort_unstable();
+        for (last, id) in &gone {
+            if last == &newest && self.is_open(id) {
+                let Some(left) = same.checked_sub(1) else {
+                    continue;
+                };
+                *same = left;
+            }
             self.wanted.remove(id);
             self.sources.remove(id);
             self.kept.remove(id);
             self.relights.remove(id);
             self.mattes.remove(id);
-            self.subjects.remove(id);
+            self.kept_made.remove(id);
+            // A finder that runs as the clip is drawn holds no file, and
+            // carries what it has seen from one frame to the next.
+            if matches!(self.subjects.get(id), Some(Some(Subject::Made(_)))) {
+                self.subjects.remove(id);
+            }
         }
         for nest in self.nests.values_mut().chain(self.kept_nests.values_mut()) {
-            nest.close_before(oldest);
+            nest.close_before(newest, same);
         }
     }
 
@@ -472,6 +550,7 @@ impl OpenClips {
             .flat_map(|row| row.segments.iter().map(|clip| &clip.id))
             .collect();
         self.kept.retain(|id, _| clips.contains(id));
+        self.kept_made.retain(|id| clips.contains(id));
         self.wanted.retain(|id, _| clips.contains(id));
         self.kept_nests.retain(|key, _| match key {
             NestKey::Clip(id) => clips.contains(id),

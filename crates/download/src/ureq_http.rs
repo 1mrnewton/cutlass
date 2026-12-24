@@ -11,14 +11,27 @@ pub struct Http {
     agent: ureq::Agent,
 }
 
+/// How long a server may send nothing before a download gives up on it.
+const SILENCE: Duration = Duration::from_secs(30);
+
 impl Http {
-    /// A client that gives up on a silent server after 30 seconds.
+    /// A client that gives up on a server that sends nothing for 30
+    /// seconds. A body may take as long as it needs while bytes keep
+    /// coming, so a slow line still finishes its file.
     #[must_use]
     pub fn new() -> Self {
+        Self::quiet_for(SILENCE)
+    }
+
+    /// A client that gives up after `silence` with no bytes, with no limit
+    /// on the whole body: the limit `ureq` calls `timeout_recv_body` is a
+    /// budget for the whole body, which a slow line cannot meet.
+    fn quiet_for(silence: Duration) -> Self {
         let config = ureq::Agent::config_builder()
             .timeout_connect(Some(Duration::from_secs(15)))
-            .timeout_recv_body(Some(Duration::from_secs(30)))
-            .timeout_recv_response(Some(Duration::from_secs(30)))
+            .timeout_per_read(Some(silence))
+            .timeout_recv_body(None)
+            .timeout_recv_response(Some(silence))
             .http_status_as_error(false)
             .build();
         Self {
@@ -69,7 +82,8 @@ impl Http {
 
     /// POST `body` to `url` with `headers`. Any status is an answer; only a
     /// failure to reach the server or to read its body is an error. The
-    /// error never repeats a header, as one may carry a key.
+    /// error names the site alone and never a header or the rest of the
+    /// address, as any of them may carry a key.
     pub fn post(&self, url: &str, headers: &[(&str, &str)], body: &str) -> Result<Posted, String> {
         let mut request = self.agent.post(url);
         for (name, value) in headers {
@@ -77,7 +91,7 @@ impl Http {
         }
         let mut response = request
             .send(body)
-            .map_err(|error| format!("{url}: {error}"))?;
+            .map_err(|error| format!("{}: {error}", site(url)))?;
         let status = response.status().as_u16();
         let headers = response
             .headers()
@@ -94,7 +108,7 @@ impl Http {
             .with_config()
             .limit(64 * 1024 * 1024)
             .read_to_string()
-            .map_err(|error| format!("{url}: {error}"))?;
+            .map_err(|error| format!("{}: {error}", site(url)))?;
         Ok(Posted {
             status,
             headers,
@@ -106,6 +120,18 @@ impl Http {
 impl Default for Http {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// `url`'s scheme and host, without a user name, path or query.
+fn site(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    if scheme.is_empty() {
+        host.to_owned()
+    } else {
+        format!("{scheme}://{host}")
     }
 }
 
@@ -200,7 +226,13 @@ impl Transport for Http {
 
 #[cfg(test)]
 mod tests {
-    use super::{start_from_content_range, total_from_content_range};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+    use std::time::Duration;
+
+    use super::{Http, site, start_from_content_range, total_from_content_range};
+    use crate::Transport;
 
     #[test]
     fn content_range_gives_the_start_and_the_total() {
@@ -208,5 +240,83 @@ mod tests {
         assert_eq!(total_from_content_range("bytes 0-0/*"), None);
         assert_eq!(start_from_content_range("bytes 100-199/1234"), Some(100));
         assert_eq!(start_from_content_range("items 1-2/3"), None);
+    }
+
+    #[test]
+    fn a_failed_post_names_the_site_and_no_key() {
+        assert_eq!(
+            site("https://me:pw@a.example:8/x/KEY?k=KEY#KEY"),
+            "https://a.example:8"
+        );
+        assert_eq!(site("https://a.example?k=KEY"), "https://a.example");
+        // Port 1 on this machine refuses the connection.
+        let error = Http::new()
+            .post(
+                "http://127.0.0.1:1/KEY/mcp?api_key=KEY",
+                &[("X-Key", "KEY")],
+                "{}",
+            )
+            .unwrap_err();
+        assert!(error.starts_with("http://127.0.0.1:1: "), "{error}");
+        assert!(!error.contains("KEY"), "{error}");
+    }
+
+    /// A loopback server that answers one GET with `parts`, waiting `gap`
+    /// before each part after the first.
+    fn slow_server(parts: Vec<Vec<u8>>, gap: Duration) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = [0u8; 2048];
+            let _ = stream.read(&mut request);
+            let length: usize = parts.iter().map(Vec::len).sum();
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n");
+            let _ = stream.write_all(head.as_bytes());
+            for (index, part) in parts.iter().enumerate() {
+                if index > 0 {
+                    thread::sleep(gap);
+                }
+                if stream
+                    .write_all(part)
+                    .and_then(|()| stream.flush())
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+        format!("http://{address}/file")
+    }
+
+    #[test]
+    fn a_slow_body_finishes_while_bytes_keep_coming() {
+        // Eight parts 250 ms apart take 1.75 s, far over the 600 ms of
+        // silence allowed, but no gap is near it.
+        let parts: Vec<Vec<u8>> = (0..8u8).map(|part| vec![part; 100]).collect();
+        let url = slow_server(parts.clone(), Duration::from_millis(250));
+        let mut got = Vec::new();
+        let result = Http::quiet_for(Duration::from_millis(600)).get(&url, None, &mut |chunk| {
+            got.extend_from_slice(chunk);
+            true
+        });
+        assert_eq!(result, Ok(()));
+        assert_eq!(got, parts.concat());
+    }
+
+    #[test]
+    fn a_server_that_goes_silent_is_given_up_on() {
+        let parts = vec![vec![1u8; 100], vec![2u8; 100]];
+        let url = slow_server(parts, Duration::from_secs(5));
+        let mut got = Vec::new();
+        let result = Http::quiet_for(Duration::from_millis(300)).get(&url, None, &mut |chunk| {
+            got.extend_from_slice(chunk);
+            true
+        });
+        let error = result.expect_err("a silent server is an error");
+        assert!(error.contains("timeout"), "{error}");
+        assert_eq!(got, vec![1u8; 100], "what came before the silence");
     }
 }

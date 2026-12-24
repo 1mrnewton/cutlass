@@ -91,10 +91,10 @@ pub fn after_request(
     for (id, old) in before_segments {
         match after_segments.get(id) {
             None => removed.push(id.clone()),
-            // Nothing follows a clip that stayed as long and where it was.
-            Some(new)
-                if new.target.start == old.target.start
-                    && new.target.duration == old.target.duration => {}
+            // Nothing follows a clip that stayed as long and where it was. The
+            // rest are each looked for from the start, so a whole project of
+            // them would cost the square of its clips.
+            Some(new) if new.target == old.target => {}
             Some(new) => edits.push((old.clone(), new.clone())),
         }
     }

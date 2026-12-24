@@ -5,7 +5,7 @@
 //! in the Cutlass cache's `Updates` folder and counts only when its SHA-256
 //! matches the release's `.sha256`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -57,7 +57,8 @@ fn now() -> u64 {
 }
 
 /// Download `offer` into `folder` and install it over `installed`, reporting
-/// to `progress`. The command to run once this process quits comes back.
+/// to `progress`. The command to run once this process quits comes back. A
+/// place that cannot be written to is refused before anything is fetched.
 pub(crate) fn fetch_and_install<T: Transport>(
     transport: T,
     offer: &Offer,
@@ -65,6 +66,7 @@ pub(crate) fn fetch_and_install<T: Transport>(
     folder: &Path,
     progress: &Progress,
 ) -> Result<Relaunch, UpdateError> {
+    installed.check_place()?;
     progress.stage(&format!("Downloading Cutlass {}", offer.version));
     let package = cutlass_update::download(
         transport,
@@ -209,9 +211,13 @@ impl Shell {
     /// Download the offered release as a job and install it. Once it lands,
     /// [`Self::take_restart`] has the command that starts the new version.
     pub fn install_update(&mut self) -> Result<(), ShellError> {
-        let Some(offer) = self.updates.offer.take() else {
+        let Some(offer) = self.updates.offer.clone() else {
             return Ok(());
         };
+        // Refused while another job runs, the offer stays to be taken up
+        // once that ends: the next look at the feed is a day away.
+        self.refuse_busy()?;
+        self.updates.offer = None;
         let installed = match self.updates.installed.clone() {
             Some(installed) => installed,
             None => Platform::current()
@@ -219,9 +225,20 @@ impl Shell {
                 .and_then(Installed::current)
                 .map_err(|error| ShellError::Unavailable(error.to_string()))?,
         };
-        let folder = Shell::home().updates();
+        self.start_install(offer, installed, Shell::home().updates())
+    }
+
+    /// [`Self::install_update`] over `installed`, downloading into
+    /// `folder`. It lands whatever project is open by then: on Windows
+    /// nothing is installed until the restart its landing asks for.
+    fn start_install(
+        &mut self,
+        offer: Offer,
+        installed: Installed,
+        folder: PathBuf,
+    ) -> Result<(), ShellError> {
         let label = format!("Update to Cutlass {}", offer.version);
-        self.start_job(&label, move |progress| {
+        self.start_app_job(&label, move |progress| {
             let result = fetch_and_install(Http::new(), &offer, &installed, &folder, progress);
             Box::new(move |shell: &mut Shell| match result {
                 Ok(relaunch) => {
@@ -502,6 +519,104 @@ mod tests {
             "the package was fetched"
         );
         assert!(shell.take_restart().is_none());
+    }
+
+    #[test]
+    fn an_update_refused_while_a_job_runs_is_still_offered() {
+        let mut shell = new_shell(Settings::default());
+        let (base, _) = serve(|base| release(base, "v99.0.0", b"package"));
+        shell.updates.feed = format!("{base}/feed");
+        shell.check_for_updates();
+        wait(&mut shell);
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        shell
+            .start_job("Import", move |_| {
+                let _ = gate.recv();
+                Box::new(|_: &mut Shell| Ok(()))
+            })
+            .unwrap();
+        let error = shell.install_update().unwrap_err().to_string();
+        assert_eq!(error, "Import is still running");
+        assert!(shell.update_offer().is_some());
+        go.send(()).unwrap();
+        crate::shell::tests::land_job(&mut shell);
+    }
+
+    /// The restart is asked for though a project was opened while the
+    /// package came down: on Windows only the restart installs it.
+    #[cfg(unix)]
+    #[test]
+    fn an_update_lands_in_whatever_project_is_open_by_then() {
+        use cutlass_update::Installed;
+
+        let temp = crate::shell::tests::Temp::new();
+        let project = temp.path.join("project");
+        cutlass_store::Folder::new(cutlass_model::Draft::empty("draft"))
+            .save(&project)
+            .unwrap();
+        let image = temp.path.join("Cutlass.AppImage");
+        std::fs::write(&image, b"old").unwrap();
+        let mut shell = new_shell(Settings::default());
+        let (base, _) = serve(|base| release(base, "v99.0.0", b"package"));
+        shell.updates.feed = format!("{base}/feed");
+        shell.check_for_updates();
+        wait(&mut shell);
+        let offer = shell.update_offer().unwrap().clone();
+        shell
+            .start_install(
+                offer,
+                Installed::AppImage(image.clone()),
+                temp.path.join("Updates"),
+            )
+            .unwrap();
+        shell.open_folder(&project).unwrap();
+        crate::shell::tests::land_job(&mut shell);
+        assert_eq!(std::fs::read(&image).unwrap(), b"package");
+        assert_eq!(shell.notice(), "");
+        assert!(shell.take_restart().is_some(), "the restart was dropped");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_app_that_cannot_be_replaced_is_told_so_before_the_download() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use cutlass_update::Installed;
+
+        let temp = crate::shell::tests::Temp::new();
+        let place = temp.path.join("place");
+        std::fs::create_dir(&place).unwrap();
+        let image = place.join("Cutlass.AppImage");
+        std::fs::write(&image, b"old").unwrap();
+        let mut shell = new_shell(Settings::default());
+        let (base, count) = serve(|base| release(base, "v99.0.0", b"package"));
+        shell.updates.feed = format!("{base}/feed");
+        shell.check_for_updates();
+        wait(&mut shell);
+        let offer = shell.update_offer().unwrap().clone();
+        let asked = count.load(Ordering::SeqCst);
+        let mode = |mode| std::fs::set_permissions(&place, PermissionsExt::from_mode(mode));
+        mode(0o555).unwrap();
+        // The superuser may write anywhere, so there is nothing to refuse.
+        let refused = std::fs::write(place.join("trial"), b"x").is_err();
+        if refused {
+            shell
+                .start_install(
+                    offer,
+                    Installed::AppImage(image.clone()),
+                    temp.path.join("Updates"),
+                )
+                .unwrap();
+            crate::shell::tests::land_job(&mut shell);
+        }
+        mode(0o755).unwrap();
+        if refused {
+            let said = format!("{:?}", shell.failed_job());
+            assert!(said.contains("Move it to a folder of your own"), "{said}");
+            assert_eq!(count.load(Ordering::SeqCst), asked, "something was fetched");
+            assert!(!temp.path.join("Updates").exists());
+            assert_eq!(std::fs::read(&image).unwrap(), b"old");
+        }
     }
 
     #[cfg(unix)]

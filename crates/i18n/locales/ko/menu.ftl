@@ -7,6 +7,18 @@ menu-edit = 편집
 # en: f4358b9c
 menu-clip = 클립
 
+# en: 2f901b01
+menu-timeline = 타임라인
+
+# en: de07d890
+menu-zoom-in = 확대
+
+# en: 4ba6f735
+menu-zoom-out = 축소
+
+# en: 76ea1c79
+menu-zoom-fit = 전체 보기
+
 # en: eedf7f1f
 menu-playback = 재생
 

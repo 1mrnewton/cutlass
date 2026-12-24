@@ -13,7 +13,7 @@ use egui::{Align, Align2, FontId, Layout, Pos2, Rect, RichText, Sense, Shape, St
 use cutlass_effects::{Mask, MaskArt, MaskMode, MaskShape};
 
 use crate::shell::{KeyedSetting, MaskDraw, MaskRow, Shell};
-use crate::{icons, tokens, ui};
+use crate::{icons, tokens, ui, widgets};
 
 use super::inspector::{
     InspectorState, ROW_GAP, body, keyed_row, pair_row, section, send, setting_step, slider,
@@ -531,7 +531,8 @@ fn settings(
                 .selectable(false)
                 .sense(Sense::click()),
             );
-            let name = name.union(super::inspector::chevron(ui, open));
+            widgets::named(&name, "Mask settings");
+            let name = name.union(super::inspector::chevron(ui, open, "Mask settings"));
             if name.clicked() {
                 open = !open;
             }
@@ -726,7 +727,7 @@ pub(super) fn mask_layer(
     let response = ui.interact(
         area,
         ui.scope_id().with("preview-mask"),
-        Sense::click_and_drag(),
+        Sense::CLICK | Sense::DRAG,
     );
     let reach = f64::from(HANDLE_REACH) * per_point;
     let hover = response
@@ -835,7 +836,7 @@ fn pen_points(
         .interact(
             area,
             ui.scope_id().with("preview-mask-pen"),
-            Sense::click_and_drag(),
+            Sense::CLICK | Sense::DRAG,
         )
         .on_hover_cursor(egui::CursorIcon::Crosshair);
     let reach = 8.0 * per_point;

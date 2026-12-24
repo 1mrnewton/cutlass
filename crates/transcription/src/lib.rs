@@ -83,6 +83,24 @@ pub trait Recognizer: Send + Sync {
     fn sample_rate(&self) -> u32;
 
     fn recognize(&self, pcm: &Pcm) -> Result<Vec<Utterance>, RecognizeError>;
+
+    /// [`Self::recognize`], given up with [`RecognizeError::Stopped`] once
+    /// `stop` answers true. A model that hears a long sound a window at a
+    /// time asks before each window; this default asks only at the start.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::recognize`], and [`RecognizeError::Stopped`].
+    fn recognize_until(
+        &self,
+        pcm: &Pcm,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Vec<Utterance>, RecognizeError> {
+        if stop() {
+            return Err(RecognizeError::Stopped);
+        }
+        self.recognize(pcm)
+    }
 }
 
 /// Why recognition did not produce words.
@@ -96,4 +114,6 @@ pub enum RecognizeError {
     Model,
     /// Token search failed.
     Search,
+    /// It was asked to stop before it was done.
+    Stopped,
 }

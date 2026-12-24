@@ -7,6 +7,18 @@ menu-edit = Édition
 # en: f4358b9c
 menu-clip = Clip
 
+# en: 2f901b01
+menu-timeline = Timeline
+
+# en: de07d890
+menu-zoom-in = Zoom avant
+
+# en: 4ba6f735
+menu-zoom-out = Zoom arrière
+
+# en: 76ea1c79
+menu-zoom-fit = Ajuster à la fenêtre
+
 # en: eedf7f1f
 menu-playback = Lecture
 

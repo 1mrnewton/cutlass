@@ -35,17 +35,6 @@ pub const MAX_FRAME_LAYERS: usize = 20_000;
 pub const MAX_FRAME_LISTED: usize = 1 << 20;
 /// Fills and strokes drawn in one frame.
 pub const MAX_FRAME_DRAWS: usize = 50_000;
-/// Shape items walked in one frame, a repeated item once for each copy.
-pub const MAX_FRAME_SHAPES: usize = 1 << 20;
-/// Curves in the paths one frame makes, drawn or not. Each path counts as
-/// [`PATH_COST`] more, for what holds it.
-pub const MAX_FRAME_CURVES: usize = 1 << 21;
-/// See [`MAX_FRAME_CURVES`].
-pub(crate) const PATH_COST: usize = 3;
-/// Points worked out in one frame: those lines are cut into, those of a
-/// stroke's pieces, and those of the curves a trim measures. Several times
-/// [`MAX_FRAME_EDGES`], as a point need not leave an edge.
-pub const MAX_FRAME_POINTS: usize = 1 << 23;
 /// Pixels the groups of one frame are drawn on. A group's canvas is as
 /// large as what is in it, and each of its masks and its matte is as much
 /// again. This is 256 of them over all of a 2,048 square.
@@ -59,6 +48,24 @@ pub const MAX_FRAME_EDGES: usize = 1 << 20;
 /// high frame took most of a minute; this many rows take under a second.
 /// It is over three thousand shapes as tall as a 4K frame.
 pub const MAX_FRAME_EDGE_ROWS: u64 = 1 << 24;
+/// Shape items walked in one frame, every copy a repeater makes counted
+/// with the items it walks. Repeaters inside repeaters multiply, and a
+/// copy of nothing draws nothing, so the draw and edge limits alone never
+/// end such a walk.
+pub const MAX_FRAME_ITEMS: usize = 250_000;
+/// Curve segments in one frame: those of every path a shape item makes,
+/// of every path a trim measures and of every path a paint draws, and one
+/// for each path a paint lists. A path no paint draws reaches neither the
+/// draw nor the edge limit, and a star of a thousand points is one item.
+pub const MAX_FRAME_SEGMENTS: usize = 1 << 20;
+/// Steps of geometry worked out in one frame: every line point a curve is
+/// cut into, every cut a dash pattern makes, every point of the pieces a
+/// stroke is built from, every stop of a gradient, and every parent a
+/// layer that shows follows. They are counted as they are made, drawn or not: a
+/// level edge is left out of the picture and of the edge limit, and a
+/// mask, a dash or a pen over nothing seen costs as much as one that
+/// shows.
+pub const MAX_FRAME_WORK: usize = 1 << 22;
 
 /// What a file has used so far.
 #[derive(Debug, Default)]
@@ -106,11 +113,13 @@ pub(crate) struct Budget {
     draws: usize,
     edges: usize,
     edge_rows: u64,
-    shapes: usize,
-    curves: usize,
-    points: usize,
     canvas_pixels: u64,
     fill_pixels: u64,
+    items: usize,
+    segments: usize,
+    work: usize,
+    /// Nothing is counted: the caller is the app's own drawing, not a file.
+    unmetered: bool,
 }
 
 impl Budget {
@@ -130,22 +139,33 @@ impl Budget {
         check(self.draws <= MAX_FRAME_DRAWS, "draws in a frame")
     }
 
-    /// `count` shape items, whether or not they draw anything.
-    pub(crate) fn shapes(&mut self, count: usize) -> Result<(), LottieError> {
-        self.shapes = self.shapes.saturating_add(count);
-        check(self.shapes <= MAX_FRAME_SHAPES, "shape items in a frame")
+    pub(crate) fn item(&mut self) -> Result<(), LottieError> {
+        self.items += 1;
+        check(self.items <= MAX_FRAME_ITEMS, "shape items in a frame")
     }
 
-    /// A path of `curves` curves, kept for the paints below it.
-    pub(crate) fn path(&mut self, curves: usize) -> Result<(), LottieError> {
-        self.curves = self.curves.saturating_add(curves).saturating_add(PATH_COST);
-        check(self.curves <= MAX_FRAME_CURVES, "curves in a frame")
+    pub(crate) fn segments(&mut self, count: usize) -> Result<(), LottieError> {
+        self.segments = self.segments.saturating_add(count);
+        check(
+            self.segments <= MAX_FRAME_SEGMENTS,
+            "path segments in a frame",
+        )
     }
 
-    /// `count` points, whether or not they become edges.
-    pub(crate) fn points(&mut self, count: usize) -> Result<(), LottieError> {
-        self.points = self.points.saturating_add(count);
-        check(self.points <= MAX_FRAME_POINTS, "points in a frame")
+    /// A budget that counts nothing, for outlines the app makes itself.
+    pub(crate) fn unmetered() -> Self {
+        Self {
+            unmetered: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn work(&mut self, count: usize) -> Result<(), LottieError> {
+        if self.unmetered {
+            return Ok(());
+        }
+        self.work = self.work.saturating_add(count);
+        check(self.work <= MAX_FRAME_WORK, "geometry in a frame")
     }
 
     /// A group whose items touch `pixels`, drawn with `covers` masks and

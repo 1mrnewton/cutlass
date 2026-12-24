@@ -1,4 +1,5 @@
 CUBE
+Could not save
 Cutlass log.txt
 Cutlass template
 Cutlass template
@@ -14,6 +15,7 @@ OTF
 PNG
 PNG
 Pictures
+Quit Without Saving
 SRT
 Stickers
 Still
@@ -22,5 +24,7 @@ TTC
 TTF
 Template
 Text
+Try Again
 WEBP
 WebP
+Your latest edits are not saved. Quitting now loses them.\n\n{reason}

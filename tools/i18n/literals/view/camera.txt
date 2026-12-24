@@ -7,11 +7,14 @@ Focus
 Focus
 Focus
 Iris
+Iris
 Lens
 Lens
 Lens
 Move
 Move
+Move
+None
 None
 None
 Orbit

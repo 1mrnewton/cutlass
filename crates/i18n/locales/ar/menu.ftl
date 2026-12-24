@@ -7,6 +7,18 @@ menu-edit = تحرير
 # en: f4358b9c
 menu-clip = مقطع
 
+# en: 2f901b01
+menu-timeline = المخطط الزمني
+
+# en: de07d890
+menu-zoom-in = تكبير
+
+# en: 4ba6f735
+menu-zoom-out = تصغير
+
+# en: 76ea1c79
+menu-zoom-fit = ملاءمة العرض
+
 # en: eedf7f1f
 menu-playback = تشغيل
 

@@ -123,3 +123,12 @@ action-speed-curves = 속도 곡선 보기
 
 # en: 4ff9e92f
 action-settings = 설정
+
+# en: aa22ac51
+action-zoom-in = 타임라인 확대
+
+# en: c0a8dddc
+action-zoom-out = 타임라인 축소
+
+# en: 0f716891
+action-zoom-fit = 타임라인 전체 보기

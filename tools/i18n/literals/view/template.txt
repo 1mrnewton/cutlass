@@ -22,6 +22,7 @@ Editable in template
 Every clip is replaced.
 Fill
 Fill together
+Fill together
 First frame
 Fit
 Freeze frames follow new media
@@ -45,6 +46,7 @@ Pre-process
 Pre-processed: the preview plays it from one file.
 Projects
 Remove
+Replace clip {}
 Replace music…
 Replace with {}
 Replace…
@@ -62,6 +64,7 @@ Sound
 Sticker or picture
 Sticker…
 Take this clip out
+Takes
 Takes
 Template
 Template

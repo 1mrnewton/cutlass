@@ -26,6 +26,8 @@ Keep what is outside the shape
 Keep what this mask covers too
 Mask
 Mask settings
+Mask settings
+Mask settings
 Mask text
 Mask{} {}
 Move down

@@ -738,6 +738,7 @@ fn media(world: &mut World<'_>) -> Vec<Request> {
         1 => Request::ReplaceMedia {
             segment_id: clip.id,
             material_id: world.library(),
+            keep: cutlass_session::ReplaceKeep::default(),
         },
         2 => Request::ReplaceMediaEverywhere {
             segment_id: clip.id,

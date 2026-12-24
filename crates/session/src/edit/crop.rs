@@ -67,6 +67,65 @@ fn about(canvas: (f64, f64), media: (f64, f64), point: (f64, f64)) -> Option<Cro
     Crop::window(canvas, media, at)
 }
 
+/// `crop`, made on a picture `old` wide and high, for a picture `new` wide
+/// and high put in its place.
+///
+/// A picture of the same shape takes the crop as it is. One of another
+/// shape takes a window of the shape the crop showed, so the clip covers
+/// what it covered, a canvas it filled for one: as much of the largest such
+/// window as the crop was of its own, about the same middle as the edges
+/// let. The crop's own fractions on another shape would show another shape,
+/// a strip of a tall picture where a wide one filled the canvas. No crop,
+/// one that is not an upright box, and a picture with no size stay as they
+/// are.
+pub(super) fn refit(crop: Crop, old: (f64, f64), new: (f64, f64)) -> Crop {
+    let sized = [old.0, old.1, new.0, new.1]
+        .iter()
+        .all(|size| size.is_finite() && *size > 0.0);
+    if !sized || crop == Crop::default() || (old.0 * new.1 - old.1 * new.0).abs() < 0.5 {
+        return crop;
+    }
+    let near = |one: f64, other: f64| (one - other).abs() <= 1e-9;
+    let upright = near(crop.upper_left_x, crop.lower_left_x)
+        && near(crop.upper_right_x, crop.lower_right_x)
+        && near(crop.upper_left_y, crop.upper_right_y)
+        && near(crop.lower_left_y, crop.lower_right_y);
+    let (left, top) = (crop.upper_left_x, crop.upper_left_y);
+    let (across, down) = (crop.upper_right_x - left, crop.lower_left_y - top);
+    if !upright || across <= 1e-9 || down <= 1e-9 {
+        return crop;
+    }
+    let shown = (across * old.0, down * old.1);
+    let middle = (left + across / 2.0, top + down / 2.0);
+    let (Some(most_old), Some(most_new)) = (
+        Crop::window(shown, old, (0.0, 0.0)),
+        Crop::window(shown, new, (0.0, 0.0)),
+    ) else {
+        return crop;
+    };
+    // How much of the largest window of its shape the crop was.
+    let part = (across / most_old.upper_right_x)
+        .min(down / most_old.lower_left_y)
+        .clamp(0.0, 1.0);
+    if part > 1.0 - 1e-9 {
+        // All of it: the fill of that shape, as Fill frames it.
+        return about(shown, new, middle).unwrap_or(crop);
+    }
+    let (across, down) = (most_new.upper_right_x * part, most_new.lower_left_y * part);
+    let left = (middle.0 - across / 2.0).clamp(0.0, 1.0 - across);
+    let top = (middle.1 - down / 2.0).clamp(0.0, 1.0 - down);
+    Crop {
+        upper_left_x: left,
+        upper_left_y: top,
+        upper_right_x: left + across,
+        upper_right_y: top,
+        lower_left_x: left,
+        lower_left_y: top + down,
+        lower_right_x: left + across,
+        lower_right_y: top + down,
+    }
+}
+
 /// Store the crop quad. Ratio and scale stay as they were. A corner that
 /// is not a number is refused: it would be written as null, and the project
 /// would not open again.

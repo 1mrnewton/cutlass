@@ -14,6 +14,8 @@
 //! [`crate::Snapshot::new`] has no package store, so those frames skip
 //! this pass.
 
+use std::collections::HashSet;
+
 use cutlass_compositor::{ComposeError, Device, Extent, Frame, submit};
 use cutlass_effects::clip_aspect;
 use cutlass_effects::recipe as find_recipe;
@@ -53,9 +55,10 @@ pub(crate) struct StackLayer<'a> {
 
 /// How much of a clip's own work its picture already has. In a transition
 /// each side is cut by its own masks before the mix, so the clip's masks
-/// are not run over the mix again; and when a side has round corners or a
-/// border, each side has its colour work and selection by then too, as
-/// they run under the border.
+/// are not run over the mix again; and when a side has colour work, a
+/// selection, round corners or a border, each side has its colour work
+/// and selection by then too, as they are that clip's alone and run under
+/// the border.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Done {
     Nothing,
@@ -1399,65 +1402,83 @@ fn effect_segments<'a>(
 /// when the clip is a video or photo, whose people it then lights.
 #[must_use]
 pub fn body_bound(draft: &Draft, id: &SegmentId) -> bool {
-    let painted = cutlass_model::PaintLayers::of(draft);
-    let picture = find_segment(draft, id).and_then(|(track_index, index)| {
-        let track = &draft.tracks[track_index];
-        let segment = &track.segments[index];
-        (track.kind == cutlass_model::TrackType::Video
-            && !track.attribute.contains(TrackAttribute::HIDE))
-        .then(|| {
-            (
-                segment.target.clone(),
-                drawn_at((painted.at(track_index, index), track_index, index)),
-            )
-        })
-    });
-    let over = |key: (i32, usize, usize), segment: &Segment| {
-        picture.as_ref().is_some_and(|(clip, drawn)| {
-            if drawn_at(key) <= *drawn {
-                return false;
-            }
-            let (start, end) = (clip.start.0, clip.start.0.saturating_add(clip.duration.0));
-            let (from, to) = (
-                segment.target.start.0,
-                segment
-                    .target
-                    .start
-                    .0
-                    .saturating_add(segment.target.duration.0),
-            );
-            from < end && start < to
-        })
-    };
-    draft
-        .tracks
-        .iter()
-        .enumerate()
-        .filter(|(_, track)| !track.attribute.contains(TrackAttribute::HIDE))
-        .flat_map(|(track_index, track)| {
-            let painted = &painted;
-            track
-                .segments
-                .iter()
-                .enumerate()
-                .map(move |(index, segment)| {
-                    (
-                        (painted.at(track_index, index), track_index, index),
-                        segment,
-                    )
-                })
-        })
-        .any(|(key, segment)| {
-            segment.visible
-                && match segment.bound_clip() {
-                    Some(clip) => &clip == id,
-                    None => over(key, segment),
-                }
-                && is_effect_material(draft, segment)
-                && segment_package_id(draft, segment)
-                    .and_then(find_recipe)
-                    .is_some_and(cutlass_effects::Recipe::reads_subject)
-        })
+    BodyEffects::of(draft).read(id)
+}
+
+/// The visible body effects of a draft, found once to ask about many clips.
+pub(crate) struct BodyEffects<'a> {
+    draft: &'a Draft,
+    painted: cutlass_model::PaintLayers,
+    /// Each with its track and its place there.
+    marks: Vec<(usize, usize, &'a Segment)>,
+}
+
+impl<'a> BodyEffects<'a> {
+    pub(crate) fn of(draft: &'a Draft) -> Self {
+        let pools = &draft.materials;
+        let effects: HashSet<&str> = (pools.effects.iter().map(|item| item.id.as_str()))
+            .chain(pools.video_effects.iter().map(|item| item.id.as_str()))
+            .chain(pools.plugin_effects.iter().map(|item| item.id.as_str()))
+            .collect();
+        let marks: Vec<_> = draft
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, track)| !track.attribute.contains(TrackAttribute::HIDE))
+            .flat_map(|(track_index, track)| {
+                let segments = track.segments.iter().enumerate();
+                segments.map(move |(index, segment)| (track_index, index, segment))
+            })
+            .filter(|(_, _, segment)| {
+                segment.visible
+                    && effects.contains(segment.material_id.as_str())
+                    && is_effect_material(draft, segment)
+                    && segment_package_id(draft, segment)
+                        .and_then(find_recipe)
+                        .is_some_and(cutlass_effects::Recipe::reads_subject)
+            })
+            .collect();
+        let painted = if marks.is_empty() {
+            cutlass_model::PaintLayers::default()
+        } else {
+            cutlass_model::PaintLayers::of(draft)
+        };
+        Self {
+            draft,
+            painted,
+            marks,
+        }
+    }
+
+    /// Whether one of them reads clip `id`'s subject; see [`body_bound`].
+    pub(crate) fn read(&self, id: &SegmentId) -> bool {
+        if self.marks.is_empty() {
+            return false;
+        }
+        let place = |track_index, index| {
+            drawn_at((self.painted.at(track_index, index), track_index, index))
+        };
+        let picture = find_segment(self.draft, id).and_then(|(track_index, index)| {
+            let track = &self.draft.tracks[track_index];
+            (track.kind == cutlass_model::TrackType::Video
+                && !track.attribute.contains(TrackAttribute::HIDE))
+            .then(|| (&track.segments[index].target, place(track_index, index)))
+        });
+        let span = |range: &TimeRange| {
+            let start = range.start.0;
+            (start, start.saturating_add(range.duration.0))
+        };
+        self.marks.iter().any(
+            |&(track_index, index, segment)| match segment.bound_clip() {
+                Some(clip) => &clip == id,
+                None => picture.as_ref().is_some_and(|(clip, drawn)| {
+                    let (start, end) = span(clip);
+                    let (from, to) = span(&segment.target);
+                    place(track_index, index) > *drawn && from < end && start < to
+                }),
+            },
+        )
+    }
 }
 
 fn find_segment(draft: &Draft, id: &SegmentId) -> Option<(usize, usize)> {
@@ -1509,6 +1530,19 @@ fn clip_adjust(
         time,
     );
     (!colour.is_identity()).then_some(colour)
+}
+
+/// Whether the clip has colour work at `time` or a cut-out: the work of
+/// its own, besides its masks, that would otherwise run over a transition's
+/// mix.
+pub(crate) fn has_own_look(
+    draft: &Draft,
+    track_index: usize,
+    segment_index: usize,
+    time: Micros,
+) -> bool {
+    clip_adjust(draft, track_index, segment_index, time).is_some()
+        || clip_has_selection(draft, track_index, segment_index)
 }
 
 fn clip_masks(

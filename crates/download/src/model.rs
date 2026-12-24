@@ -106,6 +106,7 @@ fn fetch_from(
             url: url.to_owned(),
             destination: partial.clone(),
             checksum: Some(checksum),
+            bytes: (model.bytes > 0).then_some(model.bytes),
             priority: Priority::Visible,
         })
         .map_err(|error| failed(error.to_string()))?;
@@ -317,6 +318,19 @@ mod tests {
         let base = mirror.trim_end_matches("/model.nemo");
         let path = fetch_model_from(&model, Some(base), &models, &|| false, &|_| {}).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), body);
+        let _ = std::fs::remove_dir_all(&models);
+    }
+
+    #[test]
+    fn a_longer_file_on_the_mirror_is_refused_for_its_size() {
+        let body = body();
+        let mut longer = body.clone();
+        longer.extend_from_slice(&body);
+        let mirror = serve(longer);
+        let model = model_of(&body, Box::leak(mirror.into_boxed_str()));
+        let models = scratch("mirror-longer");
+        let error = fetch_model_from(&model, None, &models, &|| false, &|_| {}).unwrap_err();
+        assert!(error.contains("not the file's 2500000"), "{error}");
         let _ = std::fs::remove_dir_all(&models);
     }
 

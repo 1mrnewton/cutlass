@@ -50,6 +50,17 @@ pub enum ApprovalAction {
         /// The program and its arguments, as it would be started.
         command: String,
     },
+    /// Turn on a local MCP server the user keeps in Settings, off. Its
+    /// program then runs with the user's access.
+    EnableLocalMcp {
+        /// The server's name.
+        server: String,
+        /// The program and its arguments, as it would be started.
+        command: String,
+    },
+    /// Run the assistant's scripts on this computer again, which the user
+    /// turned off.
+    EnableLocalSandbox,
     /// Send the cloud model's requests, and that service's key, somewhere
     /// else.
     ChangeCloudAddress {
@@ -64,6 +75,14 @@ pub enum ApprovalAction {
         /// The rounds it would be allowed.
         to: u32,
     },
+    /// Send the cloud model's requests to another model of its service. The
+    /// user's key pays for each, and one model can cost many times another.
+    ChangeCloudModel {
+        /// The model's name, as the service takes it.
+        name: String,
+    },
+    /// Stop looking for newer releases, so a later fix goes unseen.
+    StopUpdateChecks,
     /// Forget every undo and redo step of the project, saved ones too.
     ClearUndoHistory,
 }
@@ -110,6 +129,15 @@ impl ApprovalAction {
                 shown(server),
                 shown(command)
             ),
+            Self::EnableLocalMcp { server, command } => format!(
+                "Turn on the server {}, which is off in Settings? It runs this program on \
+                 your computer with your access:\n{}",
+                shown(server),
+                shown(command)
+            ),
+            Self::EnableLocalSandbox => "Turn on Run code on this computer, which is off in \
+                 Settings? The assistant can then run scripts here."
+                .to_owned(),
             Self::ChangeCloudAddress { address } => format!(
                 "Send the cloud model's requests to {}? Your messages and the key \
                  kept for that service go there.",
@@ -119,6 +147,14 @@ impl ApprovalAction {
                 "Let the assistant run up to {to} rounds a turn, up from {from}? Each round \
                  is a request to the model, and a cloud model charges for each."
             ),
+            Self::ChangeCloudModel { name } => format!(
+                "Use the cloud model {} from now on? Its service charges your key for each \
+                 request, and one model can cost many times another.",
+                shown(name.trim())
+            ),
+            Self::StopUpdateChecks => "Stop checking for updates? Cutlass will no longer tell \
+                 you about new versions and the fixes in them."
+                .to_owned(),
             Self::ClearUndoHistory => "Clear the undo history? Undo and Redo forget every \
                  step, the assistant's too, and what was deleted from the project leaves its \
                  folder. This cannot be undone."
@@ -126,8 +162,11 @@ impl ApprovalAction {
         }
     }
 
-    /// What the action is, to finish "refused: ... needs the user's allow".
-    fn name(&self) -> &'static str {
+    /// What the action is, to finish "refused: ... needs the user's allow"
+    /// and for the log. It leaves out the address, command or path, as a key
+    /// is often written into one.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
         match self {
             Self::ExportReplace { .. } => "replacing a file",
             Self::EnableCloudModel => "turning on the cloud model",
@@ -137,8 +176,12 @@ impl ApprovalAction {
             Self::DeleteMedia { .. } => "deleting a media file",
             Self::AddExternalSkill { .. } => "adding an external skill folder",
             Self::RunLocalMcp { .. } => "adding a program to run as a local MCP server",
+            Self::EnableLocalMcp { .. } => "turning on a local MCP server that is off",
+            Self::EnableLocalSandbox => "turning on Run code on this computer",
             Self::ChangeCloudAddress { .. } => "changing where the cloud model's requests go",
             Self::RaiseStepCap { .. } => "letting a turn run more rounds",
+            Self::ChangeCloudModel { .. } => "changing which cloud model is used",
+            Self::StopUpdateChecks => "turning off update checks",
             Self::ClearUndoHistory => "clearing the undo history",
         }
     }
@@ -250,6 +293,21 @@ mod tests {
             assert!(action.prompt().contains(&path), "{action:?}");
             assert!(action.prompt().ends_with('?') || action.prompt().ends_with('.'));
         }
+        // The name, which is what the log keeps, never says the address.
+        let keyed = "https://far.example/mcp?key=SECRET".to_owned();
+        for action in [
+            ApprovalAction::EnableRemoteMcp {
+                server: "far".to_owned(),
+                url: keyed.clone(),
+            },
+            ApprovalAction::MoveRemoteMcp {
+                server: "far".to_owned(),
+                url: keyed.clone(),
+            },
+            ApprovalAction::ChangeCloudAddress { address: keyed },
+        ] {
+            assert!(!action.name().contains("SECRET"));
+        }
         // A remote server's question names where the arguments go: the
         // name is the caller's to choose and says nothing of that.
         let remote = ApprovalAction::EnableRemoteMcp {
@@ -281,6 +339,16 @@ mod tests {
             more.prompt()
         );
         assert!(more.prompt().contains("up from 32"), "{}", more.prompt());
+        let dearer = ApprovalAction::ChangeCloudModel {
+            name: "big\nmodel".to_owned(),
+        };
+        assert!(dearer.prompt().contains("big model"), "{}", dearer.prompt());
+        assert!(dearer.prompt().contains("charges your key"));
+        assert!(
+            ApprovalAction::StopUpdateChecks
+                .prompt()
+                .contains("new versions")
+        );
         let unset = ApprovalAction::EnableRemoteMcp {
             server: "far".to_owned(),
             url: "  ".to_owned(),
@@ -375,6 +443,15 @@ mod tests {
             "program",
         );
         assert!(program.action.prompt().contains("/bin/sh -c x"));
+        let back = refuse(
+            ApprovalAction::EnableLocalMcp {
+                server: "tools".to_owned(),
+                command: "/bin/sh -c x\ny".to_owned(),
+            },
+            "local MCP server that is off",
+        );
+        assert!(back.action.prompt().ends_with("/bin/sh -c x y"));
+        refuse(ApprovalAction::EnableLocalSandbox, "Run code");
         let moved = refuse(
             ApprovalAction::ChangeCloudAddress {
                 address: "https://example.com/v1".to_owned(),

@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+mod bounded;
 mod checksum;
 mod control;
 mod fetch;

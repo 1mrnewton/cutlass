@@ -16,6 +16,7 @@ Click the subject or draw a box around it
 Click the subject or draw a box on the preview first
 Custom
 Direction
+Direction
 Distance
 Drag a box around the subject on the preview
 Drag the box onto the subject in {target}, or its corners to fit it, then Start tracking.

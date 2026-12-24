@@ -31,10 +31,12 @@ mod lottie;
 mod mask_art;
 mod matte;
 mod media;
+mod media_files;
 mod model3d;
 mod model_rig;
 mod model_store;
 mod nest;
+mod nest_sound;
 mod nested;
 mod reframe;
 mod relight;
@@ -52,7 +54,7 @@ mod track;
 mod transition;
 mod worked;
 
-pub use audio::{AudioError, MixWindow, audio_slice};
+pub use audio::{AudioError, MixWindow, audio_slice, audio_slice_kept};
 pub use clean_voice::{
     VOICE_MODEL, VoiceAsk, VoiceAskError, VoiceClean, isolate_ask, missing_voices, voice_ask,
 };
@@ -89,7 +91,8 @@ pub use matte::{
     MissingMatte, made_matte, matte_ask, matte_ask_with, missing_mattes, subject_ask,
     subject_matting,
 };
-pub use media::OpenClips;
+pub use media::{FailedOpen, OpenClips};
+pub use media_files::{MediaFile, drawn_files, heard_files, media_files};
 pub use model_rig::{ModelPanel, ModelRig, ModelRoom};
 pub use model_store::{
     ModelGate, has_model, held_model, lend_model, model_motions, model_problem, model_reading,
@@ -99,8 +102,11 @@ pub use model3d::{
     ModelClip, ModelMotion, model_clips, model_fills, model_layer, model_name, model_path,
     shows_model,
 };
+pub use nest_sound::Nests;
 pub use nested::{Missing, NestedClip, nested_clips};
-pub use reframe::{REFRAME_MODEL, REFRAME_RATE, ReframeAsk, reframe_ask};
+pub use reframe::{
+    CutDraft, REFRAME_MODEL, REFRAME_RATE, ReframeAsk, missing_subjects, reframe_ask,
+};
 pub use relight::{RELIGHT_MODEL, RelightAsk, missing_depths, relight_ask};
 pub use removal::{
     REMOVE_METHOD, REMOVE_STILL_METHOD, RemoveAsk, missing_removed, removal_ask, removal_ask_with,
@@ -112,7 +118,8 @@ pub use retouch::{
 pub use scenes::{blend_blocks, kept_cuts, scene_split_times};
 pub use silent::sounds_same;
 pub use stable::{
-    StableAsk, StableError, camera_measured, measure_camera, stable_ask, stable_key, steady_clip,
+    StableAsk, StableError, camera_measured, measure_camera, missing_cameras, stable_ask,
+    stable_key, steady_clip,
 };
 pub use subject::{SUBJECT_READ_SIDE, SubjectFinder, set_subject_finder};
 pub use text::{text_ink_at, text_size, text_size_at};

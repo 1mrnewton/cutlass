@@ -48,7 +48,7 @@ fn main() -> Result<(), String> {
     let started = Instant::now();
     let mut stages = WhisperStages::default();
     let heard = model
-        .recognize_timed(&pcm, &mut stages)
+        .recognize_timed(&pcm, &mut stages, &|| false)
         .map_err(|error| format!("{error:?}"))?;
     let run = started.elapsed().as_secs_f64();
     let words: Vec<serde_json::Value> = heard

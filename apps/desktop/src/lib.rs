@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 pub mod assistant;
+mod awake;
 pub mod cli;
 pub mod cloud;
 mod dialogs;
@@ -17,16 +18,20 @@ pub mod mcp;
 pub mod mcp_servers;
 pub mod menu;
 pub mod menubar;
+pub mod open_files;
 mod plain_path;
 mod readers;
 pub mod sandbox;
 
+#[cfg(test)]
+mod hevc_export;
 #[cfg(test)]
 mod open_movie;
 pub mod shell;
 pub mod tokens;
 pub mod ui;
 pub mod ui_fonts;
+pub mod unseen;
 pub mod view;
 pub mod widgets;
 pub mod window;
@@ -131,32 +136,54 @@ pub fn register_codecs_with(
 
 /// The user's settings at `path`, or the defaults.
 ///
-/// A missing file is the defaults. A file that cannot be read is logged,
-/// left as it was, and the defaults are used.
+/// As [`load_settings_file`].
 #[must_use]
 pub fn load_settings(path: &Path) -> cutlass_settings::Settings {
     load_settings_file(path).settings
 }
 
-/// As [`load_settings`], with the generation a later save sends. A file
-/// that cannot be read gives generation `u64::MAX`, so a save leaves it as
-/// it was.
+/// The user's settings at `path` with the generation a later save sends.
+/// A missing file is the defaults. A damaged one is moved aside, so what is
+/// changed from now on is kept. One the disk refuses is logged and left as
+/// it was: the defaults come with generation `u64::MAX`, which no save takes.
 #[must_use]
 pub fn load_settings_file(path: &Path) -> cutlass_settings::Loaded {
-    match cutlass_settings::load(path) {
-        Ok(loaded) => loaded,
-        Err(cutlass_settings::SettingsError::Missing { .. }) => cutlass_settings::Loaded {
-            generation: 0,
-            settings: cutlass_settings::Settings::default(),
-        },
+    open_settings_file(path).loaded
+}
+
+/// As [`load_settings_file`], with where a damaged file was moved to.
+pub(crate) fn open_settings_file(path: &Path) -> cutlass_settings::Opened {
+    match cutlass_settings::open(path) {
+        Ok(opened) => {
+            if let Some(aside) = &opened.set_aside {
+                cutlass_logger::warn!(
+                    "{} did not read; it is kept as {}",
+                    path.display(),
+                    aside.display()
+                );
+            }
+            opened
+        }
         Err(error) => {
             cutlass_logger::warn!("{error}");
-            cutlass_settings::Loaded {
-                generation: u64::MAX,
-                settings: cutlass_settings::Settings::default(),
+            cutlass_settings::Opened {
+                loaded: cutlass_settings::Loaded {
+                    generation: u64::MAX,
+                    settings: cutlass_settings::Settings::default(),
+                },
+                set_aside: None,
             }
         }
     }
+}
+
+/// What the window says when its settings file was damaged.
+pub(crate) fn settings_note(aside: &Path) -> String {
+    format!(
+        "Your settings file was damaged, so some settings are back to how they came. \
+         The old file is kept as {}.",
+        aside.display()
+    )
 }
 
 /// Open the process log before the window, record panics in it, and say
@@ -181,6 +208,9 @@ pub fn boot(log_directory: Option<&Path>) -> Result<PathBuf, cutlass_logger::Ini
         std::env::consts::OS,
         std::env::consts::ARCH,
     );
+    if let Some((was, now)) = open_files::raise() {
+        cutlass_logger::info!("open files allowed raised from {was} to {now}");
+    }
     opened
 }
 
@@ -602,11 +632,14 @@ mod tests {
         let loaded = super::load_settings(&path);
         assert!(!loaded.hardware.decode);
         assert!(loaded.hardware.encode);
+        // A file that does not read: the defaults, and where it was moved.
         std::fs::write(&path, "{").expect("write");
+        let mut loaded = super::load_settings(&path);
         assert_eq!(
-            super::load_settings(&path),
-            cutlass_settings::Settings::default()
+            loaded.set_aside.take(),
+            Some(dir.join("settings.json.damaged"))
         );
+        assert_eq!(loaded, cutlass_settings::Settings::default());
         std::fs::remove_dir_all(&dir).expect("clean");
     }
 

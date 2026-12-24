@@ -123,3 +123,12 @@ action-speed-curves = Mostra la curva di velocità
 
 # en: 4ff9e92f
 action-settings = Impostazioni
+
+# en: aa22ac51
+action-zoom-in = Ingrandisci la timeline
+
+# en: c0a8dddc
+action-zoom-out = Riduci la timeline
+
+# en: 0f716891
+action-zoom-fit = Adatta la timeline

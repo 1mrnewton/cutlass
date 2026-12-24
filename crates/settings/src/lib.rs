@@ -16,7 +16,7 @@
 mod file;
 mod shortcuts;
 
-pub use file::{Loaded, SettingsError, load, save};
+pub use file::{Loaded, Opened, SettingsError, load, open, save};
 pub use shortcuts::{ACTIONS, Shortcut, action_label, default_keys, keys_label, keys_words};
 
 use serde::{Deserialize, Serialize};
@@ -92,6 +92,11 @@ pub struct Settings {
     pub speech: Speech,
     #[serde(default)]
     pub voice: VoiceChoice,
+    /// Where a settings file that did not read was moved to. [`open`]
+    /// writes it, whichever program found the file, and a window takes it
+    /// out once it has told the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_aside: Option<std::path::PathBuf>,
     /// Keys this file does not name.
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
@@ -117,6 +122,7 @@ impl Default for Settings {
             updates: Updates::default(),
             speech: Speech::default(),
             voice: VoiceChoice::default(),
+            set_aside: None,
             rest: Map::new(),
         }
     }

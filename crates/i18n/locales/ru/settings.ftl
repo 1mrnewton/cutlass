@@ -220,6 +220,9 @@ settings-remove = Убрать
 # en: a1733440
 settings-server-add = Добавить сервер
 
+# en: a9de2362
+settings-server-use = Использовать этот сервер
+
 # en: d01c5e56
 settings-skills = Папки навыков
 

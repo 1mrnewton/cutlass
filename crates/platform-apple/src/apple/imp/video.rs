@@ -1648,9 +1648,15 @@ fn buffer_color(image: *mut std::ffi::c_void) -> (ColorPrimaries, Transfer) {
 
 fn attachment(image: *mut std::ffi::c_void, key: *const std::ffi::c_void) -> Option<Cf> {
     // SAFETY: callers pass a live `CVPixelBuffer` and a constant key. A null
-    // mode pointer is allowed. The result is owned (Copy rule) and goes to
-    // `Cf`.
-    Cf::from_owned(unsafe { sys::CVBufferCopyAttachment(image, key, ptr::null_mut()) })
+    // mode pointer is allowed. The result is borrowed from the buffer (Get
+    // rule), which nothing else changes while the caller reads its tags.
+    let held = unsafe { sys::CVBufferGetAttachment(image, key, ptr::null_mut()) };
+    if held.is_null() {
+        return None;
+    }
+    // SAFETY: `held` is a live CF object, as above. The retain taken here is
+    // the one `Cf` releases.
+    Cf::from_owned(unsafe { sys::CFRetain(held) }.cast_mut())
 }
 
 fn same(tag: &Cf, name: *const std::ffi::c_void) -> bool {
@@ -2129,7 +2135,9 @@ fn hevc_config(format: *const std::ffi::c_void) -> Result<Vec<u8>, CodecError> {
         };
         nals.push(bytes);
     }
-    nal::write_hevc_envelope(&nals)
+    // A real `hvcC`: the file writers store these bytes as they are, and
+    // no other player reads the private envelope.
+    nal::write_hevc_config(&nals)
 }
 
 fn parameter_set(format: *const std::ffi::c_void, index: usize, h264: bool) -> Option<Vec<u8>> {
@@ -2282,6 +2290,22 @@ mod tests {
         assert_eq!(&packet[..3], &[0, 0, 1]);
         assert_eq!(access_unit(CodecId::H264, &packet).unwrap(), packet);
         assert_eq!(in_band_config(CodecId::H264, &packet).unwrap(), None);
+    }
+
+    /// The encoder's HEVC configuration is the record a file holds as its
+    /// `hvcC`, the three kinds of parameter set in it, and not the private
+    /// envelope, which only this app reads.
+    #[test]
+    fn an_hevc_config_is_a_real_hvcc() {
+        let Some((_, config)) = encoded(CodecId::Hevc, 2) else {
+            return;
+        };
+        assert!(!config.starts_with(nal::HEVC_ENVELOPE));
+        assert_eq!(config[0], 1, "configurationVersion");
+        let sets = nal::hevc_config(&config).expect("a strict hvcC parse");
+        assert_eq!(sets.length_size, 4);
+        let kinds: Vec<_> = sets.nals.iter().map(|set| nal::hevc_type(set)).collect();
+        assert_eq!(kinds, [Some(32), Some(33), Some(34)]);
     }
 
     fn encoded(codec: CodecId, frames: i64) -> Option<(Vec<Packet>, Vec<u8>)> {
@@ -2741,6 +2765,51 @@ mod tests {
         assert_eq!(tagged(Some(bt2020)), (ColorMatrix::Bt2020, 9));
         assert_eq!(tagged(Some(bt709)), (ColorMatrix::Bt709, 1));
         assert_eq!(tagged(None), (ColorMatrix::Unspecified, 2));
+    }
+
+    #[test]
+    fn an_attachment_outlives_the_buffer_it_was_read_from() {
+        // Long enough to be a real object and not a tagged pointer.
+        let text = "a colour name this long is kept on the heap";
+        let mut raw = ptr::null_mut();
+        // SAFETY: plain sizes and format, no attributes, and a live out
+        // pointer. The buffer is owned (Create rule) and goes to `Cf`.
+        let status = unsafe {
+            sys::CVPixelBufferCreate(ptr::null(), 64, 48, sys::NV12, ptr::null(), &mut raw)
+        };
+        assert_eq!(status, 0);
+        let buffer = Cf::from_owned(raw).expect("buffer");
+        let name = cf::string(text).expect("name");
+        // SAFETY: CoreVideo's constant key, set at load.
+        let key = unsafe { sys::kCVImageBufferYCbCrMatrixKey };
+        // SAFETY: a live buffer and value, a constant key, and mode 1,
+        // `kCVAttachmentMode_ShouldPropagate`.
+        unsafe { sys::CVBufferSetAttachment(buffer.as_mut(), key, name.as_ptr(), 1) };
+        drop(name);
+        let first = attachment(buffer.as_mut(), key).expect("attachment");
+        drop(attachment(buffer.as_mut(), key));
+        drop(buffer);
+        let again = cf::string(text).expect("name");
+        assert!(same(&first, again.as_ptr()));
+    }
+
+    /// The app is offered for macOS 11. A call that system does not have is
+    /// bound when it is first made, and the app is killed there.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn nothing_links_the_attachment_calls_macos_11_lacks() {
+        let program = std::fs::read(std::env::current_exe().expect("path")).expect("program");
+        // Put together here, so the names looked for are not in the program.
+        let names = |verb: &str| ["_CVBuffer", verb, "Attachment"].concat();
+        let links = |name: String| {
+            program
+                .windows(name.len())
+                .any(|part| part == name.as_bytes())
+        };
+        assert!(links(names("Get")), "the program's imports were not read");
+        for verb in ["Copy", "Has"] {
+            assert!(!links(names(verb)), "{verb}");
+        }
     }
 
     #[test]

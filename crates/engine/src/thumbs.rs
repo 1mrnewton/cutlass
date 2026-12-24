@@ -139,6 +139,8 @@ struct State {
     /// The last picture the worker made, where a run goes on from.
     last: Option<ThumbKey>,
     paused: bool,
+    /// The worker closes the files it has open.
+    let_go: bool,
     closed: bool,
 }
 
@@ -286,6 +288,16 @@ impl Thumbnails {
         self.shared.wake.notify_all();
     }
 
+    /// Drop the asks and close the files the worker keeps open for the
+    /// next one, as when their project closes. The thumbnails stay.
+    pub fn close_files(&self) {
+        let mut state = self.shared.lock();
+        state.wanted.clear();
+        state.let_go = true;
+        drop(state);
+        self.shared.wake.notify_all();
+    }
+
     /// The upright picture size of `path`, once the worker has opened it.
     #[must_use]
     pub fn shape(&self, path: &Path) -> Option<(u32, u32)> {
@@ -326,6 +338,12 @@ fn work(
             loop {
                 if state.closed {
                     return;
+                }
+                if std::mem::take(&mut state.let_go) {
+                    drop(state);
+                    open.clear();
+                    state = shared.lock();
+                    continue;
                 }
                 let held = &mut *state;
                 if !held.paused

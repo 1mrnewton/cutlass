@@ -218,7 +218,7 @@ impl<'t> Field<'t> {
             }
         };
         let width = self.width.unwrap_or_else(|| ui.available_width());
-        let (rect, boxed) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+        let (rect, boxed) = ui.allocate_exact_size(vec2(width, height), Sense::CLICK);
         self.draw(ui, id, rect, boxed, row)
     }
 
@@ -229,7 +229,7 @@ impl<'t> Field<'t> {
             None => ui.next_auto_id().with("cutlass-field"),
         };
         let row = ui.fonts_mut(|fonts| fonts.row_height(&FontId::proportional(self.text_size)));
-        let boxed = ui.interact(rect, id.with("box"), Sense::click());
+        let boxed = ui.interact(rect, id.with("box"), Sense::CLICK);
         self.draw(ui, id, rect, boxed, row)
     }
 
@@ -298,7 +298,7 @@ impl<'t> Field<'t> {
                 egui::pos2(inner.left() + lead_width + lead_gap * 0.5, rect.bottom()),
             );
             let handle = ui
-                .interact(hit, id.with("scrub"), Sense::drag())
+                .interact(hit, id.with("scrub"), Sense::DRAG)
                 .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
             if handle.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);

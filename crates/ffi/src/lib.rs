@@ -684,6 +684,10 @@ impl PhoneHost {
             Request::ReplaceMedia {
                 segment_id: segment_id.clone(),
                 material_id: cutlass_model::MaterialId::new(id),
+                // A phone measures a camera path, a subject or an enhanced
+                // copy only when the user turns one on, so those settings
+                // do not pass to a file they were never worked out for.
+                keep: cutlass_session::ReplaceKeep::Framing,
             },
         ];
         if let Err(error) = self.apply(self.revision(), &requests) {

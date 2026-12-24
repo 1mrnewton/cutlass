@@ -53,6 +53,9 @@ pub const ACTIONS: &[(&str, &str)] = &[
     ("angle_7", "Show angle 7"),
     ("angle_8", "Show angle 8"),
     ("angle_9", "Show angle 9"),
+    ("zoom_in", "Zoom in on the timeline"),
+    ("zoom_out", "Zoom out of the timeline"),
+    ("zoom_fit", "Fit the timeline"),
     ("settings", "Settings"),
 ];
 
@@ -107,6 +110,9 @@ pub fn default_keys(action: &str) -> Option<&'static str> {
         "angle_7" => "7",
         "angle_8" => "8",
         "angle_9" => "9",
+        "zoom_in" => "primary+plus",
+        "zoom_out" => "primary+minus",
+        "zoom_fit" => "primary+0",
         "settings" => "primary+comma",
         _ => return None,
     })
@@ -160,6 +166,8 @@ pub fn keys_label(keys: &str, mac: bool) -> String {
         "delete" => if mac { "⌫" } else { "Delete" }.to_owned(),
         "comma" => ",".to_owned(),
         "period" => ".".to_owned(),
+        "plus" => "+".to_owned(),
+        "minus" => "-".to_owned(),
         other => other.to_uppercase(),
     };
     out.push_str(&key);
@@ -199,6 +207,8 @@ pub fn keys_words(keys: &str, mac: bool) -> String {
         "delete" => "Delete".to_owned(),
         "comma" => ",".to_owned(),
         "period" => ".".to_owned(),
+        "plus" => "+".to_owned(),
+        "minus" => "-".to_owned(),
         other => other.to_uppercase(),
     };
     out.push_str(&key);
@@ -372,6 +382,9 @@ mod tests {
         assert_eq!(keys_label("space", false), "Space");
         assert_eq!(keys_label("shift+delete", true), "⇧⌫");
         assert_eq!(keys_label("primary+comma", true), "⌘,");
+        assert_eq!(keys_label("primary+plus", true), "⌘+");
+        assert_eq!(keys_label("primary+minus", false), "Ctrl+-");
+        assert_eq!(super::keys_words("primary+plus", true), "Cmd++");
         assert_eq!(keys_label("", true), "");
     }
 

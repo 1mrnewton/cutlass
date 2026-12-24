@@ -416,13 +416,20 @@ fn a_reader_is_told_where_things_are_drawn() {
             let drawn = text.visual_bounding_rect();
             let named: Vec<_> = harness
                 .query_all_by_label(words)
-                .filter(|node| node.accesskit_node().role() == Role::Button)
+                .filter(|node| {
+                    let role = node.accesskit_node().role();
+                    matches!(role, Role::Button | Role::RadioButton)
+                })
+                .map(|node| node.rect())
                 .collect();
-            if let ([node], [_]) = (named.as_slice(), all_of(harness, words).as_slice()) {
-                let told = node.rect();
+            // A control with a picture alone may have the same name, as a
+            // text lane's and the library's Text tab do.
+            if !named.is_empty() && all_of(harness, words).len() == 1 {
                 assert!(
-                    told.expand(3.0).contains(drawn.center()),
-                    "{words} is drawn at {drawn:?} and told to be at {told:?}"
+                    named
+                        .iter()
+                        .any(|told| told.expand(3.0).contains(drawn.center())),
+                    "{words} is drawn at {drawn:?} and told to be at {named:?}"
                 );
                 held += 1;
             }

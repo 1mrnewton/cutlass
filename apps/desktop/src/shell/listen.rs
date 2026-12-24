@@ -85,7 +85,9 @@ impl Shell {
     }
 
     /// Run the calls other hosts sent. A call that needs the user's allow
-    /// is refused, as no one is asked for it here. True when one ran.
+    /// is refused, as no one is asked for it here. One that waits on
+    /// another program is answered from its own thread once it is done.
+    /// True when one ran.
     pub fn serve_forwarded(&mut self) -> bool {
         let Some(waiting) = self.socket.as_ref().map(ProjectSocket::take) else {
             return false;
@@ -95,6 +97,11 @@ impl Shell {
             // Its caller gave up while the calls ahead of it ran, and
             // takes it not to have run.
             if forwarded.caller_left() {
+                continue;
+            }
+            if self.runs_outside(&forwarded.call) {
+                let (call, left) = (forwarded.call.clone(), forwarded.left());
+                self.run_outside_tool(call, left, move |outcome| forwarded.answer(outcome));
                 continue;
             }
             let run = self.run_agent_tool(&forwarded.call, &[]);

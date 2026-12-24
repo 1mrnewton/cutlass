@@ -3,17 +3,96 @@
 //! written to the project's `Resources/video_stable` by the job, and the
 //! preview draws the clip steadied as soon as it lands. Changing the level
 //! of a measured clip plans again without measuring.
+//!
+//! A clip steadied some other way, by the assistant, over `cutlass mcp` or in
+//! a project made on another machine, and one whose path no longer fits, as
+//! when the project's frame rate or the file changed, is measured by
+//! [`Shell::sweep_cameras`] once no job runs.
 
-use cutlass_eval::{StableError, camera_measured, stable_ask, steady_clip};
+use std::path::{Path, PathBuf};
+
+use cutlass_eval::{
+    StableAsk, StableError, camera_measured, missing_cameras, stable_ask, stable_key, steady_clip,
+};
 use cutlass_model::{MaterialRef, SegmentId};
 use cutlass_session::Request;
 
+use super::unmade::Maker;
 use super::{Landing, Shell, ShellError};
+use crate::jobs::Progress;
 
 /// The job's label, which the inspector looks for to show its progress.
 pub(crate) const STABILIZE_JOB: &str = "Stabilize";
 
+/// The key a clip whose job failed is remembered by, so a sweep does not
+/// start it again.
+pub(super) fn failure_key(ask: &StableAsk) -> String {
+    format!("camera {:?}", stable_key(ask))
+}
+
+impl Maker {
+    /// Measure `ask`'s camera into the project.
+    pub(super) fn camera(
+        &self,
+        ask: &StableAsk,
+        progress: &Progress,
+    ) -> Result<(), Option<String>> {
+        progress.stage("Processing");
+        steady_clip(&self.readers, ask, &self.root, &mut |done| {
+            progress.fraction(done);
+            !progress.cancelled()
+        })
+        .map_err(|error| match error {
+            StableError::Stopped => None,
+            error => Some(error.to_string()),
+        })
+    }
+}
+
 impl Shell {
+    /// Start measuring the first steadied clip the project has no path for,
+    /// as [`Self::sweep_mattes`] does for mattes, which it is called from
+    /// once nothing else is missing. One that failed is not tried again.
+    pub(super) fn sweep_cameras(&mut self, root: &Path) {
+        let Some(ask) = self.draft().and_then(|draft| {
+            missing_cameras(draft, root, None)
+                .into_iter()
+                .map(|missing| missing.ask)
+                .find(|ask| !self.matte_failed.contains(&failure_key(ask)))
+        }) else {
+            return;
+        };
+        let tried = failure_key(&ask);
+        if let Err(error) = self.start_camera(root.to_path_buf(), ask) {
+            self.matte_failed.insert(tried);
+            cutlass_logger::warn!("{STABILIZE_JOB}: {error}");
+        }
+    }
+
+    /// Measure `ask`'s camera on a job, which redraws the preview when it
+    /// lands.
+    fn start_camera(&mut self, root: PathBuf, ask: StableAsk) -> Result<(), ShellError> {
+        let tried = failure_key(&ask);
+        let maker = self.maker(root);
+        self.start_job(STABILIZE_JOB, move |progress| {
+            let measured = maker.camera(&ask, progress);
+            let landing: Landing = Box::new(move |shell: &mut Shell| match measured {
+                Ok(()) => {
+                    shell.redraw_preview();
+                    Ok(())
+                }
+                Err(None) => Ok(()),
+                Err(Some(reason)) => {
+                    shell.matte_failed.insert(tried);
+                    Err(ShellError::Unavailable(format!(
+                        "the clip could not be steadied: {reason}"
+                    )))
+                }
+            });
+            landing
+        })
+    }
+
     /// The selected clip, when it is a movie that can be steadied.
     fn stable_segment(&self) -> Result<SegmentId, ShellError> {
         let segment_id = self.picture_segment("only a video clip can be steadied")?;
@@ -47,29 +126,7 @@ impl Shell {
             let ask = stable_ask(self.session_draft()?, Some(&root), &segment_id)
                 .map_err(|error| ShellError::Unavailable(error.to_string()))?;
             if !camera_measured(&root, &ask) {
-                let readers = self.readers.clone();
-                self.start_job(STABILIZE_JOB, move |progress| {
-                    progress.stage("Processing");
-                    let measured = steady_clip(&readers, &ask, &root, &mut |done| {
-                        progress.fraction(done);
-                        !progress.cancelled()
-                    })
-                    .map_err(|error| match error {
-                        StableError::Stopped => None,
-                        error => Some(error.to_string()),
-                    });
-                    let landing: Landing = Box::new(move |shell: &mut Shell| match measured {
-                        Ok(()) => {
-                            shell.redraw_preview();
-                            Ok(())
-                        }
-                        Err(None) => Ok(()),
-                        Err(Some(reason)) => Err(ShellError::Unavailable(format!(
-                            "the clip could not be steadied: {reason}"
-                        ))),
-                    });
-                    landing
-                })?;
+                self.start_camera(root, ask)?;
             }
         }
         self.apply(Request::SetStable {

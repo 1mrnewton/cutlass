@@ -6,6 +6,7 @@ Adjustment
 All
 Camera
 Camera
+Check the project before you go on.
 Clip
 Could not save: {error}
 Cutlass did not close last time; this is the project as it was last saved
@@ -19,18 +20,22 @@ Getting the speech model ready on this device, the first time only
 Import
 Imported {name}
 LUT
+Left out of the project, and left as it is on disk: {files}.
 Link
 Linked to {name}
 Linked {n} materials to {name}
 Listening
 Loading the speech model
 Looking for cuts
+Lost, and started empty: {files}. What was left is kept beside each, ending in .damaged.
 MPEG-2 cannot carry this export: {error}
 MPEG-2 cannot carry {width}×{height} at {}: {what}
 Moved {name} to {place}
+Part of this project was damaged.
 Preset {}
 Re-run captions
 Re-run captions
+Read from the last good copy: {files}.
 Replace
 Replaced with {name}
 Resources
@@ -231,6 +236,7 @@ the playhead is not a frame
 the playhead is not a frame
 the playhead is not a frame
 the playhead is not a frame
+the presets were not saved: the file they are kept in could not be read: {error}
 the presets were not saved: {error}
 the project resources are full
 the ruler click missed the timeline

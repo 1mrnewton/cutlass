@@ -824,3 +824,185 @@ fn a_body_effect_in_a_group_lacks_its_subject_until_it_is_made() {
     fs::remove_file(root.join("walk.png")).unwrap();
     assert!(missing_mattes(&draft, root, None).is_empty());
 }
+
+#[test]
+fn looking_for_missing_mattes_does_not_go_through_the_draft_for_every_clip() {
+    let (temp, plain) = project(None);
+    // An effect that reads no subject, over two thousand clips.
+    let mut draft = bound(plain, "recipe/film-grain");
+    let clip = draft.tracks[0].segments[0].clone();
+    draft.tracks[0].segments = (0..2_000)
+        .map(|at| {
+            let mut next = clip.clone();
+            next.id = format!("v{at}").into();
+            next.target = TimeRange::new(at * 100_000, 100_000);
+            next
+        })
+        .collect();
+    let best = |run: &dyn Fn() -> bool| {
+        (0..3)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                assert!(run());
+                start.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let swept = best(&|| missing_mattes(&draft, &temp.0, None).is_empty());
+    let each = best(&|| {
+        let mut clips = draft.tracks[0].segments.iter();
+        !clips.any(|clip| crate::effect::body_bound(&draft, &clip.id))
+    });
+    assert!(swept * 4 < each, "{swept:?} is not a quarter of {each:?}");
+}
+
+#[test]
+fn every_clip_a_body_effect_lights_is_missing_its_matte_and_no_other() {
+    let (temp, plain) = project(None);
+    let mut draft = free(plain, "recipe/neon-outline");
+    // The effect runs from 2 s to 3 s: over the first clip and the second,
+    // and not the third.
+    let clip = draft.tracks[1].segments[0].clone();
+    draft.tracks[1].segments = [(0, 2_500_000), (2_500_000, 1_000_000), (3_500_000, 500_000)]
+        .into_iter()
+        .enumerate()
+        .map(|(at, (start, duration))| {
+            let mut next = clip.clone();
+            next.id = format!("v{at}").into();
+            next.target = TimeRange::new(start, duration);
+            next.source_range = Some(TimeRange::new(start, duration));
+            next
+        })
+        .collect();
+    let missing: Vec<_> = missing_mattes(&draft, &temp.0, None)
+        .into_iter()
+        .map(|missing| (missing.segment_id, missing.body))
+        .collect();
+    assert_eq!(missing, [("v0".into(), true), ("v1".into(), true)]);
+    for (id, lit) in [("v0", true), ("v1", true), ("v2", false)] {
+        assert_eq!(crate::effect::body_bound(&draft, &id.into()), lit, "{id}");
+    }
+}
+
+thread_local! {
+    static OPENS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+}
+
+/// [`stills`] that keeps the files this thread opens in [`OPENS`].
+fn counted_stills() -> ReaderFactory {
+    fn open(path: &Path) -> Result<Box<dyn Demux>, OpenError> {
+        OPENS.with_borrow_mut(|opens| opens.push(path.to_path_buf()));
+        open_still(path)
+    }
+    let mut factory = ReaderFactory::new();
+    factory.register_container(
+        |header: &[u8]| -> ProbeResult { StillProbe.probe(header) },
+        open,
+    );
+    cutlass_png::register_decoders(factory.decoders_mut());
+    factory
+}
+
+/// The files opened since the last time, each once.
+fn opened_files() -> Vec<PathBuf> {
+    let mut files = OPENS.take();
+    files.sort();
+    files.dedup();
+    files
+}
+
+/// `draft` at 2.5 s as `clips` draw it at `revision`, and the files opened
+/// for it.
+fn drawn_at(
+    clips: &mut OpenClips,
+    readers: &ReaderFactory,
+    draft: &Draft,
+    root: &Path,
+    revision: u64,
+) -> (Vec<u8>, Vec<PathBuf>) {
+    OPENS.take();
+    let frame = frame_in(
+        &Snapshot::new(draft),
+        Micros(2_500_000),
+        &mut SoftwareDevice::new(),
+        readers,
+        clips,
+        revision,
+        Some(root),
+    )
+    .unwrap();
+    (frame.rgba, opened_files())
+}
+
+/// Each step of a held slider is a revision: the matte was opened, sought
+/// and decoded again for every one, on the window's thread.
+#[test]
+fn a_matte_stays_open_from_one_revision_to_the_next_until_it_changes() {
+    let (temp, mut draft) = project(Some(&Matting::auto()));
+    let file = keep_matte(&temp, &draft);
+    let (readers, mut clips) = (counted_stills(), OpenClips::new());
+    let (first, opens) = drawn_at(&mut clips, &readers, &draft, &temp.0, 1);
+    assert_eq!(opens.len(), 2, "the clip and its matte are opened");
+    assert_eq!(alpha_at(&first, 1, 8), 0);
+    for revision in 2..6 {
+        draft.tracks[0].segments[0].clip.alpha = 1.0 - revision as f64 / 10.0;
+        let (drawn, opens) = drawn_at(&mut clips, &readers, &draft, &temp.0, revision);
+        assert!(opens.is_empty(), "revision {revision}: {opens:?}");
+        assert_eq!(drawn, draw(&draft, &temp.0, 2_500_000));
+    }
+    // Made again where it lies: the new one cuts.
+    fs::write(&file, grey_png(4, 4, &[0; 16])).unwrap();
+    let (drawn, opens) = drawn_at(&mut clips, &readers, &draft, &temp.0, 6);
+    assert_eq!(
+        opens,
+        std::slice::from_ref(&file),
+        "only the matte is opened again"
+    );
+    assert!((0..16).all(|x| alpha_at(&drawn, x, 8) == 0));
+    // A trim reads another part of both files.
+    draft.tracks[0].segments[0].source_range = Some(TimeRange::new(1_200_000, 1_000_000));
+    let (_, opens) = drawn_at(&mut clips, &readers, &draft, &temp.0, 7);
+    assert_eq!(
+        opens.len(),
+        2,
+        "the clip and its matte are read from elsewhere"
+    );
+    // Remove BG off for two revisions: nothing cuts, and the matte is let
+    // go, so it is opened when the clip has it again.
+    let refs = std::mem::take(&mut draft.tracks[0].segments[0].extra_material_refs);
+    for revision in 8..10 {
+        let (drawn, _) = drawn_at(&mut clips, &readers, &draft, &temp.0, revision);
+        assert!((0..16).all(|x| alpha_at(&drawn, x, 8) > 0));
+    }
+    draft.tracks[0].segments[0].extra_material_refs = refs;
+    let (_, opens) = drawn_at(&mut clips, &readers, &draft, &temp.0, 10);
+    assert_eq!(opens, [file]);
+}
+
+#[test]
+fn a_body_effects_matte_stays_open_from_one_revision_to_the_next() {
+    let (temp, plain) = project(None);
+    let mut draft = bound(plain, "recipe/neon-outline");
+    let ask = subject_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    let file = matte_file(&temp.0, &ask.key(), &TimeRange::new(500_000, 2_500_000)).unwrap();
+    fs::write(&file, grey_png(8, 8, &[255; 64])).unwrap();
+    let (readers, mut clips) = (counted_stills(), OpenClips::new());
+    let mut opened = Vec::new();
+    for revision in 1..4 {
+        draft.tracks[0].segments[0].clip.alpha = 1.0 - revision as f64 / 10.0;
+        OPENS.take();
+        crate::layers_in(
+            &Snapshot::new(&draft),
+            Micros(2_500_000),
+            &mut SoftwareDevice::new(),
+            &readers,
+            &mut clips,
+            revision,
+            Some(&temp.0),
+        )
+        .unwrap();
+        opened.push(opened_files().len());
+    }
+    assert_eq!(opened, [2, 0, 0], "the clip and its subject, once");
+}

@@ -123,3 +123,12 @@ action-speed-curves = स्पीड कर्व दिखाएँ
 
 # en: 4ff9e92f
 action-settings = सेटिंग्ज़
+
+# en: aa22ac51
+action-zoom-in = टाइमलाइन ज़ूम इन करें
+
+# en: c0a8dddc
+action-zoom-out = टाइमलाइन ज़ूम आउट करें
+
+# en: 0f716891
+action-zoom-fit = टाइमलाइन फ़िट करें

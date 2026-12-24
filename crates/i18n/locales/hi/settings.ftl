@@ -220,6 +220,9 @@ settings-remove = हटाएँ
 # en: a1733440
 settings-server-add = सर्वर जोड़ें
 
+# en: a9de2362
+settings-server-use = यह सर्वर इस्तेमाल करें
+
 # en: d01c5e56
 settings-skills = स्किल फ़ोल्डर
 

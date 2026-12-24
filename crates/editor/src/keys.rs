@@ -25,6 +25,8 @@ pub struct ClipKeys {
     duration: Micros,
     /// A frame, the nearness that counts as on a key.
     reach: i64,
+    /// Whether the clip has a key at all, one left outside it included.
+    keyed: bool,
 }
 
 /// The keyframes of the picture or title clip `segment_id`, and the one
@@ -66,7 +68,7 @@ pub fn key_here(
     names: &[&str],
     values: &[f64],
 ) -> Option<Request> {
-    let keys = value_keys(draft, segment_id, time, names).filter(|keys| !keys.times.is_empty())?;
+    let keys = value_keys(draft, segment_id, time, names).filter(ClipKeys::is_keyed)?;
     let offset = keys.offset_at(time)?;
     Some(Request::KeyValues {
         segment_id: segment_id.clone(),
@@ -101,9 +103,15 @@ impl ClipKeys {
             .map(|offset| Micros(start.0.saturating_add(offset.0)))
             .collect();
         let reach = frame(draft.fps);
+        // Keys a split or trim left outside the clip still shape it, but
+        // only those on it are marked or stood on: a key a frame before
+        // the clip's start cannot be set or removed from its first frame.
+        let end = start.0.saturating_add(segment.target.duration.0);
+        let on_clip = |key: &Micros| (start.0..=end).contains(&key.0);
         let here = times
             .iter()
             .copied()
+            .filter(on_clip)
             .filter(|key| (key.0 - time.0).abs() <= reach)
             .min_by_key(|key| (key.0 - time.0).abs());
         let after = time.0.saturating_add(reach);
@@ -129,13 +137,8 @@ impl ClipKeys {
                 .map(|graph| graph.resource_name.clone())
                 .filter(|name| !name.is_empty())
         });
-        // Keys a split or trim left outside the clip still shape it, but
-        // only those on it are marked.
-        let end = start.0.saturating_add(segment.target.duration.0);
-        let times = times
-            .into_iter()
-            .filter(|key| (start.0..=end).contains(&key.0))
-            .collect();
+        let keyed = !times.is_empty();
+        let times = times.into_iter().filter(on_clip).collect();
         Some(Self {
             times,
             here,
@@ -144,6 +147,7 @@ impl ClipKeys {
             start,
             duration: segment.target.duration,
             reach,
+            keyed,
         })
     }
 
@@ -169,6 +173,15 @@ impl ClipKeys {
 }
 
 impl ClipKeys {
+    /// Whether the settings read are keyed: by a key on the clip, or by
+    /// one a split or trim left outside it. Those are not in `times`, but
+    /// they play over a stored value all the same, so a change to the
+    /// setting has to be keyed too.
+    #[must_use]
+    pub fn is_keyed(&self) -> bool {
+        self.keyed
+    }
+
     /// The offset from the clip's start of the key under the playhead, or
     /// where a key at `time` would go when it is on the clip.
     #[must_use]
@@ -523,6 +536,90 @@ mod tests {
         assert!(move_key(&draft, &id, Micros(1_000_000), Micros(2_000_000)).is_none());
         assert!(move_key(&draft, &id, Micros(1_000_000), Micros(4_000_000)).is_none());
         assert!(move_key(&draft, &id, Micros(500_000), Micros(600_000)).is_none());
+    }
+
+    /// A split or trim leaves keys outside the clip, where they still play
+    /// over a stored value: a change is keyed, though none is marked.
+    #[test]
+    fn a_change_is_keyed_when_every_key_lies_outside_the_clip() {
+        let mut draft = Draft::empty("D");
+        let mut segment = Segment::new("c", "v", TimeRange::new(2_000_000, 2_000_000));
+        // As the right half of a split holds them: before its start.
+        for offset in [-2_000_000, -1_000_000] {
+            put_key(&mut segment, "KFTypeVolume", Micros(offset), 0.5);
+        }
+        draft.tracks[0].segments.push(segment);
+        let id = SegmentId::new("c");
+        let names = ["KFTypeVolume"];
+        let keys = value_keys(&draft, &id, Micros(3_000_000), &names).unwrap();
+        assert!(keys.times.is_empty() && keys.here.is_none());
+        assert!(keys.is_keyed());
+        assert_eq!(
+            key_here(&draft, &id, Micros(3_000_000), &names, &[0.8]),
+            Some(Request::KeyValues {
+                segment_id: id.clone(),
+                offset: Micros(1_000_000),
+                values: vec![("KFTypeVolume".to_owned(), 0.8)],
+            })
+        );
+        // Off the clip there is nowhere to key, and another setting or a
+        // clip with no keys is not keyed.
+        assert_eq!(
+            key_here(&draft, &id, Micros(5_000_000), &names, &[0.8]),
+            None
+        );
+        assert_eq!(
+            key_here(&draft, &id, Micros(3_000_000), &["KFTypeAlpha"], &[0.8]),
+            None
+        );
+        let none = value_keys(&draft, &id, Micros(3_000_000), &["KFTypeAlpha"]).unwrap();
+        assert!(!none.is_keyed());
+    }
+
+    /// A split one frame after a key leaves that key a frame before the
+    /// right half's start. The half's first frame is not on it: a change
+    /// there is keyed at the playhead, never at an offset before the clip,
+    /// which the session refuses.
+    #[test]
+    fn a_key_one_frame_before_the_clip_is_not_the_key_under_its_first_frame() {
+        let mut draft = Draft::empty("D");
+        let one = frame(draft.fps);
+        let mut segment = Segment::new("c", "v", TimeRange::new(2_000_000, 2_000_000));
+        put_key(&mut segment, "KFTypeVolume", Micros(-2_000_000), 0.2);
+        put_key(&mut segment, "KFTypeVolume", Micros(-one), 0.5);
+        // And one a frame past its end, as a trim leaves it.
+        put_key(&mut segment, "KFTypeVolume", Micros(2_000_000 + one), 0.9);
+        draft.tracks[0].segments.push(segment);
+        let id = SegmentId::new("c");
+        let names = ["KFTypeVolume"];
+        for (time, offset) in [(2_000_000, 0), (4_000_000, 2_000_000)] {
+            let keys = value_keys(&draft, &id, Micros(time), &names).unwrap();
+            assert!(keys.is_keyed());
+            assert_eq!(keys.here, None);
+            assert_eq!(keys.offset_at(Micros(time)), Some(Micros(offset)));
+            assert_eq!(
+                key_here(&draft, &id, Micros(time), &names, &[0.8]),
+                Some(Request::KeyValues {
+                    segment_id: id.clone(),
+                    offset: Micros(offset),
+                    values: vec![("KFTypeVolume".to_owned(), 0.8)],
+                })
+            );
+            // The key button adds a key on the clip, and removes none off it.
+            assert_eq!(
+                keys.toggle(&id, Micros(time)),
+                Some(Request::AddKeyframe {
+                    segment_id: id.clone(),
+                    offset: Micros(offset),
+                    properties: Vec::new(),
+                })
+            );
+        }
+        // A key on the clip's own first frame is still the one stood on.
+        let segment = &mut draft.tracks[0].segments[0];
+        put_key(segment, "KFTypeVolume", Micros(0), 0.7);
+        let keys = value_keys(&draft, &id, Micros(2_000_000), &names).unwrap();
+        assert_eq!(keys.here, Some(Micros(2_000_000)));
     }
 
     #[test]

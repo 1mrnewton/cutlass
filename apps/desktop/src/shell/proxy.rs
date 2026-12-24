@@ -395,8 +395,7 @@ impl Shell {
     fn proxies_changed(&mut self) {
         self.proxies.readers = (!self.proxies.made.is_empty())
             .then(|| self.readers.with_stand_ins(self.proxies.made.clone()));
-        self.preview_cache.borrow_mut().clear();
-        self.angles.reload();
+        self.forget_drawn();
     }
 
     /// Draw the proxies wanted of the movies `materials` before the others
@@ -422,7 +421,7 @@ impl Shell {
         // project's movies are read from the draft around it.
         let inside = !self.outer.is_empty();
         let draft = if inside {
-            self.root_draft().map(std::borrow::Cow::Owned)
+            self.root_draft().ok().map(std::borrow::Cow::Owned)
         } else {
             self.draft().map(std::borrow::Cow::Borrowed)
         };

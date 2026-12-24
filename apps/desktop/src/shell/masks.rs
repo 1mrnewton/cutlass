@@ -301,15 +301,16 @@ impl Shell {
     /// pixel to the clip's own picture, where its masks are measured.
     #[must_use]
     pub fn mask_frame(&self) -> Option<cutlass_editor::ClipFrame> {
-        let draft = self.draft()?;
-        let segment = self.selected_segment()?;
-        let (width, height) = cutlass_editor::canvas_size(draft);
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let canvas = (width.max(1.0) as u32, height.max(1.0) as u32);
-        Some(cutlass_editor::ClipFrame(
-            cutlass_eval::clip_frame(draft, segment, self.playhead, canvas)?,
-            cutlass_effects::clip_aspect(draft, segment, self.playhead),
-        ))
+        let clip = &self.selected_segment()?.id;
+        self.as_drawn(clip, self.playhead, |draft, segment| {
+            let (width, height) = cutlass_editor::canvas_size(draft);
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let canvas = (width.max(1.0) as u32, height.max(1.0) as u32);
+            Some(cutlass_editor::ClipFrame(
+                cutlass_eval::clip_frame(draft, segment, self.playhead, canvas)?,
+                cutlass_effects::clip_aspect(draft, segment, self.playhead),
+            ))
+        })?
     }
 
     /// A text mask's drawing: `text` in the face named `font`.

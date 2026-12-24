@@ -11,6 +11,11 @@ pub use off::{
 #[cfg(target_vendor = "apple")]
 #[allow(unsafe_code)]
 mod imp;
+#[cfg(target_os = "macos")]
+pub use imp::{
+    Awake, listen_for_opened_files, menu_keys_shown_only, take_opened_files, wake_on_opened_files,
+    window_buttons_at_right,
+};
 #[cfg(target_vendor = "apple")]
 pub use imp::{
     ComputeUnits, CoreMlError, CoreMlModel, MetalLayer, OutputQueue, QueueError, StreamSink,
@@ -18,9 +23,4 @@ pub use imp::{
     register_decoders_with, register_encoders, register_encoders_with,
     register_surface_decoders_with, release_buffer, run_at_interface_priority, to_cpu,
     with_pixel_buffer,
-};
-#[cfg(target_os = "macos")]
-pub use imp::{
-    listen_for_opened_files, menu_keys_shown_only, take_opened_files, wake_on_opened_files,
-    window_buttons_at_right,
 };

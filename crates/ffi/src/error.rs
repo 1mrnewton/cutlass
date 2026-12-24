@@ -143,6 +143,7 @@ fn edit_cause(error: &EditError) -> String {
         EditError::AlreadyExtracted => "the sound is already on its own clip".to_owned(),
         EditError::SoundNotSeparate => "the clip still has its sound".to_owned(),
         EditError::TemplateMark => "that template mark does not fit this clip".to_owned(),
+        EditError::CompoundDepth => "compound clips nest at most 16 deep".to_owned(),
         EditError::ClosedTemplate => "a template stays one clip".to_owned(),
         EditError::Angle => "the rotation is not a finite number of degrees".to_owned(),
         EditError::Space => "the depth or a tilt is not a finite number".to_owned(),
@@ -244,6 +245,9 @@ fn edit_cause(error: &EditError) -> String {
         }
         EditError::Track => "the track or its followers do not fit the clip".to_owned(),
         EditError::Compound => "that is not a compound clip played at its own speed".to_owned(),
+        EditError::InsideProtocol => {
+            "the draft inside names a format this version does not read".to_owned()
+        }
         EditError::NotEffect => "a strength belongs on an effect, filter, or adjustment".to_owned(),
         EditError::EffectTarget => "an effect goes on a picture clip".to_owned(),
         EditError::MaskTarget { wants, .. } => format!("a mask goes on a {wants} clip"),
@@ -273,7 +277,6 @@ fn edit_cause(error: &EditError) -> String {
         }
         EditError::ShortMedia { .. } => "the new media is too short for a clip".to_owned(),
         EditError::NoGroup { .. } => "the clip is in no group".to_owned(),
-        EditError::TooDeep => "compound clips go at most 24 deep".to_owned(),
         EditError::TooLong => "a clip would end past 24 hours".to_owned(),
         EditError::NothingToSlip => "that clip has no media to slip".to_owned(),
         EditError::Multicam(why) => why.to_string(),

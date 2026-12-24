@@ -33,7 +33,7 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use cutlass_agent::{
@@ -141,6 +141,7 @@ fn serve_with(
     let mut host = Host {
         path: path.map(project_root),
         projects: path.is_none().then(|| projects.to_path_buf()),
+        made: Vec::new(),
         settings: settings.to_path_buf(),
         place: Place::Unset,
         let_go: None,
@@ -157,7 +158,7 @@ fn serve_with(
         .name("mcp client".to_owned())
         .spawn(move || read_lines(input, &events))
         .map_err(|error| error.to_string())?;
-    for event in waiting {
+    while let Some(event) = next_event(&waiting, || server.sink_mut().0.rest_idle()) {
         let answer = match event {
             Event::Line(line) if line.is_empty() => None,
             Event::Line(line) => server.handle(&line),
@@ -185,6 +186,25 @@ fn serve_with(
         }
     }
     Ok(())
+}
+
+/// The next event, or `None` when nothing can send one any more. While it
+/// waits, `rest` is called each time the wait it returned has passed, to let
+/// go of what has gone unused.
+fn next_event(
+    waiting: &Receiver<Event>,
+    mut rest: impl FnMut() -> Option<Duration>,
+) -> Option<Event> {
+    loop {
+        let Some(wait) = rest() else {
+            return waiting.recv().ok();
+        };
+        match waiting.recv_timeout(wait) {
+            Ok(event) => return Some(event),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return None,
+        }
+    }
 }
 
 /// Send each line of `input` to the serving loop, then that it closed. A
@@ -397,6 +417,9 @@ struct Host {
     /// Where Cutlass keeps its projects, when this host serves them rather
     /// than one folder named on the command line.
     projects: Option<PathBuf>,
+    /// The projects this host made, each with when: the only ones it
+    /// deletes.
+    made: Vec<(PathBuf, i64)>,
     /// The user's settings file.
     settings: PathBuf,
     place: Place,
@@ -453,6 +476,15 @@ impl Host {
         cutlass_logger::info!("mcp: forwarding {} to {address}", path.display());
         self.place = Place::Forward(forward);
         Ok(())
+    }
+
+    /// Let go of what the project this host holds has not used for a while,
+    /// and return how long until there is more to let go.
+    fn rest_idle(&mut self) -> Option<Duration> {
+        match &self.place {
+            Place::Own(own) => own.shell.borrow_mut().rest_idle(),
+            Place::Forward(_) | Place::Unset => None,
+        }
     }
 
     /// Run the calls other hosts sent to the project this host holds. A
@@ -591,6 +623,9 @@ impl Host {
                     ));
                 }
                 let path = Shell::create_project(root).map_err(|error| error.to_string())?;
+                if let Some(at) = made_at(&path) {
+                    self.made.push((path.clone(), at));
+                }
                 if !input.is_empty() {
                     cutlass_store::rename_project(&path, input)
                         .map_err(|error| error.to_string())?;
@@ -640,10 +675,13 @@ impl Host {
         lines.join("\n")
     }
 
-    /// Delete the project in `root` that `asked` names, unless it is open
-    /// here or another Cutlass holds it. A name no project has is no
-    /// failure: there is nothing to delete, and the answer says so.
-    fn delete(&self, root: &Path, asked: &str) -> Result<String, String> {
+    /// Delete the project in `root` that `asked` names, when this host made
+    /// it, unless it is open here or another Cutlass holds it. Any other
+    /// project may be the user's work: a deleted one does not come back,
+    /// no one is here to allow it, and the ask may come from words in some
+    /// project the client read. A name no project has is no failure: there
+    /// is nothing to delete, and the answer says so.
+    fn delete(&mut self, root: &Path, asked: &str) -> Result<String, String> {
         let Some(path) = lookup_project(root, asked)? else {
             return Ok(format!(
                 "nothing deleted: no project is called \"{asked}\"; project_list names them"
@@ -658,6 +696,17 @@ impl Host {
         let name = cutlass_store::listed_project(&path)
             .map(|project| project.name)
             .unwrap_or_default();
+        // A folder's name is used again once it is free, so the time the
+        // project was made is checked with it.
+        let ours = made_at(&path).map(|at| (path.clone(), at));
+        if !ours.is_some_and(|project| self.made.contains(&project)) {
+            return Err(format!(
+                "\"{name}\" ({id}) was not deleted: project_delete only deletes projects this \
+                 connection made with project_new. If the user wants it gone, they can remove \
+                 its folder: {}",
+                path.display()
+            ));
+        }
         // Taking the hold proves no other Cutlass has it open; it is let go
         // before the folder goes.
         drop(cutlass_store::hold(&path).map_err(|error| match error {
@@ -669,6 +718,7 @@ impl Host {
             other => format!("\"{name}\" ({id}) was not deleted: {other}"),
         })?);
         cutlass_store::delete_project(&path).map_err(|error| error.to_string())?;
+        self.made.retain(|(made, _)| *made != path);
         Ok(format!("deleted \"{name}\" ({id})"))
     }
 
@@ -695,15 +745,29 @@ impl Host {
                  window. Read it with draft_query."
             ),
             _ => {
-                let missing = match &self.place {
-                    Place::Own(own) => own.shell.borrow().missing_fonts_note(),
-                    _ => None,
+                let notes = match &self.place {
+                    Place::Own(own) => {
+                        let shell = own.shell.borrow();
+                        [shell.damaged_note(), shell.missing_fonts_note()]
+                    }
+                    _ => [None, None],
                 };
-                let missing = missing.map(|note| format!(" {note}")).unwrap_or_default();
-                format!("opened \"{name}\" ({id}). Read it with draft_query.{missing}")
+                let notes: String = notes
+                    .into_iter()
+                    .flatten()
+                    .map(|note| format!(" {note}"))
+                    .collect();
+                format!("opened \"{name}\" ({id}). Read it with draft_query.{notes}")
             }
         })
     }
+}
+
+/// When the project at `path` was made, which editing and renaming it leave
+/// alone.
+fn made_at(path: &Path) -> Option<i64> {
+    let folder = cutlass_store::Folder::read(path).ok()?;
+    Some(folder.draft.create_time)
 }
 
 /// A project's id: its folder's name under the projects folder.
@@ -1198,7 +1262,10 @@ struct Refuse;
 
 impl Approver for Refuse {
     fn decide(&mut self, action: &ApprovalAction) -> bool {
-        cutlass_logger::info!("mcp: refused {action:?}, as no one can allow it here");
+        cutlass_logger::info!(
+            "mcp: refused {}, as no one can allow it here",
+            action.name()
+        );
         false
     }
 }
@@ -1237,6 +1304,33 @@ mod tests {
             .iter()
             .map(|message| format!("{message}\n"))
             .collect()
+    }
+
+    #[test]
+    fn a_quiet_client_does_not_keep_what_is_unused_in_memory() {
+        use std::time::Duration;
+
+        use super::{Event, next_event};
+
+        let (send, waiting) = std::sync::mpsc::channel();
+        // Two waits pass with no call from the client; at the second what
+        // was held is let go, and then the loop waits for as long as it takes.
+        let mut looks = 0;
+        let mut late = Some(send);
+        let event = next_event(&waiting, || {
+            looks += 1;
+            if looks < 3 {
+                return Some(Duration::from_millis(5));
+            }
+            if let Some(send) = late.take() {
+                let _ = send.send(Event::Stopped);
+            }
+            None
+        });
+        assert!(matches!(event, Some(Event::Stopped)));
+        assert_eq!(looks, 3);
+        assert!(next_event(&waiting, || None).is_none(), "no one is left");
+        assert!(next_event(&waiting, || Some(Duration::from_secs(60))).is_none());
     }
 
     #[test]
@@ -2154,12 +2248,20 @@ mod tests {
     /// The answers to `messages` from a host with no folder named, on the
     /// projects kept in `home`.
     fn served_projects(home: &std::path::Path, messages: &[Value]) -> Vec<Value> {
+        served_from(home, std::io::Cursor::new(lines(messages).into_bytes()))
+    }
+
+    /// [`served_projects`], with the messages read from `input`.
+    fn served_from(
+        home: &std::path::Path,
+        input: impl std::io::BufRead + Send + 'static,
+    ) -> Vec<Value> {
         let mut output = Vec::new();
         super::serve_with(
             None,
             &home.join("Projects"),
             &home.join("settings.json"),
-            std::io::Cursor::new(lines(messages).into_bytes()),
+            input,
             &mut output,
             |_| {},
         )
@@ -2180,36 +2282,56 @@ mod tests {
         answer["result"]["content"][0]["text"].as_str().unwrap()
     }
 
+    /// Messages a client sends once `ready` says it may.
+    struct Later<F>(Option<F>, std::io::Cursor<Vec<u8>>);
+
+    impl<F: FnOnce() -> Vec<u8>> std::io::Read for Later<F> {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            if let Some(ready) = self.0.take() {
+                self.1 = std::io::Cursor::new(ready());
+            }
+            self.1.read(into)
+        }
+    }
+
     #[test]
     fn a_project_is_deleted_unless_it_is_open_here_or_held_elsewhere() {
+        use std::io::Read;
+
         let home = Project::new("delete-home");
         let _ = std::fs::remove_dir_all(&home.0);
-        let made = served_projects(
-            &home.0,
-            &[
-                call(1, "project_new", "Gone"),
-                call(2, "project_new", "Held"),
-                call(3, "project_new", "Here"),
-            ],
+        let projects = home.0.join("Projects");
+        let made = lines(&[
+            call(8, "project_new", "Gone"),
+            call(9, "project_new", "Held"),
+            call(1, "project_new", "Here"),
+        ]);
+        let deletes = lines(&[
+            call(2, "project_delete", "Here"),
+            call(3, "project_delete", "Held"),
+            call(4, "project_delete", "gone"),
+            call(5, "project_list", ""),
+            call(6, "project_delete", "Gone"),
+        ]);
+        let held_id = "Project 2";
+        let (hand, taken) = std::sync::mpsc::channel();
+        let (held, here) = (projects.join(held_id), projects.join("Project 3"));
+        // Another Cutlass opens "Held" once this host has gone on to "Here".
+        let later = Later(
+            Some(move || {
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                while cutlass_store::held_address(&here).is_none() {
+                    assert!(std::time::Instant::now() < until, "Here never opened");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                hand.send(cutlass_store::hold(&held).unwrap()).unwrap();
+                deletes.into_bytes()
+            }),
+            std::io::Cursor::default(),
         );
-        // "opened \"Held\" (Project 2). ..." names its folder.
-        let held_id = text(&made[1])
-            .split_once('(')
-            .and_then(|(_, rest)| rest.split_once(')'))
-            .map(|(id, _)| id.to_owned())
-            .unwrap();
-        let _other = cutlass_store::hold(&home.0.join("Projects").join(&held_id)).unwrap();
-        let answers = served_projects(
-            &home.0,
-            &[
-                call(1, "project_open", "Here"),
-                call(2, "project_delete", "Here"),
-                call(3, "project_delete", "Held"),
-                call(4, "project_delete", "gone"),
-                call(5, "project_list", ""),
-                call(6, "project_delete", "Gone"),
-            ],
-        );
+        let input = std::io::Cursor::new(made.into_bytes()).chain(later);
+        let answers = served_from(&home.0, std::io::BufReader::new(input)).split_off(2);
+        let _other = taken.recv().unwrap();
         assert_eq!(answers[1]["result"]["isError"], true);
         assert!(text(&answers[1]).contains("open here"), "{}", answers[1]);
         assert_eq!(answers[2]["result"]["isError"], true);
@@ -2222,7 +2344,7 @@ mod tests {
             "{held}"
         );
         assert!(held.contains(".locked"), "{held}");
-        assert!(home.0.join("Projects").join(&held_id).is_dir());
+        assert!(projects.join(held_id).is_dir());
         assert_eq!(answers[3]["result"]["isError"], false, "{}", answers[3]);
         assert!(
             text(&answers[3]).starts_with("deleted \"Gone\""),
@@ -2238,6 +2360,77 @@ mod tests {
             text(&answers[5]),
             "nothing deleted: no project is called \"Gone\"; project_list names them"
         );
+    }
+
+    #[test]
+    fn a_project_this_host_did_not_make_is_not_deleted() {
+        let home = Project::new("delete-others");
+        let _ = std::fs::remove_dir_all(&home.0);
+        let projects = home.0.join("Projects");
+        // The user's own film, made in the window, and one an earlier
+        // connection made.
+        let film = cutlass_store::create_project(&projects).unwrap();
+        cutlass_store::rename_project(&film, "Wedding film").unwrap();
+        served_projects(&home.0, &[call(1, "project_new", "Earlier")]);
+        let answers = served_projects(
+            &home.0,
+            &[
+                call(1, "project_new", "Probe"),
+                call(2, "project_open", "Wedding film"),
+                call(3, "project_delete", "Earlier"),
+                call(4, "project_delete", "Probe"),
+                call(5, "project_open", "Earlier"),
+                call(6, "project_delete", "Wedding film"),
+                call(7, "project_delete", "Project"),
+                call(8, "project_list", ""),
+            ],
+        );
+        for refused in [2, 5, 6] {
+            let answer = &answers[refused];
+            assert_eq!(answer["result"]["isError"], true, "{answer}");
+            assert!(text(answer).contains("was not deleted"), "{answer}");
+        }
+        assert!(text(&answers[5]).contains(film.to_str().unwrap()));
+        assert_eq!(answers[3]["result"]["isError"], false, "{}", answers[3]);
+        assert!(film.join("draft_info.json").is_file());
+        let listed = text(&answers[7]);
+        assert_eq!(listed.lines().count(), 2, "{listed}");
+    }
+
+    #[test]
+    fn a_project_made_where_a_deleted_one_was_is_not_this_hosts() {
+        let home = Project::new("delete-reused");
+        let _ = std::fs::remove_dir_all(&home.0);
+        let projects = home.0.join("Projects");
+        let mut host = super::Host {
+            path: None,
+            projects: Some(projects.clone()),
+            made: Vec::new(),
+            settings: home.0.join("settings.json"),
+            place: super::Place::Unset,
+            let_go: None,
+            wake: std::sync::Arc::new(|| {}),
+        };
+        let mut ask = |name: &str, input: &str| {
+            host.project_tool(
+                &projects,
+                &cutlass_agent::ToolCall {
+                    id: "1".to_owned(),
+                    name: name.to_owned(),
+                    arguments: input.to_owned(),
+                },
+            )
+        };
+        ask("project.new", "").unwrap();
+        ask("project.new", "").unwrap();
+        // The user throws the first away and makes one of their own, which
+        // takes the folder's name.
+        let first = projects.join("Project");
+        cutlass_store::delete_project(&first).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert_eq!(cutlass_store::create_project(&projects).unwrap(), first);
+        assert!(ask("project.delete", "Project").is_err());
+        assert!(first.is_dir());
     }
 
     #[test]
@@ -2797,9 +2990,9 @@ mod tests {
     fn a_settings_change_holds_from_the_next_call_and_bad_bytes_do_not_end_the_session() {
         let project = Project::new("settle");
         // The settings are a file of this test's own, not the user's.
-        let settings = project.0.join("settings-home").join("settings.json");
-        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
-        let (client, heard, host) = typed_host_with(&project.0, &settings);
+        let file = project.0.join("settings-home").join("settings.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let (client, heard, host) = typed_host_with(&project.0, &file);
         client.send(b"\xff\xfe not text\n".to_vec()).unwrap();
         client
             .send(call_line(1, "settings_get", json!({})))
@@ -2821,10 +3014,17 @@ mod tests {
         let off = heard.answer(3, || {});
         assert_eq!(off["result"]["isError"], true, "{}", said(&off));
         assert!(said(&off).contains("running code is off"), "{}", said(&off));
+        // Turning it back on is the user's to allow, and no one is here to.
         client
             .send(call_line(4, "settings_set", set(true, generation + 1)))
             .unwrap();
-        assert_eq!(heard.answer(4, || {})["result"]["isError"], false);
+        let refused = heard.answer(4, || {});
+        assert_eq!(refused["result"]["isError"], true, "{}", said(&refused));
+        // The user turns it on in the Cutlass window.
+        let mut loaded = cutlass_settings::load(&file).unwrap();
+        assert!(!loaded.settings.sandbox.local);
+        loaded.settings.sandbox.local = true;
+        cutlass_settings::save(&file, loaded.generation, &loaded.settings).unwrap();
         client
             .send(call_line(5, "sandbox_run", json!({"source": "1 + 1"})))
             .unwrap();
@@ -2917,6 +3117,70 @@ mod tests {
         assert!(!kept.sandbox.local, "the window's change is kept");
         drop(client);
         host.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_damaged_settings_file_does_not_keep_the_server_from_starting() {
+        let project = Project::new("settings-damaged");
+        let settings = project.0.join("settings-home").join("settings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(&settings, br#"{"generation":7,"step_c"#).unwrap();
+        let (client, heard, host) = typed_host_with(&project.0, &settings);
+        // Nothing of the file read, so the defaults were written in its
+        // place, one generation on from none.
+        client
+            .send(call_line(
+                1,
+                "settings_set",
+                json!({"expected_generation": 1, "changes": {"step_cap": 16}}),
+            ))
+            .unwrap();
+        let set = heard.answer(1, || {});
+        assert_eq!(set["result"]["isError"], false, "{}", said(&set));
+        let kept = cutlass_settings::load(&settings).unwrap().settings;
+        assert_eq!(kept.step_cap, 16);
+        assert!(settings.with_file_name("settings.json.damaged").is_file());
+        drop(client);
+        host.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_settings_file_damaged_in_one_part_keeps_the_rest_for_the_server_and_the_next_start() {
+        let project = Project::new("settings-part-damaged");
+        let settings = project.0.join("settings-home").join("settings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        let raw = br#"{"generation":2,"shortcuts":"split","step_cap":9,"sandbox":{"local":false}}"#;
+        std::fs::write(&settings, raw).unwrap();
+        let aside = settings.with_file_name("settings.json.damaged");
+        let (client, heard, host) = typed_host_with(&project.0, &settings);
+        // The server answers with what still read, not with the defaults,
+        // and is set up from it: running code stays off.
+        client
+            .send(call_line(1, "settings_get", json!({})))
+            .unwrap();
+        let read: Value = serde_json::from_str(&said(&heard.answer(1, || {}))).unwrap();
+        assert_eq!(read["generation"], 3, "{read}");
+        assert_eq!(read["settings"]["step_cap"], 9, "{read}");
+        assert_eq!(read["settings"]["sandbox"]["local"], false, "{read}");
+        // Where the old file went is the user's to hear, not the model's.
+        assert!(read["settings"].get("set_aside").is_none(), "{read}");
+        client
+            .send(call_line(2, "sandbox_run", json!({"source": "1 + 1"})))
+            .unwrap();
+        let off = heard.answer(2, || {});
+        assert!(said(&off).contains("running code is off"), "{}", said(&off));
+        drop(client);
+        host.join().unwrap().unwrap();
+        // The server changed no setting, and the file it leaves reads: the
+        // next start, a window's too, has the kept parts and where the old
+        // file is.
+        assert_eq!(std::fs::read(&aside).unwrap(), raw);
+        let next = cutlass_settings::open(&settings).unwrap();
+        assert_eq!(next.set_aside, None);
+        assert_eq!(next.loaded.generation, 3);
+        assert_eq!(next.loaded.settings.step_cap, 9);
+        assert!(!next.loaded.settings.sandbox.local);
+        assert_eq!(next.loaded.settings.set_aside, Some(aside));
     }
 
     #[test]

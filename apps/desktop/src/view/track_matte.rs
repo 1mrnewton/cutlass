@@ -6,7 +6,7 @@ use egui::Ui;
 use cutlass_model::{MatteMode, SegmentId};
 
 use crate::shell::Shell;
-use crate::ui;
+use crate::{ui, widgets};
 
 use super::inspector::{InspectorState, body, label_row, note, section, send, switch_row};
 
@@ -53,7 +53,7 @@ pub(super) fn track_matte(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorS
             .find(|(id, _)| *id == source)
             .map_or(source.as_str(), |(_, name)| name.as_str());
         label_row(ui, "Inside", |ui| {
-            egui::ComboBox::from_id_salt("track-matte-source")
+            let pick = egui::ComboBox::from_id_salt("track-matte-source")
                 .selected_text(named)
                 .show_ui(ui, |ui| {
                     for (id, name) in &choices {
@@ -65,13 +65,14 @@ pub(super) fn track_matte(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorS
                         }
                     }
                 });
+            widgets::named_pick(&pick.response, "Inside", named);
         });
         label_row(ui, "Keep by", |ui| {
             let shown = MODES
                 .iter()
                 .find(|(each, _)| *each == mode)
                 .map_or("Alpha", |(_, name)| name);
-            egui::ComboBox::from_id_salt("track-matte-mode")
+            let pick = egui::ComboBox::from_id_salt("track-matte-mode")
                 .selected_text(shown)
                 .show_ui(ui, |ui| {
                     for (each, name) in MODES {
@@ -80,6 +81,7 @@ pub(super) fn track_matte(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorS
                         }
                     }
                 });
+            widgets::named_pick(&pick.response, "Keep by", shown);
         });
         if switch_row(ui, "Invert", invert, true).clicked() {
             wanted = Some((source.clone(), mode, !invert));

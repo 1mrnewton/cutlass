@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 use cutlass_model::{
-    Draft, MaterialDraft, MaterialId, MaterialRef, Materials, Micros, Segment, SegmentId,
+    Draft, MaterialDraft, MaterialId, MaterialRef, Materials, Micros, Protocol, Segment, SegmentId,
     TimeRange, Track, TrackFlag, TrackId, TrackType,
 };
 
@@ -21,6 +21,20 @@ use super::{EditError, ensure_unlocked};
 
 /// What a new compound clip is called.
 pub const COMPOUND_NAME: &str = "Compound clip";
+
+/// The most compound clips inside each other. A project file reads back
+/// 127 levels of JSON and each compound clip takes four, but reading it
+/// also takes stack: 24 deep passed the 512 KB a phone gives a thread.
+pub(crate) const MAX_COMPOUND_DEPTH: usize = 16;
+
+/// How many compound clips are inside each other in `draft`, 0 for none.
+pub(crate) fn depth(draft: &Draft) -> usize {
+    let insides = draft.materials.drafts.iter();
+    insides
+        .map(|material| 1 + material.draft.as_deref().map_or(0, depth))
+        .max()
+        .unwrap_or(0)
+}
 
 /// The ids of the materials `segments` use.
 fn used(segments: &[&Segment]) -> BTreeSet<String> {
@@ -641,13 +655,47 @@ pub(super) fn length_of(draft: &Draft) -> i64 {
         .unwrap_or_default()
 }
 
+/// Give a draft handed over to play inside `project` the protocol it is
+/// saved under, and every draft inside it in turn.
+///
+/// One that names none is at the project's: this build read it and this
+/// build writes it. One that names a protocol newer than this build reads,
+/// or something that is not a protocol, is refused, as the store refuses
+/// it at open: saved, it would shut the whole project.
+pub(crate) fn settle_protocol(inside: &mut Draft, project: &str) -> Result<(), EditError> {
+    if inside.new_version.is_empty() {
+        inside.new_version = if project.is_empty() {
+            Protocol::BUILD.to_string()
+        } else {
+            project.to_owned()
+        };
+    }
+    match Protocol::parse(&inside.new_version) {
+        Ok(protocol) if protocol <= Protocol::BUILD => {}
+        _ => return Err(EditError::InsideProtocol),
+    }
+    let own = inside.new_version.clone();
+    for material in &mut inside.materials.drafts {
+        if let Some(child) = material.draft.as_mut() {
+            settle_protocol(child, &own)?;
+        }
+    }
+    Ok(())
+}
+
 /// Store `inside` as the draft the compound material `material_id` plays.
 /// A compound clip that showed the whole inside follows its new length
 /// where its row has room; one cut shorter keeps its cut, ending no later
-/// than the inside does. The rows inside a multi-camera clip are its angles:
-/// a clip `inside` has moved off one goes back on it where there is room, and
-/// an angle with no clip left goes, with the cuts on it showing the first
-/// angle.
+/// than the inside does. A clip the new inside does not reach at all, as
+/// when the inside is emptied to be built again or now ends before the
+/// clip's cut starts, keeps its place and length and plays nothing there:
+/// an inside is never refused for being short, since the window stores it
+/// on every save and on the way back out, and a refusal there loses the
+/// work.
+///
+/// The rows inside a multi-camera clip are its angles: a clip `inside` has
+/// moved off one goes back on it where there is room, and an angle with no
+/// clip left goes, with the cuts on it showing the first angle.
 pub fn set_inside(
     draft: &mut Draft,
     material_id: &MaterialId,
@@ -663,6 +711,7 @@ pub fn set_inside(
     };
     let old = material.draft.as_deref().map_or(0, length_of);
     let mut inside = inside.clone();
+    settle_protocol(&mut inside, &draft.new_version)?;
     let new = length_of(&inside);
     inside.duration = Micros(new);
     let was = material.draft.replace(Box::new(inside));
@@ -684,10 +733,7 @@ pub fn set_inside(
             } else {
                 window.duration.0.min(new - window.start.0)
             };
-            if length <= 0 {
-                return Err(EditError::SourceBounds);
-            }
-            if length == window.duration.0 {
+            if length <= 0 || length == window.duration.0 {
                 continue;
             }
             #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
@@ -708,18 +754,6 @@ pub fn set_inside(
         }
     }
     Ok(())
-}
-
-/// How many compounds deep `draft` goes: 0 with none.
-pub(super) fn depth(draft: &Draft) -> usize {
-    draft
-        .materials
-        .drafts
-        .iter()
-        .filter_map(|material| material.draft.as_deref())
-        .map(|inside| 1 + depth(inside))
-        .max()
-        .unwrap_or_default()
 }
 
 /// The material `id` alone, written out, to compare two pools' copies.
@@ -749,6 +783,7 @@ mod tests {
         Track, TrackType,
     };
 
+    use super::{MAX_COMPOUND_DEPTH, depth};
     use crate::edit::EditError;
     use crate::request::Request;
     use crate::session::Session;
@@ -1033,6 +1068,309 @@ mod tests {
                 )
                 .unwrap_err(),
             EditError::Compound
+        );
+    }
+
+    #[test]
+    fn compound_clips_nest_only_as_deep_as_a_saved_project_reads_back() {
+        let mut session = session();
+        let wrap = |session: &mut Session, clip: &str, level: usize| {
+            session.apply(
+                session.revision(),
+                &[Request::CreateCompound {
+                    segment_ids: vec![clip.into()],
+                    segment_id: format!("c{level}").into(),
+                    material_id: format!("m{level}").into(),
+                }],
+            )
+        };
+        wrap(&mut session, "a", 1).unwrap();
+        for level in 2..=MAX_COMPOUND_DEPTH {
+            wrap(&mut session, &format!("c{}", level - 1), level).unwrap();
+        }
+        assert_eq!(depth(session.draft()), MAX_COMPOUND_DEPTH);
+        let last = format!("c{MAX_COMPOUND_DEPTH}");
+        let full = session.draft().clone();
+        assert_eq!(
+            wrap(&mut session, &last, 99).unwrap_err(),
+            EditError::CompoundDepth
+        );
+        assert_eq!(session.draft(), &full);
+        // Nor by the inside of one.
+        let deeper = Request::SetInside {
+            material_id: format!("m{MAX_COMPOUND_DEPTH}").into(),
+            inside: Box::new(full.clone()),
+        };
+        let revision = session.revision();
+        assert_eq!(
+            session.apply(revision, &[deeper]).unwrap_err(),
+            EditError::CompoundDepth
+        );
+        // Another clip still groups, and a project saved deeper is still
+        // edited.
+        wrap(&mut session, "b", 100).unwrap();
+        let mut old = full.clone();
+        old.id = "old".into();
+        let mut outer = full;
+        outer.materials.drafts[0].draft = Some(Box::new(old));
+        let mut session = Session::open(outer);
+        assert_eq!(depth(session.draft()), MAX_COMPOUND_DEPTH + 1);
+        session
+            .apply(
+                0,
+                &[Request::SetOpacity {
+                    segment_id: last.into(),
+                    opacity: 0.5,
+                }],
+            )
+            .unwrap();
+    }
+
+    /// The inside of an open compound clip is a session of its own, and
+    /// the limit counted that draft alone: sixteen deep, with the outermost
+    /// open, took one more inside, and the project was then seventeen deep
+    /// and neither saved nor went back.
+    #[test]
+    fn the_levels_above_an_open_compound_clip_count_toward_how_deep_it_nests() {
+        let wrap = |session: &mut Session, clip: &str, name: &str| {
+            session.apply(
+                session.revision(),
+                &[Request::CreateCompound {
+                    segment_ids: vec![clip.into()],
+                    segment_id: format!("c{name}").into(),
+                    material_id: format!("m{name}").into(),
+                }],
+            )
+        };
+        let inside_of = |draft: &Draft, material: &str| {
+            let Some(MaterialRef::Draft(material)) = draft.materials.get(material) else {
+                panic!("no compound material");
+            };
+            material.draft.as_deref().unwrap().clone()
+        };
+        let mut project = session();
+        wrap(&mut project, "a", "1").unwrap();
+        for level in 2..=MAX_COMPOUND_DEPTH {
+            wrap(&mut project, &format!("c{}", level - 1), &level.to_string()).unwrap();
+        }
+        assert_eq!(project.levels_above(), 0);
+        // Open the outermost: fifteen deep inside, and one level above.
+        let outermost = format!("m{MAX_COMPOUND_DEPTH}");
+        let innermost = format!("c{}", MAX_COMPOUND_DEPTH - 1);
+        let opened = inside_of(project.draft(), &outermost);
+        assert_eq!(depth(&opened), MAX_COMPOUND_DEPTH - 1);
+        let mut inside = Session::open(opened.clone()).under(project.levels_above() + 1);
+        assert_eq!(inside.levels_above(), 1);
+        assert_eq!(
+            wrap(&mut inside, &innermost, "more").unwrap_err(),
+            EditError::CompoundDepth
+        );
+        assert_eq!(
+            inside.preview(&[Request::CreateCompound {
+                segment_ids: vec![innermost.as_str().into()],
+                segment_id: "cmore".into(),
+                material_id: "mmore".into(),
+            }]),
+            Err(EditError::CompoundDepth)
+        );
+        assert_eq!(inside.draft(), &opened, "a refused edit changes nothing");
+        // What the inside may still be is stored back and the project is
+        // sixteen deep, as before.
+        let revision = inside.revision();
+        inside
+            .apply(
+                revision,
+                &[Request::SetOpacity {
+                    segment_id: innermost.as_str().into(),
+                    opacity: 0.25,
+                }],
+            )
+            .unwrap();
+        let revision = project.revision();
+        project
+            .apply(
+                revision,
+                &[Request::SetInside {
+                    material_id: outermost.as_str().into(),
+                    inside: Box::new(inside.draft().clone()),
+                }],
+            )
+            .unwrap();
+        assert_eq!(depth(project.draft()), MAX_COMPOUND_DEPTH);
+        // Two levels open: the second counts both above it.
+        let second = inside_of(inside.draft(), &format!("m{}", MAX_COMPOUND_DEPTH - 1));
+        let mut inner = Session::open(second).under(inside.levels_above() + 1);
+        let last = format!("c{}", MAX_COMPOUND_DEPTH - 2);
+        assert_eq!(
+            wrap(&mut inner, &last, "more").unwrap_err(),
+            EditError::CompoundDepth
+        );
+        // Told nothing of the levels above, the same edit was let through:
+        // the fault this test is for.
+        let mut alone = Session::open(opened);
+        wrap(&mut alone, &innermost, "more").unwrap();
+        assert_eq!(depth(alone.draft()), MAX_COMPOUND_DEPTH);
+        // A shallow project opened one level down still nests up to the
+        // limit there, and a project saved deeper than the limit is still
+        // edited inside.
+        let mut shallow = session();
+        wrap(&mut shallow, "a", "1").unwrap();
+        let mut inside = Session::open(inside_of(shallow.draft(), "m1")).under(1);
+        wrap(&mut inside, "a", "1").unwrap();
+        for level in 2..MAX_COMPOUND_DEPTH {
+            wrap(&mut inside, &format!("c{}", level - 1), &level.to_string()).unwrap();
+        }
+        assert_eq!(depth(inside.draft()), MAX_COMPOUND_DEPTH - 1);
+        let top = format!("c{}", MAX_COMPOUND_DEPTH - 1);
+        assert_eq!(
+            wrap(&mut inside, &top, "more").unwrap_err(),
+            EditError::CompoundDepth
+        );
+        let mut old = Session::open(project.draft().clone()).under(3);
+        let revision = old.revision();
+        old.apply(
+            revision,
+            &[Request::SetOpacity {
+                segment_id: format!("c{MAX_COMPOUND_DEPTH}").into(),
+                opacity: 0.5,
+            }],
+        )
+        .unwrap();
+    }
+
+    /// An inside built by hand or by an assistant names no protocol, as
+    /// the set_inside example does not. It was stored that way, and the
+    /// saved project then refused to open at all.
+    #[test]
+    fn an_inside_with_no_protocol_is_stored_at_the_projects_and_one_unreadable_is_refused() {
+        let mut session = session();
+        session.apply(0, &[create()]).unwrap();
+        let stored = |session: &Session| {
+            let Some(MaterialRef::Draft(material)) = session.draft().materials.get("inside") else {
+                panic!("no compound material");
+            };
+            material.draft.as_deref().unwrap().clone()
+        };
+        let set = |inside: &Draft| Request::SetInside {
+            material_id: "inside".into(),
+            inside: Box::new(inside.clone()),
+        };
+        // As JSON with no new_version reads: an empty one.
+        let example: Draft = serde_json::from_str(
+            r#"{"id":"inside","version":360000,"tracks":[{"id":"main","type":"video","segments":[{"id":"a","material_id":"v1","target_timerange":{"start":0,"duration":2000000},"source_timerange":{"start":0,"duration":2000000}}]}],"materials":{"videos":[{"id":"v1","type":"video","path":"/media/a.mp4","duration":10000000}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(example.new_version, "");
+        session.apply(session.revision(), &[set(&example)]).unwrap();
+        assert_eq!(stored(&session).new_version, session.draft().new_version);
+        assert_eq!(stored(&session).new_version, "189.0.0");
+
+        // A draft inside the inside is settled with it, at its parent's.
+        let mut older = example.clone();
+        older.new_version = "116.0.1".to_owned();
+        let mut deepest = Draft::empty("deepest");
+        deepest.new_version.clear();
+        older
+            .materials
+            .drafts
+            .push(cutlass_model::MaterialDraft::compound(
+                "deep".into(),
+                "Deep",
+                deepest,
+            ));
+        session.apply(session.revision(), &[set(&older)]).unwrap();
+        assert_eq!(stored(&session).new_version, "116.0.1");
+        let deep = stored(&session).materials.drafts[0].draft.clone().unwrap();
+        assert_eq!(deep.new_version, "116.0.1");
+
+        // What the next open would refuse is refused now, and nothing moves.
+        let before = session.draft().clone();
+        for unreadable in ["abc", "999.0.0", "189.0.1", "189.0", " 189.0.0"] {
+            let mut inside = example.clone();
+            inside.new_version = unreadable.to_owned();
+            assert_eq!(
+                session
+                    .apply(session.revision(), &[set(&inside)])
+                    .unwrap_err(),
+                EditError::InsideProtocol,
+                "{unreadable}"
+            );
+            let mut nested = older.clone();
+            nested.materials.drafts[0]
+                .draft
+                .as_mut()
+                .unwrap()
+                .new_version = unreadable.to_owned();
+            assert_eq!(
+                session
+                    .apply(session.revision(), &[set(&nested)])
+                    .unwrap_err(),
+                EditError::InsideProtocol,
+                "{unreadable} one draft down"
+            );
+        }
+        assert_eq!(session.draft(), &before);
+    }
+
+    /// The window stores the inside on every save and on the way back
+    /// out, so one that no longer reaches a clip's cut is stored all the
+    /// same: it used to be refused, which failed every save.
+    #[test]
+    fn an_inside_that_no_longer_reaches_a_clip_is_stored_and_the_clip_keeps_its_place() {
+        let stored = |session: &Session| {
+            let Some(MaterialRef::Draft(material)) = session.draft().materials.get("inside") else {
+                panic!("no compound material");
+            };
+            material.draft.as_deref().unwrap().clone()
+        };
+        let set = |inside: &Draft| Request::SetInside {
+            material_id: "inside".into(),
+            inside: Box::new(inside.clone()),
+        };
+        // A whole clip whose inside is emptied.
+        let mut session = session();
+        session.apply(0, &[create()]).unwrap();
+        let whole = session.draft().tracks[0].segments[0].clone();
+        let mut empty = stored(&session);
+        for track in &mut empty.tracks {
+            track.segments.clear();
+        }
+        session.apply(session.revision(), &[set(&empty)]).unwrap();
+        assert_eq!(stored(&session).duration, Micros(0));
+        assert_eq!(session.draft().tracks[0].segments[0], whole);
+        session.undo().unwrap();
+        assert_eq!(stored(&session).tracks[0].segments.len(), 2);
+
+        // A clip cut to start 3 s in, and an inside cut to 2 s.
+        let mut session = Session::open(session.draft().clone());
+        session
+            .apply(
+                0,
+                &[Request::Trim {
+                    segment_id: "nest".into(),
+                    edge: crate::TrimEdge::Start,
+                    time: Micros(3_000_000),
+                }],
+            )
+            .unwrap();
+        let cut = session.draft().tracks[0].segments[0].clone();
+        assert_eq!(cut.source_range, Some(TimeRange::new(3_000_000, 2_000_000)));
+        let mut shorter = stored(&session);
+        shorter.tracks[0].segments.truncate(1);
+        shorter.tracks[1].segments.clear();
+        session.apply(session.revision(), &[set(&shorter)]).unwrap();
+        assert_eq!(stored(&session).duration, Micros(2_000_000));
+        assert_eq!(session.draft().tracks[0].segments[0], cut);
+        // One that still reaches part of the cut ends where the inside does.
+        let mut reaching = stored(&session);
+        reaching.tracks[0].segments[0].target.duration = Micros(4_000_000);
+        session
+            .apply(session.revision(), &[set(&reaching)])
+            .unwrap();
+        let clip = &session.draft().tracks[0].segments[0];
+        assert_eq!(
+            clip.source_range,
+            Some(TimeRange::new(3_000_000, 1_000_000))
         );
     }
 

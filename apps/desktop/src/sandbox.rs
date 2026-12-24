@@ -36,9 +36,18 @@ pub fn this_program() -> PathBuf {
 }
 
 /// `cutlass sandbox`: run the one call on stdin and answer on stdout.
+///
+/// A script over its memory is answered for and then this process ends at
+/// once, from the thread that found it: the script may be in the middle of
+/// one operation that would take gigabytes more before it could be asked to
+/// stop, and nothing here needs putting away first.
 pub fn serve() -> Result<(), String> {
+    #[expect(
+        clippy::exit,
+        reason = "the script thread cannot be stopped inside one operation; the answer is already written"
+    )]
+    let end = || std::process::exit(0);
     let stdin = std::io::stdin();
-    let stdout = std::io::stdout();
-    cutlass_agent::serve_script(&mut stdin.lock(), &mut stdout.lock())
+    cutlass_agent::serve_script(&mut stdin.lock(), &mut std::io::stdout(), &end)
         .map_err(|error| error.to_string())
 }

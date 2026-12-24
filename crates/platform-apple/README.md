@@ -125,7 +125,7 @@ A picture over the size limits declines with `Unsupported`, not `Limit`, so a la
 - PNG and JPEG are decoded by ImageIO ahead of `cutlass-png` and `cutlass-jpeg` on macOS, so a 16-bit PNG arrives as 8 bits. A still whose pixels are all opaque arrives as RGB, as those two crates return it, and any other as straight RGBA.
 - ImageIO needs more memory than `cutlass-jpeg` for a large photo, as it draws the photo through its profile: a 48-megapixel JPEG peaks at about 700 MB against about 520 MB, and at about 900 MB when its EXIF orientation turns it.
 - A platform token stays alive until `release_buffer` is called for it. Nothing outside this crate calls it today; the engine asks for 4:2:0 and does not receive tokens.
-- The HEVC encoder hands out its parameter sets in a private `HVCC` envelope, not a standard `hvcC` record.
+- The HEVC encoder hands out its parameter sets as a standard `hvcC` record. Its chroma format and bit depth are set from the profile (Main is 4:2:0 at 8 bits, Main 10 at 10), not read from the SPS. The decoder still builds the private `HVCC` envelope for a stream whose sets come in band, and reads one from a file an earlier build exported.
 - The encoder sets an expected frame rate of 30 and real-time mode whatever the caller's frame rate is, and does not take 4:2:0 input.
 - A bitrate the audio converter refuses is ignored and the converter's default stands.
 - Only the 4:2:0 path keeps a picture on the GPU. A decoder for a codec other than H.264 or HEVC, asked for a non-4:2:0 picture, returns `Unsupported` unless VideoToolbox happens to produce BGRA.

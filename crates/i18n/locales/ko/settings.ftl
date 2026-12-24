@@ -220,6 +220,9 @@ settings-remove = 제거
 # en: a1733440
 settings-server-add = 서버 추가
 
+# en: a9de2362
+settings-server-use = 이 서버 사용
+
 # en: d01c5e56
 settings-skills = 스킬 폴더
 

@@ -677,6 +677,7 @@ impl Shell {
         let link = self.settings.import.link;
         let probed = probe::probe(path).map_err(|error| ShellError::Probe(error.to_string()))?;
         let (stored, copy) = place_in_project(project, path, None, link)?;
+        self.media_paths.forget_missing();
         copied.extend(copy);
         Ok(match self.medium_request(probed, stored) {
             Request::Import {
@@ -832,6 +833,92 @@ mod tests {
         assert!(Shell::list_templates(&temp.path.join("Templates")).is_empty());
         // The project keeps playing its own copy.
         assert!(desktop.template_clip(&clip).is_some());
+    }
+
+    /// Whether a file under `folder`, by its name or its bytes, holds
+    /// `needle`.
+    fn folder_holds(folder: &Path, needle: &str) -> bool {
+        let mut folders = vec![folder.to_path_buf()];
+        while let Some(next) = folders.pop() {
+            for entry in std::fs::read_dir(&next).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.to_string_lossy().contains(needle) || file_holds(&path, needle) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn file_holds(file: &Path, needle: &str) -> bool {
+        let bytes = std::fs::read(file).unwrap();
+        bytes
+            .windows(needle.len())
+            .any(|part| part == needle.as_bytes())
+    }
+
+    #[test]
+    fn a_clip_deleted_inside_a_compound_clip_is_not_in_the_shared_template() {
+        let temp = Temp::new();
+        let project = temp.path.join("Projects").join("Trip");
+        let mut draft = Draft::empty("draft");
+        draft.name = "Trip".to_owned();
+        std::fs::create_dir_all(project.join("Resources")).unwrap();
+        for (place, id) in ["a", "b", "c", "d"].into_iter().enumerate() {
+            let file = format!("Resources/file-{id}.mp4");
+            std::fs::write(project.join(&file), format!("BYTES-OF-{id}")).unwrap();
+            let mut material = MaterialVideo::new(format!("m{id}"));
+            material.kind = MetaType::Video.as_str().to_owned();
+            material.path = file;
+            material.width = 16;
+            material.height = 16;
+            material.duration = Micros(10_000_000);
+            draft.materials.videos.push(material);
+            let start = place as i64 * 1_000_000;
+            let mut clip = Segment::new(id, format!("m{id}"), TimeRange::new(start, 1_000_000));
+            clip.source_range = Some(TimeRange::new(0, 1_000_000));
+            if id == "d" {
+                clip.template_mark = Some(TemplateMark::slot(SlotTakes::Video));
+            }
+            draft.tracks[0].segments.push(clip);
+        }
+        Folder::new(draft).save(&project).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&project).unwrap();
+        // A compound of a and b; b is then deleted inside it.
+        desktop.select(Some(SegmentId::new("a")));
+        desktop.toggle_selected(SegmentId::new("b"));
+        desktop.create_compound().unwrap();
+        let compound = desktop.selected().cloned().unwrap();
+        desktop.open_compound().unwrap();
+        desktop.select(Some(SegmentId::new("b")));
+        desktop.remove_selected().unwrap();
+        desktop.close_compound().unwrap();
+        // That compound and c go inside a second one.
+        desktop.select(Some(compound));
+        desktop.toggle_selected(SegmentId::new("c"));
+        desktop.create_compound().unwrap();
+        desktop.save().unwrap();
+
+        let templates = temp.path.join("Templates");
+        let template = desktop
+            .save_as_template(&templates, "Beach day", "Travel")
+            .unwrap();
+        let package = temp.path.join("Beach day.cutlassb");
+        Shell::export_template(&template, &package).unwrap();
+        for needle in ["BYTES-OF-b", "file-b"] {
+            assert!(!folder_holds(&template, needle), "{needle} was saved");
+            assert!(!file_holds(&package, needle), "{needle} was shared");
+        }
+        // What is still played goes along.
+        for needle in ["BYTES-OF-a", "BYTES-OF-c", "BYTES-OF-d"] {
+            assert!(folder_holds(&template, needle), "{needle} was not saved");
+            assert!(file_holds(&package, needle), "{needle} was not shared");
+        }
+        // The project keeps the file: only the template leaves it out.
+        assert!(project.join("Resources/file-b.mp4").is_file());
     }
 
     #[test]

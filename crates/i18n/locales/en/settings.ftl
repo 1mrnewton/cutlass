@@ -171,6 +171,8 @@ settings-server-arguments = Arguments
 settings-remove = Remove
 # A button under the list of servers.
 settings-server-add = Add server
+# Read aloud by a screen reader: the switch that lets the assistant use this MCP server.
+settings-server-use = Use this server
 # A heading, over folders on this computer that teach the assistant new skills.
 settings-skills = Skill folders
 # A button under the list of those folders. It opens the system's window to pick one.

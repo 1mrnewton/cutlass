@@ -46,7 +46,7 @@ fn open(name: &str, movie: Option<&[u8]>) -> (Shell, PathBuf) {
 }
 
 /// Keep clip `v`'s subject track, as a finished job would.
-fn keep_track(shell: &Shell, temp: &std::path::Path) {
+fn keep_track(shell: &Shell, temp: &Path) {
     let ask = reframe_ask(shell.draft().unwrap(), Some(temp), &"v".into()).unwrap();
     let path = SubjectPath {
         width: 320,
@@ -112,5 +112,49 @@ fn a_photo_nothing_selected_a_missing_file_or_a_wrong_setting_is_refused() {
         );
     }
     assert_eq!(shell.reframe(), None);
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[test]
+fn a_reframed_clips_mask_handles_sit_on_the_window_it_is_drawn_through() {
+    let (mut shell, temp) = open("handles", Some(b"a movie"));
+    keep_track(&shell, &temp);
+    shell.select(Some("v".into()));
+    let shape = |shell: &Shell| shell.mask_frame().unwrap().1;
+    let whole = shape(&shell);
+    assert!((whole - 16.0 / 9.0).abs() < 0.01, "{whole}");
+    shell
+        .set_reframe("9:16", Reframe::DEFAULT, Reframe::DEFAULT)
+        .unwrap();
+    let cut = shape(&shell);
+    assert!((cut - 9.0 / 16.0).abs() < 0.02, "{cut}");
+    shell.undo().unwrap();
+    assert!((shape(&shell) - whole).abs() < 1e-9);
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[test]
+fn a_clip_reframed_by_a_request_has_its_subject_looked_for() {
+    let (mut shell, temp) = open("asked", Some(b"a movie"));
+    let request = Request::SetReframe {
+        segment_id: "v".into(),
+        ratio: "9:16".into(),
+        stability: Reframe::DEFAULT,
+        speed: Reframe::DEFAULT,
+    };
+    shell.apply(request).unwrap();
+    let ask = reframe_ask(shell.draft().unwrap(), Some(&temp), &"v".into()).unwrap();
+    shell.poll_job();
+    // On a job, or refused where the model is not on this machine.
+    let started = shell.job().is_some_and(|job| job.label == REFRAME_JOB);
+    assert_ne!(started, shell.matte_failed.contains(&failure_key(&ask)));
+    assert_eq!(started, depth_model_here());
+    // It is no movie, so a job that did start fails, and is not tried again.
+    while shell.job().is_some() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        shell.poll_job();
+    }
+    assert!(shell.matte_failed.contains(&failure_key(&ask)));
+    assert!(!shell.poll_job());
     let _ = std::fs::remove_dir_all(&temp);
 }

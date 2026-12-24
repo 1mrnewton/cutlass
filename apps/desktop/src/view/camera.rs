@@ -9,7 +9,7 @@
 use egui::{ComboBox, Ui};
 
 use crate::shell::{CameraSettings, KeyedSetting, Shell};
-use crate::ui;
+use crate::{ui, widgets};
 
 use super::inspector::{
     InspectorState, body, ease_rows, label_row, pair_row, section, send, setting_row, slider,
@@ -75,7 +75,7 @@ fn move_section(
         let current = cutlass_model::camera_preset(&camera.preset);
         let mut picked: Option<Option<&'static str>> = None;
         label_row(ui, "Move", |ui| {
-            ComboBox::from_id_salt("camera-move")
+            let pick = ComboBox::from_id_salt("camera-move")
                 .selected_text(current.map_or("None", |preset| preset.name))
                 .show_ui(ui, |ui| {
                     if ui
@@ -91,6 +91,11 @@ fn move_section(
                         }
                     }
                 });
+            widgets::named_pick(
+                &pick.response,
+                "Move",
+                current.map_or("None", |preset| preset.name),
+            );
         });
         if let Some(preset) = picked.filter(|preset| *preset != current.map(|now| now.id)) {
             send(shell, |shell| shell.set_camera_move(preset));
@@ -181,7 +186,7 @@ fn focus_section(
         // The iris: what shape the soft parts take.
         let mut picked: Option<u8> = None;
         label_row(ui, "Iris", |ui| {
-            ComboBox::from_id_salt("camera-iris")
+            let pick = ComboBox::from_id_salt("camera-iris")
                 .selected_text(iris_name(camera.blades))
                 .show_ui(ui, |ui| {
                     for blades in IRIS_CHOICES {
@@ -194,6 +199,7 @@ fn focus_section(
                         }
                     }
                 });
+            widgets::named_pick(&pick.response, "Iris", &iris_name(camera.blades));
         });
         if let Some(blades) = picked.filter(|blades| *blades != camera.blades) {
             send(shell, |shell| shell.set_camera_blades(blades));

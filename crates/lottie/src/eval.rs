@@ -30,11 +30,6 @@ use crate::transform::Transform;
 
 /// How far a drawn line may stray from its curve, in output pixels.
 const TOLERANCE: f64 = 0.2;
-/// The points a trim costs for each curve it measures and cuts.
-const TRIM_POINTS: usize = 8;
-/// The points a stroke costs for each point of its line: the four of the
-/// piece from it to the next, and those of the join.
-const STROKE_POINTS: usize = 8;
 /// The longest parent chain followed.
 const MAX_PARENTS: usize = 64;
 /// The most gradient stops kept.
@@ -82,12 +77,14 @@ fn visible(layer: &Layer, time: f64) -> bool {
     time >= layer.in_point && time < layer.out_point
 }
 
-/// Where each index of `list` is, for the layers that have a parent.
+/// Where each index of `list` is, for the layers that name a parent or a
+/// matte.
 fn by_index(list: &[Layer]) -> HashMap<i64, usize> {
-    if list.iter().all(|layer| layer.parent.is_none()) {
+    let names_none = |layer: &Layer| layer.parent.is_none() && layer.matte_parent.is_none();
+    if list.iter().all(names_none) {
         return HashMap::new();
     }
-    // The first layer of an index is the one a parent names.
+    // The first layer of an index is the one named.
     list.iter()
         .enumerate()
         .rev()
@@ -95,8 +92,16 @@ fn by_index(list: &[Layer]) -> HashMap<i64, usize> {
         .collect()
 }
 
-/// The transform of layer `at` to its composition, parents included.
-fn world(list: &[Layer], by_index: &HashMap<i64, usize>, at: usize, time: f64) -> Affine {
+/// The transform of layer `at` to its composition, parents included. Every
+/// parent followed is charged to `budget`.
+fn world(
+    list: &[Layer],
+    by_index: &HashMap<i64, usize>,
+    at: usize,
+    time: f64,
+    budget: &mut Budget,
+) -> Result<Affine, LottieError> {
+    budget.work(1)?;
     let local = |at: usize| list[at].transform.matrix(time - list[at].start);
     let mut world = local(at);
     let mut chain = vec![at];
@@ -111,10 +116,11 @@ fn world(list: &[Layer], by_index: &HashMap<i64, usize>, at: usize, time: f64) -
         if chain.contains(&parent) {
             break;
         }
+        budget.work(1)?;
         world = local(parent).then(world);
         chain.push(parent);
     }
-    world
+    Ok(world)
 }
 
 fn layers(
@@ -135,26 +141,21 @@ fn layers(
         }
         // Worked out only for a layer that shows: a composition can be
         // placed thousands of times and hold thousands that do not.
-        let placed = to_out.then(world(list, &by_index, at, time));
+        let placed = to_out.then(world(list, &by_index, at, time, &mut context.budget)?);
         let Some(mut drawn) = layer_items(context, layer, time, placed, depth)? else {
             continue;
         };
         if let Some(kind) = layer.matte {
             let source = match layer.matte_parent {
-                Some(index) => list.iter().position(|other| other.index == Some(index)),
+                Some(index) => by_index.get(&index).copied(),
                 None => at.checked_sub(1),
             };
             if let Some(source) = source.filter(|source| *source != at) {
                 let matte_layer = &list[source];
                 let items = if visible(matte_layer, time) && !matte_layer.hidden {
-                    layer_items(
-                        context,
-                        matte_layer,
-                        time,
-                        to_out.then(world(list, &by_index, source, time)),
-                        depth,
-                    )?
-                    .unwrap_or_default()
+                    let placed =
+                        to_out.then(world(list, &by_index, source, time, &mut context.budget)?);
+                    layer_items(context, matte_layer, time, placed, depth)?.unwrap_or_default()
                 } else {
                     Vec::new()
                 };
@@ -370,20 +371,23 @@ fn shape_items<'a>(
     // Every path above an item in this list, those of the groups and the
     // copies above it included, is one run from here to the end.
     let first = paths.len();
-    // A repeater walks the list again for each copy, and an empty list or
-    // one that paints nothing is work all the same.
-    context.budget.shapes(list.len() + 1)?;
-    let push = |budget: &mut Budget, paths: &mut Vec<PathEntry>, contour: Contour| {
+    // Every path kept is paid for first: a path no paint draws reaches
+    // neither the draw nor the edge limit.
+    let push = |budget: &mut Budget,
+                paths: &mut Vec<PathEntry>,
+                contour: Contour|
+     -> Result<(), LottieError> {
         if !contour.cubics.is_empty() {
-            budget.path(contour.cubics.len())?;
+            budget.segments(contour.cubics.len())?;
             paths.push(PathEntry {
                 contours: vec![contour],
                 to_layer,
             });
         }
-        Ok::<(), LottieError>(())
+        Ok(())
     };
     for item in list {
+        context.budget.item()?;
         match item {
             ShapeItem::Group { items, transform } => {
                 shape_items(
@@ -462,6 +466,8 @@ fn shape_items<'a>(
             )?,
             ShapeItem::Paint(paint) => {
                 context.budget.draw()?;
+                // The paint flattens each path above it when it draws.
+                context.budget.segments(segments(&paths[first..]))?;
                 pending.push(Pending {
                     paint,
                     paths: first..paths.len(),
@@ -474,14 +480,18 @@ fn shape_items<'a>(
                 end,
                 offset,
                 one_run,
-            } => trim(
-                &mut context.budget,
-                &mut paths[first..],
-                start.scalar(time, 0.0) / 100.0,
-                end.scalar(time, 100.0) / 100.0,
-                offset.scalar(time, 0.0) / 360.0,
-                *one_run,
-            )?,
+            } => {
+                // A trim measures every segment above it, used or not, and
+                // visits every path, also one an earlier trim left empty.
+                context.budget.segments(segments(&paths[first..]))?;
+                trim(
+                    &mut paths[first..],
+                    start.scalar(time, 0.0) / 100.0,
+                    end.scalar(time, 100.0) / 100.0,
+                    offset.scalar(time, 0.0) / 360.0,
+                    *one_run,
+                );
+            }
             ShapeItem::Repeat { items, repeater } => {
                 let copies = repeater.copies.scalar(time, 1.0).ceil();
                 if copies.is_nan() || copies < 1.0 {
@@ -497,6 +507,8 @@ fn shape_items<'a>(
                     (0..copies).collect()
                 };
                 for copy in order {
+                    // A copy counts even when it holds nothing to walk.
+                    context.budget.item()?;
                     let along = if copies > 1 {
                         copy as f64 / (copies - 1) as f64
                     } else {
@@ -521,6 +533,16 @@ fn shape_items<'a>(
     Ok(())
 }
 
+/// The curve segments in `paths`, and one more for each path.
+fn segments(paths: &[PathEntry]) -> usize {
+    paths
+        .iter()
+        .flat_map(|entry| &entry.contours)
+        .fold(paths.len(), |sum, contour| {
+            sum.saturating_add(contour.cubics.len())
+        })
+}
+
 /// The repeater's transform applied `times` times.
 fn repeated(transform: &Transform, time: f64, times: f64) -> Affine {
     let anchor = transform.anchor(time);
@@ -539,28 +561,15 @@ fn repeated(transform: &Transform, time: f64, times: f64) -> Affine {
 }
 
 /// Trim `paths`, every path above the trim in its list.
-fn trim(
-    budget: &mut Budget,
-    paths: &mut [PathEntry],
-    start: f64,
-    end: f64,
-    offset: f64,
-    one_run: bool,
-) -> Result<(), LottieError> {
+fn trim(paths: &mut [PathEntry], start: f64, end: f64, offset: f64, one_run: bool) {
     let Some(ranges) = trim_ranges(start, end, offset) else {
-        return Ok(());
+        return;
     };
-    for entry in &*paths {
-        budget.points(1)?;
-        for contour in &entry.contours {
-            budget.points(contour.cubics.len() * TRIM_POINTS)?;
-        }
-    }
     if !one_run {
         for entry in paths {
             entry.contours = trim_run(&entry.contours, &ranges);
         }
-        return Ok(());
+        return;
     }
     // One run through every path in turn.
     let lengths: Vec<f64> = paths
@@ -587,7 +596,6 @@ fn trim(
         entry.contours = trim_run(&entry.contours, &local);
         from = to;
     }
-    Ok(())
 }
 
 fn draw_paint(
@@ -609,7 +617,7 @@ fn draw_paint(
         // A colour stop and an opacity stop, each looked up in the other's.
         context
             .budget
-            .points(gradient.count.min(MAX_STOPS).saturating_mul(8))?;
+            .work(gradient.count.min(MAX_STOPS).saturating_mul(8))?;
     }
     let Some(paint) = paint_of(&paint_item.style, time, paint_to_out, opacity) else {
         return Ok(());
@@ -741,14 +749,11 @@ fn contour_edges(
     contours: &[Contour],
     to_out: Affine,
 ) -> Result<Vec<Edge>, LottieError> {
-    // One more for the path: thousands with nothing left in them are
-    // work too. A contour counts before the next one is cut.
-    context.budget.points(1)?;
+    // One for the call: thousands with nothing in them are work too.
+    context.budget.work(1)?;
     let mut polygons = Vec::with_capacity(contours.len());
     for contour in contours {
-        let points = flatten(contour, to_out, TOLERANCE).points;
-        context.budget.points(points.len())?;
-        polygons.push(points);
+        polygons.push(flatten(contour, to_out, TOLERANCE, &mut context.budget)?.points);
     }
     polygon_edges(context, polygons.into_iter(), Affine::IDENTITY)
 }
@@ -768,30 +773,19 @@ fn stroke_edges(
         return Ok(Vec::new());
     }
     let tolerance = TOLERANCE / stretch;
-    context.budget.points(1)?;
+    context.budget.work(1)?;
     let mut lines: Vec<Polyline> = Vec::with_capacity(contours.len());
     for contour in contours {
-        let line = flatten(contour, to_paint, tolerance);
-        context.budget.points(line.points.len())?;
-        lines.push(line);
+        lines.push(flatten(contour, to_paint, tolerance, &mut context.budget)?);
     }
     if let Some((pattern, offset)) = dashes {
-        // Each line looks through the pattern for where it starts.
-        context
-            .budget
-            .points(pattern.len().saturating_mul(lines.len() + 1))?;
-        lines = dash(lines, pattern, offset);
+        // The pattern is read even when there is no line to cut.
+        context.budget.work(pattern.len())?;
+        lines = dash(lines, pattern, offset, &mut context.budget)?;
     }
     let mut polygons: Vec<Vec<Point>> = Vec::new();
     for line in &lines {
-        let before = polygons.len();
-        context
-            .budget
-            .points(line.points.len().saturating_mul(STROKE_POINTS))?;
-        stroke(line, pen, tolerance, &mut polygons);
-        // Round joins and caps have as many points as the pen is wide.
-        let made: usize = polygons[before..].iter().map(Vec::len).sum();
-        context.budget.points(made)?;
+        stroke(line, pen, tolerance, &mut polygons, &mut context.budget)?;
     }
     polygon_edges(context, polygons.into_iter(), paint_to_out)
 }

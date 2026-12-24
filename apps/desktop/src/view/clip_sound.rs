@@ -269,7 +269,7 @@ pub(super) fn voice_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorSta
     ui.label(
         RichText::new("Pitch moves without the speed changing.")
             .size(11.0)
-            .color(tokens::FAINT),
+            .color(tokens::MUTED),
     );
 }
 

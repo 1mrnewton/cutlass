@@ -7,11 +7,21 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::fetch::io;
 use crate::{Platform, UpdateError, Version};
+
+/// The code requirement a new `Cutlass.app` must meet before it replaces the
+/// one installed: signed with a Developer ID Application certificate of the
+/// team that releases Cutlass. The release's own checksum says nothing of who
+/// made the package, and a signature alone says only that someone did.
+pub const MAC_SIGNER: &str = "anchor apple generic \
+    and certificate 1[field.1.2.840.113635.100.6.2.6] exists \
+    and certificate leaf[field.1.2.840.113635.100.6.1.13] exists \
+    and certificate leaf[subject.OU] = \"FR82ZG29F6\"";
 
 /// Where the running app was installed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,6 +93,44 @@ impl Installed {
                 .ok_or_else(|| {
                     UpdateError::NotInstalled("updates need the Cutlass AppImage".to_owned())
                 }),
+        }
+    }
+
+    /// Whether a new version can be put beside this one, asked before a
+    /// package is downloaded: an app opened from its disk image, or in a
+    /// folder this account may not change, is refused with what to do. It
+    /// makes a folder there and takes it away, as only that tells. The
+    /// Windows installer writes only once the app has quit, and is not asked.
+    pub fn check_place(&self) -> Result<(), UpdateError> {
+        let (app, home) = match self {
+            Self::Bundle(bundle) if bundle.parent() == Some(Path::new("/Applications")) => {
+                (bundle, "the Applications folder in your home folder")
+            }
+            Self::Bundle(bundle) => (bundle, "Applications"),
+            Self::AppImage(appimage) => (appimage, "a folder of your own"),
+            Self::Folder(_) => return Ok(()),
+        };
+        let trial = beside(app, "check")?;
+        // One a crash left would be in the way.
+        let _ = fs::remove_dir(&trial);
+        match fs::create_dir(&trial) {
+            Ok(()) => {
+                let _ = fs::remove_dir(&trial);
+                Ok(())
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::ReadOnlyFilesystem | ErrorKind::PermissionDenied
+                ) =>
+            {
+                let folder = app.parent().unwrap_or(app).display();
+                Err(UpdateError::NotInstalled(format!(
+                    "this copy of Cutlass is in {folder}, which cannot be changed. Move it to \
+                     {home}, open it from there and check for updates again"
+                )))
+            }
+            Err(error) => Err(io(&trial, &error)),
         }
     }
 }
@@ -220,12 +268,25 @@ fn single_quoted(path: &Path) -> String {
 }
 
 /// Install `package` (checked already) over `installed`, as `version`, and
-/// say what to run once process `pid` has quit.
+/// say what to run once process `pid` has quit. On macOS the new app must be
+/// signed by [`MAC_SIGNER`].
 pub fn install(
     installed: &Installed,
     package: &Path,
     version: &Version,
     pid: u32,
+) -> Result<Relaunch, UpdateError> {
+    install_signed(installed, package, version, pid, MAC_SIGNER)
+}
+
+/// [`install`], with `signer` as the code requirement a new macOS app must
+/// meet.
+pub fn install_signed(
+    installed: &Installed,
+    package: &Path,
+    version: &Version,
+    pid: u32,
+    signer: &str,
 ) -> Result<Relaunch, UpdateError> {
     if !package.is_file() {
         return Err(UpdateError::Install(format!(
@@ -235,7 +296,7 @@ pub fn install(
     }
     match installed {
         Installed::Bundle(bundle) => {
-            swap_bundle(package, bundle, version)?;
+            swap_bundle(package, bundle, version, signer)?;
             Ok(Relaunch::after(
                 pid,
                 &[
@@ -327,10 +388,15 @@ impl Drop for Mounted {
     }
 }
 
-/// Mount `dmg`, copy its `Cutlass.app` beside `bundle`, check its signature,
-/// version and identifier, and swap it in: the old bundle is renamed aside,
-/// the new one renamed in, the old one removed.
-fn swap_bundle(dmg: &Path, bundle: &Path, version: &Version) -> Result<(), UpdateError> {
+/// Mount `dmg`, copy its `Cutlass.app` beside `bundle`, check that `signer`
+/// signed it, its version and its identifier, and swap it in: the old bundle
+/// is renamed aside, the new one renamed in, the old one removed.
+fn swap_bundle(
+    dmg: &Path,
+    bundle: &Path,
+    version: &Version,
+    signer: &str,
+) -> Result<(), UpdateError> {
     let point = std::env::temp_dir().join(format!(
         "cutlass-update-{}-{}",
         std::process::id(),
@@ -376,6 +442,7 @@ fn swap_bundle(dmg: &Path, bundle: &Path, version: &Version) -> Result<(), Updat
             &[
                 OsStr::new("--verify"),
                 OsStr::new("--strict"),
+                OsStr::new(&format!("-R={signer}")),
                 staged.as_os_str(),
             ],
         )?;
@@ -520,6 +587,38 @@ mod tests {
             Installed::detect(linux, exe, Some(image.as_os_str())).unwrap(),
             Installed::AppImage(image.clone())
         );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_changed_is_refused_with_what_to_do() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = scratch("place");
+        let image = dir.join("Cutlass.AppImage");
+        let app = dir.join("Cutlass.app");
+        touch(&image);
+        touch(&app.join("Contents/Info.plist"));
+        let places = [Installed::AppImage(image), Installed::Bundle(app)];
+        for place in &places {
+            assert_eq!(place.check_place(), Ok(()));
+        }
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2, "nothing is left");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        // The superuser may write anywhere, and is let through.
+        if fs::write(dir.join("trial"), b"x").is_err() {
+            for (place, home) in places.iter().zip(["a folder of your own", "Applications"]) {
+                let error = place.check_place().unwrap_err();
+                assert!(matches!(error, UpdateError::NotInstalled(_)), "{error}");
+                let said = error.to_string();
+                assert!(said.contains(&dir.display().to_string()), "{said}");
+                assert!(said.contains(&format!("Move it to {home}")), "{said}");
+            }
+        }
+        // The installer runs after the app quits, and is left to say so itself.
+        assert_eq!(Installed::Folder(dir.clone()).check_place(), Ok(()));
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
         fs::remove_dir_all(&dir).unwrap();
     }
 

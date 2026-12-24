@@ -33,6 +33,7 @@ mod meta;
 mod model_look;
 mod multicam;
 mod paint;
+mod protocol;
 mod relationship;
 mod search;
 mod segment;
@@ -53,7 +54,8 @@ pub use animation::{
 pub use bin::{BinFolder, BinLink, BinPath, VirtualStore};
 pub use camera::{
     CAMERA_BLUR_KEY, CAMERA_FOCUS_KEY, CAMERA_LENS_KEY, CameraAt, CameraFocus, LENT_CAMERA_ROW,
-    blades_at, camera_at, camera_of, camera_pose, focus_at, focus_of, lend_camera, orbited,
+    blades_at, camera_at, camera_clip_at, camera_of, camera_pose, focus_at, focus_of, lend_camera,
+    orbited,
 };
 pub use camera_preset::{
     CAMERA_PRESETS, CAMERA_REACH, CameraMotion, CameraMove, CameraPreset, camera_preset,
@@ -123,6 +125,7 @@ pub use model_look::{
 };
 pub use multicam::{Angle, AngleRow, Multicam, PlayedRows, played_inside};
 pub use paint::{DepthCard, PLANE_SLACK, PaintLayers, PaintOrder, is_free_picture, paint_order};
+pub use protocol::{Protocol, ProtocolError};
 pub use relationship::{LinkPair, Relationship};
 pub use search::{Rank, Search, Words};
 pub use segment::{

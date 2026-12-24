@@ -271,13 +271,12 @@ impl SampleBuffer {
 
     /// Start the device again. False when it would not start, or was
     /// unplugged.
-    fn resume(&self) -> bool {
-        #[cfg(any(
-            target_vendor = "apple",
-            target_os = "android",
-            target_os = "windows",
-            target_os = "linux"
-        ))]
+    fn resume(&mut self) -> bool {
+        #[cfg(target_vendor = "apple")]
+        if let Some(queue) = &mut self.live {
+            return queue.resume().is_ok();
+        }
+        #[cfg(any(target_os = "android", target_os = "windows", target_os = "linux"))]
         if let Some(queue) = &self.live {
             return queue.resume().is_ok();
         }
@@ -285,12 +284,26 @@ impl SampleBuffer {
         true
     }
 
-    /// Let the device sleep while nothing plays. Only a phone does: the
-    /// desktop outputs keep running.
-    fn rest(&self) {
+    /// Let the device sleep while nothing plays. Only a phone does so at
+    /// once: a desktop output runs on, a Mac's until [`Self::sleep`].
+    fn rest(&mut self) {
+        #[cfg(target_os = "ios")]
+        if let Some(queue) = &mut self.live {
+            queue.rest();
+        }
         #[cfg(target_os = "android")]
         if let Some(queue) = &self.live {
             queue.pause();
+        }
+        let _ = self;
+    }
+
+    /// Let a Mac's device go after a while of quiet. A queue that runs
+    /// keeps the Mac from sleeping, silent or not.
+    fn sleep(&mut self) {
+        #[cfg(target_os = "macos")]
+        if let Some(queue) = &mut self.live {
+            queue.rest();
         }
         let _ = self;
     }
@@ -508,7 +521,7 @@ impl AudioOutput {
     /// never opened, is opened anew. True when the output was replaced, so
     /// anything holding the old one must let it go.
     pub fn wake(&mut self, host: AudioHost) -> bool {
-        let reopen = match &self.kind {
+        let reopen = match &mut self.kind {
             OutputKind::Buffer(queue) => !queue.resume(),
             OutputKind::Silent(AudioGap::NoDevice) => {
                 matches!(
@@ -519,15 +532,27 @@ impl AudioOutput {
         };
         if reopen {
             *self = Self::open(host);
+            // An iPhone's output opens resting.
+            if let OutputKind::Buffer(queue) = &mut self.kind {
+                queue.resume();
+            }
         }
         reopen
     }
 
-    /// Let the device sleep until the next [`Self::wake`], on a host whose
-    /// idle output costs power. Elsewhere the device keeps running.
-    pub fn rest(&self) {
-        if let OutputKind::Buffer(queue) = &self.kind {
+    /// Let the device sleep until the next [`Self::wake`], on a phone.
+    /// Elsewhere the device keeps running, so the next sound starts at once.
+    pub fn rest(&mut self) {
+        if let OutputKind::Buffer(queue) = &mut self.kind {
             queue.rest();
+        }
+    }
+
+    /// Let the device go until the next [`Self::wake`], once nothing has
+    /// sounded for a while. A Mac's does; Windows and Linux keep theirs.
+    pub(crate) fn sleep(&mut self) {
+        if let OutputKind::Buffer(queue) = &mut self.kind {
+            queue.sleep();
         }
     }
 
@@ -567,7 +592,13 @@ impl AudioOutput {
 fn open_apple() -> AudioOutput {
     #[cfg(target_vendor = "apple")]
     {
-        match cutlass_platform_apple::OutputQueue::open(RATE, CHANNELS) {
+        // An iPhone's device waits for the first sound: a queue that starts
+        // stops the music another app plays.
+        #[cfg(target_os = "ios")]
+        let queue = cutlass_platform_apple::OutputQueue::open_resting(RATE, CHANNELS);
+        #[cfg(not(target_os = "ios"))]
+        let queue = cutlass_platform_apple::OutputQueue::open(RATE, CHANNELS);
+        match queue {
             Ok(queue) => AudioOutput {
                 kind: OutputKind::Buffer(SampleBuffer::core_audio(queue)),
             },

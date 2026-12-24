@@ -303,7 +303,7 @@ fn code_block(ui: &mut Ui, language: &str, text: &str) {
                 ui.label(
                     egui::RichText::new(language)
                         .size(10.5)
-                        .color(tokens::FAINT),
+                        .color(tokens::MUTED),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui

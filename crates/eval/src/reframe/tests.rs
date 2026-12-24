@@ -11,7 +11,7 @@ use cutlass_still::{StillDemux, StillProbe, still_limits};
 use cutlass_store::{SubjectPath, save_subject_path};
 
 use super::*;
-use crate::{OpenClips, Snapshot, frame_in};
+use crate::{FrameLayers, OpenClips, Snapshot, frame_in, layers_in};
 
 struct Temp(PathBuf);
 
@@ -253,4 +253,174 @@ fn a_window_between_samples_lies_between_them() {
         ..reframed
     };
     assert_eq!(empty.at(Micros(1_000_000)), None);
+}
+
+/// Lists `work` on clip `clip`.
+fn own_work(draft: &mut Draft, clip: usize, work: cutlass_model::RawMaterial) {
+    let segment = &mut draft.tracks[0].segments[clip];
+    segment.extra_material_refs.push(work.id.clone());
+    draft.materials.common_mask.push(work);
+}
+
+/// A circle mask, off the middle, on clip `clip`.
+fn circled(draft: &mut Draft, clip: usize) {
+    let mut circle = cutlass_effects::Mask::new(cutlass_effects::MaskShape::Circle);
+    circle.x = 0.3;
+    circle.width = 0.6;
+    circle.height = 0.6;
+    let mask = cutlass_model::RawMaterial {
+        id: format!("mask-{clip}").as_str().into(),
+        kind: cutlass_effects::MASK.to_owned(),
+        fields: circle.to_fields(),
+    };
+    own_work(draft, clip, mask);
+}
+
+fn gpu(draft: &Draft, root: &Path, at: i64) -> FrameLayers {
+    layers_in(
+        &Snapshot::new(draft),
+        Micros(at),
+        &mut SoftwareDevice::new(),
+        &stills(),
+        &mut OpenClips::new(),
+        0,
+        Some(root),
+    )
+    .unwrap()
+}
+
+/// `draft` with Auto reframe off and each clip cropped by hand to the
+/// window it had at its time of `at`.
+fn cropped_by_hand(draft: &Draft, root: &Path, at: &[i64]) -> Draft {
+    let mut clips = OpenClips::new();
+    clips.set_project(Some(root));
+    let mut hand = draft.clone();
+    for (place, at) in at.iter().enumerate() {
+        let segment = &draft.tracks[0].segments[place];
+        let crop = crop_at(&mut clips, draft, segment, Micros(*at), (16, 16)).unwrap();
+        let id = format!("hand-{place}");
+        let mut video = draft.materials.videos[0].clone();
+        video.id = id.as_str().into();
+        video.crop = crop;
+        video.video_algorithm = None;
+        hand.materials.videos.push(video);
+        hand.tracks[0].segments[place].material_id = id.as_str().into();
+    }
+    hand
+}
+
+#[test]
+fn masks_and_cut_outs_sit_on_the_window_a_reframed_clip_is_drawn_through() {
+    let (temp, plain) = project(Some("9:16"));
+    keep_track(&temp, &plain, 0.95);
+    let at = 2_500_000;
+    // The right half of the whole frame, as a selection is stored.
+    let half = cutlass_effects::Selection::from_alpha(2, 1, &[0, 255], Micros(0)).unwrap();
+    let mut masked = plain.clone();
+    circled(&mut masked, 0);
+    let mut picked = plain.clone();
+    let object = cutlass_model::RawMaterial {
+        id: "object".into(),
+        kind: cutlass_effects::SELECTION.to_owned(),
+        fields: half.to_fields(),
+    };
+    own_work(&mut picked, 0, object);
+    for (name, draft) in [("mask", masked), ("cut-out", picked)] {
+        let before = draft.clone();
+        let hand = cropped_by_hand(&draft, &temp.0, &[at]);
+        assert_ne!(
+            draw(&draft, &temp.0, at),
+            draw(&plain, &temp.0, at),
+            "the {name} cuts something"
+        );
+        assert_eq!(
+            draw(&draft, &temp.0, at),
+            draw(&hand, &temp.0, at),
+            "{name} on the CPU"
+        );
+        assert_eq!(
+            gpu(&draft, &temp.0, at),
+            gpu(&hand, &temp.0, at),
+            "{name} on the GPU"
+        );
+        assert_eq!(draft, before);
+    }
+}
+
+#[test]
+fn the_other_side_of_a_transition_keeps_its_mask_on_its_own_window() {
+    let (temp, mut draft) = project(Some("9:16"));
+    keep_track(&temp, &draft, 0.95);
+    let mut second = Segment::new("w", "m", TimeRange::new(3_000_000, 1_000_000));
+    second.source_range = Some(TimeRange::new(3_000_000, 1_000_000));
+    draft.tracks[0].segments.push(second);
+    draft
+        .materials
+        .transitions
+        .push(cutlass_model::MaterialTransition {
+            id: "mix".into(),
+            effect_id: "cutlass-dissolve".into(),
+            duration: Micros(400_000),
+            is_overlap: true,
+            ..cutlass_model::MaterialTransition::default()
+        });
+    draft.tracks[0].segments[0]
+        .extra_material_refs
+        .push("mix".into());
+    circled(&mut draft, 0);
+    circled(&mut draft, 1);
+    let at = 2_900_000;
+    let hand = cropped_by_hand(&draft, &temp.0, &[at, 3_000_000]);
+    let drawn = gpu(&draft, &temp.0, at);
+    assert!(
+        matches!(drawn.layers[0].source, crate::GpuSource::Transition { .. }),
+        "{drawn:?}"
+    );
+    assert_eq!(drawn, gpu(&hand, &temp.0, at));
+}
+
+#[test]
+fn a_host_reads_a_reframed_clips_frame_as_it_is_drawn() {
+    let (temp, draft) = project(Some("9:16"));
+    let at = Micros(2_500_000);
+    let mut cut = CutDraft::default();
+    let clip = SegmentId::new("v");
+    let frame = |draft: &Draft| {
+        let segment = &draft.tracks[0].segments[0];
+        crate::clip_frame(draft, segment, at, (16, 16))
+    };
+    assert_eq!(cut.at(&draft, 0, Some(&temp.0), &clip, at), &draft);
+    keep_track(&temp, &draft, 0.95);
+    let hand = cropped_by_hand(&draft, &temp.0, &[at.0]);
+    let seen = cut.at(&draft, 0, Some(&temp.0), &clip, at);
+    assert_eq!(frame(seen), frame(&hand));
+    assert_ne!(frame(seen), frame(&draft));
+    let own = &seen.tracks[0].segments[0];
+    assert_eq!(
+        crate::whole_frame_point(seen, own, (1.0, 0.0)),
+        crate::whole_frame_point(&hand, &hand.tracks[0].segments[0], (1.0, 0.0))
+    );
+    assert_eq!(cut.at(&draft, 0, None, &clip, at), &draft);
+}
+
+#[test]
+fn a_reframed_clip_with_no_track_is_missing_its_subject() {
+    let (temp, draft) = project(Some("9:16"));
+    let on = TimeRange::new(2_000_000, 1);
+    let ranges = [None, Some(&on)];
+    for range in ranges {
+        let missing = missing_subjects(&draft, &temp.0, range);
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].segment_id, SegmentId::new("v"));
+    }
+    let off = TimeRange::new(0, 1);
+    assert!(missing_subjects(&draft, &temp.0, Some(&off)).is_empty());
+    let mut photo = draft.clone();
+    photo.materials.videos[0].kind = "photo".into();
+    assert!(missing_subjects(&photo, &temp.0, None).is_empty());
+    assert!(missing_subjects(&project(None).1, &temp.0, None).is_empty());
+    keep_track(&temp, &draft, 0.5);
+    for range in ranges {
+        assert!(missing_subjects(&draft, &temp.0, range).is_empty());
+    }
 }

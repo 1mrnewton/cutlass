@@ -464,8 +464,10 @@ impl Renderer {
     }
 
     /// Clear `canvas` and draw `layers`, laid out for a `full` sized
-    /// canvas, shrunk to fit it: a preview drawn at a lower quality. A
-    /// `full` of the canvas's own size is [`Self::draw`].
+    /// canvas, scaled to fit it: a preview drawn at a lower quality, or an
+    /// export larger than the project, whose pictures then show the detail
+    /// the project's canvas has no pixels for. A `full` of the canvas's own
+    /// size is [`Self::draw`].
     pub fn draw_scaled(
         &self,
         canvas: &Canvas,
@@ -504,7 +506,7 @@ impl Renderer {
     ) -> Result<(), RenderError> {
         let (device, queue) = (&self.device, &self.queue);
         // Each layer is placed on the `full` canvas; the target may be
-        // smaller, so its pixel centres map back by the ratio.
+        // another size, so its pixel centres map back by the ratio.
         let scale = (
             f64::from(size.0) / f64::from(full.0.max(1)),
             f64::from(size.1) / f64::from(full.1.max(1)),
@@ -523,6 +525,7 @@ impl Renderer {
                         size: (rgba.width, rgba.height),
                         yuv: false,
                         tone: cutlass_gpu::YuvTone::NONE,
+                        layout: cutlass_gpu::YuvLayout::YUV420,
                         interleaved: false,
                     };
                     bound.push(self.layers.bind(
@@ -608,14 +611,23 @@ impl Renderer {
                             height: inner.1,
                         });
                     }
-                    // A compound's own canvas is drawn whole, then shrunk.
-                    let view = blur::scratch(&self.pool, device, *inner);
-                    self.draw_into(encoder, &view, *inner, layers, *inner)?;
+                    // A compound's own canvas is drawn whole, then shrunk;
+                    // on a larger target it is drawn larger too, as far as
+                    // the target has pixels to show it with.
+                    let drawn = grown(*inner, size, scale, limit);
+                    let view = blur::scratch(&self.pool, device, drawn);
+                    self.draw_into(encoder, &view, drawn, layers, *inner)?;
+                    let times = (
+                        f64::from(drawn.0) / f64::from(inner.0),
+                        f64::from(drawn.1) / f64::from(inner.1),
+                    );
+                    let fit = |placement: Placement| fit(placement.denser(times));
                     let uploaded = layer::Uploaded {
                         views: [view.clone(), view.clone(), view],
-                        size: *inner,
+                        size: drawn,
                         yuv: false,
                         tone: cutlass_gpu::YuvTone::NONE,
+                        layout: cutlass_gpu::YuvLayout::YUV420,
                         interleaved: false,
                     };
                     if let Some((cover, radius)) = blur {
@@ -678,6 +690,7 @@ impl Renderer {
                         size,
                         yuv: false,
                         tone: cutlass_gpu::YuvTone::NONE,
+                        layout: cutlass_gpu::YuvLayout::YUV420,
                         interleaved: false,
                     };
                     bound.clear();
@@ -710,15 +723,19 @@ impl Renderer {
                     incoming,
                 } => {
                     // Each side whole on its own canvas, as a compound is,
-                    // then the mix is shrunk.
+                    // then the mix is shrunk. On a larger target the sides
+                    // are the target's size, as sharp as before the cut.
+                    let larger = size.0 > full.0 && size.1 > full.1;
+                    let whole = if larger { size } else { full };
                     let mut side = |layers: &[Layer<'_>]| {
-                        let view = blur::scratch(&self.pool, device, full);
-                        self.draw_into(encoder, &view, full, layers, full)?;
-                        Ok::<_, RenderError>(canvas_picture(view, full))
+                        let view = blur::scratch(&self.pool, device, whole);
+                        self.draw_into(encoder, &view, whole, layers, full)?;
+                        Ok::<_, RenderError>(canvas_picture(view, whole))
                     };
                     let (outgoing, incoming) = (side(outgoing)?, side(incoming)?);
-                    let mixed = self.blended(encoder, (*kind, *t), outgoing, incoming, full);
-                    let placement = fit(Placement::canvas(full.0, full.1));
+                    let mixed = self.blended(encoder, (*kind, *t), outgoing, incoming, whole);
+                    let placement = Placement::canvas(whole.0, whole.1);
+                    let placement = if larger { placement } else { fit(placement) };
                     bound.push(
                         self.layers
                             .bind(&self.pool, device, queue, &mixed, placement),
@@ -757,6 +774,7 @@ impl Renderer {
                         size: inner,
                         yuv: false,
                         tone: cutlass_gpu::YuvTone::NONE,
+                        layout: cutlass_gpu::YuvLayout::YUV420,
                         interleaved: false,
                     };
                     bound.push(self.layers.bind(
@@ -1029,6 +1047,7 @@ impl Renderer {
                         size,
                         yuv: false,
                         tone: cutlass_gpu::YuvTone::NONE,
+                        layout: cutlass_gpu::YuvLayout::YUV420,
                         interleaved: false,
                     };
                     bound.clear();
@@ -1120,6 +1139,7 @@ impl Renderer {
                         size,
                         yuv: false,
                         tone: cutlass_gpu::YuvTone::NONE,
+                        layout: cutlass_gpu::YuvLayout::YUV420,
                         interleaved: false,
                     };
                     bound.clear();
@@ -1239,6 +1259,7 @@ impl Renderer {
             size,
             yuv: false,
             tone: cutlass_gpu::YuvTone::NONE,
+            layout: cutlass_gpu::YuvLayout::YUV420,
             interleaved: false,
         }
     }
@@ -1313,6 +1334,7 @@ impl Renderer {
             size,
             yuv: false,
             tone: cutlass_gpu::YuvTone::NONE,
+            layout: cutlass_gpu::YuvLayout::YUV420,
             interleaved: false,
         }
     }
@@ -1500,8 +1522,21 @@ fn canvas_picture(view: wgpu::TextureView, size: (u32, u32)) -> layer::Uploaded 
         size,
         yuv: false,
         tone: cutlass_gpu::YuvTone::NONE,
+        layout: cutlass_gpu::YuvLayout::YUV420,
         interleaved: false,
     }
+}
+
+/// The size a canvas `inner` is drawn at on a target `size` that is `scale`
+/// times its own full canvas, on a GPU whose textures reach `limit`.
+fn grown(inner: (u32, u32), size: (u32, u32), scale: (f64, f64), limit: u32) -> (u32, u32) {
+    let shown = (f64::from(size.0), f64::from(size.1));
+    let times = cutlass_gpu::grown_by(scale.0.min(scale.1), shown, inner);
+    if times <= 1.0 {
+        return inner;
+    }
+    let most = f64::from(limit) / f64::from(inner.0.max(inner.1));
+    preview_size(inner, times.min(most))
 }
 
 /// A blur `radius` in full-canvas pixels on a canvas `scale` times the size.
@@ -2096,18 +2131,26 @@ mod tests {
 
     /// What the CPU conversion makes of one Y′CbCr sample: the range
     /// expanded, then the matrix with the weights `kr` and `kb`.
-    fn cpu_rgb([y, cb, cr]: [u8; 3], (kr, kb): (f64, f64), full: bool) -> [u8; 3] {
+    fn cpu_rgb(codes: [u8; 3], weights: (f64, f64), full: bool) -> [u8; 3] {
+        cpu_rgb_wide(codes.map(u16::from), weights, full, 8)
+    }
+
+    /// [`cpu_rgb`] of samples `bits` wide.
+    fn cpu_rgb_wide(codes: [u16; 3], (kr, kb): (f64, f64), full: bool, bits: u8) -> [u8; 3] {
+        let [y, cb, cr] = codes.map(f64::from);
+        let shift = f64::from(1_u32 << (bits - 8));
+        let top = f64::from((1_u32 << bits) - 1);
         let (y, cb, cr) = if full {
             (
-                f64::from(y) / 255.0,
-                (f64::from(cb) - 128.0) / 255.0,
-                (f64::from(cr) - 128.0) / 255.0,
+                y / top,
+                (cb - 128.0 * shift) / top,
+                (cr - 128.0 * shift) / top,
             )
         } else {
             (
-                (f64::from(y) - 16.0) / 219.0,
-                (f64::from(cb) - 128.0) / 224.0,
-                (f64::from(cr) - 128.0) / 224.0,
+                (y - 16.0 * shift) / (219.0 * shift),
+                (cb - 128.0 * shift) / (224.0 * shift),
+                (cr - 128.0 * shift) / (224.0 * shift),
             )
         };
         let kg = 1.0 - kr - kb;
@@ -2164,6 +2207,88 @@ mod tests {
         assert_ne!(
             cpu_rgb(samples[4], YuvMatrix::Bt709.weights(), false),
             cpu_rgb(samples[4], YuvMatrix::Bt709.weights(), true)
+        );
+    }
+
+    /// Every depth and chroma layout the decoders write, against what the
+    /// CPU conversion works out for each sample.
+    #[test]
+    fn a_wide_or_fuller_chroma_layer_is_converted_as_the_cpu_does() {
+        use cutlass_gpu::{YuvLayout, YuvTone};
+        let Some(renderer) = renderer() else { return };
+        let (width, height) = (8_u32, 4_u32);
+        for bits in [8_u8, 10, 12] {
+            for (half_width, half_height) in
+                [(true, true), (true, false), (false, true), (false, false)]
+            {
+                let layout = YuvLayout {
+                    half_width,
+                    half_height,
+                    bits,
+                };
+                let (cw, ch) = layout.chroma(width, height);
+                // Codes over the whole range, each chroma sample its own.
+                let top = (1_u32 << bits) - 1;
+                let plane = |count: u32, seed: u32| -> Vec<u16> {
+                    (0..count)
+                        .map(|at| ((at * 7_919 + seed) * 613 % (top + 1)) as u16)
+                        .collect()
+                };
+                let planes = [
+                    plane(width * height, 3),
+                    plane(cw * ch, 101),
+                    plane(cw * ch, 577),
+                ];
+                let mut bytes = Vec::new();
+                for sample in planes.iter().flatten() {
+                    let pair = sample.to_le_bytes();
+                    bytes.extend_from_slice(&pair[..layout.sample_bytes() as usize]);
+                }
+                for full in [false, true] {
+                    let tone = YuvTone {
+                        full_range: full,
+                        ..YuvTone::NONE
+                    };
+                    let drawn = Planes::planar(width, height, &bytes, layout)
+                        .unwrap()
+                        .with_tone(tone);
+                    let canvas = renderer.canvas(width, height).unwrap();
+                    renderer
+                        .draw(
+                            &canvas,
+                            &[Layer::Yuv(drawn, Placement::canvas(width, height))],
+                        )
+                        .unwrap();
+                    let mut want = Vec::new();
+                    for y in 0..height {
+                        for x in 0..width {
+                            let cx = if half_width { x / 2 } else { x };
+                            let cy = if half_height { y / 2 } else { y };
+                            let codes = [
+                                planes[0][(y * width + x) as usize],
+                                planes[1][(cy * cw + cx) as usize],
+                                planes[2][(cy * cw + cx) as usize],
+                            ];
+                            want.extend(cpu_rgb_wide(codes, tone.matrix.weights(), full, bits));
+                            want.push(255);
+                        }
+                    }
+                    close(&renderer.read(&canvas).unwrap(), &want, 1);
+                }
+            }
+        }
+        // Bytes that do not fill the layout are refused.
+        assert!(
+            Planes::planar(
+                8,
+                4,
+                &[0; 48],
+                YuvLayout {
+                    bits: 10,
+                    ..YuvLayout::YUV420
+                }
+            )
+            .is_err()
         );
     }
 

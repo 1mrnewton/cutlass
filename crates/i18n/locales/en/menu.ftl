@@ -10,6 +10,14 @@ menu-file = File
 menu-edit = Edit
 # Title of a menu, on the bar: what can be done to a clip. One word.
 menu-clip = Clip
+# Title of a menu, on the bar: how much of the timeline is shown. One word.
+menu-timeline = Timeline
+# Timeline menu. Shows less time, larger.
+menu-zoom-in = Zoom in
+# Timeline menu. Shows more time, smaller.
+menu-zoom-out = Zoom out
+# Timeline menu. Shows the whole timeline at once.
+menu-zoom-fit = Zoom to fit
 # Title of a menu, on the bar: playing and marking. One word.
 menu-playback = Playback
 # Title of the Mac's menu that lists the app's windows. One word.

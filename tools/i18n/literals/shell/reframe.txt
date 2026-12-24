@@ -1,5 +1,6 @@
 Auto reframe
 only a video clip can be reframed
 save the project before reframing a clip
+subject {:?}
 the clip's subject could not be found: {reason}
 the {REFRAME_JOB} model is not on this machine

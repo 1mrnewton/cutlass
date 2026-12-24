@@ -1,10 +1,11 @@
 //! The clips of a draft and of the compound clips in it, all the way down,
 //! and what those clips draw or sound with that a project still lacks.
 //!
-//! Remove BG, AI remove, the enhanced copies, Relight, Retouch and the
-//! voice tools each play a clip from something a job made, and until it is
-//! made the clip plays its own file. A clip inside a compound clip asks for
-//! it as any other does, so every finder walks the draft here.
+//! Remove BG, AI remove, the enhanced copies, Relight, Retouch, Stabilize,
+//! Auto reframe and the voice tools each play a clip from something a job
+//! made, and until it is made the clip plays its own file. A clip inside a
+//! compound clip asks for it as any other does, so every finder walks the
+//! draft here.
 
 use cutlass_engine::contributes_sound;
 use cutlass_model::{
@@ -50,10 +51,30 @@ pub fn nested_clips<'a>(draft: &'a Draft, range: Option<&TimeRange>) -> Vec<Nest
     clips
 }
 
+/// [`nested_clips`] without the clips in the part of a compound clip that
+/// is trimmed off it: of a compound clip played in `range`, the clips in
+/// the stretch of it the compound plays anywhere.
+pub(crate) fn played_clips<'a>(draft: &'a Draft, range: Option<&TimeRange>) -> Vec<NestedClip<'a>> {
+    let mut clips = Vec::new();
+    let mut left = MAX_WALKED_COMPOUNDS;
+    walk(
+        draft,
+        &PlayedRows::plain(),
+        (range, Inside::Untrimmed),
+        (true, true),
+        &[],
+        &mut left,
+        &mut clips,
+    );
+    clips
+}
+
 /// Which clips of a compound clip played in a range are listed.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Inside {
     All,
+    /// Those in the stretch of it the compound clip plays anywhere.
+    Untrimmed,
     /// Those it plays in that range itself.
     Played,
 }
@@ -119,6 +140,7 @@ fn walk<'a>(
                         };
                         Some(part)
                     }
+                    (Inside::Untrimmed, _) => segment.source_range.clone(),
                     _ => None,
                 };
                 let rows = PlayedRows::of(material, segment);

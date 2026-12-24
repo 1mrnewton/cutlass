@@ -220,6 +220,9 @@ settings-remove = 移除
 # en: a1733440
 settings-server-add = 加入伺服器
 
+# en: a9de2362
+settings-server-use = 使用此伺服器
+
 # en: d01c5e56
 settings-skills = 技能檔案夾
 

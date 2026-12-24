@@ -123,3 +123,12 @@ action-speed-curves = إظهار منحنى السرعة
 
 # en: 4ff9e92f
 action-settings = الإعدادات
+
+# en: aa22ac51
+action-zoom-in = تكبير المخطط الزمني
+
+# en: c0a8dddc
+action-zoom-out = تصغير المخطط الزمني
+
+# en: 0f716891
+action-zoom-fit = ملاءمة المخطط الزمني

@@ -18,7 +18,7 @@ pub(crate) const RADIUS: i64 = 32;
 const BETA: f64 = 8.5;
 
 /// `I0(BETA)`, computed once per render.
-fn i0_beta() -> f64 {
+pub(crate) fn i0_beta() -> f64 {
     bessel_i0(BETA)
 }
 
@@ -158,7 +158,13 @@ pub(crate) fn render(
     out.pack(output_rate, input.layout.clone())
 }
 
-fn accumulate(acc: &mut [f64; 8], input: &Input<'_>, center: f64, fc: f64, norm: f64) -> f64 {
+pub(crate) fn accumulate(
+    acc: &mut [f64; 8],
+    input: &Input<'_>,
+    center: f64,
+    fc: f64,
+    norm: f64,
+) -> f64 {
     let half = RADIUS as f64;
     let Some(first) = as_i64((center - half).ceil()) else {
         return 0.0;

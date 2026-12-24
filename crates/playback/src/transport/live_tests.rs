@@ -17,7 +17,7 @@ use cutlass_session::{Request, Session};
 
 use super::{Program, Transport};
 use crate::apple::{AudioOutput, FRAME_BYTES};
-use crate::mixer::{MixJob, mastered_mix};
+use crate::mixer::{LEAD, MixJob, WINDOW, mastered_mix};
 
 const LENGTH: i64 = 4_000_000;
 /// Frames the test takes at a time: 10 ms.
@@ -261,8 +261,13 @@ fn switching_cameras_live_never_breaks_the_sound() {
     assert_eq!(first, None, "{} samples", heard.len());
 }
 
+/// Everything mixed before an edit is played by this many frames after it:
+/// the frames streamed ahead, those of the steps mixed over the edit, and
+/// the ones the device takes meanwhile.
+const TAKEN_UP: usize = LEAD + 4 * WINDOW as usize;
+
 #[test]
-fn an_edit_that_is_heard_starts_the_stream_again() {
+fn an_edit_that_is_heard_goes_on_in_the_same_stream() {
     let mut playing = Playing::start("live-heard");
     for _ in 0..30 {
         playing.step();
@@ -272,27 +277,28 @@ fn an_edit_that_is_heard_starts_the_stream_again() {
         volume: 0.25,
     });
     assert!(!playing.tell(), "it is not taken for silent");
-    let at = playing.playhead;
-    playing.step();
+    for _ in 0..60 {
+        playing.step();
+    }
     assert_eq!(
         playing.transport.mix_revision(),
         Some(playing.session.revision())
     );
-    assert_eq!(playing.transport.heard_frames(), Some(0), "from the start");
-    // The next sound is the edited one at the playhead, at a quarter.
-    let from = usize::try_from(playing.playhead.0 * 48 / 1000).expect("frames");
-    assert!(playing.playhead.0 > at.0);
-    playing.heard.clear();
-    playing.step();
-    let quiet = samples(&playing.heard);
-    let whole = playing.unedited(from + TAKE);
-    for (quiet, whole) in quiet.iter().zip(&whole[from * 2..]) {
+    assert_eq!(playing.transport.heard_frames(), Some(90 * TAKE as u64));
+    // What was streamed is heard as it was, and the rest at a quarter.
+    let heard = samples(&playing.heard);
+    let whole = playing.unedited(90 * TAKE);
+    let edited = 30 * TAKE * 2;
+    assert_eq!(heard[..edited], whole[..edited]);
+    let after = edited + TAKEN_UP * 2;
+    assert!(after < heard.len());
+    for (quiet, whole) in heard[after..].iter().zip(&whole[after..]) {
         assert!((quiet - whole * 0.25).abs() < 1e-4, "{quiet} {whole}");
     }
 }
 
 #[test]
-fn a_silent_edit_nobody_tells_of_restarts_and_a_wrong_revision_is_refused() {
+fn a_silent_edit_nobody_tells_of_plays_on_and_a_wrong_revision_is_refused() {
     let mut playing = Playing::start("live-untold");
     for _ in 0..10 {
         playing.step();
@@ -309,7 +315,7 @@ fn a_silent_edit_nobody_tells_of_restarts_and_a_wrong_revision_is_refused() {
         "that is not what plays"
     );
     playing.step();
-    assert_eq!(playing.transport.heard_frames(), Some(0));
+    assert_eq!(playing.transport.heard_frames(), Some(11 * TAKE as u64));
     assert_eq!(playing.transport.mix_revision(), Some(revision));
     playing.transport.silence();
     assert!(playing.transport.playing().is_none());

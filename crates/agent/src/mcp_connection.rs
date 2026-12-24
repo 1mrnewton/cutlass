@@ -78,12 +78,16 @@ impl<W: McpWire> McpConnection<W> {
             // A server may list its tools a page at a time.
             let mut tools: Vec<Value> = Vec::new();
             let mut cursor: Option<String> = None;
+            // The pages share one limit, or a slow server that always names
+            // a next page would hold the call for fifty of them.
+            let asked = Instant::now();
             for _ in 0..LIST_PAGES {
                 let params = match &cursor {
                     Some(cursor) => json!({ "cursor": cursor }),
                     None => json!({}),
                 };
-                let result = self.request("tools/list", &params)?;
+                let left = self.answer_within.saturating_sub(asked.elapsed());
+                let result = self.request_within("tools/list", &params, left)?;
                 if let Some(page) = result.get("tools").and_then(Value::as_array) {
                     tools.extend(page.iter().cloned());
                 }
@@ -142,6 +146,16 @@ impl<W: McpWire> McpConnection<W> {
     }
 
     fn request(&mut self, method: &str, params: &Value) -> Result<Value, McpError> {
+        self.request_within(method, params, self.answer_within)
+    }
+
+    /// [`Self::request`], with `limit` left of the time the server has.
+    fn request_within(
+        &mut self,
+        method: &str,
+        params: &Value,
+        limit: Duration,
+    ) -> Result<Value, McpError> {
         let id = self.next_id;
         self.next_id += 1;
         self.wire.send(
@@ -152,8 +166,7 @@ impl<W: McpWire> McpConnection<W> {
         // then, and never its answer, hold the caller for good.
         let asked = Instant::now();
         loop {
-            let left = self
-                .answer_within
+            let left = limit
                 .checked_sub(asked.elapsed())
                 .filter(|left| !left.is_zero());
             let Some(left) = left else {
@@ -384,6 +397,48 @@ mod tests {
         assert_eq!(connection.wire_mut().cursors, [Value::Null, json!("more")]);
         // `list` is the server's tool, not another word for the listing.
         assert_eq!(connection.call("list", "").unwrap(), "ran \"list\"");
+    }
+
+    /// A server that takes its time over each page and always has another.
+    #[derive(Default)]
+    struct Endless {
+        pages: usize,
+        queue: VecDeque<String>,
+    }
+
+    impl McpWire for Endless {
+        fn send(&mut self, message: &str) -> Result<(), McpError> {
+            let value: Value = serde_json::from_str(message).unwrap();
+            let Some(id) = value.get("id").and_then(Value::as_u64) else {
+                return Ok(());
+            };
+            let result = if value["method"] == "tools/list" {
+                self.pages += 1;
+                json!({ "tools": [], "nextCursor": "more" })
+            } else {
+                json!({})
+            };
+            self.queue
+                .push_back(json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string());
+            Ok(())
+        }
+
+        fn receive(&mut self, _within: Duration) -> Result<String, McpError> {
+            std::thread::sleep(Duration::from_millis(50));
+            self.queue
+                .pop_front()
+                .ok_or_else(|| McpError::Transport("closed".to_owned()))
+        }
+    }
+
+    #[test]
+    fn the_pages_of_a_tool_list_share_one_limit() {
+        let mut connection = McpConnection::new(Endless::default(), "endless")
+            .answering_within(Duration::from_millis(200));
+        let error = connection.call("tools/list", "").unwrap_err();
+        assert!(error.to_string().contains("did not answer"), "{error}");
+        let pages = connection.wire_mut().pages;
+        assert!((1..=5).contains(&pages), "{pages}");
     }
 
     #[test]

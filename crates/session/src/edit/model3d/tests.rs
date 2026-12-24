@@ -398,6 +398,7 @@ fn replace(material: &str) -> Request {
     Request::ReplaceMedia {
         segment_id: "a".into(),
         material_id: material.into(),
+        keep: crate::request::ReplaceKeep::default(),
     }
 }
 

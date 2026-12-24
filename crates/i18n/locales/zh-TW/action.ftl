@@ -123,3 +123,12 @@ action-speed-curves = 顯示速度曲線
 
 # en: 4ff9e92f
 action-settings = 設定
+
+# en: aa22ac51
+action-zoom-in = 放大時間軸
+
+# en: c0a8dddc
+action-zoom-out = 縮小時間軸
+
+# en: 0f716891
+action-zoom-fit = 時間軸符合視窗

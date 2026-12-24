@@ -1,16 +1,24 @@
 " and "
+1 more file is gone or changed
 Retouch
 a body effect found no one in
 it could not be made
+its file changed during the export
+its file is missing
+its file was moved or deleted during the export
 its matte could not be made
+nothing plays in
 the AI remove models are
+the Auto reframe model is
 the Relight model is
 the Remove BG model is not on this machine
 the background is still in
 the background of {clip} is still being removed
 the face detector is
+the picture or the sound may be broken in
 the voice is not cleaned in
 the voice model is
+{more} more files are gone or changed
 {name} not on this machine
 {} is missing from
 {} is not shown in

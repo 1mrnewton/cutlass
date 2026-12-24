@@ -220,6 +220,9 @@ settings-remove = Remover
 # en: a1733440
 settings-server-add = Adicionar servidor
 
+# en: a9de2362
+settings-server-use = Usar este servidor
+
 # en: d01c5e56
 settings-skills = Pastas de habilidades
 

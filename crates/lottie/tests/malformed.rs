@@ -1,7 +1,9 @@
 //! Hostile and broken files fail closed: an error, never a panic, and no
 //! frame past the limits.
 
-use cutlass_lottie::limits::{MAX_BYTES, MAX_DEPTH, MAX_LAYERS, MAX_OBJECTS, MAX_PATH_POINTS};
+use cutlass_lottie::limits::{
+    MAX_BYTES, MAX_COPIES, MAX_DEPTH, MAX_LAYERS, MAX_OBJECTS, MAX_PATH_POINTS,
+};
 use cutlass_lottie::{Animation, LottieError, rasterize};
 
 const STICKER: &str = include_str!("fixtures/sticker.json");
@@ -197,6 +199,149 @@ fn precompositions_that_fan_out_stop_at_the_frame_layer_limit() {
     );
 }
 
+/// One shape layer: an empty group, then a repeater of each count in
+/// `copies`, each repeating everything before it.
+fn repeaters_over_nothing(copies: &[u32]) -> String {
+    let mut shapes = r#"{"ty":"gr","it":[]}"#.to_owned();
+    for count in copies {
+        shapes.push_str(&format!(r#",{{"ty":"rp","c":{{"k":{count}}}}}"#));
+    }
+    header(&format!(
+        r#"[{{"ty":4,"ip":0,"op":30,"ks":{{}},"shapes":[{shapes}]}}]"#
+    ))
+}
+
+#[test]
+fn repeaters_that_draw_nothing_stop_at_the_frame_item_limit() {
+    // Nothing is drawn, so the draw and edge limits never count: the walk
+    // itself is what multiplies. A million copies is already refused, and
+    // a thousand million (under 700 bytes of file) costs no more to refuse.
+    for copies in [&[1000, 1000][..], &[1000, 1000, 1000], &[1000; 8]] {
+        let text = repeaters_over_nothing(copies);
+        assert!(text.len() < 1024);
+        let animation = Animation::parse(text.as_bytes()).unwrap();
+        assert_eq!(
+            animation.scene(0.0, 64, 64),
+            Err(LottieError::Limit("shape items in a frame")),
+            "{copies:?}"
+        );
+    }
+}
+
+#[test]
+fn a_full_repeater_of_a_drawn_group_is_within_the_frame_item_limit() {
+    // The most copies one repeater makes, of a group of twenty rectangles
+    // and a fill: a heavy sticker that is still a sticker.
+    let rectangles = vec![r#"{"ty":"rc","p":{"k":[8,8]},"s":{"k":[4,4]}}"#; 20].join(",");
+    let text = header(&format!(
+        r#"[{{"ty":4,"ip":0,"op":30,"ks":{{}},"shapes":[
+            {{"ty":"gr","it":[{rectangles},{{"ty":"fl","c":{{"k":[1,0,0,1]}}}}]}},
+            {{"ty":"rp","c":{{"k":{MAX_COPIES}}},"tr":{{"p":{{"k":[0.01,0]}}}}}}]}}]"#
+    ));
+    let animation = Animation::parse(text.as_bytes()).unwrap();
+    let scene = animation.scene(0.0, 64, 64).unwrap();
+    assert!(rasterize(&scene).iter().any(|value| *value != 0));
+    // Two repeaters over nothing that stay small are fine too.
+    let text = repeaters_over_nothing(&[100, 100]);
+    assert!(
+        Animation::parse(text.as_bytes())
+            .unwrap()
+            .scene(0.0, 64, 64)
+            .is_ok()
+    );
+}
+
+/// One shape layer holding `shapes`.
+fn shape_layer(shapes: &str) -> String {
+    header(&format!(
+        r#"[{{"ty":4,"ip":0,"op":30,"ks":{{}},"shapes":[{shapes}]}}]"#
+    ))
+}
+
+const SEGMENTS: LottieError = LottieError::Limit("path segments in a frame");
+
+#[test]
+fn repeated_stars_that_no_paint_draws_stop_at_the_frame_segment_limit() {
+    // A star is one item and up to two thousand curve segments, and with
+    // no paint the draw and edge limits never count. 124,000 of them stay
+    // under the item limit and would hold about 16 GB of paths.
+    for (star, copies) in [
+        (r#"{"ty":"sr","pt":{"k":1000}}"#, [1000, 124]),
+        (
+            r#"{"ty":"sr","sy":1,"pt":{"k":1000},"or":{"k":9},"ir":{"k":4}}"#,
+            [1000, 120],
+        ),
+        (
+            r#"{"ty":"sr","sy":1,"pt":{"k":1000},"or":{"k":50},"ir":{"k":20}}"#,
+            [1000, 30],
+        ),
+        (
+            r#"{"ty":"sr","sy":2,"pt":{"k":1000},"or":{"k":50}}"#,
+            [1000, 1000],
+        ),
+    ] {
+        let text = shape_layer(&format!(
+            r#"{star},{{"ty":"rp","c":{{"k":{}}}}},{{"ty":"rp","c":{{"k":{}}}}}"#,
+            copies[0], copies[1]
+        ));
+        assert!(text.len() < 400, "{}", text.len());
+        let animation = Animation::parse(text.as_bytes()).unwrap();
+        assert_eq!(animation.scene(0.0, 64, 64), Err(SEGMENTS), "{star}");
+    }
+    // A long drawn path in place of the star is no different.
+    let points = vec!["[0,0]"; MAX_PATH_POINTS].join(",");
+    let text = shape_layer(&format!(
+        r#"{{"ty":"sh","ks":{{"k":{{"c":true,"v":[{points}],"i":[{points}],"o":[{points}]}}}}}},
+           {{"ty":"rp","c":{{"k":1000}}}}"#
+    ));
+    let animation = Animation::parse(text.as_bytes()).unwrap();
+    assert_eq!(animation.scene(0.0, 64, 64), Err(SEGMENTS));
+}
+
+#[test]
+fn trims_over_many_repeated_paths_stop_at_the_frame_segment_limit() {
+    // Each trim is one item and measures every path above it.
+    let rectangle = r#"{"ty":"rc","p":{"k":[8,8]},"s":{"k":[4,4]}}"#;
+    let repeaters = r#"{"ty":"rp","c":{"k":1000}},{"ty":"rp","c":{"k":100}}"#;
+    for mode in [1, 2] {
+        let trim = format!(r#"{{"ty":"tm","s":{{"k":0}},"e":{{"k":99}},"m":{mode}}}"#);
+        let trims = vec![trim; 10].join(",");
+        let text = shape_layer(&format!("{rectangle},{repeaters},{trims}"));
+        assert!(text.len() < 1024, "{}", text.len());
+        let animation = Animation::parse(text.as_bytes()).unwrap();
+        assert_eq!(animation.scene(0.0, 64, 64), Err(SEGMENTS), "mode {mode}");
+    }
+}
+
+#[test]
+fn many_paints_over_many_repeated_paths_stop_at_the_frame_segment_limit() {
+    // Each paint keeps its own list of the paths above it. The rectangles
+    // have no height, so they make no edge for the edge limit to count.
+    let rectangle = r#"{"ty":"rc","p":{"k":[8,8]},"s":{"k":[4,0]}}"#;
+    let repeaters = r#"{"ty":"rp","c":{"k":1000}},{"ty":"rp","c":{"k":100}}"#;
+    let fills = vec![r#"{"ty":"fl","c":{"k":[1,0,0,1]}}"#; 20_000].join(",");
+    let text = shape_layer(&format!("{rectangle},{repeaters},{fills}"));
+    let animation = Animation::parse(text.as_bytes()).unwrap();
+    assert_eq!(animation.scene(0.0, 64, 64), Err(SEGMENTS));
+}
+
+#[test]
+fn a_trimmed_and_twice_painted_heavy_shape_is_within_the_frame_segment_limit() {
+    // A thousand stars of fifty corners, trimmed and filled twice:
+    // far more than a sticker holds, and still drawn.
+    let text = shape_layer(
+        r#"{"ty":"gr","it":[
+            {"ty":"sr","sy":1,"p":{"k":[32,32]},"pt":{"k":25},"or":{"k":20},"ir":{"k":8}},
+            {"ty":"rp","c":{"k":1000},"tr":{"r":{"k":0.1}}}]},
+           {"ty":"tm","s":{"k":0},"e":{"k":80}},
+           {"ty":"fl","c":{"k":[0,0,1,1]},"o":{"k":50}},
+           {"ty":"fl","c":{"k":[1,0,0,1]}}"#,
+    );
+    let animation = Animation::parse(text.as_bytes()).unwrap();
+    let scene = animation.scene(0.0, 64, 64).unwrap();
+    assert!(rasterize(&scene).iter().any(|value| *value != 0));
+}
+
 #[test]
 fn repeaters_inside_repeaters_stop_at_the_draw_limit() {
     let mut shapes =
@@ -216,13 +361,6 @@ fn repeaters_inside_repeaters_stop_at_the_draw_limit() {
     );
 }
 
-/// One shape layer of `shapes`, in a file of its own.
-fn shape_layer(shapes: &str) -> String {
-    header(&format!(
-        r#"[{{"ty":4,"ip":0,"op":30,"ks":{{}},"shapes":[{shapes}]}}]"#
-    ))
-}
-
 fn frame(text: &str) -> Result<cutlass_lottie::Scene, LottieError> {
     Animation::parse(text.as_bytes())?.scene(0.0, 64, 64)
 }
@@ -234,7 +372,7 @@ fn repeaters_that_paint_nothing_stop_too() {
     let square = r#"{"ty":"rc","p":{"k":[8,8]},"s":{"k":[4,4]}}"#;
     assert_eq!(
         frame(&shape_layer(&format!("{square},{copies},{copies}"))),
-        Err(LottieError::Limit("curves in a frame"))
+        Err(LottieError::Limit("shape items in a frame"))
     );
     assert_eq!(
         frame(&shape_layer(&format!("{copies},{copies},{copies}"))),
@@ -301,10 +439,7 @@ fn a_path_that_leaves_no_edges_is_still_counted() {
     let fill = r#"{"ty":"fl","c":{"k":[1,0,0,1]}}"#;
     let file = |fills: usize| shape_layer(&format!("{level},{}", vec![fill; fills].join(",")));
     assert!(frame(&file(20)).expect("scene").items.is_empty());
-    assert_eq!(
-        frame(&file(600)),
-        Err(LottieError::Limit("points in a frame"))
-    );
+    assert_eq!(frame(&file(600)), Err(SEGMENTS));
     let square = r#"{"ty":"rc","p":{"k":[8,8]},"s":{"k":[4,4]}}"#;
     let nothing = r#"{"ty":"tm","s":{"k":50},"e":{"k":50}}"#;
     let text = shape_layer(&format!(
@@ -312,7 +447,7 @@ fn a_path_that_leaves_no_edges_is_still_counted() {
         vec![square; 5_000].join(","),
         vec![fill; 5_000].join(",")
     ));
-    assert_eq!(frame(&text), Err(LottieError::Limit("points in a frame")));
+    assert_eq!(frame(&text), Err(SEGMENTS));
 }
 
 #[test]
@@ -321,10 +456,7 @@ fn trims_are_counted_by_what_they_measure() {
     let trim = r#"{"ty":"tm","s":{"k":0.001},"e":{"k":99.999}}"#;
     let file = |trims: usize| shape_layer(&format!("{curve},{}", vec![trim; trims].join(",")));
     assert!(frame(&file(10)).expect("scene").items.is_empty());
-    assert_eq!(
-        frame(&file(100)),
-        Err(LottieError::Limit("points in a frame"))
-    );
+    assert_eq!(frame(&file(100)), Err(SEGMENTS));
 }
 
 #[test]
@@ -338,7 +470,7 @@ fn a_dash_pattern_is_counted_for_each_line_it_cuts() {
         vec![square; 1_000].join(","),
         vec![dash; 20_000].join(",")
     ));
-    assert_eq!(frame(&text), Err(LottieError::Limit("points in a frame")));
+    assert_eq!(frame(&text), Err(GEOMETRY));
 }
 
 /// The first frame at 1920 by 1080, where a full canvas is 2 million
@@ -477,4 +609,134 @@ fn a_parent_loop_draws_without_hanging() {
     let at = |x: usize, y: usize| bytes[(y * 64 + x) * 4 + 3];
     assert_eq!(at(9, 8), 255);
     assert_eq!(at(6, 8), 0);
+}
+
+/// A level line dashed: a rectangle with no height under two repeaters,
+/// stroked with a pen and a dash pattern far finer than a pixel. Every
+/// edge is level, so nothing reaches the edge limit.
+fn dashed_level_lines(copies: u32) -> String {
+    shape_layer(&format!(
+        r#"{{"ty":"rc","p":{{"k":[8,8]}},"s":{{"k":[60,0]}}}},
+           {{"ty":"rp","c":{{"k":1000}}}},
+           {{"ty":"rp","c":{{"k":{copies}}}}},
+           {{"ty":"st","w":{{"k":1e-30}},"c":{{"k":[1,0,0,1]}},
+             "d":[{{"n":"d","v":{{"k":0.002}}}},{{"n":"g","v":{{"k":0.002}}}}]}}"#
+    ))
+}
+
+const GEOMETRY: LottieError = LottieError::Limit("geometry in a frame");
+
+/// Why the first frame of the file `text` is refused, if it is read and
+/// then refused.
+fn refusal(text: &str) -> Option<LottieError> {
+    let animation = Animation::parse(text.as_bytes()).ok()?;
+    animation.scene(0.0, 64, 64).err()
+}
+
+#[test]
+fn dashes_cut_from_level_lines_stop_at_the_frame_work_limit() {
+    for copies in [2, 50, 100] {
+        let text = dashed_level_lines(copies);
+        assert!(text.len() < 700, "{} bytes", text.len());
+        assert_eq!(refusal(&text), Some(GEOMETRY));
+    }
+}
+
+#[test]
+fn a_round_dotted_stroke_squashed_flat_stops_at_the_frame_work_limit() {
+    // A layer with no height: every dot's edges are level. The pen is
+    // wide, so each dot's round cap is cut into the most points.
+    let text = header(
+        r#"[{"ty":4,"ip":0,"op":30,"ks":{"s":{"k":[100,0]}},"shapes":[
+            {"ty":"el","p":{"k":[32,32]},"s":{"k":[60,60]}},
+            {"ty":"st","w":{"k":100000},"lc":2,"c":{"k":[1,0,0,1]},
+             "d":[{"n":"d","v":{"k":0}},{"n":"g","v":{"k":0.004}}]}]}]"#,
+    );
+    assert_eq!(refusal(&text), Some(GEOMETRY));
+}
+
+#[test]
+fn level_masks_under_many_precompositions_stop_at_the_frame_work_limit() {
+    // Each cubic of the mask bends far enough to be cut into the most
+    // lines, and every point has the same height.
+    let points = 2_000;
+    let list = |item: &str| vec![item; points].join(",");
+    let mask = format!(
+        r#"{{"mode":"a","pt":{{"a":0,"k":{{"c":true,"v":[{}],"i":[{}],"o":[{}]}}}}}}"#,
+        list("[0,0]"),
+        list("[0,0]"),
+        list("[99999,0]"),
+    );
+    let many =
+        |id: &str| vec![format!(r#"{{"ty":0,"ip":0,"op":30,"refId":"{id}"}}"#); 99].join(",");
+    let text = format!(
+        r#"{{"w":512,"h":512,"fr":30,"ip":0,"op":30,
+            "assets":[
+              {{"id":"A","layers":[{{"ty":4,"ip":0,"op":30,"shapes":[],"masksProperties":[{mask}]}}]}},
+              {{"id":"B","layers":[{}]}}],
+            "layers":[{}]}}"#,
+        many("A"),
+        many("B"),
+    );
+    assert_eq!(refusal(&text), Some(GEOMETRY));
+}
+
+#[test]
+fn layers_of_many_instances_cost_only_where_they_show() {
+    // Four thousand layers, each following the one before, 90 times over.
+    // Out of range they are only listed, which is little work; in range
+    // every one is placed, up to the layer limit.
+    let inside = |out: u32| -> String {
+        let layers: Vec<String> = (0..4_000)
+            .map(|at| {
+                format!(
+                    r#"{{"ty":3,"ind":{},"parent":{at},"ip":0,"op":{out}}}"#,
+                    at + 1
+                )
+            })
+            .collect();
+        layers.join(",")
+    };
+    let instances = vec![r#"{"ty":0,"ip":0,"op":30,"refId":"A"}"#; 90].join(",");
+    let file = |out: u32| {
+        format!(
+            r#"{{"w":64,"h":64,"fr":30,"ip":0,"op":30,
+                "assets":[{{"id":"A","layers":[{}]}}],"layers":[{instances}]}}"#,
+            inside(out),
+        )
+    };
+    assert!(frame(&file(0)).expect("scene").items.is_empty());
+    assert_eq!(
+        refusal(&file(200)),
+        Some(LottieError::Limit("layers in a frame"))
+    );
+}
+
+#[test]
+fn a_dashed_round_stroke_that_is_seen_is_within_the_frame_work_limit() {
+    // A hundred dashed rings with round caps and joins, as a busy sticker
+    // may hold: drawn, not refused.
+    let text = shape_layer(
+        r#"{"ty":"el","p":{"k":[32,32]},"s":{"k":[56,56]}},
+           {"ty":"rp","c":{"k":100},"tr":{"s":{"k":[98,98]},"a":{"k":[32,32]}}},
+           {"ty":"st","w":{"k":2},"lc":2,"lj":2,"c":{"k":[1,0,0,1]},
+            "d":[{"n":"d","v":{"k":2}},{"n":"g","v":{"k":2}}]}"#,
+    );
+    let animation = Animation::parse(text.as_bytes()).unwrap();
+    let scene = animation.scene(0.0, 512, 512).unwrap();
+    assert!(!scene.items.is_empty());
+}
+
+#[test]
+fn trims_over_paths_a_trim_left_empty_stop_at_the_frame_segment_limit() {
+    // The first trim leaves a hundred thousand paths with nothing in
+    // them; each trim after it still visits every one.
+    let trims = vec![r#"{"ty":"tm","s":{"k":10},"e":{"k":20}}"#; 2_000].join(",");
+    let text = shape_layer(&format!(
+        r#"{{"ty":"rc","p":{{"k":[8,8]}},"s":{{"k":[6,6]}}}},
+           {{"ty":"rp","c":{{"k":1000}}}},
+           {{"ty":"rp","c":{{"k":100}}}},
+           {{"ty":"tm","s":{{"k":0}},"e":{{"k":0}}}},{trims}"#
+    ));
+    assert_eq!(refusal(&text), Some(SEGMENTS));
 }

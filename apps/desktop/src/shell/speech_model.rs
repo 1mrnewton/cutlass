@@ -135,11 +135,7 @@ impl Shell {
         &mut self,
         model: &'static SpeechModel,
     ) -> Result<Option<Speech>, ShellError> {
-        let loaded = self
-            .speech
-            .borrow_mut()
-            .take()
-            .filter(|speech| speech.model() == model);
+        let loaded = self.speech.take().filter(|speech| speech.model() == model);
         if loaded.is_none() && !speech_model_here(model) {
             self.wants_speech_model = Some(model);
             return Err(ShellError::Unavailable(format!(
@@ -213,7 +209,7 @@ impl Shell {
                 "The speech model is ready",
             )
         };
-        self.start_job(title, move |progress| {
+        self.start_app_job(title, move |progress| {
             progress.stage(stage);
             let result = model.download(
                 &models,
@@ -225,10 +221,13 @@ impl Shell {
                 Ok(_) => {
                     if speedup {
                         // Loaded on our encoder: the next load takes Core ML's.
-                        shell
+                        if shell
                             .speech
-                            .borrow_mut()
-                            .take_if(|speech| speech.model() == model);
+                            .get()
+                            .is_some_and(|speech| speech.model() == model)
+                        {
+                            shell.speech.take();
+                        }
                     }
                     shell.set_notice(ready);
                     Ok(())

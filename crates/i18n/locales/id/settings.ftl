@@ -220,6 +220,9 @@ settings-remove = Hapus
 # en: a1733440
 settings-server-add = Tambah server
 
+# en: a9de2362
+settings-server-use = Gunakan server ini
+
 # en: d01c5e56
 settings-skills = Folder keterampilan
 

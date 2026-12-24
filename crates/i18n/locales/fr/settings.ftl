@@ -220,6 +220,9 @@ settings-remove = Retirer
 # en: a1733440
 settings-server-add = Ajouter un serveur
 
+# en: a9de2362
+settings-server-use = Utiliser ce serveur
+
 # en: d01c5e56
 settings-skills = Dossiers de compétences
 

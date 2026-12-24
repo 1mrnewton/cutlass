@@ -274,9 +274,14 @@ pub fn download_pick_models(
         .filter(|(_, bytes)| *bytes > 0)
         .collect();
     // Every model the tool lacks or none: asked model by model, the first
-    // came in before a later one was refused.
+    // came in before a later one was refused. But not one another project
+    // has in hand, which is waited for below: its room was asked for there,
+    // and a download that is in and being unpacked counted as all missing.
     cutlass_download::room_for(
-        missing.iter().flat_map(|(model, _)| model.downloads()),
+        missing
+            .iter()
+            .filter(|(model, _)| !cutlass_download::at_work_in(&models.join(model.folder())))
+            .flat_map(|(model, _)| model.downloads()),
         &models,
     )
     .map_err(refused)?;

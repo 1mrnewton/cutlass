@@ -157,14 +157,20 @@ use cutlass_platform_apple::free_room;
 #[cfg(all(target_vendor = "apple", test))]
 pub(crate) const ROOM_800_MB: &str = "phone-with-800-mb-free";
 
-/// The phone's own answer, but for a home under [`ROOM_800_MB`].
+/// The folder name under which a test's home is on a phone with 500 MB
+/// free.
+#[cfg(all(target_vendor = "apple", test))]
+pub(crate) const ROOM_500_MB: &str = "phone-with-500-mb-free";
+
+/// The phone's own answer, but for a home under [`ROOM_800_MB`] or
+/// [`ROOM_500_MB`].
 #[cfg(all(target_vendor = "apple", test))]
 fn free_room(folder: &std::path::Path) -> Option<u64> {
-    if folder
-        .components()
-        .any(|part| part.as_os_str() == ROOM_800_MB)
-    {
+    let under = |name: &str| folder.components().any(|part| part.as_os_str() == name);
+    if under(ROOM_800_MB) {
         Some(800_000_000)
+    } else if under(ROOM_500_MB) {
+        Some(500_000_000)
     } else {
         cutlass_platform_apple::free_room(folder)
     }

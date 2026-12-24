@@ -874,3 +874,58 @@ fn a_tool_whose_models_do_not_all_fit_is_refused_before_its_first() {
         assert!(!home.models().join(model.folder()).exists());
     }
 }
+
+/// Another project has AI remove's fill in hand, its 381 MB download in and
+/// being unpacked, on a phone with 500 MB free: this one waits for it. Its
+/// room was asked for again, all 381 MB as missing with as much to spare,
+/// and this project was refused for space.
+#[cfg(target_vendor = "apple")]
+#[test]
+fn a_model_another_project_has_in_hand_is_waited_for_and_not_asked_room_for() {
+    let temp = Temp::new();
+    let home = Home::at(temp.path.join(crate::home::ROOM_500_MB).join("home")).unwrap();
+    let models = home.models();
+    for model in [PickModel::Select, PickModel::Follow] {
+        let dir = models.join(model.folder());
+        std::fs::create_dir_all(&dir).unwrap();
+        for file in model.loads() {
+            std::fs::write(dir.join(file), b"in").unwrap();
+        }
+    }
+    let model = PickModel::Inpaint;
+    assert_eq!(model.bytes_to_fetch(&models), 381_428_720);
+    let dir = models.join(model.folder());
+    std::fs::create_dir_all(&dir).unwrap();
+    let (waiting, seen) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let second = cutlass_download::one_at_a_time(&dir, &|| false, &|_| {}, |fraction| {
+            fraction(0.25);
+            let home = &home;
+            let second = scope.spawn(move || {
+                let from = std::time::Instant::now();
+                let late = || from.elapsed() > std::time::Duration::from_secs(20);
+                download_pick_models(home, PhonePickFeature::AiRemove, &late, &|part| {
+                    let _ = waiting.send(part);
+                })
+            });
+            // It waits, hearing how far the first is, or says why not.
+            if seen.recv().is_ok() {
+                for file in model.loads() {
+                    std::fs::write(dir.join(file), b"in").unwrap();
+                }
+            }
+            Ok(second)
+        })
+        .unwrap();
+        second.join().unwrap().unwrap();
+    });
+    // Once nobody has it in hand, its room is asked for as before.
+    for file in model.loads() {
+        std::fs::remove_file(dir.join(file)).unwrap();
+    }
+    let none = |part: f32| assert!(part <= 0.0, "{part} came in");
+    let said = download_pick_models(&home, PhonePickFeature::AiRemove, &|| true, &none)
+        .unwrap_err()
+        .to_string();
+    assert!(said.contains("not enough free space"), "{said}");
+}

@@ -558,3 +558,15 @@ refusal-bitrate-typed = Gib die Bitrate in Mbit/s ein, zum Beispiel 16
 
 # en: eef9fe0e
 refusal-mask-face = Keine Schrift kann den Text darstellen
+
+# en: f14e943d
+refusal-slide-typed = Gib als Zahl ein, wie weit der Kamerawinkel verschoben werden soll
+
+# en: 9e80bccb
+refusal-slide-above-zero = Gib eine Zahl über 0 ein
+
+# en: 443a1d8e
+refusal-slide-whole-frames = Gib eine ganze Zahl von Frames ein
+
+# en: 74eda800
+refusal-slide-too-far = Ein Kamerawinkel lässt sich auf einmal höchstens um einen Tag verschieben

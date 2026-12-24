@@ -558,3 +558,15 @@ refusal-bitrate-typed = 請輸入以 Mbps 為單位的位元率，例如 16
 
 # en: eef9fe0e
 refusal-mask-face = 沒有字體能顯示此文字
+
+# en: f14e943d
+refusal-slide-typed = 請以數字輸入機位的滑動量
+
+# en: 9e80bccb
+refusal-slide-above-zero = 請輸入大於 0 的數字
+
+# en: 443a1d8e
+refusal-slide-whole-frames = 請輸入整數的影格數
+
+# en: 74eda800
+refusal-slide-too-far = 機位一次最多可滑動一天

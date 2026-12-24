@@ -558,3 +558,15 @@ refusal-bitrate-typed = Saisissez le débit en Mbit/s, par exemple 16
 
 # en: eef9fe0e
 refusal-mask-face = Aucune police ne peut composer le texte
+
+# en: f14e943d
+refusal-slide-typed = Saisissez le décalage de l’angle sous forme de nombre
+
+# en: 9e80bccb
+refusal-slide-above-zero = Saisissez un nombre supérieur à 0
+
+# en: 443a1d8e
+refusal-slide-whole-frames = Saisissez un nombre entier d’images
+
+# en: 74eda800
+refusal-slide-too-far = Un angle se décale d’un jour au maximum à la fois

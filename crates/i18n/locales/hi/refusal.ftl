@@ -558,3 +558,15 @@ refusal-bitrate-typed = बिटरेट Mbps में लिखें, ज�
 
 # en: eef9fe0e
 refusal-mask-face = किसी भी फ़ॉन्ट में इस टेक्स्ट के अक्षर नहीं हैं
+
+# en: f14e943d
+refusal-slide-typed = एंगल कितना खिसकाना है, यह संख्या में लिखें
+
+# en: 9e80bccb
+refusal-slide-above-zero = 0 से बड़ी संख्या लिखें
+
+# en: 443a1d8e
+refusal-slide-whole-frames = फ़्रेम पूरी संख्या में लिखें
+
+# en: 74eda800
+refusal-slide-too-far = एंगल को एक बार में ज़्यादा से ज़्यादा एक दिन खिसकाया जा सकता है

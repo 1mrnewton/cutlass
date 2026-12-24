@@ -558,3 +558,15 @@ refusal-bitrate-typed = Введите битрейт в Мбит/с, напри
 
 # en: eef9fe0e
 refusal-mask-face = Ни один шрифт не может отобразить этот текст
+
+# en: f14e943d
+refusal-slide-typed = Введите числом, на сколько сдвинуть ракурс
+
+# en: 9e80bccb
+refusal-slide-above-zero = Введите число больше 0
+
+# en: 443a1d8e
+refusal-slide-whole-frames = Введите целое число кадров
+
+# en: 74eda800
+refusal-slide-too-far = Ракурс можно сдвинуть не больше чем на сутки за раз

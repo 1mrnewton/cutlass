@@ -558,3 +558,15 @@ refusal-bitrate-typed = 请输入以 Mbps 为单位的码率，例如 16
 
 # en: eef9fe0e
 refusal-mask-face = 没有字体可以显示这些文字
+
+# en: f14e943d
+refusal-slide-typed = 请输入机位要移动的量，须为数字
+
+# en: 9e80bccb
+refusal-slide-above-zero = 请输入大于 0 的数字
+
+# en: 443a1d8e
+refusal-slide-whole-frames = 请输入整数帧数
+
+# en: 74eda800
+refusal-slide-too-far = 机位每次最多可移动一天

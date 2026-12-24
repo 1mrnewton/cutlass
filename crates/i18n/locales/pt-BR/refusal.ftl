@@ -558,3 +558,15 @@ refusal-bitrate-typed = Digite a taxa de bits em Mbps, por exemplo 16
 
 # en: eef9fe0e
 refusal-mask-face = Nenhuma fonte consegue desenhar o texto
+
+# en: f14e943d
+refusal-slide-typed = Digite, como um número, o quanto deslocar o ângulo
+
+# en: 9e80bccb
+refusal-slide-above-zero = Digite um número maior que 0
+
+# en: 443a1d8e
+refusal-slide-whole-frames = Digite um número inteiro de quadros
+
+# en: 74eda800
+refusal-slide-too-far = Um ângulo pode ser deslocado em até um dia por vez

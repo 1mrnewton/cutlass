@@ -558,3 +558,15 @@ refusal-bitrate-typed = اكتب معدل البت بوحدة ميغابت/ث، 
 
 # en: eef9fe0e
 refusal-mask-face = لا يوجد خط يمكنه رسم النص
+
+# en: f14e943d
+refusal-slide-typed = اكتب مقدار إزاحة الزاوية رقمًا
+
+# en: 9e80bccb
+refusal-slide-above-zero = اكتب رقمًا أكبر من صفر
+
+# en: 443a1d8e
+refusal-slide-whole-frames = اكتب عددًا صحيحًا من الإطارات
+
+# en: 74eda800
+refusal-slide-too-far = يمكن إزاحة الزاوية يومًا واحدًا على الأكثر في المرة الواحدة

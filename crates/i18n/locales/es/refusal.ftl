@@ -558,3 +558,15 @@ refusal-bitrate-typed = Escribe la tasa de bits en Mbps, por ejemplo 16
 
 # en: eef9fe0e
 refusal-mask-face = Ninguna fuente puede dibujar el texto
+
+# en: f14e943d
+refusal-slide-typed = Escribe con un número cuánto desplazar el ángulo
+
+# en: 9e80bccb
+refusal-slide-above-zero = Escribe un número mayor que 0
+
+# en: 443a1d8e
+refusal-slide-whole-frames = Escribe un número entero de fotogramas
+
+# en: 74eda800
+refusal-slide-too-far = Un ángulo se puede desplazar como máximo un día cada vez

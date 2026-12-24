@@ -558,3 +558,15 @@ refusal-bitrate-typed = 비트레이트를 Mbps 단위로 입력하십시오(예
 
 # en: eef9fe0e
 refusal-mask-face = 텍스트를 표시할 수 있는 서체가 없습니다
+
+# en: f14e943d
+refusal-slide-typed = 앵글을 옮길 양을 숫자로 입력하십시오
+
+# en: 9e80bccb
+refusal-slide-above-zero = 0보다 큰 숫자를 입력하십시오
+
+# en: 443a1d8e
+refusal-slide-whole-frames = 프레임 수는 정수로 입력하십시오
+
+# en: 74eda800
+refusal-slide-too-far = 앵글은 한 번에 하루까지만 옮길 수 있습니다

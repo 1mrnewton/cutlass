@@ -558,3 +558,15 @@ refusal-bitrate-typed = Scrivi il bitrate in Mbps, per esempio 16
 
 # en: eef9fe0e
 refusal-mask-face = Nessun font può comporre il testo
+
+# en: f14e943d
+refusal-slide-typed = Scrivi di quanto far scorrere l’angolo, come numero
+
+# en: 9e80bccb
+refusal-slide-above-zero = Scrivi un numero maggiore di 0
+
+# en: 443a1d8e
+refusal-slide-whole-frames = Scrivi un numero intero di fotogrammi
+
+# en: 74eda800
+refusal-slide-too-far = Un angolo può scorrere al massimo di un giorno alla volta

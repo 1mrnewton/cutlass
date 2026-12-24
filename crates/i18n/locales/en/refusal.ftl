@@ -417,3 +417,21 @@ refusal-bitrate-typed = type the bitrate in Mbps, like 16
 # computer can draw its words. To set is to draw words in a font. Lower case and no full
 # stop, as the other refusals.
 refusal-mask-face = no face can set the text
+
+## Sliding an angle of a multi-camera clip by a typed amount
+
+# In the Angles tab, the field multicam-slide-by-field holds something that is no number.
+# To slide an angle (glossary "angle") is to move it earlier or later beside the others.
+# Lower case and no full stop, as the other refusals.
+refusal-slide-typed = type how far to slide the angle, as a number
+# The number typed in the field multicam-slide-by-field is 0, below 0, or too small to
+# move the angle at all. Lower case and no full stop, as the other refusals.
+refusal-slide-above-zero = type a number above 0
+# The field multicam-slide-by-field counts frames (glossary "frame"; the choice
+# multicam-slide-frames) and the number typed has a fraction. Lower case and no full stop,
+# as the other refusals.
+refusal-slide-whole-frames = type a whole number of frames
+# The amount typed in the field multicam-slide-by-field is more than 24 hours. "Slides" is
+# a verb: an angle can be moved by one day at most in one go. Lower case and no full stop,
+# as the other refusals.
+refusal-slide-too-far = an angle slides up to a day at a time

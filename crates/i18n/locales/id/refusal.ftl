@@ -558,3 +558,15 @@ refusal-bitrate-typed = Ketik bitrate dalam Mbps, misalnya 16
 
 # en: eef9fe0e
 refusal-mask-face = Tidak ada font yang dapat menampilkan teks ini
+
+# en: f14e943d
+refusal-slide-typed = Ketik seberapa jauh sudut digeser, berupa angka
+
+# en: 9e80bccb
+refusal-slide-above-zero = Ketik angka di atas 0
+
+# en: 443a1d8e
+refusal-slide-whole-frames = Ketik jumlah frame berupa bilangan bulat
+
+# en: 74eda800
+refusal-slide-too-far = Sudut dapat digeser paling jauh satu hari sekali geser

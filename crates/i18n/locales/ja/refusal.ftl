@@ -558,3 +558,15 @@ refusal-bitrate-typed = ビットレートはMbps単位で入力してくださ�
 
 # en: eef9fe0e
 refusal-mask-face = テキストを表示できるフォントがありません
+
+# en: f14e943d
+refusal-slide-typed = アングルのスライド量は数値で入力してください
+
+# en: 9e80bccb
+refusal-slide-above-zero = 0より大きい数値を入力してください
+
+# en: 443a1d8e
+refusal-slide-whole-frames = フレーム数は整数で入力してください
+
+# en: 74eda800
+refusal-slide-too-far = アングルを1回でスライドできるのは1日分までです

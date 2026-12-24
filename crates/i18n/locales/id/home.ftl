@@ -9,3 +9,9 @@ home-none = Belum ada proyek.
 
 # en: c1198919
 home-drop = Lepaskan folder proyek untuk membukanya
+
+# en: ffca9338
+home-tab-projects = Proyek
+
+# en: 4c7cc74d
+home-tab-templates = Templat

@@ -9,3 +9,9 @@ home-none = Nenhum projeto ainda.
 
 # en: c1198919
 home-drop = Solte uma pasta de projeto para abri-la
+
+# en: ffca9338
+home-tab-projects = Projetos
+
+# en: 4c7cc74d
+home-tab-templates = Modelos

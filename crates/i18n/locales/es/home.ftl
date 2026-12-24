@@ -9,3 +9,9 @@ home-none = Aún no hay proyectos.
 
 # en: c1198919
 home-drop = Suelta una carpeta de proyecto para abrirla
+
+# en: ffca9338
+home-tab-projects = Proyectos
+
+# en: 4c7cc74d
+home-tab-templates = Plantillas

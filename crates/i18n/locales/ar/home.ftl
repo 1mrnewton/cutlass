@@ -9,3 +9,9 @@ home-none = لا توجد مشاريع بعد.
 
 # en: c1198919
 home-drop = أفلت مجلد مشروع لفتحه
+
+# en: ffca9338
+home-tab-projects = المشاريع
+
+# en: 4c7cc74d
+home-tab-templates = القوالب

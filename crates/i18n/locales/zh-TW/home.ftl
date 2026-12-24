@@ -9,3 +9,9 @@ home-none = 還沒有專案。
 
 # en: c1198919
 home-drop = 拖放專案檔案夾即可打開
+
+# en: ffca9338
+home-tab-projects = 專案
+
+# en: 4c7cc74d
+home-tab-templates = 範本

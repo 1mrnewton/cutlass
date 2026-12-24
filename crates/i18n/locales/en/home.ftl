@@ -8,3 +8,7 @@ home-recent = Recent, elsewhere
 home-none = No projects yet.
 # Across the window while files are dragged over it.
 home-drop = Drop a project folder to open it
+# The first of two tabs at the page's top: the user's projects. One word.
+home-tab-projects = Projects
+# The second tab: the user's templates, the plural of the glossary's template. One word.
+home-tab-templates = Templates

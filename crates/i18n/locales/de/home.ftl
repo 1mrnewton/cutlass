@@ -9,3 +9,9 @@ home-none = Noch keine Projekte.
 
 # en: c1198919
 home-drop = Projektordner hier ablegen, um ihn zu öffnen
+
+# en: ffca9338
+home-tab-projects = Projekte
+
+# en: 4c7cc74d
+home-tab-templates = Vorlagen

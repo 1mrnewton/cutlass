@@ -9,3 +9,9 @@ home-none = プロジェクトはまだありません。
 
 # en: c1198919
 home-drop = プロジェクトフォルダをドロップして開く
+
+# en: ffca9338
+home-tab-projects = プロジェクト
+
+# en: 4c7cc74d
+home-tab-templates = テンプレート

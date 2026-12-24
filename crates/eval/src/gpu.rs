@@ -625,3 +625,62 @@ pub struct FrameLayers {
     pub height: u32,
     pub layers: Vec<GpuLayer>,
 }
+
+impl FrameLayers {
+    /// Whether a layer here, or in a frame inside it, is worked in the
+    /// pixels of the picture it is drawn on, so that drawn on a larger
+    /// picture than the canvas it would look another way: a grain one pixel
+    /// a grain becomes finer, a sharpening one pixel wide becomes weaker.
+    /// A renderer asked for a picture larger than the canvas draws such a
+    /// frame at the canvas's size and enlarges it, as the preview shows it.
+    ///
+    /// Layers that are placed, cut, mixed, softened by a stated radius or
+    /// coloured a pixel at a time are not: the renderer scales those.
+    #[must_use]
+    pub fn works_in_pixels(&self) -> bool {
+        self.layers
+            .iter()
+            .any(|layer| layer.source.works_in_pixels())
+    }
+}
+
+impl GpuSource {
+    /// See [`FrameLayers::works_in_pixels`]. Every kind is named, so a new
+    /// one has to say which it is.
+    fn works_in_pixels(&self) -> bool {
+        match self {
+            Self::Yuv { .. }
+            | Self::Rgba(_)
+            | Self::Cut(_)
+            | Self::Select(_)
+            | Self::Edge(_)
+            | Self::Defocus(_)
+            | Self::MoveBlur(_)
+            | Self::Vector(_) => false,
+            // Recipe blocks count grains, edges and scratches in pixels,
+            // and the stand-ins, the relighting and the retouching have
+            // not been measured at another size.
+            Self::Effect(..)
+            | Self::BodyEffect { .. }
+            | Self::Glass { .. }
+            | Self::Package(_)
+            | Self::Relight { .. }
+            | Self::Retouch(_) => true,
+            Self::Colour { colour, .. } => colour
+                .passes()
+                .iter()
+                .any(cutlass_effects::ColourPass::works_in_pixels),
+            Self::Nested(layers) | Self::Erase(layers) => layers.works_in_pixels(),
+            Self::Blend { layers, .. } | Self::Matte { layers, .. } => layers.works_in_pixels(),
+            // A recipe transition runs each side through recipe blocks.
+            Self::Transition {
+                kind,
+                outgoing,
+                incoming,
+                ..
+            } => {
+                kind.recipe().is_some() || outgoing.works_in_pixels() || incoming.works_in_pixels()
+            }
+        }
+    }
+}

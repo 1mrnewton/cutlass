@@ -159,6 +159,37 @@ fn blurred(mut draft: Draft) -> Draft {
 
 /// The first picture of `draft` exported `short_side` pixels high.
 fn picture(draft: &Draft, short_side: u32, renderer: Option<&Renderer>) -> Vec<u8> {
+    picture_at(draft, short_side, renderer, CANVAS)
+}
+
+/// [`picture`] of a draft whose canvas is `canvas`.
+fn picture_at(
+    draft: &Draft,
+    short_side: u32,
+    renderer: Option<&Renderer>,
+    canvas: (u32, u32),
+) -> Vec<u8> {
+    let mut frames = exported(draft, short_side, renderer, 1, canvas);
+    frames.remove(0)
+}
+
+/// The first `count` pictures of `draft` exported `short_side` pixels high.
+fn pictures(
+    draft: &Draft,
+    short_side: u32,
+    renderer: Option<&Renderer>,
+    count: usize,
+) -> Vec<Vec<u8>> {
+    exported(draft, short_side, renderer, count, CANVAS)
+}
+
+fn exported(
+    draft: &Draft,
+    short_side: u32,
+    renderer: Option<&Renderer>,
+    count: usize,
+    canvas: (u32, u32),
+) -> Vec<Vec<u8>> {
     let factory = super::tests::factory();
     let mut mux = MuxDraft::new(
         ContainerId::Isobmff,
@@ -166,13 +197,14 @@ fn picture(draft: &Draft, short_side: u32, renderer: Option<&Renderer>) -> Vec<u
         IndexPlace::End,
         Limits::standard(),
     );
+    let frames = i64::try_from(count).expect("count");
     // The test encoder passes the pixels through as packets.
     let result = export(
         ExportRun {
             draft,
             device: &mut SoftwareDevice::new(),
             request: &ExportRequest {
-                range: TimeRange::new(0, 33_334),
+                range: TimeRange::new(0, 33_334 * frames - (frames - 1)),
                 short_side,
                 codec: CodecId::Gif,
                 bitrate: 2_000_000,
@@ -197,8 +229,14 @@ fn picture(draft: &Draft, short_side: u32, renderer: Option<&Renderer>) -> Vec<u
     )
     .expect("export");
     assert_eq!(result.output_height, short_side);
-    assert_eq!((result.frames[0].width, result.frames[0].height), CANVAS);
-    result.finished.packets()[0].bytes().to_vec()
+    assert_eq!((result.frames[0].width, result.frames[0].height), canvas);
+    assert_eq!(result.frames.len(), count);
+    result
+        .finished
+        .packets()
+        .iter()
+        .map(|packet| packet.bytes().to_vec())
+        .collect()
 }
 
 fn furthest(a: &[u8], b: &[u8]) -> u8 {
@@ -286,16 +324,134 @@ fn a_transition_is_as_sharp_as_the_clips_it_joins() {
     assert!(off <= 3, "{off} from the photo");
 }
 
+/// `draft` with the Adjust slider `key` at `value` on its clip.
+fn adjusted(draft: Draft, key: &str, value: f64) -> Draft {
+    let mut session = cutlass_session::Session::open(draft);
+    session
+        .apply(
+            0,
+            &[cutlass_session::Request::SetAdjust {
+                segment_id: "clip".into(),
+                material_id: format!("clip-{key}").as_str().into(),
+                key: key.to_owned(),
+                value,
+            }],
+        )
+        .expect("set the slider");
+    session.draft().clone()
+}
+
+/// `draft` under the recipe effect `name`.
+fn under(mut draft: Draft, name: &str) -> Draft {
+    draft.materials.video_effects.push(MaterialVideoEffect {
+        id: "fx".into(),
+        effect_id: format!("recipe/{name}"),
+        ..MaterialVideoEffect::default()
+    });
+    let mut row = Track::main("effects");
+    row.kind = TrackType::Effect;
+    row.segments
+        .push(Segment::new("fx", "fx", TimeRange::new(0, SPAN)));
+    draft.tracks.insert(0, row);
+    draft
+}
+
+/// Work counted in pixels looks one way at the canvas's size and another
+/// with more pixels: a grain half the size and half as strong, a
+/// sharpening a quarter as strong. A frame with any is the canvas's own
+/// picture with its pixels repeated, so the larger file shows what the
+/// preview and a canvas sized export show.
 #[test]
-fn an_effect_is_as_strong_in_a_larger_export() {
+fn work_counted_in_pixels_looks_the_same_in_a_larger_export() {
     let Some(renderer) = gpu() else { return };
-    let file = Photo::new("effect", 64);
-    let draft = blurred(photo(&file));
-    let small = picture(&draft, CANVAS.1, Some(&renderer));
-    let large = picture(&draft, LARGE.1, Some(&renderer));
-    let shrunk = scale_rgba(LARGE.0, LARGE.1, &large, CANVAS.0, CANVAS.1).expect("shrunk");
-    let off = furthest(&shrunk, &small);
-    assert!(off <= 12, "{off} apart");
+    let file = Photo::new("pixels", 3);
+    let plain = photo(&file);
+    let cases = [
+        ("blur", blurred(plain.clone())),
+        ("sharpen", adjusted(plain.clone(), "sharpen", 1.0)),
+        ("grain", adjusted(plain.clone(), "particle", 1.0)),
+        ("film grain", under(plain.clone(), "film-grain")),
+        ("static", under(plain.clone(), "static")),
+        ("sketch", under(plain.clone(), "sketch")),
+        (
+            "in a compound",
+            compound(adjusted(plain.clone(), "sharpen", 1.0)),
+        ),
+    ];
+    for (name, draft) in cases {
+        let small = picture(&draft, CANVAS.1, Some(&renderer));
+        assert_ne!(
+            small,
+            picture(&plain, CANVAS.1, Some(&renderer)),
+            "{name} changes the picture"
+        );
+        let large = picture(&draft, LARGE.1, Some(&renderer));
+        assert_eq!(
+            large,
+            scale_rgba(CANVAS.0, CANVAS.1, &small, LARGE.0, LARGE.1).expect("grown"),
+            "{name}"
+        );
+    }
+}
+
+/// Colour work done a pixel at a time, and a softening by a share of the
+/// picture, are the same at any size: such a frame keeps its detail.
+#[test]
+fn colour_work_a_pixel_at_a_time_keeps_a_larger_exports_detail() {
+    let Some(renderer) = gpu() else { return };
+    let file = Photo::new("toned", 1);
+    let plain = photo(&file);
+    for key in ["brightness", "clear", "vignetting"] {
+        let draft = adjusted(plain.clone(), key, 0.5);
+        let large = picture(&draft, LARGE.1, Some(&renderer));
+        assert_ne!(
+            large,
+            picture(&plain, LARGE.1, Some(&renderer)),
+            "{key} changes the picture"
+        );
+        assert!(!repeated(&large), "{key}");
+    }
+}
+
+/// Where such work starts and stops within one export, each frame is drawn
+/// its own way: the frames around it keep their detail.
+#[test]
+fn only_the_frames_with_work_counted_in_pixels_repeat_theirs() {
+    let Some(renderer) = gpu() else { return };
+    let file = Photo::new("part", 1);
+    let mut draft = under(photo(&file), "film-grain");
+    // The effect covers the second of three frames only.
+    draft.tracks[0].segments[0].target = TimeRange::new(33_334, 33_333);
+    let frames = pictures(&draft, LARGE.1, Some(&renderer), 3);
+    assert_eq!(frames.len(), 3);
+    assert!(!repeated(&frames[0]), "before the effect");
+    assert!(repeated(&frames[1]), "under the effect");
+    assert!(!repeated(&frames[2]), "after the effect");
+    assert_eq!(frames[0], frames[2]);
+}
+
+/// A picture read back from the GPU has no edge past 8192, so a file wider
+/// than that is the canvas's picture with its pixels repeated, as it was
+/// before larger pictures were drawn at their own size. It failed on its
+/// first frame.
+#[test]
+fn an_output_edge_past_what_is_read_back_repeats_the_canvas() {
+    let Some(renderer) = gpu() else { return };
+    let file = Photo::new("wide", 1);
+    let mut draft = photo(&file);
+    // A canvas 6300 by 240 is 8400 wide at 320 high.
+    draft.canvas_config.width = 6300;
+    draft.canvas_config.height = 240;
+    let size = crate::output_size(6300, 240, 320).expect("a size");
+    assert_eq!(size, (8400, 320));
+    assert!(size.0 > cutlass_gpu::MAX_EDGE);
+    let small = picture_at(&draft, 240, Some(&renderer), (6300, 240));
+    let large = picture_at(&draft, 320, Some(&renderer), (6300, 240));
+    assert_eq!(large.len(), 8400 * 320 * 4);
+    assert_eq!(
+        large,
+        scale_rgba(6300, 240, &small, 8400, 320).expect("grown")
+    );
 }
 
 #[test]

@@ -463,6 +463,12 @@ impl OpenClips {
         };
     }
 
+    /// The scale last given to [`Self::set_shown_scale`].
+    #[must_use]
+    pub fn shown_scale(&self) -> f64 {
+        self.shown_scale
+    }
+
     /// The [`Self::set_shown_scale`] for a compound's clips, whose own
     /// canvas is `child` and which is drawn on one of size `canvas`.
     pub(crate) fn shown_scale_in(&self, canvas: (u32, u32), child: (u32, u32)) -> f64 {

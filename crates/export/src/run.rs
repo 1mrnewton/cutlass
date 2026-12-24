@@ -1087,7 +1087,8 @@ struct FrameInputs<'a, D> {
 /// at `output`: that size when it is larger, so a clip with more pixels
 /// than the canvas, a title and a shape show them. A smaller one is drawn
 /// at the canvas's and averaged down, and so is one past what the GPU's
-/// textures hold.
+/// textures hold or past the longest edge a picture read back may have
+/// ([`cutlass_gpu::MAX_EDGE`]): its pixels are repeated, as before.
 fn drawn_size(
     renderer: Option<&Renderer>,
     canvas: (u32, u32),
@@ -1098,7 +1099,11 @@ fn drawn_size(
             if output.0 > canvas.0
                 && output.1 > canvas.1
                 && output.0.max(output.1)
-                    <= renderer.device().limits().max_texture_dimension_2d =>
+                    <= renderer
+                        .device()
+                        .limits()
+                        .max_texture_dimension_2d
+                        .min(cutlass_gpu::MAX_EDGE) =>
         {
             output
         }
@@ -1121,16 +1126,56 @@ fn evaluated_frame<D: Device>(input: FrameInputs<'_, D>) -> Result<Evaluated, Ex
     } = input;
     let width = u32::try_from(draft.canvas_config.width).map_err(|_| ExportError::Canvas)?;
     let height = u32::try_from(draft.canvas_config.height).map_err(|_| ExportError::Canvas)?;
-    let size = drawn_size(renderer, (width, height), output);
-    clips.set_shown_scale(f64::from(size.0) / f64::from(width.max(1)));
+    let canvas = (width, height);
+    let larger = drawn_size(renderer, canvas, output);
     let snapshot = Snapshot::with_fonts(draft, fonts);
+    let mut size = canvas;
     let picture = match renderer {
         Some(renderer) => {
-            let layers =
-                layers_in(&snapshot, time, device, media, clips, 0, root).map_err(map_eval)?;
+            // A frame with work counted in pixels (a grain, a sharpening,
+            // a recipe effect) is drawn at the canvas's size and its pixels
+            // repeated, so it looks as the preview and a canvas sized
+            // export show it. Which a frame is shows only in its layers,
+            // and titles are laid out for the size chosen, so the choice
+            // starts as the frame before's and the layers are made again
+            // when it was wrong: at the first frame and where such work
+            // starts or stops.
+            size = if clips.shown_scale() > 1.0 {
+                larger
+            } else {
+                canvas
+            };
+            let mut layers = None;
+            for _ in 0..2 {
+                clips.set_shown_scale(f64::from(size.0) / f64::from(width.max(1)));
+                let made =
+                    layers_in(&snapshot, time, device, media, clips, 0, root).map_err(map_eval)?;
+                let right = if made.works_in_pixels() {
+                    canvas
+                } else {
+                    larger
+                };
+                let settled = right == size;
+                size = right;
+                if settled {
+                    layers = Some(made);
+                    break;
+                }
+            }
+            let layers = match layers {
+                Some(layers) => layers,
+                None => {
+                    return Err(ExportError::Picture(
+                        "the frame's layers changed".to_owned(),
+                    ));
+                }
+            };
             drawn(renderer, &layers, size)?
         }
-        None => frame_in(&snapshot, time, device, media, clips, 0, root).map_err(map_eval)?,
+        None => {
+            clips.set_shown_scale(1.0);
+            frame_in(&snapshot, time, device, media, clips, 0, root).map_err(map_eval)?
+        }
     };
     // A clip whose file is there and did not open was left out of this
     // picture: the file would show a hole where the draft has a clip.

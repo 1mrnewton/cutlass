@@ -83,17 +83,20 @@ pub fn after_request(
     let before_segments = before;
     let after_segments = index(draft);
     let mut removed = Vec::new();
-    let mut edits = Vec::new();
+    // Each clip as it was and as it is, read where the two indexes hold
+    // them: a copy of every clip twice over, in a list grown as it filled,
+    // was megabytes made and dropped at every request of a long project.
+    let mut edits: Vec<(&Segment, &Segment)> = Vec::with_capacity(before_segments.len());
     for (id, old) in before_segments {
         match after_segments.get(id) {
             None => removed.push(id.clone()),
-            Some(new) => edits.push((old.clone(), new.clone())),
+            Some(new) => edits.push((old, new)),
         }
     }
     for id in &removed {
         on_removed(draft, id, settings)?;
     }
-    for (old, new) in &edits {
+    for &(old, new) in &edits {
         if segment(draft, &old.id).is_none() {
             continue;
         }

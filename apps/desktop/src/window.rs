@@ -1,5 +1,7 @@
 //! The eframe window. The renderer here is the widget pass.
 
+use cutlass_i18n::t;
+
 use crate::shell::Shell;
 use crate::tokens;
 use crate::view::{ViewState, show};
@@ -300,19 +302,15 @@ impl DesktopWindow {
     /// and close. Opening Cutlass again starts on the driver as it is now.
     fn close_without_graphics(&mut self, ctx: &egui::Context) {
         let saved = !self.shell.unsaved() || self.shell.save().is_ok();
-        let work = if saved {
-            "Your project is saved."
+        let told = if saved {
+            t!("window-graphics-lost-saved")
         } else {
-            "Your latest changes could not be saved."
+            t!("window-graphics-lost-unsaved")
         };
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
-            .set_title("Cutlass has to close")
-            .set_description(format!(
-                "The graphics driver stopped and restarted, so Cutlass can no longer draw. \
-                 {work} Open Cutlass again to go on. If this keeps happening, update the \
-                 graphics driver."
-            ))
+            .set_title(t!("window-graphics-lost"))
+            .set_description(told)
             .show();
         // Past the close button's way back to the projects.
         self.view.quitting = true;

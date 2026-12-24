@@ -4420,6 +4420,9 @@ fn stamp(canvas_w: u32, canvas_h: u32, draw_w: u32, draw_h: u32, pixels: &[u8]) 
 mod model_tests;
 
 #[cfg(test)]
+mod text_tests;
+
+#[cfg(test)]
 mod tests {
     use cutlass_codec::access::{ColorMatrix, ColorPrimaries, ColorRange, PixelFormat, Transfer};
     use cutlass_engine::DecodedFrame;

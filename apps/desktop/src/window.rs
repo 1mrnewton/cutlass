@@ -1,5 +1,8 @@
 //! The eframe window. The renderer here is the widget pass.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::shell::Shell;
 use crate::tokens;
 use crate::view::{ViewState, show};
@@ -101,10 +104,14 @@ pub fn run() -> eframe::Result {
             if let Err(error) = shell.drop_files(&named) {
                 shell.notice_error(&error);
             }
+            let lost = Arc::new(LostGraphics::default());
             if let Some(state) = creation.wgpu_render_state.as_ref() {
                 shell.attach_gpu(state);
                 let ctx = creation.egui_ctx.clone();
                 shell.draw_without_waiting(state, move || ctx.request_repaint());
+                if let Some(gone) = shell.graphics_lost_flag() {
+                    tell_at_a_panic(gone, Arc::clone(&lost));
+                }
             }
             shell.open_preview_audio(cutlass_playback::AudioHost::current());
             let ctx = creation.egui_ctx.clone();
@@ -113,7 +120,7 @@ pub fn run() -> eframe::Result {
             shell.start_waveforms(move || ctx.request_repaint());
             // Other hosts, such as `cutlass mcp`, reach the open project here.
             let ctx = creation.egui_ctx.clone();
-            shell.listen(std::sync::Arc::new(move || ctx.request_repaint()));
+            shell.listen(Arc::new(move || ctx.request_repaint()));
             #[cfg(target_os = "macos")]
             {
                 let ctx = creation.egui_ctx.clone();
@@ -125,7 +132,7 @@ pub fn run() -> eframe::Result {
                 shell,
                 view: ViewState::new(),
                 last_time: None,
-                told_of_lost_graphics: false,
+                lost,
                 #[cfg(target_os = "macos")]
                 menu_bar: None,
             }))
@@ -185,37 +192,121 @@ pub(crate) fn advance_if_playing(shell: &mut Shell, last_time: &mut Option<f64>,
     *last_time = Some(now);
 }
 
+/// What the window and the panic hook both know of a lost graphics device.
+/// The hook can reach nothing of the window's.
+#[derive(Default)]
+struct LostGraphics {
+    /// Whether the message was shown. It is shown once, by whichever of
+    /// the two finds the device gone first.
+    told: AtomicBool,
+    /// Whether the project had an edit not yet on disk when the window
+    /// last drew: the hook cannot ask the project, or save it.
+    unsaved: AtomicBool,
+}
+
+/// What became of the project's latest edits when the device was lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Work {
+    Saved,
+    NotSaved,
+    /// Edits were waiting for the next autosave and nothing could save
+    /// them.
+    MaybeNotSaved,
+}
+
+/// The message for a lost graphics device.
+fn lost_graphics_message(work: Work) -> String {
+    let work = match work {
+        Work::Saved => "Your project is saved.",
+        Work::NotSaved => "Your latest changes could not be saved.",
+        Work::MaybeNotSaved => "Changes from the last moment may not be saved.",
+    };
+    format!(
+        "The graphics driver stopped and restarted, so Cutlass can no longer draw. \
+         {work} Open Cutlass again to go on. If this keeps happening, update the \
+         graphics driver."
+    )
+}
+
+/// Say that the graphics device is lost in a system message, as the window
+/// can show none. Returns once the message is closed.
+fn tell_of_lost_graphics(work: Work) {
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("Cutlass has to close")
+        .set_description(lost_graphics_message(work))
+        .show();
+}
+
+/// Whether a panic on this thread is the one to tell of lost graphics at:
+/// the device is `gone`, the thread is the window's, and nothing has told
+/// yet. Telling is then this caller's, and nobody else's.
+fn tells_at_a_panic(gone: &AtomicBool, on_window_thread: bool, lost: &LostGraphics) -> bool {
+    on_window_thread && gone.load(Ordering::Relaxed) && !lost.told.swap(true, Ordering::Relaxed)
+}
+
+/// Show the lost-graphics message when the window's thread panics with the
+/// device `gone` and nothing has told of it. Call on the window's thread.
+///
+/// egui's painter panics when it cannot upload a frame's shapes, which is
+/// how a lost device shows when the painter is the first to find it: the
+/// window was idle, the driver reset, and the next repaint's upload met
+/// it. That is between two frames of the window's, so nothing of the
+/// window's can run, and the project cannot be saved from here. Without
+/// this the program ends there with no word. An idle window's project is
+/// on disk already: [`Shell::autosave`] writes each edit soon after it
+/// lands.
+fn tell_at_a_panic(gone: Arc<AtomicBool>, lost: Arc<LostGraphics>) {
+    let window_thread = std::thread::current().id();
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        // The log's record first: the message waits for a click.
+        previous(info);
+        if tells_at_a_panic(&gone, std::thread::current().id() == window_thread, &lost) {
+            tell_of_lost_graphics(if lost.unsaved.load(Ordering::Relaxed) {
+                Work::MaybeNotSaved
+            } else {
+                Work::Saved
+            });
+        }
+    }));
+}
+
 struct DesktopWindow {
     shell: Shell,
     view: ViewState,
     last_time: Option<f64>,
-    /// Whether the message about a lost graphics device was shown.
-    told_of_lost_graphics: bool,
+    /// What is known of a lost graphics device, shared with the panic hook.
+    lost: Arc<LostGraphics>,
     /// The system menu bar, kept for as long as the window is up.
     #[cfg(target_os = "macos")]
     menu_bar: Option<crate::menubar::Native>,
 }
 
 impl DesktopWindow {
+    /// Whether the graphics device is gone. The first call that finds it
+    /// so saves, says so and asks the window to close.
+    ///
+    /// From then on [`eframe::App::ui`] draws nothing. egui's painter
+    /// panics when the device refuses the upload of a frame's shapes, as a
+    /// lost device does, and with no shapes it uploads nothing. So the
+    /// window closes the way it always does, and what runs at exit runs.
+    fn graphics_gone(&mut self, ctx: &egui::Context) -> bool {
+        if !self.shell.graphics_lost() {
+            return false;
+        }
+        if !self.lost.told.swap(true, Ordering::Relaxed) {
+            self.close_without_graphics(ctx);
+        }
+        true
+    }
+
     /// The graphics driver reset and took everything the window draws with
     /// it: save, say so in a system message, as the window can show none,
     /// and close. Opening Cutlass again starts on the driver as it is now.
     fn close_without_graphics(&mut self, ctx: &egui::Context) {
         let saved = !self.shell.unsaved() || self.shell.save().is_ok();
-        let work = if saved {
-            "Your project is saved."
-        } else {
-            "Your latest changes could not be saved."
-        };
-        rfd::MessageDialog::new()
-            .set_level(rfd::MessageLevel::Error)
-            .set_title("Cutlass has to close")
-            .set_description(format!(
-                "The graphics driver stopped and restarted, so Cutlass can no longer draw. \
-                 {work} Open Cutlass again to go on. If this keeps happening, update the \
-                 graphics driver."
-            ))
-            .show();
+        tell_of_lost_graphics(if saved { Work::Saved } else { Work::NotSaved });
         // Past the close button's way back to the projects.
         self.view.quitting = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -233,13 +324,13 @@ impl eframe::App for DesktopWindow {
     /// button is caught even while the window is minimised.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         crate::view::close_to_projects(&mut self.shell, &mut self.view, ctx);
-        if self.shell.graphics_lost() && !self.told_of_lost_graphics {
-            self.told_of_lost_graphics = true;
-            self.close_without_graphics(ctx);
-        }
+        self.graphics_gone(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if self.graphics_gone(ui.ctx()) {
+            return;
+        }
         let now = ui.input(|input| input.time);
         advance_if_playing(&mut self.shell, &mut self.last_time, now);
         // Documents Finder opened with the app: a project folder opens and
@@ -282,9 +373,21 @@ impl eframe::App for DesktopWindow {
             }
         }
         show(&mut self.shell, ui, &mut self.view, Some(frame));
+        // A draw of this pass may be the first to find the device gone,
+        // the preview's as a rule. The pass has laid out shapes by now,
+        // and the painter must get none: egui runs the pass again, which
+        // draws nothing, and paints that one.
+        if self.graphics_gone(ui.ctx()) {
+            ui.ctx()
+                .request_discard("the graphics device was lost in this pass");
+            return;
+        }
         if let Some(wait) = self.shell.autosave() {
             ui.ctx().request_repaint_after(wait);
         }
+        self.lost
+            .unsaved
+            .store(self.shell.unsaved(), Ordering::Relaxed);
     }
 
     fn on_exit(&mut self) {
@@ -317,6 +420,85 @@ mod tests {
     #[test]
     fn a_file_that_is_not_a_png_gives_no_icon() {
         assert!(icon(b"not a png").is_none());
+    }
+
+    /// The meshes egui's painter would upload for a pass's `output`.
+    fn uploaded(ctx: &egui::Context, output: egui::FullOutput) -> usize {
+        let egui::FullOutput {
+            shapes,
+            pixels_per_point,
+            mut textures_delta,
+            ..
+        } = output;
+        textures_delta.clear();
+        ctx.tessellate(shapes, pixels_per_point).len()
+    }
+
+    /// What the window relies on once its graphics are gone: a pass that
+    /// draws nothing leaves egui's painter nothing to upload, and the
+    /// upload is where the painter panics on a lost device.
+    #[test]
+    fn a_pass_that_draws_nothing_gives_the_painter_nothing_to_upload() {
+        let ctx = egui::Context::default();
+        let drawn = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.label("a frame of the window");
+        });
+        assert!(uploaded(&ctx, drawn) > 0);
+        let empty = ctx.run_ui(egui::RawInput::default(), |_| {});
+        assert_eq!(uploaded(&ctx, empty), 0);
+    }
+
+    /// A pass that finds the device gone after it has drawn is run again,
+    /// and only the second, which draws nothing, reaches the painter. The
+    /// close it asked for still goes through.
+    #[test]
+    fn a_pass_dropped_for_lost_graphics_uploads_nothing_and_still_closes() {
+        let ctx = egui::Context::default();
+        let mut passes = 0;
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            passes += 1;
+            if passes == 1 {
+                ui.label("drawn before the device was found gone");
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                ui.ctx()
+                    .request_discard("the graphics device was lost in this pass");
+            }
+        });
+        assert_eq!(passes, 2);
+        let asked = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+        assert!(asked.contains(&egui::ViewportCommand::Close));
+        assert_eq!(uploaded(&ctx, output), 0);
+    }
+
+    #[test]
+    fn a_panic_tells_of_lost_graphics_once_and_only_on_the_windows_thread() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use super::{LostGraphics, tells_at_a_panic};
+
+        let lost = LostGraphics::default();
+        let working = AtomicBool::new(false);
+        let gone = AtomicBool::new(true);
+        // Any other panic is not about the graphics.
+        assert!(!tells_at_a_panic(&working, true, &lost));
+        // Another thread's is left to the window, which saves first.
+        assert!(!tells_at_a_panic(&gone, false, &lost));
+        assert!(!lost.told.load(Ordering::Relaxed));
+        assert!(tells_at_a_panic(&gone, true, &lost));
+        assert!(!tells_at_a_panic(&gone, true, &lost));
+        // Nor after the window has told of it itself.
+        let told = LostGraphics::default();
+        told.told.store(true, Ordering::Relaxed);
+        assert!(!tells_at_a_panic(&gone, true, &told));
+    }
+
+    #[test]
+    fn the_lost_graphics_message_says_what_became_of_the_work() {
+        use super::{Work, lost_graphics_message};
+
+        assert!(lost_graphics_message(Work::Saved).contains("Your project is saved."));
+        assert!(lost_graphics_message(Work::NotSaved).contains("could not be saved"));
+        assert!(lost_graphics_message(Work::MaybeNotSaved).contains("may not be saved"));
     }
 
     #[test]

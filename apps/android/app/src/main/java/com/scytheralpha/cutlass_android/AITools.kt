@@ -196,9 +196,8 @@ fun EditorModel.sweepVoices() {
     val root = Places.root
     aiSweepAsking.add(model)
     aiScope.launch {
-        // The look for the model is off the main thread too: Rust waits for
-        // the save being written before it reads the Cutlass folder, and
-        // this runs after every edit, each of which has just saved.
+        // The look for the model is off the main thread too, as this runs
+        // after every edit.
         val due = withContext(Dispatchers.Default) {
             if (!aiModelReady(root, AiModelKind.VOICE)) return@withContext 0u
             runCatching { editor.voiceSweepDue(false) }.getOrDefault(0u)

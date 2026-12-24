@@ -2272,6 +2272,13 @@ fn device_audio() -> cutlass_ffi::AudioHost {
 fn open_home(root: &str) -> Result<Home, EditorError> {
     // A project closed a moment ago may still be writing.
     cutlass_ffi::settle_saves();
+    settings_home(root)
+}
+
+/// The Cutlass folder at `root` for a call that reads or writes its
+/// settings and no project. It does not wait for the saves being written,
+/// so a tap may call it on the main thread.
+fn settings_home(root: &str) -> Result<Home, EditorError> {
     Home::open(root).map_err(|error| EditorError::from(FfiError::from(error)))
 }
 
@@ -4378,6 +4385,75 @@ mod tests {
         assert_ne!(host, std::thread::current().id());
         drop(editor);
         assert!(finished.load(Ordering::SeqCst));
+    }
+
+    /// A tap that starts a tool or picks a model is on the main thread,
+    /// often just after an edit whose save is still being written.
+    #[cfg(unix)]
+    #[test]
+    fn a_model_is_looked_for_and_picked_while_a_save_is_still_writing() {
+        use std::time::Duration;
+
+        let temp = Temp::new();
+        let editor = temp.open();
+        // A pipe where the save puts its first file: the write waits in the
+        // open until something reads it.
+        let timelines = PathBuf::from(temp.project()).join("Timelines");
+        let timeline = std::fs::read_dir(&timelines)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.join("draft_info.json").is_file())
+            .unwrap();
+        let pipe = timeline.join(".draft_info.json.saving");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        editor.save().unwrap();
+
+        let (send, answers) = mpsc::channel();
+        let root = temp.root();
+        let speech = crate::speech_models::speech_choice(root.clone());
+        let mut voice = crate::voice::voice_choice(root.clone());
+        voice.speed = 1.5;
+        let (picked, wanted) = (speech.clone(), voice.clone());
+        let taps: [(&str, Box<dyn FnOnce(String) -> bool + Send>); 4] = [
+            (
+                "ai_model_ready",
+                Box::new(|root| !crate::ai::ai_model_ready(root, crate::ai::AiModelKind::Voice)),
+            ),
+            (
+                "set_speech_choice",
+                Box::new(move |root| crate::speech_models::set_speech_choice(root, picked).is_ok()),
+            ),
+            (
+                "decline_speech_speedup",
+                Box::new(move |root| {
+                    crate::speech_models::decline_speech_speedup(root, speech.model).is_ok()
+                }),
+            ),
+            (
+                "set_voice_choice",
+                Box::new(move |root| crate::voice::set_voice_choice(root, wanted).is_ok()),
+            ),
+        ];
+        // One after the other, as they all write the one settings file.
+        let mut waited = Vec::new();
+        let mut wrong = Vec::new();
+        for (name, tap) in taps {
+            let (send, root) = (send.clone(), root.clone());
+            std::thread::spawn(move || send.send((name, tap(root))));
+            match answers.recv_timeout(Duration::from_secs(5)) {
+                Ok((_, true)) => {}
+                Ok((name, false)) => wrong.push(name),
+                Err(_) => waited.push(name),
+            }
+        }
+        // Let the save go on before anything can fail.
+        let written = std::fs::read(&pipe).unwrap();
+        assert!(!written.is_empty(), "the save was not waiting");
+        drop(editor);
+        assert_eq!(waited, [""; 0], "waited for the save");
+        assert_eq!(wrong, [""; 0]);
+        assert_eq!(crate::voice::voice_choice(root).speed, voice.speed);
     }
 
     #[test]

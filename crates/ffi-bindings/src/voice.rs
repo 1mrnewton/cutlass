@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use cutlass_ffi::{Home, SegmentId, VoiceSlot, VoiceWork};
 
-use crate::{Editor, EditorError, open_home};
+use crate::{Editor, EditorError, open_home, settings_home};
 
 /// The voice model between calls, for every project in the process.
 static VOICE: VoiceSlot = VoiceSlot::new(None);
@@ -142,7 +142,7 @@ pub fn voice_choice(root: String) -> VoiceChoice {
 /// Keep `choice` in the settings in `root`.
 #[uniffi::export]
 pub fn set_voice_choice(root: String, choice: VoiceChoice) -> Result<(), EditorError> {
-    let home = open_home(&root)?;
+    let home = settings_home(&root)?;
     cutlass_ffi::set_voice_choice(&home, &choice.voice, choice.speed)?;
     Ok(())
 }

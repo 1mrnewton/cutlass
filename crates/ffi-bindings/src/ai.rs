@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use cutlass_ffi::{AiDevice, AiModel, PhoneAiJob, SegmentId};
+use cutlass_ffi::{AiDevice, AiModel, Home, PhoneAiJob, SegmentId};
 
 use crate::{Editor, EditorError, open_home};
 
@@ -98,7 +98,8 @@ pub fn set_ai_device(device: String) {
 #[uniffi::export]
 #[must_use]
 pub fn ai_model_ready(root: String, model: AiModelKind) -> bool {
-    open_home(&root).is_ok_and(|home| cutlass_ffi::ai_model_ready(&home, model.into()))
+    // Only the model's files are looked at, so it waits for no project's save.
+    Home::at(root).is_ok_and(|home| cutlass_ffi::ai_model_ready(&home, model.into()))
 }
 
 /// What to ask before `model` downloads.

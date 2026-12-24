@@ -42,3 +42,9 @@ assistant-send = 傳送
 
 # en: dffef292
 assistant-stop = 停止
+
+# en: b5593877
+assistant-code-copy = 拷貝
+
+# en: 38e2f591
+assistant-code-copy-tip = 拷貝程式碼

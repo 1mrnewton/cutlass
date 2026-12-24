@@ -42,3 +42,9 @@ assistant-send = भेजें
 
 # en: dffef292
 assistant-stop = रोकें
+
+# en: b5593877
+assistant-code-copy = कॉपी करें
+
+# en: 38e2f591
+assistant-code-copy-tip = कोड कॉपी करें

@@ -60,3 +60,12 @@ assistant-send = Send
 # The button in the place of assistant-send while the assistant works: makes it stop at
 # once. A command (verb), one short word.
 assistant-stop = Stop
+
+## A block of program code in an answer of the assistant
+
+# A small button at the top right of a block of program code in an answer: puts the
+# block's code on the clipboard. A command (verb), one short word.
+assistant-code-copy = Copy
+# Over the button assistant-code-copy, when the mouse rests on it. The code is the program
+# text in the block.
+assistant-code-copy-tip = Copy the code

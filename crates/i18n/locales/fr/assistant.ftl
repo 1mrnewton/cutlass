@@ -42,3 +42,9 @@ assistant-send = Envoyer
 
 # en: dffef292
 assistant-stop = Arrêter
+
+# en: b5593877
+assistant-code-copy = Copier
+
+# en: 38e2f591
+assistant-code-copy-tip = Copier le code

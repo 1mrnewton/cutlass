@@ -42,3 +42,9 @@ assistant-send = 보내기
 
 # en: dffef292
 assistant-stop = 중지
+
+# en: b5593877
+assistant-code-copy = 복사
+
+# en: 38e2f591
+assistant-code-copy-tip = 코드 복사

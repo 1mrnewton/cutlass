@@ -11,6 +11,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use cutlass_agent::markdown::{self, Block, Item, Span, Style};
+use cutlass_i18n::t;
 use egui::epaint::text::VariationCoords;
 use egui::text::{CCursor, LayoutJob, TextFormat};
 use egui::{
@@ -61,7 +62,9 @@ pub fn install_fonts(ctx: &Context) {
     ctx.data_mut(|data| data.insert_temp(installed, true));
     let mut definitions = FontDefinitions::default();
     for (family, face, under) in [
+        // i18n: not shown: the font's own name, the key of its file.
         (WORDS_FAMILY, "Inter", FontFamily::Proportional),
+        // i18n: not shown: the font's own name, the key of its file.
         (CODE_FAMILY, "JetBrains Mono", FontFamily::Monospace),
     ] {
         let Some(bytes) = shipped(face) else { continue };
@@ -307,8 +310,8 @@ fn code_block(ui: &mut Ui, language: &str, text: &str) {
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
-                        .add(ui::Button::new("Copy").text_size(11.0))
-                        .on_hover_text("Copy the code")
+                        .add(ui::Button::new(t!("assistant-code-copy")).text_size(11.0))
+                        .on_hover_text(t!("assistant-code-copy-tip"))
                         .clicked()
                     {
                         ui.ctx().copy_text(text.to_owned());

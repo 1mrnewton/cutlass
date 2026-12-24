@@ -42,3 +42,9 @@ assistant-send = 送信
 
 # en: dffef292
 assistant-stop = 停止
+
+# en: b5593877
+assistant-code-copy = コピー
+
+# en: 38e2f591
+assistant-code-copy-tip = コードをコピー

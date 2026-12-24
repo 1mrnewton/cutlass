@@ -42,3 +42,9 @@ assistant-send = Отправить
 
 # en: dffef292
 assistant-stop = Стоп
+
+# en: b5593877
+assistant-code-copy = Копировать
+
+# en: 38e2f591
+assistant-code-copy-tip = Копировать код

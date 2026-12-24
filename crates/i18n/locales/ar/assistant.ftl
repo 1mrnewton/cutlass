@@ -42,3 +42,9 @@ assistant-send = إرسال
 
 # en: dffef292
 assistant-stop = إيقاف
+
+# en: b5593877
+assistant-code-copy = نسخ
+
+# en: 38e2f591
+assistant-code-copy-tip = نسخ التعليمات البرمجية

@@ -42,3 +42,9 @@ assistant-send = Kirim
 
 # en: dffef292
 assistant-stop = Hentikan
+
+# en: b5593877
+assistant-code-copy = Salin
+
+# en: 38e2f591
+assistant-code-copy-tip = Salin kode

@@ -392,7 +392,10 @@ impl OpenClips {
         self.most = most;
     }
 
-    /// The same for compounds, before one more is opened.
+    /// The same for compounds, before one more is opened. One the last
+    /// frame drawn asked for stays too, as it may still be on screen and
+    /// only not asked for yet: play counts opening ahead as a frame, so
+    /// that is up to two back.
     fn make_nest_room(&mut self) {
         if self.nests.len() < self.most {
             return;
@@ -402,7 +405,7 @@ impl OpenClips {
             .keys()
             .filter_map(|id| {
                 let used = self.used.get(id).copied().unwrap_or(0);
-                (used < self.frame).then(|| (used, id.clone()))
+                (used.saturating_add(2) < self.frame).then(|| (used, id.clone()))
             })
             .collect();
         idle.sort();
@@ -6611,6 +6614,37 @@ mod tests {
                 clips.close_all_but(4);
             }
             assert_eq!(clips.open_count(), 4);
+        }
+
+        #[test]
+        fn compounds_on_screen_stay_open_when_a_new_one_comes_in() {
+            let media = counted_media();
+            let (outer, inner) = (cuts(1), cuts(1));
+            let mut clips = OpenClips::new();
+            clips.keep_open(8);
+            let draw = |clips: &mut OpenClips, nests: &[usize]| {
+                clips.prepare(&outer, 0);
+                for nest in nests {
+                    let child = clips.child(&SegmentId::new(format!("nest{nest}")));
+                    child.prepare(&inner, 0);
+                    assert!(child.ensure_clip(&media, &inner, &SegmentId::new("cut0")));
+                }
+                // Play then opens ahead, which counts as a frame.
+                clips.prepare(&outer, 0);
+            };
+            draw(&mut clips, &[0]);
+            let one = opens();
+            draw(&mut clips, &[0, 1, 2, 3, 4, 5, 6, 7, 8]);
+            opens();
+            // The new one is asked for before those still on screen.
+            draw(&mut clips, &[9, 1, 2, 3, 4, 5, 6, 7, 8]);
+            assert_eq!(opens(), one, "only the new compound opens");
+            // Compounds shown one after another do not pile up.
+            for nest in 10..40 {
+                draw(&mut clips, &[nest]);
+            }
+            assert!(clips.nests.len() <= 8, "{} open", clips.nests.len());
+            opens();
         }
 
         #[test]

@@ -22,7 +22,13 @@ use super::inspector::{
 };
 
 /// The stroke's looks, in the order `border_line_style` numbers them.
-const STROKE_STYLES: [&str; 3] = ["Solid", "Dashed", "Dotted"];
+fn stroke_styles() -> [&'static str; 3] {
+    [
+        t!("shape-stroke-solid"),
+        t!("shape-stroke-dashed"),
+        t!("shape-stroke-dotted"),
+    ]
+}
 
 /// Sections that start open, as in the reference.
 const SECTIONS: [&str; 5] = [
@@ -61,6 +67,7 @@ pub(super) fn shape_panel(
         return;
     };
     for key in SECTIONS {
+        // i18n: not shown: a key of the set of open sections.
         if state.open.insert(format!("{key} seen")) {
             state.open.insert(key.to_owned());
         }
@@ -102,7 +109,14 @@ pub(super) fn shape_panel(
 fn frost(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &MaterialShape) {
     let amount = shape.frost;
     let on = amount > 0.0;
-    let header = section(ui, state, "shape-frost", "Frost", Some((on, true)), true);
+    let header = section(
+        ui,
+        state,
+        "shape-frost",
+        t!("shape-frost"),
+        Some((on, true)),
+        true,
+    );
     if header.toggled {
         let frost = if on { 0.0 } else { FROST_START };
         send(shell, |shell| shell.set_shape_frost(frost));
@@ -125,7 +139,7 @@ fn frost(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &Mat
                         ui,
                         state,
                         "shape-frost-blur",
-                        "Blur",
+                        t!("shape-frost-blur"),
                         (amount * 100.0).round(),
                         1.0..=cutlass_model::MAX_SHAPE_FROST * 100.0,
                         |v| format!("{v:.0}%"),
@@ -144,7 +158,14 @@ fn frost(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &Mat
 fn glass(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &MaterialShape) {
     let stored = shape.glass.clone();
     let on = stored.is_some();
-    let header = section(ui, state, "shape-glass", "Glass", Some((on, true)), true);
+    let header = section(
+        ui,
+        state,
+        "shape-glass",
+        t!("shape-glass"),
+        Some((on, true)),
+        true,
+    );
     if header.toggled {
         send(shell, Shell::toggle_shape_glass);
     }
@@ -158,26 +179,50 @@ fn glass(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &Mat
     body(ui, |ui| {
         ui.add_enabled_ui(on, |ui| {
             let mut changed = None;
-            if let Some(value) = percent(ui, state, "shape-glass-edge", "Edge", glass.edge) {
+            if let Some(value) = percent(
+                ui,
+                state,
+                "shape-glass-edge",
+                t!("shape-glass-edge"),
+                glass.edge,
+            ) {
                 // An edge of 0 has no curve to bend through.
                 changed = Some(ShapeGlass {
                     edge: value.max(0.01),
                     ..glass.clone()
                 });
             }
-            if let Some(value) = percent(ui, state, "shape-glass-bend", "Bend", glass.bend) {
+            if let Some(value) = percent(
+                ui,
+                state,
+                "shape-glass-bend",
+                t!("shape-glass-bend"),
+                glass.bend,
+            ) {
                 changed = Some(ShapeGlass {
                     bend: value,
                     ..glass.clone()
                 });
             }
-            if let Some(value) = percent(ui, state, "shape-glass-shine", "Shine", glass.shine) {
+            if let Some(value) = percent(
+                ui,
+                state,
+                "shape-glass-shine",
+                t!("shape-glass-shine"),
+                glass.shine,
+            ) {
                 changed = Some(ShapeGlass {
                     shine: value,
                     ..glass.clone()
                 });
             }
-            if let Some(value) = percent(ui, state, "shape-glass-split", "Split", glass.split) {
+            if let Some(value) = percent(
+                ui,
+                state,
+                "shape-glass-split",
+                t!("shape-glass-split"),
+                glass.split,
+            ) {
                 changed = Some(ShapeGlass {
                     split: value,
                     ..glass.clone()
@@ -187,7 +232,7 @@ fn glass(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &Mat
                 ui,
                 state,
                 "shape-glass-light",
-                "Light",
+                t!("shape-glass-light"),
                 glass.light.round(),
                 0.0..=359.0,
                 |v| format!("{v:.0}°"),
@@ -213,7 +258,7 @@ fn glass(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &Mat
 /// The part of the stroke that is drawn. Each end keys on its own, so a
 /// keyed End draws the line on.
 fn trim(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &MaterialShape) {
-    let header = section(ui, state, "shape-trim", "Trim", None, true);
+    let header = section(ui, state, "shape-trim", t!("shape-trim"), None, true);
     if header.reset {
         send(shell, |shell| shell.set_shape_trim(0.0, 1.0, 0.0));
     }
@@ -230,7 +275,7 @@ fn trim(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &Mate
                 ui,
                 KeyedSetting::ShapeStyle(Key::TrimStart),
                 true,
-                |ui| percent(ui, state, "shape-trim-start", "Start", start),
+                |ui| percent(ui, state, "shape-trim-start", t!("shape-trim-start"), start),
             );
             if let Some(value) = changed {
                 send(shell, |shell| shell.set_shape_trim(value, end, offset));
@@ -240,7 +285,7 @@ fn trim(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &Mate
                 ui,
                 KeyedSetting::ShapeStyle(Key::TrimEnd),
                 true,
-                |ui| percent(ui, state, "shape-trim-end", "End", end),
+                |ui| percent(ui, state, "shape-trim-end", t!("shape-trim-end"), end),
             );
             if let Some(value) = changed {
                 send(shell, |shell| shell.set_shape_trim(start, value, offset));
@@ -255,7 +300,7 @@ fn trim(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &Mate
                         ui,
                         state,
                         "shape-trim-offset",
-                        "Offset",
+                        t!("shape-trim-offset"),
                         (offset * 100.0).round(),
                         -100.0..=100.0,
                         |v| format!("{v:.0}%"),
@@ -275,7 +320,14 @@ fn trim(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &Mate
 fn outer_glow(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &MaterialShape) {
     let glow = shape.glow.clone();
     let on = glow.is_some();
-    let header = section(ui, state, "shape-glow", "Glow", Some((on, true)), true);
+    let header = section(
+        ui,
+        state,
+        "shape-glow",
+        t!("shape-glow"),
+        Some((on, true)),
+        true,
+    );
     if header.toggled || (header.reset && on) {
         let (radius, opacity) = if on && header.toggled {
             (0.0, 0.0)
@@ -291,7 +343,9 @@ fn outer_glow(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape:
     let (color, radius, opacity) = (glow.color.clone(), glow.radius, glow.opacity);
     body(ui, |ui| {
         ui.add_enabled_ui(on, |ui| {
-            if let Some(picked) = color_row(ui, state, "shape-glow-color", "Color", &color) {
+            if let Some(picked) =
+                color_row(ui, state, "shape-glow-color", t!("inspector-color"), &color)
+            {
                 send(shell, |shell| {
                     shell.set_shape_glow(&picked, radius, opacity)
                 });
@@ -300,7 +354,7 @@ fn outer_glow(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape:
                 ui,
                 state,
                 "shape-glow-radius",
-                "Size",
+                t!("shape-glow-size"),
                 radius.round(),
                 1.0..=cutlass_model::MAX_SHAPE_SOFTNESS,
                 |v| format!("{v:.0}"),
@@ -308,7 +362,13 @@ fn outer_glow(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape:
             if let Some(value) = changed {
                 send(shell, |shell| shell.set_shape_glow(&color, value, opacity));
             }
-            if let Some(value) = percent(ui, state, "shape-glow-opacity", "Opacity", opacity) {
+            if let Some(value) = percent(
+                ui,
+                state,
+                "shape-glow-opacity",
+                t!("inspector-opacity"),
+                opacity,
+            ) {
                 // 0 would take the glow off; the switch does that.
                 let value = value.max(0.01);
                 send(shell, |shell| shell.set_shape_glow(&color, radius, value));
@@ -322,7 +382,14 @@ fn outer_glow(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape:
 fn soft_edge(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &MaterialShape) {
     let softness = shape.softness;
     let on = softness > 0.0;
-    let header = section(ui, state, "shape-soft", "Soft edge", Some((on, true)), true);
+    let header = section(
+        ui,
+        state,
+        "shape-soft",
+        t!("shape-soft-edge"),
+        Some((on, true)),
+        true,
+    );
     if header.toggled {
         let softness = if on { 0.0 } else { SOFT_START };
         send(shell, |shell| shell.set_shape_softness(softness));
@@ -339,7 +406,7 @@ fn soft_edge(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: 
                 ui,
                 state,
                 "shape-softness",
-                "Softness",
+                t!("shape-softness"),
                 softness.round(),
                 1.0..=cutlass_model::MAX_SHAPE_SOFTNESS,
                 |v| format!("{v:.0}"),
@@ -363,14 +430,20 @@ pub(super) fn size_row(
     let line = shape.is_straight();
     let (new_w, new_h) = setting_row(shell, ui, KeyedSetting::ShapeStyle(Key::Size), true, |ui| {
         if line {
-            pair_row(ui, state, "Size", ("W", width.round()), ("", f64::NAN))
+            pair_row(
+                ui,
+                state,
+                t!("shape-size"),
+                (t!("shape-width-letter"), width.round()),
+                ("", f64::NAN),
+            )
         } else {
             pair_row(
                 ui,
                 state,
-                "Size",
-                ("W", width.round()),
-                ("H", height.round()),
+                t!("shape-size"),
+                (t!("shape-width-letter"), width.round()),
+                (t!("shape-height-letter"), height.round()),
             )
         }
     });
@@ -383,7 +456,14 @@ pub(super) fn size_row(
 
 fn fill(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &MaterialShape) {
     let on = !shape.color.is_empty();
-    let header = section(ui, state, "shape-fill", "Fill", Some((on, true)), true);
+    let header = section(
+        ui,
+        state,
+        "shape-fill",
+        t!("shape-fill"),
+        Some((on, true)),
+        true,
+    );
     if header.toggled {
         send(shell, Shell::toggle_shape_fill);
     }
@@ -397,7 +477,9 @@ fn fill(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &Mate
     body(ui, |ui| {
         ui.add_enabled_ui(on, |ui| {
             let shown = if on { &shape.color } else { SHAPE_FILL };
-            if let Some(color) = color_row(ui, state, "shape-fill-color", "Color", shown) {
+            if let Some(color) =
+                color_row(ui, state, "shape-fill-color", t!("inspector-color"), shown)
+            {
                 send(shell, |shell| shell.set_shape_fill(&color, opacity));
             }
             let changed = setting_row(
@@ -405,7 +487,15 @@ fn fill(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &Mate
                 ui,
                 KeyedSetting::ShapeStyle(Key::FillOpacity),
                 true,
-                |ui| percent(ui, state, "shape-fill-opacity", "Opacity", opacity),
+                |ui| {
+                    percent(
+                        ui,
+                        state,
+                        "shape-fill-opacity",
+                        t!("inspector-opacity"),
+                        opacity,
+                    )
+                },
             );
             if let Some(value) = changed {
                 let color = shape.color.clone();
@@ -417,7 +507,13 @@ fn fill(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &Mate
 }
 
 /// The fill's kinds, in the order the Type list shows them.
-const FILL_KINDS: [&str; 3] = ["Solid", "Linear", "Radial"];
+fn fill_kinds() -> [&'static str; 3] {
+    [
+        t!("shape-fill-solid"),
+        t!("shape-fill-linear"),
+        t!("shape-fill-radial"),
+    ]
+}
 
 /// The Type list, and for a gradient its end colour and, run in a line,
 /// its angle.
@@ -429,18 +525,21 @@ fn gradient(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &
         Some(_) => 1,
     };
     let mut picked = current;
+    let kinds = fill_kinds();
     ui.horizontal(|ui| {
-        row_label(ui, "Type");
+        row_label(ui, t!("shape-fill-type"));
         ComboBox::from_id_salt("shape-fill-kind")
             .width(ui.available_width())
-            .selected_text(FILL_KINDS[current])
+            .selected_text(kinds[current])
             .show_ui(ui, |ui| {
-                for (index, name) in FILL_KINDS.iter().enumerate() {
+                for (index, name) in kinds.iter().enumerate() {
                     ui.selectable_value(&mut picked, index, *name);
                 }
             })
             .response
-            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Fill type"));
+            .widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t!("shape-fill-type-name"))
+            });
     });
     ui.add_space(ROW_GAP);
     if picked != current {
@@ -469,7 +568,13 @@ fn gradient(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &
         return;
     };
     if gradient.stops.is_empty() {
-        if let Some(end) = color_row(ui, state, "shape-fill-end", "End color", &gradient.end) {
+        if let Some(end) = color_row(
+            ui,
+            state,
+            "shape-fill-end",
+            t!("shape-fill-end-color"),
+            &gradient.end,
+        ) {
             let changed = ShapeGradient {
                 end,
                 ..gradient.clone()
@@ -481,8 +586,11 @@ fn gradient(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &
     }
     let full = gradient.stops.len() >= MAX_GRADIENT_STOPS;
     if ui
-        .add_enabled(!full, ui::Button::new("Add color").text_size(12.0))
-        .on_hover_text("Add a colour to the gradient, with its own opacity")
+        .add_enabled(
+            !full,
+            ui::Button::new(t!("shape-color-add")).text_size(12.0),
+        )
+        .on_hover_text(t!("shape-color-add-tip"))
         .clicked()
     {
         let changed = with_stop_added(&gradient, &shape.color);
@@ -494,7 +602,7 @@ fn gradient(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &
             ui,
             state,
             "shape-fill-angle",
-            "Angle",
+            t!("inspector-angle"),
             gradient.angle.round(),
             0.0..=359.0,
             |v| format!("{v:.0}°"),
@@ -522,7 +630,7 @@ fn gradient_stops(
             changed.stops[index] = stop;
             changed
         };
-        let name = format!("Color {}", index + 1);
+        let name = t!("shape-stop-color", number = index + 1);
         if let Some(picked) = color_row(ui, state, &format!("shape-stop-{index}"), &name, &rgb) {
             let changed = changed(GradientStop {
                 color: with_alpha(&picked, alpha),
@@ -531,7 +639,7 @@ fn gradient_stops(
             send(shell, |shell| shell.set_shape_gradient(Some(changed)));
         }
         let key = format!("shape-stop-{index}-alpha");
-        if let Some(value) = percent(ui, state, &key, "Opacity", alpha) {
+        if let Some(value) = percent(ui, state, &key, t!("inspector-opacity"), alpha) {
             let changed = changed(GradientStop {
                 color: with_alpha(&rgb, value),
                 ..stop.clone()
@@ -539,14 +647,14 @@ fn gradient_stops(
             send(shell, |shell| shell.set_shape_gradient(Some(changed)));
         }
         let key = format!("shape-stop-{index}-at");
-        if let Some(at) = percent(ui, state, &key, "Position", stop.at) {
+        if let Some(at) = percent(ui, state, &key, t!("shape-stop-position"), stop.at) {
             let changed = changed(GradientStop { at, ..stop.clone() });
             send(shell, |shell| shell.set_shape_gradient(Some(changed)));
         }
         if removable
             && ui
-                .add(ui::Button::new("Remove color").text_size(12.0))
-                .on_hover_text("Take this colour out of the gradient")
+                .add(ui::Button::new(t!("shape-color-remove")).text_size(12.0))
+                .on_hover_text(t!("shape-color-remove-tip"))
                 .clicked()
         {
             let mut changed = gradient.clone();
@@ -626,7 +734,7 @@ fn stroke(
     let on = shape.border_width > 0.0;
     // A line is its stroke, so it cannot be switched off.
     let check = if line { None } else { Some((on, true)) };
-    let header = section(ui, state, "shape-stroke", "Stroke", check, true);
+    let header = section(ui, state, "shape-stroke", t!("shape-stroke"), check, true);
     if header.toggled {
         send(shell, Shell::toggle_shape_stroke);
     }
@@ -648,22 +756,25 @@ fn stroke(
     body(ui, |ui| {
         ui.add_enabled_ui(on, |ui| {
             ui.horizontal(|ui| {
-                row_label(ui, "Style");
-                let current = usize::try_from(style)
-                    .unwrap_or(0)
-                    .min(STROKE_STYLES.len() - 1);
+                row_label(ui, t!("shape-stroke-style"));
+                let styles = stroke_styles();
+                let current = usize::try_from(style).unwrap_or(0).min(styles.len() - 1);
                 let mut picked = current;
                 ComboBox::from_id_salt("shape-stroke-style")
                     .width(ui.available_width())
-                    .selected_text(STROKE_STYLES[current])
+                    .selected_text(styles[current])
                     .show_ui(ui, |ui| {
-                        for (index, name) in STROKE_STYLES.iter().enumerate() {
+                        for (index, name) in styles.iter().enumerate() {
                             ui.selectable_value(&mut picked, index, *name);
                         }
                     })
                     .response
                     .widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Stroke style")
+                        egui::WidgetInfo::labeled(
+                            egui::Role::ComboBox,
+                            true,
+                            t!("shape-stroke-style-name"),
+                        )
                     });
                 if picked != current {
                     let style = i32::try_from(picked).unwrap_or(0);
@@ -674,7 +785,13 @@ fn stroke(
                 }
             });
             ui.add_space(ROW_GAP);
-            if let Some(picked) = color_row(ui, state, "shape-stroke-color", "Color", &color) {
+            if let Some(picked) = color_row(
+                ui,
+                state,
+                "shape-stroke-color",
+                t!("inspector-color"),
+                &color,
+            ) {
                 send(shell, |shell| {
                     shell.set_shape_stroke(&picked, width, opacity, style)
                 });
@@ -690,7 +807,7 @@ fn stroke(
                         ui,
                         state,
                         "shape-stroke-width",
-                        "Weight",
+                        t!("shape-stroke-weight"),
                         shown.round(),
                         1.0..=50.0,
                         |v| format!("{v:.0}"),
@@ -708,7 +825,15 @@ fn stroke(
                 ui,
                 KeyedSetting::ShapeStyle(Key::StrokeOpacity),
                 true,
-                |ui| percent(ui, state, "shape-stroke-opacity", "Opacity", opacity),
+                |ui| {
+                    percent(
+                        ui,
+                        state,
+                        "shape-stroke-opacity",
+                        t!("inspector-opacity"),
+                        opacity,
+                    )
+                },
             );
             if let Some(value) = changed {
                 let color = color.clone();
@@ -730,25 +855,25 @@ fn stroke_ends(shell: &mut Shell, ui: &mut Ui, shape: &MaterialShape) {
     let picked_cap = pick_row(
         ui,
         "shape-stroke-cap",
-        "Ends",
+        t!("shape-stroke-ends"),
         cap,
         &StrokeCap::ALL,
         |cap| match cap {
-            StrokeCap::Butt => "Flat",
-            StrokeCap::Round => "Round",
-            StrokeCap::Square => "Square",
+            StrokeCap::Butt => t!("shape-end-flat"),
+            StrokeCap::Round => t!("shape-end-round"),
+            StrokeCap::Square => t!("shape-end-square"),
         },
     );
     let picked_join = pick_row(
         ui,
         "shape-stroke-join",
-        "Corners",
+        t!("shape-stroke-corners"),
         join,
         &StrokeJoin::ALL,
         |join| match join {
-            StrokeJoin::Miter => "Pointed",
-            StrokeJoin::Round => "Round",
-            StrokeJoin::Bevel => "Cut",
+            StrokeJoin::Miter => t!("shape-join-pointed"),
+            StrokeJoin::Round => t!("shape-join-round"),
+            StrokeJoin::Bevel => t!("shape-join-cut"),
         },
     );
     if (picked_cap, picked_join) != (cap, join) {
@@ -793,7 +918,7 @@ fn corners(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &M
         ui,
         state,
         "shape-corners",
-        "Corner radius",
+        t!("shape-corner-radius"),
         Some((on, true)),
         true,
     );
@@ -826,7 +951,7 @@ fn corners(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &M
                         ui,
                         state,
                         "shape-corner-radius",
-                        "Corner radius",
+                        t!("shape-corner-radius"),
                         radius.round(),
                         0.0..=most,
                         |v| format!("{v:.0}"),
@@ -857,7 +982,7 @@ fn each_corner(
     let radius = &shape.roundness;
     let differ = radius.windows(2).any(|pair| pair[0] != pair[1]);
     let each = differ || state.open.contains(EACH_CORNER);
-    if switch_row(ui, "Each corner", each, on && radius.len() > 1).clicked() {
+    if switch_row(ui, t!("shape-each-corner"), each, on && radius.len() > 1).clicked() {
         if each {
             state.open.remove(EACH_CORNER);
             if differ {
@@ -891,22 +1016,38 @@ fn each_corner(
 /// What each corner slider is called, in the outline's point order:
 /// clockwise from the top left.
 fn corner_names(kind: Option<ShapeKind>, count: usize) -> Vec<String> {
-    let named: &[&str] = match kind {
-        Some(ShapeKind::Rectangle | ShapeKind::Parallelogram | ShapeKind::Trapezoid) => {
-            &["Top left", "Top right", "Bottom right", "Bottom left"]
-        }
-        Some(ShapeKind::Triangle) => &["Top", "Bottom right", "Bottom left"],
-        _ => &[],
+    let named: Vec<&'static str> = match kind {
+        Some(ShapeKind::Rectangle | ShapeKind::Parallelogram | ShapeKind::Trapezoid) => vec![
+            t!("shape-corner-top-left"),
+            t!("shape-corner-top-right"),
+            t!("shape-corner-bottom-right"),
+            t!("shape-corner-bottom-left"),
+        ],
+        Some(ShapeKind::Triangle) => vec![
+            t!("shape-corner-top"),
+            t!("shape-corner-bottom-right"),
+            t!("shape-corner-bottom-left"),
+        ],
+        _ => Vec::new(),
     };
     if named.len() == count {
         return named.iter().map(|name| (*name).to_owned()).collect();
     }
-    (1..=count).map(|n| format!("Corner {n}")).collect()
+    (1..=count)
+        .map(|n| t!("shape-corner-number", number = n))
+        .collect()
 }
 
 fn shadow(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &MaterialShape) {
     let on = shape.shadow_alpha > 0.0;
-    let header = section(ui, state, "shape-shadow", "Shadow", Some((on, true)), true);
+    let header = section(
+        ui,
+        state,
+        "shape-shadow",
+        t!("shape-shadow"),
+        Some((on, true)),
+        true,
+    );
     if header.toggled {
         send(shell, Shell::toggle_shape_shadow);
     }
@@ -937,7 +1078,13 @@ fn shadow(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &Ma
     };
     body(ui, |ui| {
         ui.add_enabled_ui(on, |ui| {
-            if let Some(picked) = color_row(ui, state, "shape-shadow-color", "Color", &color) {
+            if let Some(picked) = color_row(
+                ui,
+                state,
+                "shape-shadow-color",
+                t!("inspector-color"),
+                &color,
+            ) {
                 send(shell, |shell| {
                     shell.set_shape_shadow(&picked, distance, angle, opacity)
                 });
@@ -952,7 +1099,7 @@ fn shadow(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &Ma
                         ui,
                         state,
                         "shape-shadow-distance",
-                        "Distance",
+                        t!("shape-shadow-distance"),
                         distance.round(),
                         0.0..=100.0,
                         |v| format!("{v:.0}"),
@@ -975,7 +1122,7 @@ fn shadow(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &Ma
                         ui,
                         state,
                         "shape-shadow-angle",
-                        "Angle",
+                        t!("inspector-angle"),
                         angle.round(),
                         -180.0..=180.0,
                         |v| format!("{v:.0}°"),
@@ -993,7 +1140,15 @@ fn shadow(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &Ma
                 ui,
                 KeyedSetting::ShapeStyle(Key::ShadowOpacity),
                 true,
-                |ui| percent(ui, state, "shape-shadow-opacity", "Opacity", opacity),
+                |ui| {
+                    percent(
+                        ui,
+                        state,
+                        "shape-shadow-opacity",
+                        t!("inspector-opacity"),
+                        opacity,
+                    )
+                },
             );
             if let Some(value) = changed {
                 let color = color.clone();

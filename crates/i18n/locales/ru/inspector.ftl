@@ -876,3 +876,72 @@ inspector-look-search-captions = Искать пресеты субтитров
 
 # en: 2297197b
 inspector-look-search-text = Искать эффекты текста
+
+# en: 983b4088
+inspector-sound-normalize = Нормализовать громкость
+
+# en: 6b083df8
+inspector-sound-normalize-note = Привести клип или все выбранные клипы к одному уровню громкости.
+
+# en: 4093f277
+inspector-sound-target-online = Онлайн -14
+
+# en: 261421ee
+inspector-sound-target-podcast = Подкаст -16
+
+# en: c636af65
+inspector-sound-target-broadcast = Эфир -23
+
+# en: a9d944d0
+inspector-sound-lufs = { $target } LUFS
+
+# en: 5cac221b
+inspector-sound-measuring = Измерение уровня громкости…
+
+# en: 1ab51ce6
+inspector-sound-measured = Измерено и применено: { $gain } dB доводит уровень громкости до { $target } LUFS.
+
+# en: e921cf94
+inspector-sound-fill = Заполнить канал
+
+# en: 08633801
+inspector-sound-fill-note = Воспроизводить с обеих сторон звук, слышный только с одной.
+
+# en: 07938cdb
+inspector-sound-fill-left = Левый в оба
+
+# en: 60346a88
+inspector-sound-fill-right = Правый в оба
+
+# en: 871720ef
+inspector-sound-voice-filters = Фильтры голоса
+
+# en: 9baa0768
+inspector-sound-voice-characters = Персонажи
+
+# en: 8760d11a
+inspector-sound-voice-pick = Выберите клип со звуком на незаблокированной дорожке, чтобы изменить его голос.
+
+# en: d640a3a7
+inspector-sound-voice-compound = Голос составного клипа меняется на клипах внутри него: откройте его и выберите нужный.
+
+# en: cd1db038
+inspector-sound-voice-all = Применить ко всем
+
+# en: 9dc14ca8
+inspector-sound-voice-all-tip = Следующий выбранный голос применится ко всем клипам со звуком на таймлайне
+
+# en: 70e58b81
+inspector-sound-voice-search = Искать голоса
+
+# en: 9798e1a1
+inspector-sound-voice-original = Оригинал
+
+# en: a820b506
+inspector-sound-voice-unknown = Голоса этого клипа нет в этой версии Cutlass; клип звучит как записан.
+
+# en: 5dca222b
+inspector-sound-voice-strength = Сила
+
+# en: 827bd4f5
+inspector-sound-voice-note = Высота тона меняется без изменения скорости.

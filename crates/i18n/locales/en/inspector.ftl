@@ -681,3 +681,84 @@ inspector-look-none = Nothing matches
 inspector-look-search-captions = Search caption presets
 # In the empty search field over the looks for letters.
 inspector-look-search-text = Search text effects
+
+## Sound: Normalize loudness and Fill channel, two parts of the page of sound settings
+
+# The name of a part of the panel, beside a box to tick that turns it on: makes the clip
+# as loud as a chosen level. A command. Glossary term "loudness". Use the words of
+# timeline-normalize.
+inspector-sound-normalize = Normalize loudness
+# Note under inspector-sound-normalize. Glossary terms "clip" and "loudness". There is
+# room.
+inspector-sound-normalize-note = Bring the clip, or every selected clip, to one loudness.
+# A small round button, one of three side by side: the loudness that suits videos on the
+# internet. -14 is that loudness in LUFS and stays as it is. Keep the word short, about 10
+# letters.
+inspector-sound-target-online = Online -14
+# A small round button, one of three side by side: the loudness that suits a podcast. -16
+# is that loudness in LUFS and stays as it is. Keep the word short, about 10 letters.
+inspector-sound-target-podcast = Podcast -16
+# A small round button, one of three side by side: the loudness that television and radio
+# ask for. -23 is that loudness in LUFS and stays as it is. Keep the word short, about 10
+# letters.
+inspector-sound-target-broadcast = Broadcast -23
+# Tip over one of those three buttons. $target is the loudness, a number below zero such
+# as -14. LUFS is the unit of loudness and stays as it is.
+inspector-sound-lufs = { $target } LUFS
+# Note in that part while the app listens to the clip to find how loud it is. Glossary
+# term "loudness". Keep the … at the end.
+inspector-sound-measuring = Measuring the loudness…
+# Note in that part once the clip is measured. $gain is how much louder or softer the clip
+# is made, with its sign and one decimal, such as +2.5 or -3.1. $target is the loudness it
+# then has, such as -14. dB and LUFS are units and stay as they are. There is room.
+inspector-sound-measured = Measured and set: { $gain } dB brings it to { $target } LUFS.
+# The name of a part of the panel, beside a box to tick that turns it on: a sound recorded
+# on the left or the right side only is played on both. Fill is a verb here, a command:
+# one channel fills the other. A channel is one of the two sides of stereo sound.
+inspector-sound-fill = Fill channel
+# Note under inspector-sound-fill. A command. There is room.
+inspector-sound-fill-note = Play a sound heard in one ear in both.
+# A small round button, one of two side by side: the left channel plays on both sides.
+# Left is the side, a noun. Keep it short, about 14 letters.
+inspector-sound-fill-left = Left to both
+# A small round button, one of two side by side: the right channel plays on both sides.
+# Right is the side, a noun, not "correct". Keep it short, about 14 letters.
+inspector-sound-fill-right = Right to both
+
+## The Voice changer (inspector-tab-voice): makes the voice of a clip sound like another
+
+# A page's name, one of two side by side under the tab inspector-tab-voice: ways to change
+# how a voice sounds, such as an echo or a telephone. Filter here is about sound, not the
+# color look of glossary term "filter". About 16 letters.
+inspector-sound-voice-filters = Voice filters
+# A page's name, the other of the two: voices of figures, such as a robot or a chipmunk. A
+# character is a figure, not a letter. About 16 letters.
+inspector-sound-voice-characters = Voice characters
+# Note in place of the voices while no clip that fits is picked. A lane is a track of the
+# timeline (glossary term "track"); locked as in common-lock. There is room.
+inspector-sound-voice-pick = Pick a clip with sound, on a lane that is not locked, to change its voice.
+# Note in place of the voices while a compound clip is picked. Glossary term "compound
+# clip". There is room.
+inspector-sound-voice-compound = A compound clip's voice is changed on the clips inside it: open it and pick one.
+# A box to tick over the voices, and what a screen reader calls it: while ticked, a voice
+# that is picked goes on every clip with sound, not only on this one. The words of
+# inspector-apply-all fit if they suit a box to tick as well as a button.
+inspector-sound-voice-all = Apply to all
+# Tip over inspector-sound-voice-all. Glossary terms "clip" and "timeline". No full stop
+# at the end. There is room.
+inspector-sound-voice-all-tip = The next voice picked goes on every clip with sound on the timeline
+# In the empty search field over the voices, and what a screen reader calls that field. A
+# command.
+inspector-sound-voice-search = Search voices
+# The first tile of the voices: the voice as it was recorded, with no change. One word; a
+# tile has about 10 letters a line.
+inspector-sound-voice-original = Original
+# Note in place of the row inspector-sound-voice-strength, when the project was made with
+# a newer version of the app. Cutlass is the app's name and stays as it is. There is room.
+inspector-sound-voice-unknown = This clip's voice is not one this version of Cutlass has; it plays as recorded.
+# A row's name, beside a slider from 0% to 100%: how much of the changed voice is heard. A
+# noun. The names of rows have room for about 14 letters.
+inspector-sound-voice-strength = Strength
+# Small note under the row inspector-sound-voice-strength: the voice gets higher or lower
+# but no faster or slower. Pitch is how high or low a sound is. There is room.
+inspector-sound-voice-note = Pitch moves without the speed changing.

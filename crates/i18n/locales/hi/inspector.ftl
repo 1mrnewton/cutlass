@@ -874,3 +874,72 @@ inspector-look-search-captions = कैप्शन प्रीसेट खो
 
 # en: 2297197b
 inspector-look-search-text = टेक्स्ट इफ़ेक्ट खोजें
+
+# en: 983b4088
+inspector-sound-normalize = लाउडनेस एक जैसी करें
+
+# en: 6b083df8
+inspector-sound-normalize-note = क्लिप को, या चुनी हुई हर क्लिप को, एक ही लाउडनेस पर लाएँ।
+
+# en: 4093f277
+inspector-sound-target-online = ऑनलाइन -14
+
+# en: 261421ee
+inspector-sound-target-podcast = पॉडकास्ट -16
+
+# en: c636af65
+inspector-sound-target-broadcast = प्रसारण -23
+
+# en: a9d944d0
+inspector-sound-lufs = { $target } LUFS
+
+# en: 5cac221b
+inspector-sound-measuring = लाउडनेस मापी जा रही है…
+
+# en: 1ab51ce6
+inspector-sound-measured = मापकर सेट किया गया: { $gain } dB से यह { $target } LUFS पर पहुँचती है।
+
+# en: e921cf94
+inspector-sound-fill = चैनल भरें
+
+# en: 08633801
+inspector-sound-fill-note = एक कान में सुनाई देने वाली आवाज़ दोनों में चलाएँ।
+
+# en: 07938cdb
+inspector-sound-fill-left = बायाँ दोनों में
+
+# en: 60346a88
+inspector-sound-fill-right = दायाँ दोनों में
+
+# en: 871720ef
+inspector-sound-voice-filters = वॉइस फ़िल्टर
+
+# en: 9baa0768
+inspector-sound-voice-characters = वॉइस कैरेक्टर
+
+# en: 8760d11a
+inspector-sound-voice-pick = आवाज़ बदलने के लिए बिना लॉक वाले ट्रैक पर आवाज़ वाली कोई क्लिप चुनें।
+
+# en: d640a3a7
+inspector-sound-voice-compound = कंपाउंड क्लिप की आवाज़ उसके अंदर की क्लिप पर बदली जाती है: उसे खोलें और कोई क्लिप चुनें।
+
+# en: cd1db038
+inspector-sound-voice-all = सभी पर लागू करें
+
+# en: 9dc14ca8
+inspector-sound-voice-all-tip = अगली चुनी गई आवाज़ टाइमलाइन की आवाज़ वाली हर क्लिप पर लगेगी
+
+# en: 70e58b81
+inspector-sound-voice-search = आवाज़ें खोजें
+
+# en: 9798e1a1
+inspector-sound-voice-original = मूल
+
+# en: a820b506
+inspector-sound-voice-unknown = इस क्लिप की आवाज़ Cutlass के इस संस्करण में नहीं है; यह जैसी रिकॉर्ड हुई थी वैसी ही चलती है।
+
+# en: 5dca222b
+inspector-sound-voice-strength = तीव्रता
+
+# en: 827bd4f5
+inspector-sound-voice-note = पिच बदलती है, स्पीड नहीं।

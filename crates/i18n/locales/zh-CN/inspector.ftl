@@ -867,3 +867,72 @@ inspector-look-search-captions = 搜索字幕预设
 
 # en: 2297197b
 inspector-look-search-text = 搜索文字特效
+
+# en: 983b4088
+inspector-sound-normalize = 统一响度
+
+# en: 6b083df8
+inspector-sound-normalize-note = 将此片段或所有所选片段调整到同一响度。
+
+# en: 4093f277
+inspector-sound-target-online = 网络 -14
+
+# en: 261421ee
+inspector-sound-target-podcast = 播客 -16
+
+# en: c636af65
+inspector-sound-target-broadcast = 广播 -23
+
+# en: a9d944d0
+inspector-sound-lufs = { $target } LUFS
+
+# en: 5cac221b
+inspector-sound-measuring = 正在测量响度…
+
+# en: 1ab51ce6
+inspector-sound-measured = 已测量并设置：调整 { $gain } dB 后达到 { $target } LUFS。
+
+# en: e921cf94
+inspector-sound-fill = 声道填充
+
+# en: 08633801
+inspector-sound-fill-note = 将只在一侧耳朵听到的声音在两侧播放。
+
+# en: 07938cdb
+inspector-sound-fill-left = 左声道填充
+
+# en: 60346a88
+inspector-sound-fill-right = 右声道填充
+
+# en: 871720ef
+inspector-sound-voice-filters = 场景音
+
+# en: 9baa0768
+inspector-sound-voice-characters = 角色音
+
+# en: 8760d11a
+inspector-sound-voice-pick = 请在未锁定的轨道上选择一个带声音的片段，以便为它变声。
+
+# en: d640a3a7
+inspector-sound-voice-compound = 复合片段的变声要在其内部的片段上进行：请打开它并选择其中一个。
+
+# en: cd1db038
+inspector-sound-voice-all = 应用到全部
+
+# en: 9dc14ca8
+inspector-sound-voice-all-tip = 接下来选择的变声效果会应用到时间线上所有带声音的片段
+
+# en: 70e58b81
+inspector-sound-voice-search = 搜索变声效果
+
+# en: 9798e1a1
+inspector-sound-voice-original = 原声
+
+# en: a820b506
+inspector-sound-voice-unknown = 此片段的变声效果不在此版本的 Cutlass 中；将按原声播放。
+
+# en: 5dca222b
+inspector-sound-voice-strength = 强度
+
+# en: 827bd4f5
+inspector-sound-voice-note = 音调改变，速度不变。

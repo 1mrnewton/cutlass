@@ -870,3 +870,72 @@ inspector-look-search-captions = Cerca preset di sottotitoli
 
 # en: 2297197b
 inspector-look-search-text = Cerca effetti di testo
+
+# en: 983b4088
+inspector-sound-normalize = Normalizza loudness
+
+# en: 6b083df8
+inspector-sound-normalize-note = Porta la clip, o tutte le clip selezionate, alla stessa loudness.
+
+# en: 4093f277
+inspector-sound-target-online = Online -14
+
+# en: 261421ee
+inspector-sound-target-podcast = Podcast -16
+
+# en: c636af65
+inspector-sound-target-broadcast = Broadcast -23
+
+# en: a9d944d0
+inspector-sound-lufs = { $target } LUFS
+
+# en: 5cac221b
+inspector-sound-measuring = Misurazione della loudness…
+
+# en: 1ab51ce6
+inspector-sound-measured = Misurata e impostata: con { $gain } dB arriva a { $target } LUFS.
+
+# en: e921cf94
+inspector-sound-fill = Riempi canale
+
+# en: 08633801
+inspector-sound-fill-note = Riproduci in entrambe le orecchie un suono che si sente in una sola.
+
+# en: 07938cdb
+inspector-sound-fill-left = Da sinistra
+
+# en: 60346a88
+inspector-sound-fill-right = Da destra
+
+# en: 871720ef
+inspector-sound-voice-filters = Filtri vocali
+
+# en: 9baa0768
+inspector-sound-voice-characters = Personaggi
+
+# en: 8760d11a
+inspector-sound-voice-pick = Scegli una clip con audio, su una traccia non bloccata, per cambiarne la voce.
+
+# en: d640a3a7
+inspector-sound-voice-compound = La voce di una clip composta si cambia nelle clip al suo interno: aprila e scegline una.
+
+# en: cd1db038
+inspector-sound-voice-all = Applica a tutte
+
+# en: 9dc14ca8
+inspector-sound-voice-all-tip = La prossima voce scelta viene applicata a tutte le clip con audio della timeline
+
+# en: 70e58b81
+inspector-sound-voice-search = Cerca voci
+
+# en: 9798e1a1
+inspector-sound-voice-original = Originale
+
+# en: a820b506
+inspector-sound-voice-unknown = La voce di questa clip non è tra quelle di questa versione di Cutlass; viene riprodotta com’è stata registrata.
+
+# en: 5dca222b
+inspector-sound-voice-strength = Intensità
+
+# en: 827bd4f5
+inspector-sound-voice-note = L’intonazione cambia senza modificare la velocità.

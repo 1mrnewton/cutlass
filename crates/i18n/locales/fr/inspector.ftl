@@ -870,3 +870,72 @@ inspector-look-search-captions = Rechercher des préréglages de sous-titres
 
 # en: 2297197b
 inspector-look-search-text = Rechercher des effets de texte
+
+# en: 983b4088
+inspector-sound-normalize = Normaliser l’intensité sonore
+
+# en: 6b083df8
+inspector-sound-normalize-note = Porte le clip, ou tous les clips sélectionnés, à la même intensité sonore.
+
+# en: 4093f277
+inspector-sound-target-online = En ligne -14
+
+# en: 261421ee
+inspector-sound-target-podcast = Podcast -16
+
+# en: c636af65
+inspector-sound-target-broadcast = Diffusion -23
+
+# en: a9d944d0
+inspector-sound-lufs = { $target } LUFS
+
+# en: 5cac221b
+inspector-sound-measuring = Mesure de l’intensité sonore…
+
+# en: 1ab51ce6
+inspector-sound-measured = Mesuré et réglé : { $gain } dB l’amènent à { $target } LUFS.
+
+# en: e921cf94
+inspector-sound-fill = Remplir le canal
+
+# en: 08633801
+inspector-sound-fill-note = Fait entendre dans les deux oreilles un son présent dans une seule.
+
+# en: 07938cdb
+inspector-sound-fill-left = Gauche partout
+
+# en: 60346a88
+inspector-sound-fill-right = Droite partout
+
+# en: 871720ef
+inspector-sound-voice-filters = Filtres vocaux
+
+# en: 9baa0768
+inspector-sound-voice-characters = Personnages
+
+# en: 8760d11a
+inspector-sound-voice-pick = Choisissez un clip avec du son, sur une piste non verrouillée, pour changer sa voix.
+
+# en: d640a3a7
+inspector-sound-voice-compound = La voix d’un clip composé se change sur les clips qu’il contient : ouvrez-le et choisissez-en un.
+
+# en: cd1db038
+inspector-sound-voice-all = Appliquer à tous
+
+# en: 9dc14ca8
+inspector-sound-voice-all-tip = La prochaine voix choisie s’applique à tous les clips avec du son de la timeline
+
+# en: 70e58b81
+inspector-sound-voice-search = Rechercher des voix
+
+# en: 9798e1a1
+inspector-sound-voice-original = Originale
+
+# en: a820b506
+inspector-sound-voice-unknown = La voix de ce clip n’existe pas dans cette version de Cutlass ; il est lu tel qu’il a été enregistré.
+
+# en: 5dca222b
+inspector-sound-voice-strength = Intensité
+
+# en: 827bd4f5
+inspector-sound-voice-note = La hauteur tonale change sans que la vitesse change.

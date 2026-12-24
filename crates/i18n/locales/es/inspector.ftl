@@ -870,3 +870,72 @@ inspector-look-search-captions = Buscar preajustes de subtítulos
 
 # en: 2297197b
 inspector-look-search-text = Buscar efectos de texto
+
+# en: 983b4088
+inspector-sound-normalize = Normalizar sonoridad
+
+# en: 6b083df8
+inspector-sound-normalize-note = Lleva el clip, o todos los clips seleccionados, a una misma sonoridad.
+
+# en: 4093f277
+inspector-sound-target-online = Internet -14
+
+# en: 261421ee
+inspector-sound-target-podcast = Pódcast -16
+
+# en: c636af65
+inspector-sound-target-broadcast = TV y radio -23
+
+# en: a9d944d0
+inspector-sound-lufs = { $target } LUFS
+
+# en: 5cac221b
+inspector-sound-measuring = Midiendo la sonoridad…
+
+# en: 1ab51ce6
+inspector-sound-measured = Medido y ajustado: { $gain } dB lo llevan a { $target } LUFS.
+
+# en: e921cf94
+inspector-sound-fill = Rellenar canal
+
+# en: 08633801
+inspector-sound-fill-note = Reproduce en ambos oídos un sonido que solo se oye en uno.
+
+# en: 07938cdb
+inspector-sound-fill-left = Izq. a ambos
+
+# en: 60346a88
+inspector-sound-fill-right = Der. a ambos
+
+# en: 871720ef
+inspector-sound-voice-filters = Filtros de voz
+
+# en: 9baa0768
+inspector-sound-voice-characters = Personajes
+
+# en: 8760d11a
+inspector-sound-voice-pick = Selecciona un clip con sonido, en una pista que no esté bloqueada, para cambiar su voz.
+
+# en: d640a3a7
+inspector-sound-voice-compound = La voz de un clip compuesto se cambia en los clips que contiene: ábrelo y selecciona uno.
+
+# en: cd1db038
+inspector-sound-voice-all = Aplicar a todos
+
+# en: 9dc14ca8
+inspector-sound-voice-all-tip = La próxima voz que elijas se aplicará a todos los clips con sonido de la línea de tiempo
+
+# en: 70e58b81
+inspector-sound-voice-search = Buscar voces
+
+# en: 9798e1a1
+inspector-sound-voice-original = Original
+
+# en: a820b506
+inspector-sound-voice-unknown = Esta versión de Cutlass no tiene la voz de este clip; se reproduce tal como se grabó.
+
+# en: 5dca222b
+inspector-sound-voice-strength = Intensidad
+
+# en: 827bd4f5
+inspector-sound-voice-note = El tono cambia sin que cambie la velocidad.

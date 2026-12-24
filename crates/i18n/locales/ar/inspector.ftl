@@ -890,3 +890,72 @@ inspector-look-search-captions = البحث في أنماط الترجمة ال�
 
 # en: 2297197b
 inspector-look-search-text = البحث في تأثيرات النص
+
+# en: 983b4088
+inspector-sound-normalize = توحيد جهارة الصوت
+
+# en: 6b083df8
+inspector-sound-normalize-note = ضبط المقطع، أو كل المقاطع المحددة، على جهارة صوت واحدة.
+
+# en: 4093f277
+inspector-sound-target-online = الإنترنت ‎-14
+
+# en: 261421ee
+inspector-sound-target-podcast = بودكاست ‎-16
+
+# en: c636af65
+inspector-sound-target-broadcast = البث ‎-23
+
+# en: a9d944d0
+inspector-sound-lufs = { $target } LUFS
+
+# en: 5cac221b
+inspector-sound-measuring = جارٍ قياس جهارة الصوت…
+
+# en: 1ab51ce6
+inspector-sound-measured = تم القياس والضبط: { $gain } dB توصله إلى { $target } LUFS.
+
+# en: e921cf94
+inspector-sound-fill = ملء القناة
+
+# en: 08633801
+inspector-sound-fill-note = تشغيل الصوت المسموع في أذن واحدة في الأذنين معًا.
+
+# en: 07938cdb
+inspector-sound-fill-left = اليسرى للقناتين
+
+# en: 60346a88
+inspector-sound-fill-right = اليمنى للقناتين
+
+# en: 871720ef
+inspector-sound-voice-filters = فلاتر الصوت
+
+# en: 9baa0768
+inspector-sound-voice-characters = شخصيات صوتية
+
+# en: 8760d11a
+inspector-sound-voice-pick = اختر مقطعًا فيه صوت، على مسار غير مقفل، لتغيير صوته.
+
+# en: d640a3a7
+inspector-sound-voice-compound = يُغيَّر صوت المقطع المركّب من المقاطع التي بداخله: افتحه واختر أحدها.
+
+# en: cd1db038
+inspector-sound-voice-all = تطبيق على الكل
+
+# en: 9dc14ca8
+inspector-sound-voice-all-tip = الصوت التالي الذي تختاره يُطبَّق على كل مقطع فيه صوت على المخطط الزمني
+
+# en: 70e58b81
+inspector-sound-voice-search = البحث في الأصوات
+
+# en: 9798e1a1
+inspector-sound-voice-original = الأصلي
+
+# en: a820b506
+inspector-sound-voice-unknown = صوت هذا المقطع غير موجود في هذا الإصدار من Cutlass، ولذلك يُشغَّل كما سُجِّل.
+
+# en: 5dca222b
+inspector-sound-voice-strength = الشدة
+
+# en: 827bd4f5
+inspector-sound-voice-note = تتغيّر طبقة الصوت دون أن تتغيّر السرعة.

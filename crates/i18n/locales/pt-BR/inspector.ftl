@@ -870,3 +870,72 @@ inspector-look-search-captions = Buscar predefinições de legenda
 
 # en: 2297197b
 inspector-look-search-text = Buscar efeitos de texto
+
+# en: 983b4088
+inspector-sound-normalize = Normalizar loudness
+
+# en: 6b083df8
+inspector-sound-normalize-note = Leva o clipe, ou todos os clipes selecionados, ao mesmo loudness.
+
+# en: 4093f277
+inspector-sound-target-online = Online -14
+
+# en: 261421ee
+inspector-sound-target-podcast = Podcast -16
+
+# en: c636af65
+inspector-sound-target-broadcast = TV e rádio -23
+
+# en: a9d944d0
+inspector-sound-lufs = { $target } LUFS
+
+# en: 5cac221b
+inspector-sound-measuring = Medindo o loudness…
+
+# en: 1ab51ce6
+inspector-sound-measured = Medido e ajustado: { $gain } dB levam o clipe a { $target } LUFS.
+
+# en: e921cf94
+inspector-sound-fill = Preencher canal
+
+# en: 08633801
+inspector-sound-fill-note = Toca nos dois ouvidos um som que só se ouve em um.
+
+# en: 07938cdb
+inspector-sound-fill-left = Esq. nos dois
+
+# en: 60346a88
+inspector-sound-fill-right = Dir. nos dois
+
+# en: 871720ef
+inspector-sound-voice-filters = Filtros de voz
+
+# en: 9baa0768
+inspector-sound-voice-characters = Personagens
+
+# en: 8760d11a
+inspector-sound-voice-pick = Selecione um clipe com som, em uma faixa desbloqueada, para mudar a voz dele.
+
+# en: d640a3a7
+inspector-sound-voice-compound = A voz de um clipe composto é alterada nos clipes dentro dele: abra o clipe composto e selecione um.
+
+# en: cd1db038
+inspector-sound-voice-all = Aplicar a todos
+
+# en: 9dc14ca8
+inspector-sound-voice-all-tip = A próxima voz escolhida vai para todos os clipes com som da linha do tempo
+
+# en: 70e58b81
+inspector-sound-voice-search = Buscar vozes
+
+# en: 9798e1a1
+inspector-sound-voice-original = Original
+
+# en: a820b506
+inspector-sound-voice-unknown = Esta versão do Cutlass não tem a voz deste clipe; ele toca como foi gravado.
+
+# en: 5dca222b
+inspector-sound-voice-strength = Intensidade
+
+# en: 827bd4f5
+inspector-sound-voice-note = O tom muda sem alterar a velocidade.

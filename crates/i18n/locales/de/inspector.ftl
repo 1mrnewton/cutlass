@@ -870,3 +870,72 @@ inspector-look-search-captions = Untertitel-Presets suchen
 
 # en: 2297197b
 inspector-look-search-text = Texteffekte suchen
+
+# en: 983b4088
+inspector-sound-normalize = Lautheit normalisieren
+
+# en: 6b083df8
+inspector-sound-normalize-note = Den Clip oder alle ausgewählten Clips auf dieselbe Lautheit bringen.
+
+# en: 4093f277
+inspector-sound-target-online = Online -14
+
+# en: 261421ee
+inspector-sound-target-podcast = Podcast -16
+
+# en: c636af65
+inspector-sound-target-broadcast = Rundfunk -23
+
+# en: a9d944d0
+inspector-sound-lufs = { $target } LUFS
+
+# en: 5cac221b
+inspector-sound-measuring = Lautheit wird gemessen…
+
+# en: 1ab51ce6
+inspector-sound-measured = Gemessen und eingestellt: { $gain } dB bringen ihn auf { $target } LUFS.
+
+# en: e921cf94
+inspector-sound-fill = Kanal füllen
+
+# en: 08633801
+inspector-sound-fill-note = Einen Ton, der nur auf einem Ohr zu hören ist, auf beiden abspielen.
+
+# en: 07938cdb
+inspector-sound-fill-left = Links auf beide
+
+# en: 60346a88
+inspector-sound-fill-right = Rechts auf beide
+
+# en: 871720ef
+inspector-sound-voice-filters = Stimmfilter
+
+# en: 9baa0768
+inspector-sound-voice-characters = Charakterstimmen
+
+# en: 8760d11a
+inspector-sound-voice-pick = Wähle einen Clip mit Ton auf einer nicht gesperrten Spur aus, um seine Stimme zu ändern.
+
+# en: d640a3a7
+inspector-sound-voice-compound = Die Stimme eines Compound-Clips wird an den Clips darin geändert: Öffne ihn und wähle einen aus.
+
+# en: cd1db038
+inspector-sound-voice-all = Auf alle anwenden
+
+# en: 9dc14ca8
+inspector-sound-voice-all-tip = Die nächste gewählte Stimme gilt für jeden Clip mit Ton auf der Timeline
+
+# en: 70e58b81
+inspector-sound-voice-search = Stimmen suchen
+
+# en: 9798e1a1
+inspector-sound-voice-original = Original
+
+# en: a820b506
+inspector-sound-voice-unknown = Die Stimme dieses Clips gibt es in dieser Version von Cutlass nicht; er wird wie aufgenommen abgespielt.
+
+# en: 5dca222b
+inspector-sound-voice-strength = Stärke
+
+# en: 827bd4f5
+inspector-sound-voice-note = Die Tonhöhe ändert sich, die Geschwindigkeit bleibt.

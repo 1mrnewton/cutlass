@@ -867,3 +867,72 @@ inspector-look-search-captions = 字幕プリセットを検索
 
 # en: 2297197b
 inspector-look-search-text = テキストエフェクトを検索
+
+# en: 983b4088
+inspector-sound-normalize = ラウドネスを均一化
+
+# en: 6b083df8
+inspector-sound-normalize-note = クリップ、または選択したすべてのクリップを同じラウドネスにそろえます。
+
+# en: 4093f277
+inspector-sound-target-online = ネット -14
+
+# en: 261421ee
+inspector-sound-target-podcast = Podcast -16
+
+# en: c636af65
+inspector-sound-target-broadcast = 放送 -23
+
+# en: a9d944d0
+inspector-sound-lufs = { $target } LUFS
+
+# en: 5cac221b
+inspector-sound-measuring = ラウドネスを測定中…
+
+# en: 1ab51ce6
+inspector-sound-measured = 測定して設定しました: { $gain } dBの調整で{ $target } LUFSになります。
+
+# en: e921cf94
+inspector-sound-fill = チャンネルを補完
+
+# en: 08633801
+inspector-sound-fill-note = 片方の耳からしか聞こえない音を、両方から再生します。
+
+# en: 07938cdb
+inspector-sound-fill-left = 左を両側に
+
+# en: 60346a88
+inspector-sound-fill-right = 右を両側に
+
+# en: 871720ef
+inspector-sound-voice-filters = ボイスフィルター
+
+# en: 9baa0768
+inspector-sound-voice-characters = キャラクター
+
+# en: 8760d11a
+inspector-sound-voice-pick = 声を変えるには、ロックされていないトラックにあるオーディオ付きのクリップを選択してください。
+
+# en: d640a3a7
+inspector-sound-voice-compound = 複合クリップの声は、中のクリップで変更します。複合クリップを開いて、クリップを選択してください。
+
+# en: cd1db038
+inspector-sound-voice-all = すべてに適用
+
+# en: 9dc14ca8
+inspector-sound-voice-all-tip = 次に選ぶボイスを、タイムライン上のオーディオ付きのすべてのクリップに適用
+
+# en: 70e58b81
+inspector-sound-voice-search = ボイスを検索
+
+# en: 9798e1a1
+inspector-sound-voice-original = オリジナル
+
+# en: a820b506
+inspector-sound-voice-unknown = このクリップのボイスは、このバージョンのCutlassにはありません。録音されたままの音で再生されます。
+
+# en: 5dca222b
+inspector-sound-voice-strength = 強さ
+
+# en: 827bd4f5
+inspector-sound-voice-note = 速度は変わらず、ピッチだけが変わります。

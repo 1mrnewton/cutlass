@@ -867,3 +867,72 @@ inspector-look-search-captions = 자막 프리셋 검색
 
 # en: 2297197b
 inspector-look-search-text = 텍스트 효과 검색
+
+# en: 983b4088
+inspector-sound-normalize = 라우드니스 균일화
+
+# en: 6b083df8
+inspector-sound-normalize-note = 클립 또는 선택한 모든 클립을 같은 라우드니스로 맞춥니다.
+
+# en: 4093f277
+inspector-sound-target-online = 온라인 -14
+
+# en: 261421ee
+inspector-sound-target-podcast = 팟캐스트 -16
+
+# en: c636af65
+inspector-sound-target-broadcast = 방송 -23
+
+# en: a9d944d0
+inspector-sound-lufs = { $target } LUFS
+
+# en: 5cac221b
+inspector-sound-measuring = 라우드니스 측정 중…
+
+# en: 1ab51ce6
+inspector-sound-measured = 측정하여 설정했습니다. { $gain } dB를 적용하여 { $target } LUFS에 맞춥니다.
+
+# en: e921cf94
+inspector-sound-fill = 채널 채우기
+
+# en: 08633801
+inspector-sound-fill-note = 한쪽에서만 들리는 소리를 양쪽에서 재생합니다.
+
+# en: 07938cdb
+inspector-sound-fill-left = 왼쪽을 양쪽에
+
+# en: 60346a88
+inspector-sound-fill-right = 오른쪽을 양쪽에
+
+# en: 871720ef
+inspector-sound-voice-filters = 음성 필터
+
+# en: 9baa0768
+inspector-sound-voice-characters = 음성 캐릭터
+
+# en: 8760d11a
+inspector-sound-voice-pick = 음성을 바꾸려면 잠기지 않은 트랙에서 오디오가 있는 클립을 선택하십시오.
+
+# en: d640a3a7
+inspector-sound-voice-compound = 컴파운드 클립의 음성은 안에 있는 클립에서 바꿉니다. 컴파운드 클립을 열고 클립을 선택하십시오.
+
+# en: cd1db038
+inspector-sound-voice-all = 모두 적용
+
+# en: 9dc14ca8
+inspector-sound-voice-all-tip = 다음에 선택하는 음성을 타임라인에서 오디오가 있는 모든 클립에 적용
+
+# en: 70e58b81
+inspector-sound-voice-search = 음성 검색
+
+# en: 9798e1a1
+inspector-sound-voice-original = 원본
+
+# en: a820b506
+inspector-sound-voice-unknown = 이 클립의 음성은 현재 버전의 Cutlass에 없어 녹음된 그대로 재생됩니다.
+
+# en: 5dca222b
+inspector-sound-voice-strength = 강도
+
+# en: 827bd4f5
+inspector-sound-voice-note = 속도는 그대로 두고 음높이만 바꿉니다.

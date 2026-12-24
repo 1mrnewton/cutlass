@@ -867,3 +867,72 @@ inspector-look-search-captions = 搜尋字幕預設組
 
 # en: 2297197b
 inspector-look-search-text = 搜尋文字特效
+
+# en: 983b4088
+inspector-sound-normalize = 統一響度
+
+# en: 6b083df8
+inspector-sound-normalize-note = 將此片段或所有選取的片段調整為相同的響度。
+
+# en: 4093f277
+inspector-sound-target-online = 網路 -14
+
+# en: 261421ee
+inspector-sound-target-podcast = Podcast -16
+
+# en: c636af65
+inspector-sound-target-broadcast = 廣播 -23
+
+# en: a9d944d0
+inspector-sound-lufs = { $target } LUFS
+
+# en: 5cac221b
+inspector-sound-measuring = 正在測量響度…
+
+# en: 1ab51ce6
+inspector-sound-measured = 已測量並設定：調整 { $gain } dB 後達到 { $target } LUFS。
+
+# en: e921cf94
+inspector-sound-fill = 填補聲道
+
+# en: 08633801
+inspector-sound-fill-note = 讓只在單邊聽得到的聲音在兩邊都播放。
+
+# en: 07938cdb
+inspector-sound-fill-left = 左聲道到兩側
+
+# en: 60346a88
+inspector-sound-fill-right = 右聲道到兩側
+
+# en: 871720ef
+inspector-sound-voice-filters = 聲音濾鏡
+
+# en: 9baa0768
+inspector-sound-voice-characters = 聲音角色
+
+# en: 8760d11a
+inspector-sound-voice-pick = 請選取位於未鎖定軌道上、有聲音的片段，以變更它的聲音。
+
+# en: d640a3a7
+inspector-sound-voice-compound = 複合片段的聲音要在其中的片段上變更：請打開它並選取一個片段。
+
+# en: cd1db038
+inspector-sound-voice-all = 全部套用
+
+# en: 9dc14ca8
+inspector-sound-voice-all-tip = 下一個選取的聲音會套用到時間軸上所有有聲音的片段
+
+# en: 70e58b81
+inspector-sound-voice-search = 搜尋聲音
+
+# en: 9798e1a1
+inspector-sound-voice-original = 原聲
+
+# en: a820b506
+inspector-sound-voice-unknown = 此版本的 Cutlass 沒有此片段使用的聲音；片段會以原聲播放。
+
+# en: 5dca222b
+inspector-sound-voice-strength = 強度
+
+# en: 827bd4f5
+inspector-sound-voice-note = 音高改變時，速度不會跟著改變。

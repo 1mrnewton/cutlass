@@ -870,3 +870,72 @@ inspector-look-search-captions = Cari preset teks terjemahan
 
 # en: 2297197b
 inspector-look-search-text = Cari efek teks
+
+# en: 983b4088
+inspector-sound-normalize = Normalkan kenyaringan
+
+# en: 6b083df8
+inspector-sound-normalize-note = Menyetel klip, atau semua klip yang dipilih, ke satu kenyaringan yang sama.
+
+# en: 4093f277
+inspector-sound-target-online = Online -14
+
+# en: 261421ee
+inspector-sound-target-podcast = Podcast -16
+
+# en: c636af65
+inspector-sound-target-broadcast = Siaran -23
+
+# en: a9d944d0
+inspector-sound-lufs = { $target } LUFS
+
+# en: 5cac221b
+inspector-sound-measuring = Mengukur kenyaringan…
+
+# en: 1ab51ce6
+inspector-sound-measured = Diukur dan diatur: { $gain } dB membuatnya menjadi { $target } LUFS.
+
+# en: e921cf94
+inspector-sound-fill = Isi saluran
+
+# en: 08633801
+inspector-sound-fill-note = Memutar suara yang hanya terdengar di satu telinga di kedua telinga.
+
+# en: 07938cdb
+inspector-sound-fill-left = Kiri ke semua
+
+# en: 60346a88
+inspector-sound-fill-right = Kanan ke semua
+
+# en: 871720ef
+inspector-sound-voice-filters = Filter suara
+
+# en: 9baa0768
+inspector-sound-voice-characters = Karakter suara
+
+# en: 8760d11a
+inspector-sound-voice-pick = Pilih klip bersuara di trek yang tidak terkunci untuk mengubah suaranya.
+
+# en: d640a3a7
+inspector-sound-voice-compound = Suara klip gabungan diubah pada klip-klip di dalamnya: buka klip gabungannya lalu pilih salah satu.
+
+# en: cd1db038
+inspector-sound-voice-all = Terapkan ke semua
+
+# en: 9dc14ca8
+inspector-sound-voice-all-tip = Suara berikutnya yang dipilih dipasang di semua klip bersuara di timeline
+
+# en: 70e58b81
+inspector-sound-voice-search = Cari suara
+
+# en: 9798e1a1
+inspector-sound-voice-original = Asli
+
+# en: a820b506
+inspector-sound-voice-unknown = Suara klip ini tidak ada di versi Cutlass ini; klip diputar seperti rekaman aslinya.
+
+# en: 5dca222b
+inspector-sound-voice-strength = Kekuatan
+
+# en: 827bd4f5
+inspector-sound-voice-note = Nada berubah tanpa mengubah kecepatan.

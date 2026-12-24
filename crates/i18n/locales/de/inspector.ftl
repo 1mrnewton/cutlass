@@ -1047,3 +1047,54 @@ inspector-reframe-slow = Langsam
 
 # en: ae5cf112
 inspector-reframe-apply-tip = Den Clip um sein Motiv herum auf dieses Format zuschneiden
+
+# en: 7e6afc64
+inspector-grade-hue = Farbton
+
+# en: 21cc7e32
+inspector-grade-saturation = Sättigung
+
+# en: 1a82a715
+inspector-grade-lightness = Luminanz
+
+# en: 539ee9a6
+inspector-grade-reset-color = Farbe zurücksetzen
+
+# en: 516104b1
+inspector-grade-curve-all = Alle
+
+# en: 567328db
+inspector-grade-curve-luma = Luma
+
+# en: c50f4a28
+inspector-grade-curve-red = Rot (R)
+
+# en: e4f974d5
+inspector-grade-curve-green = Grün (G)
+
+# en: bd7f53ab
+inspector-grade-curve-blue = Blau (B)
+
+# en: 195eea76
+inspector-grade-wheels = Farbräder
+
+# en: f220e21c
+inspector-grade-wheels-primary = Primär
+
+# en: ac4fd903
+inspector-grade-wheel-shadows = Tiefen
+
+# en: 18392e1e
+inspector-grade-wheel-middle = Mitteltöne
+
+# en: 59942dff
+inspector-grade-wheel-highlights = Lichter
+
+# en: 3db133a1
+inspector-grade-brightness = Helligkeit
+
+# en: e660eb3d
+inspector-grade-offset = Offset
+
+# en: e0dd0599
+inspector-grade-offset-note = Alle Tonwerte auf einmal verschieben.

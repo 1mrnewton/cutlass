@@ -1047,3 +1047,54 @@ inspector-reframe-slow = Lambat
 
 # en: ae5cf112
 inspector-reframe-apply-tip = Crop klip ke bentuk ini di sekitar subjeknya
+
+# en: 7e6afc64
+inspector-grade-hue = Rona
+
+# en: 21cc7e32
+inspector-grade-saturation = Saturasi
+
+# en: 1a82a715
+inspector-grade-lightness = Kecerahan
+
+# en: 539ee9a6
+inspector-grade-reset-color = Atur ulang warna
+
+# en: 516104b1
+inspector-grade-curve-all = Semua
+
+# en: 567328db
+inspector-grade-curve-luma = Luma
+
+# en: c50f4a28
+inspector-grade-curve-red = Merah (R)
+
+# en: e4f974d5
+inspector-grade-curve-green = Hijau (G)
+
+# en: bd7f53ab
+inspector-grade-curve-blue = Biru (B)
+
+# en: 195eea76
+inspector-grade-wheels = Roda
+
+# en: f220e21c
+inspector-grade-wheels-primary = Primer
+
+# en: ac4fd903
+inspector-grade-wheel-shadows = Bayangan
+
+# en: 18392e1e
+inspector-grade-wheel-middle = Nada tengah
+
+# en: 59942dff
+inspector-grade-wheel-highlights = Sorotan
+
+# en: 3db133a1
+inspector-grade-brightness = Kecerahan
+
+# en: e660eb3d
+inspector-grade-offset = Offset
+
+# en: e0dd0599
+inspector-grade-offset-note = Geser seluruh rentang gelap-terang sekaligus.

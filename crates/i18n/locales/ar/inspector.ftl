@@ -1067,3 +1067,54 @@ inspector-reframe-slow = بطيئة
 
 # en: ae5cf112
 inspector-reframe-apply-tip = اقتصاص المقطع إلى هذا الشكل حول هدفه
+
+# en: 7e6afc64
+inspector-grade-hue = درجة اللون
+
+# en: 21cc7e32
+inspector-grade-saturation = التشبّع
+
+# en: 1a82a715
+inspector-grade-lightness = الإضاءة
+
+# en: 539ee9a6
+inspector-grade-reset-color = إعادة ضبط اللون
+
+# en: 516104b1
+inspector-grade-curve-all = الكل
+
+# en: 567328db
+inspector-grade-curve-luma = لوما
+
+# en: c50f4a28
+inspector-grade-curve-red = الأحمر (R)
+
+# en: e4f974d5
+inspector-grade-curve-green = الأخضر (G)
+
+# en: bd7f53ab
+inspector-grade-curve-blue = الأزرق (B)
+
+# en: 195eea76
+inspector-grade-wheels = العجلات
+
+# en: f220e21c
+inspector-grade-wheels-primary = أولية
+
+# en: ac4fd903
+inspector-grade-wheel-shadows = الظلال
+
+# en: 18392e1e
+inspector-grade-wheel-middle = الدرجات المتوسطة
+
+# en: 59942dff
+inspector-grade-wheel-highlights = الإضاءات
+
+# en: 3db133a1
+inspector-grade-brightness = السطوع
+
+# en: e660eb3d
+inspector-grade-offset = الإزاحة
+
+# en: e0dd0599
+inspector-grade-offset-note = إزاحة كل درجات السطوع دفعة واحدة.

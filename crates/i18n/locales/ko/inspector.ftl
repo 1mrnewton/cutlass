@@ -1044,3 +1044,54 @@ inspector-reframe-slow = 느림
 
 # en: ae5cf112
 inspector-reframe-apply-tip = 피사체를 중심으로 클립을 이 화면 비율에 맞게 자르기
+
+# en: 7e6afc64
+inspector-grade-hue = 색조
+
+# en: 21cc7e32
+inspector-grade-saturation = 채도
+
+# en: 1a82a715
+inspector-grade-lightness = 명도
+
+# en: 539ee9a6
+inspector-grade-reset-color = 색상 재설정
+
+# en: 516104b1
+inspector-grade-curve-all = 전체
+
+# en: 567328db
+inspector-grade-curve-luma = 루마
+
+# en: c50f4a28
+inspector-grade-curve-red = 빨간색(R)
+
+# en: e4f974d5
+inspector-grade-curve-green = 녹색(G)
+
+# en: bd7f53ab
+inspector-grade-curve-blue = 파란색(B)
+
+# en: 195eea76
+inspector-grade-wheels = 색상 휠
+
+# en: f220e21c
+inspector-grade-wheels-primary = 프라이머리
+
+# en: ac4fd903
+inspector-grade-wheel-shadows = 어두운 영역
+
+# en: 18392e1e
+inspector-grade-wheel-middle = 미드톤
+
+# en: 59942dff
+inspector-grade-wheel-highlights = 밝은 영역
+
+# en: 3db133a1
+inspector-grade-brightness = 밝기
+
+# en: e660eb3d
+inspector-grade-offset = 오프셋
+
+# en: e0dd0599
+inspector-grade-offset-note = 모든 톤을 한꺼번에 이동합니다.

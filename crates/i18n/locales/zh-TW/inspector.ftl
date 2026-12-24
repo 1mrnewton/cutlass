@@ -1044,3 +1044,54 @@ inspector-reframe-slow = 慢
 
 # en: ae5cf112
 inspector-reframe-apply-tip = 以主體為中心，將片段裁切成此比例
+
+# en: 7e6afc64
+inspector-grade-hue = 色相
+
+# en: 21cc7e32
+inspector-grade-saturation = 飽和度
+
+# en: 1a82a715
+inspector-grade-lightness = 明度
+
+# en: 539ee9a6
+inspector-grade-reset-color = 重置顏色
+
+# en: 516104b1
+inspector-grade-curve-all = 全部
+
+# en: 567328db
+inspector-grade-curve-luma = 亮度
+
+# en: c50f4a28
+inspector-grade-curve-red = 紅（R）
+
+# en: e4f974d5
+inspector-grade-curve-green = 綠（G）
+
+# en: bd7f53ab
+inspector-grade-curve-blue = 藍（B）
+
+# en: 195eea76
+inspector-grade-wheels = 色輪
+
+# en: f220e21c
+inspector-grade-wheels-primary = 一級
+
+# en: ac4fd903
+inspector-grade-wheel-shadows = 暗部
+
+# en: 18392e1e
+inspector-grade-wheel-middle = 中間調
+
+# en: 59942dff
+inspector-grade-wheel-highlights = 亮部
+
+# en: 3db133a1
+inspector-grade-brightness = 亮度
+
+# en: e660eb3d
+inspector-grade-offset = 偏移
+
+# en: e0dd0599
+inspector-grade-offset-note = 一次偏移所有明暗階調。

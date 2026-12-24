@@ -892,3 +892,64 @@ inspector-reframe-slow = Slow
 # split the clip in time; the subject is the person or thing the video shows. There is
 # room.
 inspector-reframe-apply-tip = Cut the clip to this shape around its subject
+
+## The color pages HSL, Curves and Color wheel (inspector-page-hsl, inspector-page-curves, inspector-page-wheels)
+
+# A row's name on the HSL page, beside a slider: turns the one color chosen above, such as
+# red, toward its neighbours on the color circle. A noun. The names of rows have room for
+# about 14 letters.
+inspector-grade-hue = Hue
+# A row's name on the HSL page, beside a slider: how strong or how grey the one chosen
+# color is. A noun. The names of rows have room for about 14 letters.
+inspector-grade-saturation = Saturation
+# A row's name on the HSL page, beside a slider: how light or dark the one chosen color
+# is. A noun. May be the word of inspector-adjust-lightness. The names of rows have room
+# for about 14 letters.
+inspector-grade-lightness = Lightness
+# A button under those three rows: puts hue, saturation and lightness of the one chosen
+# color back to zero. A command; color is that one color, not all colors of the picture.
+# Two short words.
+inspector-grade-reset-color = Reset color
+# On the Curves page, a heading over the four curves, beside a button that puts all of
+# them back. It means all curves. Also put into inspector-reset as $section, to read
+# "Reset All" over that button. One word.
+inspector-grade-curve-all = All
+# On the Curves page, the name over the first curve: it sets the light of the whole
+# picture, all colors together. Luma is the video word for brightness; a language may keep
+# it or say brightness. Also put into inspector-reset as $section. One word.
+inspector-grade-curve-luma = Luma
+# On the Curves page, the name over the curve of the red channel. R is the channel's
+# letter in RGB: keep it as it is, in brackets. Also put into inspector-reset as $section.
+inspector-grade-curve-red = Red (R)
+# On the Curves page, the name over the curve of the green channel. G is the channel's
+# letter in RGB: keep it as it is, in brackets. Also put into inspector-reset as $section.
+inspector-grade-curve-green = Green (G)
+# On the Curves page, the name over the curve of the blue channel. B is the channel's
+# letter in RGB: keep it as it is, in brackets. Also put into inspector-reset as $section.
+inspector-grade-curve-blue = Blue (B)
+# On the Color wheel page, the name over a greyed list that chooses which set of color
+# wheels shows. A plural noun: the round fields of inspector-page-wheels; use its word.
+inspector-grade-wheels = Wheels
+# The only choice in that list: the wheels that work on the whole picture, as in "primary
+# color correction". An adjective that goes with inspector-grade-wheels. One word.
+inspector-grade-wheels-primary = Primary
+# On the Color wheel page, the name over the first wheel: it tints the dark parts of the
+# picture. A plural noun; nothing to do with the shadow behind letters (inspector-shadow).
+# Also put into inspector-reset as $section.
+inspector-grade-wheel-shadows = Shadows
+# On the Color wheel page, the name over the second wheel: it tints the parts of the
+# picture that are neither dark nor light, the midtones. A noun. Also put into
+# inspector-reset as $section.
+inspector-grade-wheel-middle = Middle grey
+# On the Color wheel page, the name over the third wheel: it tints the light parts of the
+# picture. A plural noun. Also put into inspector-reset as $section.
+inspector-grade-wheel-highlights = Highlights
+# A row's name under each wheel, beside a slider: makes the wheel's part of the picture
+# lighter or darker. A noun. The names of rows have room for about 14 letters.
+inspector-grade-brightness = Brightness
+# On the Color wheel page, a greyed heading at the foot, beside the mark menu-later: a
+# wheel to come that shifts all of the picture at once. A noun. One word.
+inspector-grade-offset = Offset
+# Under inspector-grade-offset. A tone is a level of light in the picture, from dark to
+# light; Shift is a command. There is room.
+inspector-grade-offset-note = Shift every tone at once.

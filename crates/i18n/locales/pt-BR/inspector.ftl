@@ -1047,3 +1047,54 @@ inspector-reframe-slow = Lenta
 
 # en: ae5cf112
 inspector-reframe-apply-tip = Cortar o clipe nesta proporção em torno do assunto
+
+# en: 7e6afc64
+inspector-grade-hue = Matiz
+
+# en: 21cc7e32
+inspector-grade-saturation = Saturação
+
+# en: 1a82a715
+inspector-grade-lightness = Luminosidade
+
+# en: 539ee9a6
+inspector-grade-reset-color = Redefinir cor
+
+# en: 516104b1
+inspector-grade-curve-all = Todas
+
+# en: 567328db
+inspector-grade-curve-luma = Luma
+
+# en: c50f4a28
+inspector-grade-curve-red = Vermelho (R)
+
+# en: e4f974d5
+inspector-grade-curve-green = Verde (G)
+
+# en: bd7f53ab
+inspector-grade-curve-blue = Azul (B)
+
+# en: 195eea76
+inspector-grade-wheels = Rodas
+
+# en: f220e21c
+inspector-grade-wheels-primary = Primárias
+
+# en: ac4fd903
+inspector-grade-wheel-shadows = Sombras
+
+# en: 18392e1e
+inspector-grade-wheel-middle = Tons médios
+
+# en: 59942dff
+inspector-grade-wheel-highlights = Realces
+
+# en: 3db133a1
+inspector-grade-brightness = Brilho
+
+# en: e660eb3d
+inspector-grade-offset = Deslocamento
+
+# en: e0dd0599
+inspector-grade-offset-note = Desloca todos os tons de uma vez.

@@ -1053,3 +1053,54 @@ inspector-reframe-slow = Медленная
 
 # en: ae5cf112
 inspector-reframe-apply-tip = Кадрировать клип до этого соотношения сторон, удерживая объект в кадре
+
+# en: 7e6afc64
+inspector-grade-hue = Оттенок
+
+# en: 21cc7e32
+inspector-grade-saturation = Насыщенн.
+
+# en: 1a82a715
+inspector-grade-lightness = Светлота
+
+# en: 539ee9a6
+inspector-grade-reset-color = Сбросить цвет
+
+# en: 516104b1
+inspector-grade-curve-all = Все
+
+# en: 567328db
+inspector-grade-curve-luma = Яркость
+
+# en: c50f4a28
+inspector-grade-curve-red = Красный (R)
+
+# en: e4f974d5
+inspector-grade-curve-green = Зелёный (G)
+
+# en: bd7f53ab
+inspector-grade-curve-blue = Синий (B)
+
+# en: 195eea76
+inspector-grade-wheels = Круги
+
+# en: f220e21c
+inspector-grade-wheels-primary = Основные
+
+# en: ac4fd903
+inspector-grade-wheel-shadows = Тени
+
+# en: 18392e1e
+inspector-grade-wheel-middle = Средние тона
+
+# en: 59942dff
+inspector-grade-wheel-highlights = Света
+
+# en: 3db133a1
+inspector-grade-brightness = Яркость
+
+# en: e660eb3d
+inspector-grade-offset = Смещение
+
+# en: e0dd0599
+inspector-grade-offset-note = Сдвинуть все тона сразу.

@@ -1051,3 +1051,54 @@ inspector-reframe-slow = धीमा
 
 # en: ae5cf112
 inspector-reframe-apply-tip = क्लिप की तस्वीर को उसके सब्जेक्ट के इर्द-गिर्द इस आकार में काटें
+
+# en: 7e6afc64
+inspector-grade-hue = ह्यू
+
+# en: 21cc7e32
+inspector-grade-saturation = सैचुरेशन
+
+# en: 1a82a715
+inspector-grade-lightness = लाइटनेस
+
+# en: 539ee9a6
+inspector-grade-reset-color = रंग रीसेट करें
+
+# en: 516104b1
+inspector-grade-curve-all = सभी
+
+# en: 567328db
+inspector-grade-curve-luma = लूमा
+
+# en: c50f4a28
+inspector-grade-curve-red = लाल (R)
+
+# en: e4f974d5
+inspector-grade-curve-green = हरा (G)
+
+# en: bd7f53ab
+inspector-grade-curve-blue = नीला (B)
+
+# en: 195eea76
+inspector-grade-wheels = व्हील
+
+# en: f220e21c
+inspector-grade-wheels-primary = प्राइमरी
+
+# en: ac4fd903
+inspector-grade-wheel-shadows = शैडो
+
+# en: 18392e1e
+inspector-grade-wheel-middle = मिडटोन
+
+# en: 59942dff
+inspector-grade-wheel-highlights = हाइलाइट
+
+# en: 3db133a1
+inspector-grade-brightness = चमक
+
+# en: e660eb3d
+inspector-grade-offset = ऑफ़सेट
+
+# en: e0dd0599
+inspector-grade-offset-note = हर टोन को एक साथ खिसकाएँ।

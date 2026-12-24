@@ -6,6 +6,7 @@
 use egui::{Color32, CornerRadius, Pos2, RichText, Sense, Shape, Stroke, Ui, Vec2, pos2};
 
 use cutlass_effects::{CurveChannel, Grade, HSL_COLORS, Wheel, WheelSetting, curve_table};
+use cutlass_i18n::t;
 
 use crate::shell::{Inspection, KeyedSetting, Shell};
 use crate::{tokens, ui, widgets};
@@ -53,7 +54,14 @@ pub(super) fn hsl_page(
     let stored = inspection.grade.hsl[color];
     let mut values = stored.map(f64::from);
     let mut moved = false;
-    for (index, label) in ["Hue", "Saturation", "Lightness"].into_iter().enumerate() {
+    for (index, label) in [
+        t!("inspector-grade-hue"),
+        t!("inspector-grade-saturation"),
+        t!("inspector-grade-lightness"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let shown = (values[index] * 100.0).round();
         let key = format!("hsl-{color}-{index}");
         #[allow(clippy::cast_possible_truncation)]
@@ -77,7 +85,7 @@ pub(super) fn hsl_page(
     if ui
         .add_enabled(
             stored.iter().any(|value| *value != 0.0),
-            ui::Button::new("Reset color").text_size(12.0),
+            ui::Button::new(t!("inspector-grade-reset-color")).text_size(12.0),
         )
         .clicked()
     {
@@ -88,7 +96,14 @@ pub(super) fn hsl_page(
 }
 
 /// The curves' names, in [`CurveChannel::ALL`] order.
-const CURVE_NAMES: [&str; 4] = ["Luma", "Red (R)", "Green (G)", "Blue (B)"];
+fn curve_names() -> [&'static str; 4] {
+    [
+        t!("inspector-grade-curve-luma"),
+        t!("inspector-grade-curve-red"),
+        t!("inspector-grade-curve-green"),
+        t!("inspector-grade-curve-blue"),
+    ]
+}
 
 /// The Curves page: every channel's curve, one under another, each with
 /// its own reset, and a reset for all of them. A click adds a point, a
@@ -102,7 +117,7 @@ pub(super) fn curves_page(
     ui.add_space(6.0);
     let bent = |channel| !inspection.grade.curve(channel).is_empty();
     let any = CurveChannel::ALL.into_iter().any(bent);
-    if curve_header(ui, "All", any) {
+    if curve_header(ui, t!("inspector-grade-curve-all"), any) {
         state.curve_drag = None;
         send(shell, |shell| {
             for channel in CurveChannel::ALL {
@@ -111,8 +126,9 @@ pub(super) fn curves_page(
             Ok(())
         });
     }
+    let names = curve_names();
     for (index, channel) in CurveChannel::ALL.into_iter().enumerate() {
-        if curve_header(ui, CURVE_NAMES[index], bent(channel)) {
+        if curve_header(ui, names[index], bent(channel)) {
             state.curve_drag = None;
             send(shell, |shell| shell.set_curve(channel, &[]));
         }
@@ -135,7 +151,7 @@ fn curve_header(ui: &mut Ui, name: &str, reset: bool) -> bool {
                     reset,
                     ui::Button::icon("reset")
                         .min_size(Vec2::splat(24.0))
-                        .tip(format!("Reset {name}")),
+                        .tip(t!("inspector-reset", section = name)),
                 )
                 .clicked();
         });
@@ -265,14 +281,14 @@ pub(super) fn wheels_page(
     ui.add_space(10.0);
     ui.add_enabled_ui(false, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Wheels").size(12.0));
+            ui.label(RichText::new(t!("inspector-grade-wheels")).size(12.0));
             later_badge(ui);
         });
-        choice_row(ui, None, "Primary");
+        choice_row(ui, None, t!("inspector-grade-wheels-primary"));
     })
     .response
     .on_disabled_hover_text(later());
-    later_value(ui, "Intensity", 100.0);
+    later_value(ui, t!("inspector-intensity"), 100.0);
     for wheel in Wheel::ALL {
         let setting = inspection.grade.wheel(wheel);
         let name = wheel_name(wheel);
@@ -288,7 +304,7 @@ pub(super) fn wheels_page(
                             setting != WheelSetting::default(),
                             ui::Button::icon("reset")
                                 .min_size(Vec2::splat(24.0))
-                                .tip(format!("Reset {name}")),
+                                .tip(t!("inspector-reset", section = name)),
                         )
                         .clicked();
                 });
@@ -304,9 +320,15 @@ pub(super) fn wheels_page(
         let shown = (f64::from(setting.luma) * 100.0).round();
         let key = format!("wheel-{}", wheel.key());
         let changed = setting_row(shell, ui, KeyedSetting::WheelLuma(wheel), true, |ui| {
-            slider(ui, state, &key, "Brightness", shown, -100.0..=100.0, |v| {
-                format!("{v:.0}")
-            })
+            slider(
+                ui,
+                state,
+                &key,
+                t!("inspector-grade-brightness"),
+                shown,
+                -100.0..=100.0,
+                |v| format!("{v:.0}"),
+            )
         });
         if let Some(value) = changed {
             #[allow(clippy::cast_possible_truncation)]
@@ -323,11 +345,11 @@ pub(super) fn wheels_page(
     }
     ui.add_enabled_ui(false, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Offset").size(13.0));
+            ui.label(RichText::new(t!("inspector-grade-offset")).size(13.0));
             later_badge(ui);
         });
         ui.label(
-            RichText::new("Shift every tone at once.")
+            RichText::new(t!("inspector-grade-offset-note"))
                 .size(12.0)
                 .color(tokens::MUTED),
         );
@@ -395,9 +417,9 @@ fn wheel_pad(ui: &mut Ui, setting: WheelSetting) -> Option<WheelSetting> {
 /// A wheel's name as the reference shows it.
 fn wheel_name(wheel: Wheel) -> &'static str {
     match wheel {
-        Wheel::Lift => "Shadows",
-        Wheel::Gamma => "Middle grey",
-        Wheel::Gain => "Highlights",
+        Wheel::Lift => t!("inspector-grade-wheel-shadows"),
+        Wheel::Gamma => t!("inspector-grade-wheel-middle"),
+        Wheel::Gain => t!("inspector-grade-wheel-highlights"),
     }
 }
 

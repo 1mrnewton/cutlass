@@ -218,3 +218,63 @@ fn a_text_on_screen_keeps_its_picture_and_every_frame_is_the_one_drawn_afresh() 
         assert_ne!(fresh(&draft, 0), fresh(&draft, SECOND));
     }
 }
+
+#[test]
+fn the_text_just_left_keeps_its_picture_for_a_drag_back_over_the_cut() {
+    for captions in [true, false] {
+        let draft = row(4, captions);
+        let mut clips = OpenClips::new();
+        let kept = |clips: &OpenClips, place: i64| {
+            let id = SegmentId::new(format!("text-{place}"));
+            let caption = clips.captions.get(&id).map(|kept| kept.2.clone());
+            caption.or_else(|| clips.texts.get(&id).map(|kept| kept.2.clone()))
+        };
+        drawn(&draft, SECOND / 2, &mut clips);
+        let first = kept(&clips, 0).expect("the first text's picture");
+        // Over the cut to the second text, and back.
+        drawn(&draft, SECOND + SECOND / 2, &mut clips);
+        let second = kept(&clips, 1).expect("the second text's picture");
+        drawn(&draft, SECOND / 2, &mut clips);
+        assert!(kept(&clips, 0).is_some_and(|kept| kept.shares(&first)));
+        assert!(kept(&clips, 1).is_some_and(|kept| kept.shares(&second)));
+        assert_eq!(pictures(&clips), 2);
+        // A second after the first text ended it is let go, and a time
+        // that shows it again draws it as it was.
+        drawn(&draft, 2 * SECOND, &mut clips);
+        assert!(kept(&clips, 0).is_none());
+        assert!(kept(&clips, 1).is_some_and(|kept| kept.shares(&second)));
+        assert_eq!(drawn(&draft, SECOND / 2, &mut clips), fresh(&draft, 0));
+        let again = kept(&clips, 0).expect("drawn again");
+        assert!(!again.shares(&first));
+        assert_eq!(again.rgba(), first.rgba());
+    }
+}
+
+#[test]
+fn a_clip_at_an_end_of_the_clock_or_gone_from_the_draft_is_weighed_without_wrapping() {
+    let shown = row(3, true);
+    let mut clips = OpenClips::new();
+    // The pictures left by a frame of `draft` at `time`, which finds the
+    // first text's picture kept.
+    let mut left = |draft: &Draft, time: i64| {
+        drawn(&shown, SECOND / 2, &mut clips);
+        assert_eq!(pictures(&clips), 1);
+        clips.texts(draft, Micros(time));
+        pictures(&clips)
+    };
+    // Its clip ends past the last time there is: that end is not carried
+    // round to the first, and a time before the clip lets its picture go.
+    let mut late = shown.clone();
+    late.tracks[0].segments[0].target = TimeRange::new(i64::MAX - 10, i64::MAX);
+    assert_eq!(left(&late, i64::MAX), 0);
+    assert_eq!(left(&late, 0), 0);
+    // Its clip starts at the first time there is, and is on screen then.
+    let mut early = shown.clone();
+    early.tracks[0].segments[0].target = TimeRange::new(i64::MIN, 5);
+    assert_eq!(left(&early, i64::MIN), 1);
+    assert_eq!(left(&early, i64::MAX), 0);
+    // The picture of a clip the draft no longer has goes too.
+    let mut gone = shown.clone();
+    gone.tracks[0].segments.remove(0);
+    assert_eq!(left(&gone, SECOND / 2), 0);
+}

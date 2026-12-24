@@ -892,7 +892,7 @@ fn with_layers<D: Device, T>(
         extent.width,
         extent.height,
         pass.time,
-        pass.clips.texts(),
+        pass.clips.texts(draft, pass.time),
     );
     // Colour clips in 3D are cards, placed as titles are.
     texts.extend(crate::sources::solid_cards(

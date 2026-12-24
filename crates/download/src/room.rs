@@ -27,6 +27,14 @@ pub(crate) fn free_in(folder: &Path) -> Option<u64> {
     FREE_ROOM.get().and_then(|free| free(folder))
 }
 
+/// Whether `bytes` more can be written on the disk of `folder`: work that
+/// a model's folder needs for a while, such as packing it. Yes where no
+/// shell gave the means to tell ([`measure_room_with`]).
+#[must_use]
+pub fn room_to_work(folder: &Path, bytes: u64) -> bool {
+    free_in(folder).is_none_or(|free| free >= bytes)
+}
+
 /// Why `missing` more bytes should not be fetched onto a disk with `free`
 /// bytes left; `None` when they fit. A download leaves as much again free as
 /// it takes, or [`SPARE`] when it is larger than that. Asked once for all

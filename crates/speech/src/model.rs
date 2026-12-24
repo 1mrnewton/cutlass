@@ -757,9 +757,22 @@ pub fn load(dir: &Path, owned: bool) -> Result<ParakeetUnified, ModelError> {
     load_parakeet(dir, owned)
 }
 
+/// The room packing Parakeet takes while it runs: its packed file of
+/// 650 MB twice, gathered beside the download and then copied under its
+/// name, and some over. The download goes only once the packed file loads.
+const PACK_ROOM: u64 = 1_400_000_000;
+
+/// Whether Parakeet may be packed in `dir` now. Without the room for it the
+/// model loads from its download, and a later load packs it. Tried all the
+/// same, packing filled what was left of the disk, failed unseen, and did
+/// so again on every load.
+fn room_to_pack(dir: &Path) -> bool {
+    cutlass_download::room_to_work(dir, PACK_ROOM)
+}
+
 fn load_parakeet(dir: &Path, owned: bool) -> Result<ParakeetUnified, ModelError> {
     let download = dir.join(SPEECH.file);
-    if !ParakeetUnified::packed(dir) && download.is_file() {
+    if !ParakeetUnified::packed(dir) && download.is_file() && room_to_pack(dir) {
         // A packed file that cannot be written (a full disk) is not a
         // model that cannot load: the download still does.
         let _ = ParakeetUnified::pack(dir);
@@ -807,7 +820,65 @@ mod tests {
         dir
     }
 
-    /// Whisper on an iPhone with 3.5 GB free and nothing downloaded: its
+    /// The free room the tests' own folders have, by a mark in their names;
+    /// every other folder hears `None`. One for all the tests, as only the
+    /// first that is set counts.
+    fn room(folder: &std::path::Path) -> Option<u64> {
+        let name = folder.to_string_lossy();
+        [
+            ("whisper-room", 3_500_000_000),
+            ("pack-short", 1_399_999_999),
+            ("pack-fits", 1_400_000_000),
+        ]
+        .into_iter()
+        .find_map(|(mark, free)| name.contains(mark).then_some(free))
+    }
+
+    /// Parakeet is packed only where the packed file fits twice over, as
+    /// packing writes it: with 3.5 to 3.8 GB free the 2.47 GB download was
+    /// let in, and packing then ran the disk out on that load and on every
+    /// later one.
+    #[test]
+    fn parakeet_is_packed_only_with_the_room_packing_takes() {
+        cutlass_download::measure_room_with(room);
+        assert!(!super::room_to_pack(&scratch("pack-short")));
+        assert!(super::room_to_pack(&scratch("pack-fits")));
+        // Where no one can tell, it is tried as before.
+        assert!(super::room_to_pack(&scratch("pack-unmeasured")));
+        // The packed file as it is in the catalogue's mirror of the model,
+        // gathered and then copied.
+        assert!(super::PACK_ROOM >= 2 * 650_400_636);
+        for name in ["pack-short", "pack-fits", "pack-unmeasured"] {
+            let _ = std::fs::remove_dir_all(scratch(name));
+        }
+    }
+
+    /// With the real model and too little room, a load leaves the folder as
+    /// it was and still gives the model, from its download. Skipped
+    /// without the model in the checkout's `local-files`.
+    #[test]
+    #[ignore = "loads the 2.47 GB model from its archive"]
+    fn a_load_without_the_room_to_pack_writes_nothing_and_still_loads() {
+        cutlass_download::measure_room_with(room);
+        let real = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../local-files")
+            .join(super::SPEECH.folder)
+            .join(super::SPEECH.file);
+        let dir = scratch("pack-short-real");
+        if !real.is_file() || std::fs::hard_link(&real, dir.join(super::SPEECH.file)).is_err() {
+            eprintln!("skipped: the speech model is missing or on another volume");
+            std::fs::remove_dir_all(dir).unwrap();
+            return;
+        }
+        drop(super::load(&dir, true).unwrap());
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, [std::ffi::OsString::from(super::SPEECH.file)]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// 2.9 GB do not fit with room to spare, so it is refused before a byte
     /// is asked for. Asked file by file, its 1.6 GB of weights passed and
     /// came in, and its last file, the 1.27 GB Core ML weights, was refused.
@@ -815,13 +886,7 @@ mod tests {
     #[test]
     fn whisper_is_refused_before_its_first_file_when_all_of_it_does_not_fit() {
         const MARK: &str = "whisper-room";
-        // Only this test's folder is measured; every other test hears None.
-        cutlass_download::measure_room_with(|folder| {
-            folder
-                .to_string_lossy()
-                .contains(MARK)
-                .then_some(3_500_000_000)
-        });
+        cutlass_download::measure_room_with(room);
         let models = scratch(MARK);
         if !super::WHISPER_COREML_HOSTED {
             return;

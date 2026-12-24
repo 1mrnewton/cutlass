@@ -27,7 +27,7 @@ pub use http::{Head, Transport};
 pub use job::{Job, JobId, Priority};
 #[cfg(feature = "http")]
 pub use model::{ModelFile, fetch_model, room_for};
-pub use room::measure_room_with;
+pub use room::{measure_room_with, room_to_work};
 pub use turn::one_at_a_time;
 #[cfg(feature = "http")]
 pub use ureq_http::{Http, Posted};

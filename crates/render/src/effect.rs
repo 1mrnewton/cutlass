@@ -698,6 +698,10 @@ struct Kernels {
 
 impl Kernels {
     fn new(whole: String) -> Self {
+        // Git on Windows may check the shaders out with its own line ends.
+        // The cut then found nothing, and each effect's pipeline compiled
+        // the shader of every effect.
+        let whole = whole.replace("\r\n", "\n");
         let split = whole.find(KERNEL_FN).and_then(|start| {
             let length = whole[start..].find("\n}\n")? + 3;
             Some((start, start + length))
@@ -1393,6 +1397,18 @@ mod tests {
             crate::drawn::DRAWN,
             crate::body::BODY
         )
+    }
+
+    #[test]
+    fn a_shader_with_windows_line_ends_is_cut_the_same() {
+        let whole = whole_shader().replace("\r\n", "\n");
+        let kernels = super::Kernels::new(whole.clone());
+        let windows = super::Kernels::new(whole.replace('\n', "\r\n"));
+        assert!(!kernels.cases.is_empty());
+        assert_eq!(windows.cases, kernels.cases);
+        for code in [4, 9_999] {
+            assert_eq!(windows.source(code), kernels.source(code));
+        }
     }
 
     #[test]

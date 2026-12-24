@@ -967,6 +967,12 @@ inspector-edge-border = Bordo
 # en: 8cd3f767
 inspector-edge-border-color = Colore bordo
 
+# en: 4eeba39e
+inspector-frameless = Oltre i bordi
+
+# en: 9e78af76
+inspector-frameless-note = Disegna le sue clip direttamente sull’area di lavoro: niente viene tagliato al suo bordo e, in 3D, le sue clip mantengono la profondità e ruotano insieme a lei.
+
 # en: a76f4d3d
 inspector-backdrop-color = Colore
 

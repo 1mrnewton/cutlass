@@ -964,6 +964,12 @@ inspector-edge-border = 邊框
 # en: 8cd3f767
 inspector-edge-border-color = 邊框顏色
 
+# en: 4eeba39e
+inspector-frameless = 無邊框
+
+# en: 9e78af76
+inspector-frameless-note = 將其中的片段直接繪製到畫布上：邊緣不會裁掉任何內容，在 3D 中，其中的片段會保有各自的深度並隨它一起轉動。
+
 # en: a76f4d3d
 inspector-backdrop-color = 顏色
 

@@ -799,6 +799,18 @@ inspector-edge-border = Border
 # inspector-edge-border. Room for about 14 letters.
 inspector-edge-border-color = Border color
 
+## Frameless: a compound clip drawn without the edges of its own canvas
+
+# The name of a part of the panel, with a box that switches it on, shown for a compound
+# clip only: its clips are drawn straight onto the picture and are not cut off at the
+# edges of the compound clip's own canvas. An adjective. Use the word of
+# refusal-frameless-compound.
+inspector-frameless = Frameless
+# Under that name: what the switch does, as a command. "Its" is the compound clip's each
+# time. Cut means cut off, where the picture ends, not a cut in time. In 3D: when the
+# compound clip is turned in space. There is room.
+inspector-frameless-note = Draw its clips straight onto the canvas: nothing is cut at its edge, and in 3D its clips keep their depth and turn with it.
+
 ## The drawn backgrounds, in the part inspector-canvas
 
 # The first of two choices side by side at the top of the part inspector-canvas: one plain

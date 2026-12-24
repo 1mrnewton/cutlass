@@ -967,6 +967,12 @@ inspector-edge-border = Borde
 # en: 8cd3f767
 inspector-edge-border-color = Color de borde
 
+# en: 4eeba39e
+inspector-frameless = Sin bordes
+
+# en: 9e78af76
+inspector-frameless-note = Dibuja sus clips directamente en el lienzo: nada se corta en su borde y, en 3D, sus clips conservan su profundidad y giran con él.
+
 # en: a76f4d3d
 inspector-backdrop-color = Color
 

@@ -973,6 +973,12 @@ inspector-edge-border = Рамка
 # en: 8cd3f767
 inspector-edge-border-color = Цвет рамки
 
+# en: 4eeba39e
+inspector-frameless = Без обрезки
+
+# en: 9e78af76
+inspector-frameless-note = Рисовать его клипы прямо на холсте: по его краю ничего не обрезается, а в 3D клипы сохраняют глубину и поворачиваются вместе с ним.
+
 # en: a76f4d3d
 inspector-backdrop-color = Цвет
 

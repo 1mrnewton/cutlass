@@ -967,6 +967,12 @@ inspector-edge-border = Bordure
 # en: 8cd3f767
 inspector-edge-border-color = Coul. bordure
 
+# en: 4eeba39e
+inspector-frameless = Sans cadre
+
+# en: 9e78af76
+inspector-frameless-note = Dessine ses clips directement sur le canevas : rien n’est coupé à son bord, et en 3D ses clips gardent leur profondeur et tournent avec lui.
+
 # en: a76f4d3d
 inspector-backdrop-color = Couleur
 

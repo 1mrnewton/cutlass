@@ -964,6 +964,12 @@ inspector-edge-border = 테두리
 # en: 8cd3f767
 inspector-edge-border-color = 테두리 색상
 
+# en: 4eeba39e
+inspector-frameless = 테두리 없이 표시
+
+# en: 9e78af76
+inspector-frameless-note = 안에 있는 클립을 캔버스에 직접 그립니다. 컴파운드 클립의 가장자리에서 잘리지 않으며, 3D에서는 안에 있는 클립이 깊이를 유지한 채 컴파운드 클립과 함께 회전합니다.
+
 # en: a76f4d3d
 inspector-backdrop-color = 색상
 

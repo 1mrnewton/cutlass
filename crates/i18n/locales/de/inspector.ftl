@@ -967,6 +967,12 @@ inspector-edge-border = Rand
 # en: 8cd3f767
 inspector-edge-border-color = Randfarbe
 
+# en: 4eeba39e
+inspector-frameless = Rahmenlos
+
+# en: 9e78af76
+inspector-frameless-note = Seine Clips direkt auf die Leinwand zeichnen: An seinem Rand wird nichts abgeschnitten, und in 3D behalten seine Clips ihre Tiefe und drehen sich mit ihm.
+
 # en: a76f4d3d
 inspector-backdrop-color = Farbe
 

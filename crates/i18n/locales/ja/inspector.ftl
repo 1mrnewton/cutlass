@@ -964,6 +964,12 @@ inspector-edge-border = 枠線
 # en: 8cd3f767
 inspector-edge-border-color = 枠線の色
 
+# en: 4eeba39e
+inspector-frameless = 枠なし
+
+# en: 9e78af76
+inspector-frameless-note = 中のクリップをキャンバスに直接描画します。複合クリップの端で切れることがなくなり、3Dでは中のクリップが奥行きを保ったまま複合クリップと一緒に回転します。
+
 # en: a76f4d3d
 inspector-backdrop-color = 色
 

@@ -967,6 +967,12 @@ inspector-edge-border = Borda
 # en: 8cd3f767
 inspector-edge-border-color = Cor da borda
 
+# en: 4eeba39e
+inspector-frameless = Sem bordas
+
+# en: 9e78af76
+inspector-frameless-note = Desenha os clipes dele direto na tela: nada é cortado na borda dele e, em 3D, os clipes mantêm a profundidade e giram junto com ele.
+
 # en: a76f4d3d
 inspector-backdrop-color = Cor
 

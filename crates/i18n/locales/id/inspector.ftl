@@ -967,6 +967,12 @@ inspector-edge-border = Bingkai
 # en: 8cd3f767
 inspector-edge-border-color = Warna bingkai
 
+# en: 4eeba39e
+inspector-frameless = Tanpa batas kanvas
+
+# en: 9e78af76
+inspector-frameless-note = Menggambar klip-klipnya langsung di kanvas: tidak ada yang terpotong di tepinya, dan dalam 3D klip-klipnya mempertahankan kedalamannya dan ikut berputar bersamanya.
+
 # en: a76f4d3d
 inspector-backdrop-color = Warna
 

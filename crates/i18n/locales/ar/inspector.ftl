@@ -987,6 +987,12 @@ inspector-edge-border = الحدود
 # en: 8cd3f767
 inspector-edge-border-color = لون الحدود
 
+# en: 4eeba39e
+inspector-frameless = دون حدود اللوحة
+
+# en: 9e78af76
+inspector-frameless-note = رسم مقاطعه مباشرة على اللوحة: لا يُقتطع شيء عند حافته، وفي الوضع الثلاثي الأبعاد تحتفظ مقاطعه بعمقها وتدور معه.
+
 # en: a76f4d3d
 inspector-backdrop-color = اللون
 

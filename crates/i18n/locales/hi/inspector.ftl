@@ -971,6 +971,12 @@ inspector-edge-border = बॉर्डर
 # en: 8cd3f767
 inspector-edge-border-color = बॉर्डर का रंग
 
+# en: 4eeba39e
+inspector-frameless = सीमा के बिना
+
+# en: 9e78af76
+inspector-frameless-note = इसकी क्लिप सीधे कैनवस पर बनाएँ: इसके किनारे पर कुछ नहीं कटता, और 3D में इसकी क्लिप अपनी गहराई बनाए रखती हैं और इसके साथ घूमती हैं।
+
 # en: a76f4d3d
 inspector-backdrop-color = रंग
 

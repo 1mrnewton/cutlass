@@ -4727,7 +4727,7 @@ mod tests {
         let mut host = roots.create();
         let (_, _) = two_stills(&mut host);
         let file = temp.path.join("tone.wav");
-        tone(&file, 1);
+        tone(&file, 3);
         let material = host.import(&file).unwrap();
         host.append(&material).unwrap();
         let out = temp.path.join("cut.mp4");
@@ -4762,6 +4762,16 @@ mod tests {
             )
         );
         assert!((2_900_000..=3_100_000).contains(&duration), "{duration}");
+        // The tone sounds to the movie's end: an encoder that kept its last
+        // frames cut 30 ms off it.
+        let mut media = crate::readers().open(&out).unwrap();
+        let heard = media.audio_from(Micros(2_990_000), 480).unwrap();
+        let last = heard.as_f32().unwrap();
+        assert_eq!(last.len(), 960, "the sound ends before the picture");
+        for part in last.chunks(last.len() / 4) {
+            let peak = part.iter().fold(0.0_f32, |peak, at| peak.max(at.abs()));
+            assert!(peak > 0.2, "{peak} in the last 10 ms");
+        }
         let imported = host.import(&out).unwrap();
         assert!(
             host.draft()

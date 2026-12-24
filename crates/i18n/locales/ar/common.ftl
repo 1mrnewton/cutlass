@@ -27,3 +27,24 @@ common-show-explorer = إظهار في مستكشف الملفات
 
 # en: a351de1a
 common-show-folder = إظهار في المجلد
+
+# en: 5895311a
+common-download = تنزيل
+
+# en: 9c7a31c7
+common-not-now = ليس الآن
+
+# en: 84b6ec5b
+common-try-again = إعادة المحاولة
+
+# en: 54062d12
+common-done = تم
+
+# en: 9cae38a6
+common-replace = استبدال
+
+# en: 5455cf62
+common-no-matches = لا توجد نتائج مطابقة.
+
+# en: 24f45a3a
+common-open-first = افتح مشروعًا أولًا

@@ -14,7 +14,7 @@ name-clip = Clip
 name-freeze = Fermo immagine
 
 # en: 3597a439
-name-camera = Videocamera
+name-camera = Camera
 
 # en: ac736721
 name-adjustment = Regolazione

@@ -552,3 +552,6 @@ refusal-mastering = Die Obergrenze muss zwischen -24 und 0 dBTP liegen, das Laut
 
 # en: 86f831de
 refusal-edit = Die Änderung wurde abgelehnt ({ $error })
+
+# en: 394e727b
+refusal-bitrate-typed = Gib die Bitrate in Mbit/s ein, zum Beispiel 16

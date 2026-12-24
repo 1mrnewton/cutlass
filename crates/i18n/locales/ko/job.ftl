@@ -42,3 +42,15 @@ job-speech-loading = 음성 모델을 불러오는 중
 
 # en: 8ae32ac6
 job-speech-first = 이 기기에서 음성 모델을 준비하는 중(처음 한 번만)
+
+# en: 368af965
+job-progress = { $percent }%, 약 { $time } 남음
+
+# en: b8789e11
+job-seconds = { $count }초
+
+# en: 2f8c3274
+job-minutes = { $count }분
+
+# en: 3e7bfd35
+job-failed = { $job } 작업 실패

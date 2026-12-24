@@ -86,3 +86,16 @@ notice-exported = Exported { $name }
 # A file was written, without a part of the edit. $done is one of the messages such as
 # "Exported film.mp4", $unmade says what is missing from it.
 notice-done-but = { $done }, but { $unmade }
+
+## Settings, files and history
+
+# The library's files are in the order of their names now.
+notice-sorted-name = Sorted by name
+# The library's files are in the order of their length now.
+notice-sorted-duration = Sorted by duration
+# After the user chose to forget every step that Undo could take back.
+notice-history-cleared = Undo history cleared
+# $path is the finished file with its folder.
+notice-template-exported = Exported the template to { $path }
+# $path is the text file the app's log was written to, with its folder.
+notice-log-saved = Saved the log to { $path }

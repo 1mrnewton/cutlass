@@ -552,3 +552,6 @@ refusal-mastering = Потолок должен быть от -24 до 0 dBTP, �
 
 # en: 86f831de
 refusal-edit = Правка отклонена ({ $error })
+
+# en: 394e727b
+refusal-bitrate-typed = Введите битрейт в Мбит/с, например 16

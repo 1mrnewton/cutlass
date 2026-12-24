@@ -114,3 +114,18 @@ notice-exported = Экспортировано: { $name }
 
 # en: 8fad627d
 notice-done-but = { $done }, но { $unmade }
+
+# en: b48c6173
+notice-sorted-name = Отсортировано по имени
+
+# en: fe9698b0
+notice-sorted-duration = Отсортировано по длительности
+
+# en: c5d0bc84
+notice-history-cleared = История отмены очищена
+
+# en: 70a4ad81
+notice-template-exported = Шаблон экспортирован: { $path }
+
+# en: edcb1665
+notice-log-saved = Журнал сохранён: { $path }

@@ -42,3 +42,45 @@ dialog-save-again = Повторить попытку
 
 # en: f8663cc5
 dialog-quit-unsaved = Выйти без сохранения
+
+# en: 643ac585
+dialog-unsaved-quit = Выйти без сохранения
+
+# en: 66a26890
+dialog-exporting = Идёт экспорт
+
+# en: 329503f7
+dialog-exporting-note = Если выйти сейчас, экспорт прервётся, а его файл не сохранится.
+
+# en: 93f4b64e
+dialog-exporting-quit = Прервать и выйти
+
+# en: 7b391c0a
+dialog-allow = Разрешить это?
+
+# en: 2dd81f77
+dialog-allow-yes = Разрешить
+
+# en: 075cb3d1
+dialog-allow-no = Не разрешать
+
+# en: b1c42e13
+dialog-voice-model = Скачать модель синтеза речи?
+
+# en: ac38e60b
+dialog-clear-history = Очистить историю отмены
+
+# en: 02c216fb
+dialog-clear-history-note = Команды «Отменить» и «Повторить» забудут все шаги, в том числе сохранённые с проектом, а всё удалённое из проекта исчезнет из его папки. Отменить это нельзя.
+
+# en: 2cb649f3
+dialog-clear-history-yes = Очистить
+
+# en: 624365a1
+dialog-transition = Заменить переход
+
+# en: f762df41
+dialog-transition-note = На этой склейке уже есть переход «{ $old }». Заменить его на «{ $new }»?
+
+# en: 54738113
+dialog-transition-never = Больше не спрашивать

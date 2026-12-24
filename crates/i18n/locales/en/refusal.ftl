@@ -410,3 +410,6 @@ refusal-color-space = the color space is not a project color space
 refusal-mastering = the ceiling is -24 to 0 dBTP and the loudness target -40 to -5 LUFS
 # $error is a technical word for why.
 refusal-edit = the edit was refused ({ $error })
+# What was typed for an export's bitrate is no number. Mbps is megabits a second: write the
+# unit as in export-mbps.
+refusal-bitrate-typed = type the bitrate in Mbps, like 16

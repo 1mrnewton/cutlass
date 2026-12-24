@@ -42,3 +42,15 @@ job-speech-loading = 正在載入語音模型
 
 # en: 8ae32ac6
 job-speech-first = 正在這部裝置上準備語音模型，只有第一次需要
+
+# en: 368af965
+job-progress = { $percent }%，剩下約 { $time }
+
+# en: b8789e11
+job-seconds = { $count } 秒
+
+# en: 2f8c3274
+job-minutes = { $count } 分鐘
+
+# en: 3e7bfd35
+job-failed = 「{ $job }」失敗

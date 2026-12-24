@@ -36,3 +36,16 @@ job-looking-for-cuts = Looking for cuts
 job-speech-loading = Loading the speech model
 # It takes up to a minute, once.
 job-speech-first = Getting the speech model ready on this device, the first time only
+
+## Beside a running or a finished job
+
+# On the bar of a running job. $percent is a whole number from 0 to 100, $time a wait such
+# as "40 s" or "3 min". Write the percent sign as your language does.
+job-progress = { $percent }%, about { $time } left
+# A wait or a length of time in seconds, a whole number. s is the sign of the second.
+job-seconds = { $count } s
+# A wait or a length of time in minutes, a whole number. min is the short form of minutes.
+job-minutes = { $count } min
+# The title over the reason a job stopped. $job is one of the names of this file, such as
+# Export.
+job-failed = { $job } failed

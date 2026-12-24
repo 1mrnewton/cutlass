@@ -93,3 +93,18 @@ notice-exported = { $name } diekspor
 
 # en: 8fad627d
 notice-done-but = { $done }, tetapi { $unmade }
+
+# en: b48c6173
+notice-sorted-name = Diurutkan menurut nama
+
+# en: fe9698b0
+notice-sorted-duration = Diurutkan menurut durasi
+
+# en: c5d0bc84
+notice-history-cleared = Riwayat urungkan dihapus
+
+# en: 70a4ad81
+notice-template-exported = Templat diekspor ke { $path }
+
+# en: edcb1665
+notice-log-saved = Log disimpan ke { $path }

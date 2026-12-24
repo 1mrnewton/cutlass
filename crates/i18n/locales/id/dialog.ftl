@@ -42,3 +42,45 @@ dialog-save-again = Coba Lagi
 
 # en: f8663cc5
 dialog-quit-unsaved = Keluar Tanpa Menyimpan
+
+# en: 643ac585
+dialog-unsaved-quit = Keluar tanpa menyimpan
+
+# en: 66a26890
+dialog-exporting = Ekspor sedang berjalan
+
+# en: 329503f7
+dialog-exporting-note = Keluar sekarang akan menghentikan ekspor, dan filenya tidak disimpan.
+
+# en: 93f4b64e
+dialog-exporting-quit = Hentikan dan keluar
+
+# en: 7b391c0a
+dialog-allow = Izinkan ini?
+
+# en: 2dd81f77
+dialog-allow-yes = Izinkan
+
+# en: 075cb3d1
+dialog-allow-no = Jangan izinkan
+
+# en: b1c42e13
+dialog-voice-model = Unduh model suara?
+
+# en: ac38e60b
+dialog-clear-history = Hapus riwayat urungkan
+
+# en: 02c216fb
+dialog-clear-history-note = Urungkan dan Ulangi melupakan semua langkah, termasuk yang disimpan bersama proyek, dan apa pun yang sudah dihapus dari proyek akan hilang dari foldernya. Tindakan ini tidak dapat diurungkan.
+
+# en: 2cb649f3
+dialog-clear-history-yes = Hapus
+
+# en: 624365a1
+dialog-transition = Ganti transisi
+
+# en: f762df41
+dialog-transition-note = Potongan ini sudah memakai { $old }. Ganti dengan { $new }?
+
+# en: 54738113
+dialog-transition-never = Jangan tanya lagi

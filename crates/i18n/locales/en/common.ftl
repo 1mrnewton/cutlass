@@ -24,3 +24,17 @@ common-show-finder = Show in Finder
 common-show-explorer = Show in Explorer
 # A button, on Linux: opens the folder a file is in.
 common-show-folder = Show in folder
+# A button: fetches something from the internet. A command, one word.
+common-download = Download
+# A button beside Download: leaves the offer for another time.
+common-not-now = Not now
+# A button: does once more what just failed.
+common-try-again = Try again
+# A button: closes a dialog and keeps what was chosen in it.
+common-done = Done
+# A button: puts something new in the place of what is there. A command, one word.
+common-replace = Replace
+# Where results would be, when nothing fits what was typed in a search field.
+common-no-matches = No matches.
+# Over a greyed button, when the mouse rests on it: it works once a project is open.
+common-open-first = Open a project first

@@ -128,3 +128,18 @@ notice-exported = تم تصدير { $name }
 
 # en: 8fad627d
 notice-done-but = { $done }، لكن { $unmade }
+
+# en: b48c6173
+notice-sorted-name = تم الفرز حسب الاسم
+
+# en: fe9698b0
+notice-sorted-duration = تم الفرز حسب المدة
+
+# en: c5d0bc84
+notice-history-cleared = تم مسح سجل التراجع
+
+# en: 70a4ad81
+notice-template-exported = تم تصدير القالب إلى { $path }
+
+# en: edcb1665
+notice-log-saved = تم حفظ السجل في { $path }

@@ -93,3 +93,18 @@ notice-exported = ‘{ $name }’ 파일을 내보냈습니다
 
 # en: 8fad627d
 notice-done-but = { $done }. 단, { $unmade }
+
+# en: b48c6173
+notice-sorted-name = 이름순으로 정렬했습니다
+
+# en: fe9698b0
+notice-sorted-duration = 길이순으로 정렬했습니다
+
+# en: c5d0bc84
+notice-history-cleared = 실행 취소 기록을 지웠습니다
+
+# en: 70a4ad81
+notice-template-exported = 템플릿을 내보냈습니다: { $path }
+
+# en: edcb1665
+notice-log-saved = 로그를 저장했습니다: { $path }

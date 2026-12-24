@@ -100,3 +100,18 @@ notice-exported = { $name } को एक्सपोर्ट किया ग�
 
 # en: 8fad627d
 notice-done-but = { $done }, लेकिन { $unmade }
+
+# en: b48c6173
+notice-sorted-name = नाम के क्रम में लगाया गया
+
+# en: fe9698b0
+notice-sorted-duration = अवधि के क्रम में लगाया गया
+
+# en: c5d0bc84
+notice-history-cleared = अनडू इतिहास मिटाया गया
+
+# en: 70a4ad81
+notice-template-exported = टेम्पलेट को { $path } में एक्सपोर्ट किया गया
+
+# en: edcb1665
+notice-log-saved = लॉग को { $path } में सहेजा गया

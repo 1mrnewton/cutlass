@@ -552,3 +552,6 @@ refusal-mastering = 上限は-24から0 dBTP、ラウドネスの目標は-40か
 
 # en: 86f831de
 refusal-edit = 編集を適用できませんでした ({ $error })
+
+# en: 394e727b
+refusal-bitrate-typed = ビットレートはMbps単位で入力してください (例: 16)

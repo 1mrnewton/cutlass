@@ -42,3 +42,15 @@ job-speech-loading = Memuat model ucapan
 
 # en: 8ae32ac6
 job-speech-first = Menyiapkan model ucapan di perangkat ini, hanya untuk pertama kali
+
+# en: 368af965
+job-progress = { $percent }%, sekitar { $time } lagi
+
+# en: b8789e11
+job-seconds = { $count } dtk
+
+# en: 2f8c3274
+job-minutes = { $count } mnt
+
+# en: 3e7bfd35
+job-failed = { $job } gagal

@@ -100,3 +100,18 @@ notice-exported = { $name } exportiert
 
 # en: 8fad627d
 notice-done-but = { $done }, aber { $unmade }
+
+# en: b48c6173
+notice-sorted-name = Nach Name sortiert
+
+# en: fe9698b0
+notice-sorted-duration = Nach Dauer sortiert
+
+# en: c5d0bc84
+notice-history-cleared = Verlauf gelöscht
+
+# en: 70a4ad81
+notice-template-exported = Vorlage exportiert nach { $path }
+
+# en: edcb1665
+notice-log-saved = Protokoll gesichert in { $path }

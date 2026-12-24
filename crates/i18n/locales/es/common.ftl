@@ -27,3 +27,24 @@ common-show-explorer = Mostrar en el Explorador
 
 # en: a351de1a
 common-show-folder = Mostrar en la carpeta
+
+# en: 5895311a
+common-download = Descargar
+
+# en: 9c7a31c7
+common-not-now = Ahora no
+
+# en: 84b6ec5b
+common-try-again = Reintentar
+
+# en: 54062d12
+common-done = Listo
+
+# en: 9cae38a6
+common-replace = Reemplazar
+
+# en: 5455cf62
+common-no-matches = Sin resultados.
+
+# en: 24f45a3a
+common-open-first = Abre antes un proyecto

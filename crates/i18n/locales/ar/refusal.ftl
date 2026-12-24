@@ -552,3 +552,6 @@ refusal-mastering = يجب أن يكون السقف بوحدة dBTP من سال�
 
 # en: 86f831de
 refusal-edit = رُفض التعديل ({ $error })
+
+# en: 394e727b
+refusal-bitrate-typed = اكتب معدل البت بوحدة ميغابت/ث، مثل 16

@@ -552,3 +552,6 @@ refusal-mastering = Il livello massimo deve essere tra -24 e 0 dBTP e la loudnes
 
 # en: 86f831de
 refusal-edit = La modifica è stata rifiutata ({ $error })
+
+# en: 394e727b
+refusal-bitrate-typed = Scrivi il bitrate in Mbps, per esempio 16

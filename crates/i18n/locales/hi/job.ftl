@@ -42,3 +42,15 @@ job-speech-loading = बोली का मॉडल लोड हो रहा
 
 # en: 8ae32ac6
 job-speech-first = इस डिवाइस पर बोली का मॉडल तैयार हो रहा है, केवल पहली बार
+
+# en: 368af965
+job-progress = { $percent }%, लगभग { $time } बाकी
+
+# en: b8789e11
+job-seconds = { $count } सेकंड
+
+# en: 2f8c3274
+job-minutes = { $count } मिनट
+
+# en: 3e7bfd35
+job-failed = “{ $job }” का काम पूरा नहीं हो सका

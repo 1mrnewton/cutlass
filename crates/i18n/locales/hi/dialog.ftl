@@ -42,3 +42,45 @@ dialog-save-again = फिर कोशिश करें
 
 # en: f8663cc5
 dialog-quit-unsaved = सहेजे बिना बंद करें
+
+# en: 643ac585
+dialog-unsaved-quit = सहेजे बिना बंद करें
+
+# en: 66a26890
+dialog-exporting = एक्सपोर्ट चल रहा है
+
+# en: 329503f7
+dialog-exporting-note = अभी बंद करने पर एक्सपोर्ट रुक जाएगा और उसकी फ़ाइल नहीं रखी जाएगी।
+
+# en: 93f4b64e
+dialog-exporting-quit = रोकें और बंद करें
+
+# en: 7b391c0a
+dialog-allow = इसकी अनुमति दें?
+
+# en: 2dd81f77
+dialog-allow-yes = अनुमति दें
+
+# en: 075cb3d1
+dialog-allow-no = अनुमति न दें
+
+# en: b1c42e13
+dialog-voice-model = वॉइस मॉडल डाउनलोड करें?
+
+# en: ac38e60b
+dialog-clear-history = अनडू इतिहास मिटाएँ
+
+# en: 02c216fb
+dialog-clear-history-note = “अनडू करें” और “रीडू करें” हर चरण भूल जाएँगे, प्रोजेक्ट के साथ सहेजे गए चरण भी, और प्रोजेक्ट से जो मिटाया गया था वह उसके फ़ोल्डर से हट जाएगा। इसे वापस नहीं लाया जा सकता।
+
+# en: 2cb649f3
+dialog-clear-history-yes = मिटाएँ
+
+# en: 624365a1
+dialog-transition = ट्रांज़िशन बदलें
+
+# en: f762df41
+dialog-transition-note = इस कट पर { $old } लगा है। इसकी जगह { $new } लगाएँ?
+
+# en: 54738113
+dialog-transition-never = दोबारा न पूछें

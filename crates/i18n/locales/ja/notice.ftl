@@ -55,7 +55,7 @@ notice-imported = 「{ $name }」を読み込みました
 # en: 5c3a4764
 notice-stickers-added =
     { $count ->
-       *[other] { $count }個のステッカーを「マイアイテム」に追加しました
+       *[other] { $count }個のステッカーを「自分用」に追加しました
     }
 
 # en: da45b994
@@ -93,3 +93,18 @@ notice-exported = 「{ $name }」を書き出しました
 
 # en: 8fad627d
 notice-done-but = { $done }。ただし、{ $unmade }
+
+# en: b48c6173
+notice-sorted-name = 名前順に並べ替えました
+
+# en: fe9698b0
+notice-sorted-duration = 長さ順に並べ替えました
+
+# en: c5d0bc84
+notice-history-cleared = 取り消し履歴を消去しました
+
+# en: 70a4ad81
+notice-template-exported = テンプレートを{ $path }に書き出しました
+
+# en: edcb1665
+notice-log-saved = ログを{ $path }に保存しました

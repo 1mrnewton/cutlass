@@ -27,3 +27,24 @@ common-show-explorer = Mostrar no Explorador de Arquivos
 
 # en: a351de1a
 common-show-folder = Mostrar na pasta
+
+# en: 5895311a
+common-download = Baixar
+
+# en: 9c7a31c7
+common-not-now = Agora não
+
+# en: 84b6ec5b
+common-try-again = Tentar novamente
+
+# en: 54062d12
+common-done = Concluir
+
+# en: 9cae38a6
+common-replace = Substituir
+
+# en: 5455cf62
+common-no-matches = Nenhum resultado.
+
+# en: 24f45a3a
+common-open-first = Abra um projeto primeiro

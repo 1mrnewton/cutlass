@@ -552,3 +552,6 @@ refusal-mastering = El límite debe estar entre -24 y 0 dBTP, y el objetivo de s
 
 # en: 86f831de
 refusal-edit = Se rechazó el cambio ({ $error })
+
+# en: 394e727b
+refusal-bitrate-typed = Escribe la tasa de bits en Mbps, por ejemplo 16

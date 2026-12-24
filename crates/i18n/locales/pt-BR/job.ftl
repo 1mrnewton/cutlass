@@ -42,3 +42,15 @@ job-speech-loading = Carregando o modelo de fala
 
 # en: 8ae32ac6
 job-speech-first = Preparando o modelo de fala neste dispositivo, só na primeira vez
+
+# en: 368af965
+job-progress = { $percent }%, faltam cerca de { $time }
+
+# en: b8789e11
+job-seconds = { $count } s
+
+# en: 2f8c3274
+job-minutes = { $count } min
+
+# en: 3e7bfd35
+job-failed = { $job }: a operação falhou

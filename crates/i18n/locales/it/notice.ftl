@@ -100,3 +100,18 @@ notice-exported = File esportato: { $name }
 
 # en: 8fad627d
 notice-done-but = { $done }, ma { $unmade }
+
+# en: b48c6173
+notice-sorted-name = File ordinati per nome
+
+# en: fe9698b0
+notice-sorted-duration = File ordinati per durata
+
+# en: c5d0bc84
+notice-history-cleared = Cronologia modifiche cancellata
+
+# en: 70a4ad81
+notice-template-exported = Modello esportato in { $path }
+
+# en: edcb1665
+notice-log-saved = Log salvato in { $path }

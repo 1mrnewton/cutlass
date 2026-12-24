@@ -27,3 +27,24 @@ common-show-explorer = 파일 탐색기에서 보기
 
 # en: a351de1a
 common-show-folder = 폴더에서 보기
+
+# en: 5895311a
+common-download = 다운로드
+
+# en: 9c7a31c7
+common-not-now = 나중에
+
+# en: 84b6ec5b
+common-try-again = 다시 시도
+
+# en: 54062d12
+common-done = 완료
+
+# en: 9cae38a6
+common-replace = 대치
+
+# en: 5455cf62
+common-no-matches = 일치하는 항목이 없습니다.
+
+# en: 24f45a3a
+common-open-first = 먼저 프로젝트를 여십시오

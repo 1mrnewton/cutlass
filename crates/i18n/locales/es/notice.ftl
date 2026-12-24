@@ -57,8 +57,8 @@ notice-imported = Se importó { $name }
 # en: 5c3a4764
 notice-stickers-added =
     { $count ->
-        [one] Se añadió { $count } sticker a Tus elementos
-       *[other] Se añadieron { $count } stickers a Tus elementos
+        [one] Se añadió { $count } sticker a «Tuyos»
+       *[other] Se añadieron { $count } stickers a «Tuyos»
     }
 
 # en: da45b994
@@ -100,3 +100,18 @@ notice-exported = Se exportó { $name }
 
 # en: 8fad627d
 notice-done-but = { $done }, pero { $unmade }
+
+# en: b48c6173
+notice-sorted-name = Ordenado por nombre
+
+# en: fe9698b0
+notice-sorted-duration = Ordenado por duración
+
+# en: c5d0bc84
+notice-history-cleared = Se borró el historial de deshacer
+
+# en: 70a4ad81
+notice-template-exported = Se exportó la plantilla a { $path }
+
+# en: edcb1665
+notice-log-saved = Se guardó el registro en { $path }

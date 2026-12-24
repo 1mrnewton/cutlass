@@ -42,3 +42,45 @@ dialog-save-again = 다시 시도
 
 # en: f8663cc5
 dialog-quit-unsaved = 저장하지 않고 종료
+
+# en: 643ac585
+dialog-unsaved-quit = 저장하지 않고 종료
+
+# en: 66a26890
+dialog-exporting = 내보내기가 진행 중입니다
+
+# en: 329503f7
+dialog-exporting-note = 지금 종료하면 내보내기가 중단되고 파일이 남지 않습니다.
+
+# en: 93f4b64e
+dialog-exporting-quit = 중단하고 종료
+
+# en: 7b391c0a
+dialog-allow = 허용하겠습니까?
+
+# en: 2dd81f77
+dialog-allow-yes = 허용
+
+# en: 075cb3d1
+dialog-allow-no = 허용 안 함
+
+# en: b1c42e13
+dialog-voice-model = 음성 읽기 모델을 다운로드하겠습니까?
+
+# en: ac38e60b
+dialog-clear-history = 실행 취소 기록 지우기
+
+# en: 02c216fb
+dialog-clear-history-note = 프로젝트에 저장된 단계를 포함하여 실행 취소와 다시 실행의 모든 단계가 지워지고, 프로젝트에서 삭제한 파일은 프로젝트 폴더에서도 제거됩니다. 이 작업은 되돌릴 수 없습니다.
+
+# en: 2cb649f3
+dialog-clear-history-yes = 지우기
+
+# en: 624365a1
+dialog-transition = 전환 대치
+
+# en: f762df41
+dialog-transition-note = 이 컷에는 이미 ‘{ $old }’ 전환이 있습니다. ‘{ $new }’ 전환으로 대치하겠습니까?
+
+# en: 54738113
+dialog-transition-never = 다시 묻지 않기

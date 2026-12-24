@@ -57,8 +57,8 @@ notice-imported = Importé : { $name }
 # en: 5c3a4764
 notice-stickers-added =
     { $count ->
-        [one] { $count } autocollant ajouté à Vos éléments
-       *[other] { $count } autocollants ajoutés à Vos éléments
+        [one] { $count } autocollant ajouté dans Personnels
+       *[other] { $count } autocollants ajoutés dans Personnels
     }
 
 # en: da45b994
@@ -100,3 +100,18 @@ notice-exported = Exporté : { $name }
 
 # en: 8fad627d
 notice-done-but = { $done }, mais { $unmade }
+
+# en: b48c6173
+notice-sorted-name = Tri par nom
+
+# en: fe9698b0
+notice-sorted-duration = Tri par durée
+
+# en: c5d0bc84
+notice-history-cleared = Historique d’annulation effacé
+
+# en: 70a4ad81
+notice-template-exported = Modèle exporté vers { $path }
+
+# en: edcb1665
+notice-log-saved = Journal enregistré dans { $path }

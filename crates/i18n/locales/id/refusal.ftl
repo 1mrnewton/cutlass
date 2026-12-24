@@ -552,3 +552,6 @@ refusal-mastering = Batas puncak harus -24 sampai 0 dBTP dan target kenyaringan 
 
 # en: 86f831de
 refusal-edit = Suntingan ditolak ({ $error })
+
+# en: 394e727b
+refusal-bitrate-typed = Ketik bitrate dalam Mbps, misalnya 16

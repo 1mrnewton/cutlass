@@ -93,3 +93,18 @@ notice-exported = 已輸出「{ $name }」
 
 # en: 8fad627d
 notice-done-but = { $done }，但{ $unmade }
+
+# en: b48c6173
+notice-sorted-name = 已依名稱排序
+
+# en: fe9698b0
+notice-sorted-duration = 已依時間長度排序
+
+# en: c5d0bc84
+notice-history-cleared = 已清除還原記錄
+
+# en: 70a4ad81
+notice-template-exported = 已將範本輸出到 { $path }
+
+# en: edcb1665
+notice-log-saved = 已將記錄檔儲存到 { $path }

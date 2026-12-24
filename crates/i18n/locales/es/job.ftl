@@ -42,3 +42,15 @@ job-speech-loading = Cargando el modelo de reconocimiento de voz
 
 # en: 8ae32ac6
 job-speech-first = Preparando el modelo de reconocimiento de voz en este dispositivo, solo la primera vez
+
+# en: 368af965
+job-progress = { $percent } %, queda aprox. { $time }
+
+# en: b8789e11
+job-seconds = { $count } s
+
+# en: 2f8c3274
+job-minutes = { $count } min
+
+# en: 3e7bfd35
+job-failed = { $job } ha fallado

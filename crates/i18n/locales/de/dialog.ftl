@@ -42,3 +42,45 @@ dialog-save-again = Erneut versuchen
 
 # en: f8663cc5
 dialog-quit-unsaved = Ohne Sichern beenden
+
+# en: 643ac585
+dialog-unsaved-quit = Ohne Sichern beenden
+
+# en: 66a26890
+dialog-exporting = Ein Export läuft noch
+
+# en: 329503f7
+dialog-exporting-note = Wenn du jetzt beendest, wird der Export gestoppt und seine Datei nicht behalten.
+
+# en: 93f4b64e
+dialog-exporting-quit = Stoppen und beenden
+
+# en: 7b391c0a
+dialog-allow = Erlauben?
+
+# en: 2dd81f77
+dialog-allow-yes = Erlauben
+
+# en: 075cb3d1
+dialog-allow-no = Nicht erlauben
+
+# en: b1c42e13
+dialog-voice-model = Sprachmodell laden?
+
+# en: ac38e60b
+dialog-clear-history = Verlauf löschen
+
+# en: 02c216fb
+dialog-clear-history-note = „Rückgängig“ und „Wiederholen“ vergessen alle Schritte, auch die mit dem Projekt gesicherten. Was aus dem Projekt gelöscht wurde, wird auch aus seinem Ordner entfernt. Das lässt sich nicht rückgängig machen.
+
+# en: 2cb649f3
+dialog-clear-history-yes = Löschen
+
+# en: 624365a1
+dialog-transition = Übergang ersetzen
+
+# en: f762df41
+dialog-transition-note = Dieser Schnitt hat bereits den Übergang { $old }. Durch { $new } ersetzen?
+
+# en: 54738113
+dialog-transition-never = Nicht mehr fragen

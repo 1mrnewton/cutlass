@@ -42,3 +42,15 @@ job-speech-loading = Загрузка модели распознавания р
 
 # en: 8ae32ac6
 job-speech-first = Подготовка модели распознавания речи на этом устройстве, только в первый раз
+
+# en: 368af965
+job-progress = { $percent } %, осталось около { $time }
+
+# en: b8789e11
+job-seconds = { $count } с
+
+# en: 2f8c3274
+job-minutes = { $count } мин
+
+# en: 3e7bfd35
+job-failed = { $job }: не удалось выполнить

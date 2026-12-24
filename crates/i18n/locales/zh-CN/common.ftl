@@ -27,3 +27,24 @@ common-show-explorer = 在文件资源管理器中显示
 
 # en: a351de1a
 common-show-folder = 在文件夹中显示
+
+# en: 5895311a
+common-download = 下载
+
+# en: 9c7a31c7
+common-not-now = 以后再说
+
+# en: 84b6ec5b
+common-try-again = 重试
+
+# en: 54062d12
+common-done = 完成
+
+# en: 9cae38a6
+common-replace = 替换
+
+# en: 5455cf62
+common-no-matches = 没有匹配的结果。
+
+# en: 24f45a3a
+common-open-first = 请先打开项目

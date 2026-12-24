@@ -552,3 +552,6 @@ refusal-mastering = 上限必須介於 -24 到 0 dBTP 之間，目標響度必�
 
 # en: 86f831de
 refusal-edit = 無法套用此編輯（{ $error }）
+
+# en: 394e727b
+refusal-bitrate-typed = 請輸入以 Mbps 為單位的位元率，例如 16

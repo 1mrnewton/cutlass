@@ -27,3 +27,24 @@ common-show-explorer = Показать в Проводнике
 
 # en: a351de1a
 common-show-folder = Показать в папке
+
+# en: 5895311a
+common-download = Скачать
+
+# en: 9c7a31c7
+common-not-now = Не сейчас
+
+# en: 84b6ec5b
+common-try-again = Повторить попытку
+
+# en: 54062d12
+common-done = Готово
+
+# en: 9cae38a6
+common-replace = Заменить
+
+# en: 5455cf62
+common-no-matches = Ничего не найдено.
+
+# en: 24f45a3a
+common-open-first = Сначала откройте проект

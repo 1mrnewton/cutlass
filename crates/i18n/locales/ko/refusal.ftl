@@ -552,3 +552,6 @@ refusal-mastering = 상한은 -24에서 0 dBTP, 목표 라우드니스는 -40에
 
 # en: 86f831de
 refusal-edit = 편집을 적용할 수 없습니다({ $error })
+
+# en: 394e727b
+refusal-bitrate-typed = 비트레이트를 Mbps 단위로 입력하십시오(예: 16)

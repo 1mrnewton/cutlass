@@ -42,3 +42,45 @@ dialog-save-again = 重试
 
 # en: f8663cc5
 dialog-quit-unsaved = 不保存并退出
+
+# en: 643ac585
+dialog-unsaved-quit = 不保存并退出
+
+# en: 66a26890
+dialog-exporting = 正在导出
+
+# en: 329503f7
+dialog-exporting-note = 现在退出会停止导出，且不会保留文件。
+
+# en: 93f4b64e
+dialog-exporting-quit = 停止并退出
+
+# en: 7b391c0a
+dialog-allow = 允许此操作吗？
+
+# en: 2dd81f77
+dialog-allow-yes = 允许
+
+# en: 075cb3d1
+dialog-allow-no = 不允许
+
+# en: b1c42e13
+dialog-voice-model = 要下载语音朗读模型吗？
+
+# en: ac38e60b
+dialog-clear-history = 清除撤销记录
+
+# en: 02c216fb
+dialog-clear-history-note = “撤销”和“重做”的所有步骤都会被清除，包括随项目保存的步骤；从项目中删除的内容也会从项目文件夹中移除。此操作无法撤销。
+
+# en: 2cb649f3
+dialog-clear-history-yes = 清除
+
+# en: 624365a1
+dialog-transition = 替换转场
+
+# en: f762df41
+dialog-transition-note = 此切点已有“{ $old }”。要替换为“{ $new }”吗？
+
+# en: 54738113
+dialog-transition-never = 不再询问

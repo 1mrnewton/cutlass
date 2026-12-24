@@ -552,3 +552,6 @@ refusal-mastering = O nível máximo precisa estar entre -24 e 0 dBTP, e o loudn
 
 # en: 86f831de
 refusal-edit = A edição foi recusada ({ $error })
+
+# en: 394e727b
+refusal-bitrate-typed = Digite a taxa de bits em Mbps, por exemplo 16

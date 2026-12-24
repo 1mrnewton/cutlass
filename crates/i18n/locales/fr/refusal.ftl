@@ -552,3 +552,6 @@ refusal-mastering = Le plafond doit être compris entre -24 et 0 dBTP, et l’in
 
 # en: 86f831de
 refusal-edit = La modification a été refusée ({ $error })
+
+# en: 394e727b
+refusal-bitrate-typed = Saisissez le débit en Mbit/s, par exemple 16

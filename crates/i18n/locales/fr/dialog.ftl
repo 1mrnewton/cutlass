@@ -42,3 +42,45 @@ dialog-save-again = Réessayer
 
 # en: f8663cc5
 dialog-quit-unsaved = Quitter sans enregistrer
+
+# en: 643ac585
+dialog-unsaved-quit = Quitter sans enregistrer
+
+# en: 66a26890
+dialog-exporting = Un export est en cours
+
+# en: 329503f7
+dialog-exporting-note = Si vous quittez maintenant, l’export s’arrête et son fichier n’est pas conservé.
+
+# en: 93f4b64e
+dialog-exporting-quit = Arrêter et quitter
+
+# en: 7b391c0a
+dialog-allow = Autoriser cette action ?
+
+# en: 2dd81f77
+dialog-allow-yes = Autoriser
+
+# en: 075cb3d1
+dialog-allow-no = Ne pas autoriser
+
+# en: b1c42e13
+dialog-voice-model = Télécharger le modèle de voix ?
+
+# en: ac38e60b
+dialog-clear-history = Effacer l’historique d’annulation
+
+# en: 02c216fb
+dialog-clear-history-note = Annuler et Rétablir oublient toutes les étapes, y compris celles enregistrées avec le projet, et ce qui a été supprimé du projet disparaît de son dossier. Cette action est irréversible.
+
+# en: 2cb649f3
+dialog-clear-history-yes = Effacer
+
+# en: 624365a1
+dialog-transition = Remplacer la transition
+
+# en: f762df41
+dialog-transition-note = Cette coupe a déjà la transition { $old }. La remplacer par { $new } ?
+
+# en: 54738113
+dialog-transition-never = Ne plus demander

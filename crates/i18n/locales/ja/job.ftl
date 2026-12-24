@@ -42,3 +42,15 @@ job-speech-loading = 音声認識モデルを読み込み中
 
 # en: 8ae32ac6
 job-speech-first = このデバイスで音声認識モデルを準備中 (初回のみ)
+
+# en: 368af965
+job-progress = { $percent }%、残り約{ $time }
+
+# en: b8789e11
+job-seconds = { $count }秒
+
+# en: 2f8c3274
+job-minutes = { $count }分
+
+# en: 3e7bfd35
+job-failed = { $job }に失敗しました

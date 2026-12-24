@@ -42,3 +42,15 @@ job-speech-loading = Modell für die Spracherkennung wird geladen
 
 # en: 8ae32ac6
 job-speech-first = Modell für die Spracherkennung wird auf diesem Gerät eingerichtet, nur beim ersten Mal
+
+# en: 368af965
+job-progress = { $percent } %, noch etwa { $time }
+
+# en: b8789e11
+job-seconds = { $count } s
+
+# en: 2f8c3274
+job-minutes = { $count } min
+
+# en: 3e7bfd35
+job-failed = { $job } fehlgeschlagen

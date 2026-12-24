@@ -41,3 +41,37 @@ dialog-save-failed-note = Your latest edits are not saved. Quitting now loses th
 dialog-save-again = Try Again
 # The other button of the box: closes the app and loses the edits.
 dialog-quit-unsaved = Quit Without Saving
+
+## Questions the window asks
+
+# A button under the question of dialog-save-failed: gives up the edits.
+dialog-unsaved-quit = Quit without saving
+# The title of a question asked on quitting while a movie is being written.
+dialog-exporting = An export is running
+# Under that title.
+dialog-exporting-note = Quitting now stops the export, and its file is not kept.
+# The button that answers that question: stops the export and quits the app.
+dialog-exporting-quit = Stop and quit
+# The title of a question: the assistant wants to change a setting or run something, and
+# what it wants is listed under the title.
+dialog-allow = Allow this?
+# The button that says yes to that question.
+dialog-allow-yes = Allow
+# The button that says no to that question.
+dialog-allow-no = Don't allow
+# A question: the model that reads text aloud is not on this computer yet.
+dialog-voice-model = Download the voice model?
+# The title of a question. Use the words of menu-clear-undo-history.
+dialog-clear-history = Clear undo history
+# Under that title. Undo and Redo are the two commands: use the words of action-undo and
+# action-redo. What was deleted from the project is also removed from the project's folder
+# on the disk.
+dialog-clear-history-note = Undo and Redo forget every step, the ones saved with the project too, and what was deleted from it leaves its folder. This cannot be undone.
+# The button that answers that question: empties the undo history.
+dialog-clear-history-yes = Clear
+# The title of a question: a transition was dropped on a cut that has one already.
+dialog-transition = Replace transition
+# Under that title. $old and $new are names of transitions, such as Dissolve.
+dialog-transition-note = This cut has { $old }. Replace it with { $new }?
+# A box to tick under that question.
+dialog-transition-never = Do not ask again

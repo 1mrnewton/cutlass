@@ -552,3 +552,6 @@ refusal-mastering = सीलिंग -24 से 0 dBTP और लाउडन�
 
 # en: 86f831de
 refusal-edit = बदलाव स्वीकार नहीं हुआ ({ $error })
+
+# en: 394e727b
+refusal-bitrate-typed = बिटरेट Mbps में लिखें, जैसे 16

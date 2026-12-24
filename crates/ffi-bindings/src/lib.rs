@@ -4398,6 +4398,7 @@ mod tests {
     #[test]
     fn a_model_is_looked_for_and_picked_while_a_save_is_still_writing() {
         use std::time::Duration;
+        type Tap = Box<dyn FnOnce(String) -> bool + Send>;
 
         let temp = Temp::new();
         let editor = temp.open();
@@ -4420,7 +4421,7 @@ mod tests {
         let mut voice = crate::voice::voice_choice(root.clone());
         voice.speed = 1.5;
         let (picked, wanted) = (speech.clone(), voice.clone());
-        let taps: [(&str, Box<dyn FnOnce(String) -> bool + Send>); 4] = [
+        let taps: [(&str, Tap); 4] = [
             (
                 "ai_model_ready",
                 Box::new(|root| !crate::ai::ai_model_ready(root, crate::ai::AiModelKind::Voice)),

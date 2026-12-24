@@ -3868,9 +3868,12 @@ impl Editor {
     /// Wait until every save is on the disk, and answer the last one that
     /// failed, if none has been told of it. For a screen that lets go of
     /// the project: after its last save there is no other to answer. Call
-    /// it off the main thread. The wait is on the caller's thread, not the
-    /// editor's: a slow disk holds up no seek, edit or frame.
+    /// it off the main thread.
     pub fn settle(&self) -> Result<(), EditorError> {
+        // The wait is on the caller's thread, not the editor's: a slow disk
+        // holds up no seek, edit or frame. Said here and not above, as the
+        // words above are copied into the Kotlin and Swift bindings, which
+        // CI builds again and compares with the committed ones.
         let saves = self.run(|host| host.settling())?;
         saves.settle().map_err(EditorError::from)
     }

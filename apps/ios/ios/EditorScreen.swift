@@ -232,7 +232,7 @@ struct EditorScreen: View {
                 SpeechBanner(model: model)
                 if panel != .textToSpeech { VoiceBanner(model: model) }
                 AIBanner(model: model)
-                notice
+                NoticeCapsule(model: model)
             }
         }
         .animation(.easeOut(duration: 0.2), value: model.speech?.stage)
@@ -888,25 +888,6 @@ struct EditorScreen: View {
         }
     }
 
-    @ViewBuilder
-    private var notice: some View {
-        if let notice = model.notice {
-            Text(notice.text)
-                .font(.footnote.weight(.medium))
-                .lineLimit(2)
-                .foregroundStyle(.black)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(.white, in: Capsule())
-                .padding(.top, 8)
-                .transition(.move(edge: .top).combined(with: .opacity))
-                .task(id: notice.id) {
-                    try? await Task.sleep(for: .seconds(2.5))
-                    if model.notice == notice { withAnimation { model.clearNotice() } }
-                }
-        }
-    }
-
     /// SRT and LRC files, by extension, or any text.
     static let subtitleTypes: [UTType] =
         [UTType(filenameExtension: "srt"), UTType(filenameExtension: "lrc")].compactMap { $0 }
@@ -969,6 +950,31 @@ private struct PreviewBox: ViewModifier {
             content
         } else {
             content.aspectRatio(16 / 10, contentMode: .fit)
+        }
+    }
+}
+
+/// What the model last said, for a moment, at the top or the foot of what
+/// it is laid over. A sheet over the editor needs one of its own.
+struct NoticeCapsule: View {
+    let model: EditorModel
+    var edge = Edge.top
+
+    var body: some View {
+        if let notice = model.notice {
+            Text(notice.text)
+                .font(.footnote.weight(.medium))
+                .lineLimit(2)
+                .foregroundStyle(.black)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.white, in: Capsule())
+                .padding(edge == .top ? .top : .bottom, 8)
+                .transition(.move(edge: edge).combined(with: .opacity))
+                .task(id: notice.id) {
+                    try? await Task.sleep(for: .seconds(2.5))
+                    if model.notice == notice { withAnimation { model.clearNotice() } }
+                }
         }
     }
 }

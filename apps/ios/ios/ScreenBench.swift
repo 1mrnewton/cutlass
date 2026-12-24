@@ -28,6 +28,8 @@ import UIKit
 /// - `access`: what VoiceOver is given for the strip: every clip, selected
 ///   by its action, moved, and trimmed by its grips, and the playhead.
 /// - `notice`: what the editor says is handed to VoiceOver too.
+/// - `cover`: the Cover sheet shows that a cover is saved, why one is not and
+///   that a picture is coming in, and says it is saved only once it is.
 /// - `importing`: Export waits while clips come in, also once a quick
 ///   Replace has ended during a slow pick, and for a pick for a template's
 ///   place or the cover; an edit made while an export has the project says
@@ -260,6 +262,7 @@ enum ScreenBench {
             case "enlarged": await enlarged(model, hands)
             case "access": await access(model)
             case "notice": await notice(model)
+            case "cover": await cover(model)
             case "importing": await importing(model, hands)
             case "twins": await twins(model)
             case "again": await again(model, hands)
@@ -1496,6 +1499,63 @@ enum ScreenBench {
         else { return [] }
         let folder = URL(filePath: project.path).appending(path: "Resources")
         return Set((try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? [])
+    }
+
+    private static func cover(_ model: EditorModel) async {
+        _ = find { $0.accessibilityLabel == "Cover" }?.accessibilityActivate()
+        await nap(1.5)
+        let save = find { $0.accessibilityLabel == "Save this frame" }
+        expect(covered && save != nil, "the Cover sheet is open")
+        let shows = { (text: String?) in text != nil && find { $0.accessibilityLabel == text } != nil }
+
+        Spoken.last = nil
+        model.clearNotice()
+        _ = save?.accessibilityActivate()
+        expect(Spoken.last == nil, "nothing is said before it is saved: \(Spoken.last ?? "nothing")")
+        await nap(0.5)
+        expect(model.cover() != nil && Spoken.last == "Cover saved", "then VoiceOver hears it is")
+        expect(shows("Cover saved"), "and the sheet shows it")
+        await picture("cover-saved")
+        expect(!shows("Cover saved"), "for a moment")
+
+        // A file that is no picture is refused.
+        let bad = URL.temporaryDirectory.appending(path: "no picture.jpg")
+        try? Data("no picture".utf8).write(to: bad)
+        Spoken.last = nil
+        model.setCoverImage(bad)
+        expect(Spoken.last == nil, "nothing is said before a picture is refused: \(Spoken.last ?? "nothing")")
+        await nap(1)
+        expect(Spoken.last != nil && Spoken.last != "Cover saved", "then why: \(Spoken.last ?? "nothing")")
+        expect(shows(Spoken.last), "and the sheet shows it")
+        try? FileManager.default.removeItem(at: bad)
+        await nap(3)
+
+        // One that does not load, as from iCloud with no network.
+        Spoken.last = nil
+        model.bring(.file(URL.temporaryDirectory.appending(path: "gone.jpg"))) { model.setCoverImage($0) }
+        await nap(0.5)
+        expect(Spoken.last != nil && Spoken.last != "Cover saved", "one that does not load says why: \(Spoken.last ?? "nothing")")
+        expect(shows(Spoken.last), "and the sheet shows it")
+        await picture("cover-refused")
+
+        let pages = views(UISegmentedControl.self, in: top?.view).first
+        pages?.selectedSegmentIndex = 1
+        pages?.sendActions(for: .valueChanged)
+        await nap(0.5)
+        let waits = { views(UIActivityIndicatorView.self, in: top?.view).contains { $0.isAnimating } }
+        expect(!waits(), "the Picture page waits for nothing")
+        model.beginImport()
+        await nap(1)
+        expect(waits(), "it shows that a picture is coming in")
+        await picture("cover-wait")
+        model.endImport()
+        await nap(0.5)
+        expect(!waits(), "until it is in")
+        model.bring(.file(photo("cover", hue: 0.3))) { model.setCoverImage($0) }
+        await nap(1.5)
+        if case .picture = model.cover() {} else { expect(false, "the picture is the cover") }
+        expect(shows("Cover saved"), "and the sheet shows that it is saved")
+        await picture("cover-picture")
     }
 
     private static func importing(_ model: EditorModel, _ hands: Hands) async {

@@ -203,6 +203,7 @@ pub fn download_speech_model_of(
     fraction: &dyn Fn(f32),
     packing: &dyn Fn(),
 ) -> Result<(), FfiError> {
+    crate::home::measure_free_room();
     model_of(id)?
         .download(&home.models(), cancelled, fraction, packing)
         .map_err(refused)

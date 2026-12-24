@@ -803,3 +803,34 @@ fn a_model_on_its_way_for_another_project_is_waited_for() {
         assert_eq!(std::fs::read(dir.join(file)).unwrap(), b"in");
     }
 }
+
+/// A home on a small disk, named by `CUTLASS_SMALL_DISK` (one of 20 MB:
+/// `hdiutil create -size 20m -fs APFS -volname small small.dmg`): every
+/// kind of model is refused before a byte of it is asked for.
+#[cfg(target_vendor = "apple")]
+#[test]
+#[ignore = "needs a small disk"]
+fn a_model_too_large_for_the_phone_is_refused_before_it_downloads() {
+    let Some(disk) = std::env::var_os("CUTLASS_SMALL_DISK") else {
+        return;
+    };
+    let home = Home::at(Path::new(&disk).join("home")).unwrap();
+    let go = || false;
+    let none = |part: f32| assert!(part <= 0.0, "{part} came in");
+    let refusals = [
+        crate::download_speech_model_of(
+            &home,
+            cutlass_speech::model::PARAKEET.id,
+            &go,
+            &none,
+            &|| {},
+        ),
+        crate::download_ai_model(&home, cutlass_ai::AiModel::Depth, &go, &none),
+        crate::download_voice_model(&home, u64::MAX, &go, &none),
+        download_pick_models(&home, PhonePickFeature::AutoRemoval, &go, &none),
+    ];
+    for refusal in refusals {
+        let said = refusal.unwrap_err().to_string();
+        assert!(said.contains("not enough free space"), "{said}");
+    }
+}

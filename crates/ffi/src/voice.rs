@@ -111,6 +111,7 @@ pub fn download_voice_model(
     fraction: &dyn Fn(f32),
 ) -> Result<(), FfiError> {
     fits(memory)?;
+    crate::home::measure_free_room();
     catalog::download(&home.models(), cancelled, fraction).map_err(refused)
 }
 

@@ -142,6 +142,13 @@ fn byte(value: f32) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
+/// Have model downloads ask the phone how much room it has before they
+/// start, where the phone can say.
+pub(crate) fn measure_free_room() {
+    #[cfg(target_vendor = "apple")]
+    cutlass_download::measure_room_with(cutlass_platform_apple::free_room);
+}
+
 /// How long ago a project saved at `modified_ms` was edited, as its card
 /// says it at `now_ms`, both milliseconds since 1970.
 #[must_use]

@@ -265,6 +265,7 @@ pub fn download_pick_models(
     cancelled: &dyn Fn() -> bool,
     fraction: &dyn Fn(f32),
 ) -> Result<(), FfiError> {
+    crate::home::measure_free_room();
     let models = home.models();
     let missing: Vec<_> = feature
         .models()

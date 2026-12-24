@@ -80,6 +80,7 @@ pub fn download_ai_model(
     cancelled: &dyn Fn() -> bool,
     fraction: &dyn Fn(f32),
 ) -> Result<(), FfiError> {
+    crate::home::measure_free_room();
     model
         .fetch(&home.models(), cancelled, fraction)
         .map_err(refused)

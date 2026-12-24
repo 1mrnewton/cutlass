@@ -74,7 +74,9 @@ struct MediaBrowser: View {
 
     var body: some View {
         ZStack {
+            // Out of VoiceOver's reach while the previewer covers it.
             browser
+                .accessibilityHidden(previewing != nil)
             if let previewing {
                 MediaPreview(
                     items: library.items, first: previewing,

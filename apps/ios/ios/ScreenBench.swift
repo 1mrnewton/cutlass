@@ -278,6 +278,7 @@ enum ScreenBench {
             case "speech": await speech()
             case "speechrefused": await speechRefused()
             case "previewer": await previewer()
+            case "browser": await browser()
             case "swatches": await swatches(hands)
             case "length": await animationLength(model, hands)
             case "arrived": await arrived(model)
@@ -747,6 +748,36 @@ enum ScreenBench {
         for _ in 0..<40 { handle("Start")?.accessibilityDecrement(); await nap(0.05) }
         await nap(0.5)
         expect(kept?.startUs == 0, "and at the video's beginning")
+    }
+
+    // MARK: The media browser under the previewer
+
+    private static func browser() async {
+        guard PHAsset.fetchAssets(with: .image, options: nil).count > 0, var shown = top?.window.rootViewController
+        else { return expect(false, "a photo in the photo library") }
+        while let next = shown.presentedViewController { shown = next }
+        shown.present(
+            UIHostingController(rootView: MediaBrowser(add: { _ in }, close: {}, useSystemPicker: {})), animated: false)
+        await nap(3)
+        let tiles = {
+            all { $0.accessibilityCustomActions?.contains { $0.name == "Preview" } == true }.count
+        }
+        let files = { find { $0.accessibilityLabel == "Files" } != nil }
+        expect(tiles() > 0 && files(), "the grid's \(tiles()) tiles and Files are there")
+        guard let first = find({ $0.accessibilityCustomActions?.contains { $0.name == "Preview" } == true })?
+            .accessibilityLabel
+        else { return }
+        act("Preview", on: first)
+        await nap(2)
+        dump()
+        expect(find { $0.accessibilityLabel == "Pick" } != nil, "the previewer is open")
+        expect(tiles() == 0, "no tile is behind it: \(tiles())")
+        expect(!files(), "nor Files")
+        expect(all { $0.accessibilityLabel == "Close" }.count == 1, "the one Close is the previewer's")
+        await picture("browser")
+        _ = find { $0.accessibilityLabel == "Close" }?.accessibilityActivate()
+        await nap(2)
+        expect(tiles() > 0 && files(), "closed, the grid is there again: \(tiles()) tiles")
     }
 
     // MARK: Colors and an animation's length
@@ -1702,6 +1733,10 @@ enum ScreenBench {
             say("  [\(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height))] "
                 + "\(element.accessibilityLabel ?? "-") = \(element.accessibilityValue ?? "-") \(traits) \(actions)")
         }
+    }
+
+    private static func all(_ matches: (NSObject) -> Bool) -> [NSObject] {
+        top.map { elements($0.view).filter(matches) } ?? []
     }
 
     static func find(_ matches: (NSObject) -> Bool) -> NSObject? {

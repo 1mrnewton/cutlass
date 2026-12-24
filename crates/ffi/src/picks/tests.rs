@@ -825,6 +825,13 @@ fn a_model_too_large_for_the_phone_is_refused_before_it_downloads() {
             &none,
             &|| {},
         ),
+        crate::download_speech_model_of(
+            &home,
+            cutlass_speech::model::WHISPER.id,
+            &go,
+            &none,
+            &|| {},
+        ),
         crate::download_ai_model(&home, cutlass_ai::AiModel::Depth, &go, &none),
         crate::download_voice_model(&home, u64::MAX, &go, &none),
         download_pick_models(&home, PhonePickFeature::AutoRemoval, &go, &none),
@@ -832,5 +839,38 @@ fn a_model_too_large_for_the_phone_is_refused_before_it_downloads() {
     for refusal in refusals {
         let said = refusal.unwrap_err().to_string();
         assert!(said.contains("not enough free space"), "{said}");
+    }
+}
+
+/// AI remove on a phone with 800 MB free and none of its models: the 578
+/// MB of all three do not fit with as much again to spare, so it is refused
+/// before a byte is asked for. Asked model by model, the first two (197 MB)
+/// came in and the third was refused.
+#[cfg(target_vendor = "apple")]
+#[test]
+fn a_tool_whose_models_do_not_all_fit_is_refused_before_its_first() {
+    let temp = Temp::new();
+    let home = Home::at(temp.path.join(crate::home::ROOM_800_MB).join("home")).unwrap();
+    let feature = PhonePickFeature::AiRemove;
+    let all: u64 = feature
+        .models()
+        .iter()
+        .flat_map(|model| model.downloads())
+        .map(|file| file.bytes)
+        .sum();
+    assert_eq!(all, 578_065_010);
+    // Were a model let in, stopping at once keeps the test off the net.
+    let none = |part: f32| assert!(part <= 0.0, "{part} came in");
+    let said = download_pick_models(&home, feature, &|| true, &none)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        said.contains(
+            "there is not enough free space: the download needs 1.15 GB and 800 MB is free"
+        ),
+        "{said}"
+    );
+    for model in feature.models() {
+        assert!(!home.models().join(model.folder()).exists());
     }
 }

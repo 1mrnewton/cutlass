@@ -273,6 +273,13 @@ pub fn download_pick_models(
         .map(|model| (*model, model.bytes_to_fetch(&models)))
         .filter(|(_, bytes)| *bytes > 0)
         .collect();
+    // Every model the tool lacks or none: asked model by model, the first
+    // came in before a later one was refused.
+    cutlass_download::room_for(
+        missing.iter().flat_map(|(model, _)| model.downloads()),
+        &models,
+    )
+    .map_err(refused)?;
     let total: u64 = missing.iter().map(|(_, bytes)| bytes).sum::<u64>().max(1);
     let mut before = 0_u64;
     for (model, bytes) in missing {

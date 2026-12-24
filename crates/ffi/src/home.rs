@@ -146,7 +146,28 @@ fn byte(value: f32) -> u8 {
 /// start, where the phone can say.
 pub(crate) fn measure_free_room() {
     #[cfg(target_vendor = "apple")]
-    cutlass_download::measure_room_with(cutlass_platform_apple::free_room);
+    cutlass_download::measure_room_with(free_room);
+}
+
+#[cfg(all(target_vendor = "apple", not(test)))]
+use cutlass_platform_apple::free_room;
+
+/// The folder name under which a test's home is on a phone with 800 MB
+/// free.
+#[cfg(all(target_vendor = "apple", test))]
+pub(crate) const ROOM_800_MB: &str = "phone-with-800-mb-free";
+
+/// The phone's own answer, but for a home under [`ROOM_800_MB`].
+#[cfg(all(target_vendor = "apple", test))]
+fn free_room(folder: &std::path::Path) -> Option<u64> {
+    if folder
+        .components()
+        .any(|part| part.as_os_str() == ROOM_800_MB)
+    {
+        Some(800_000_000)
+    } else {
+        cutlass_platform_apple::free_room(folder)
+    }
 }
 
 /// How long ago a project saved at `modified_ms` was edited, as its card

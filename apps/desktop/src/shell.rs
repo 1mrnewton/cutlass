@@ -1668,7 +1668,11 @@ impl Shell {
                 ShellError::Unavailable("the clip has no colour work to keep".to_owned())
             })?;
         self.saved_grades.push(grade);
-        self.write_grades()?;
+        // A preset that was not written is not in the list either.
+        if let Err(error) = self.write_grades() {
+            self.saved_grades.pop();
+            return Err(error);
+        }
         self.set_notice(format!("Saved {name}"));
         Ok(())
     }
@@ -1703,8 +1707,13 @@ impl Shell {
         if index >= self.saved_grades.len() {
             return Err(ShellError::Unavailable("no such preset".to_owned()));
         }
-        self.saved_grades.remove(index);
-        self.write_grades()
+        let grade = self.saved_grades.remove(index);
+        // One that is still in the file stays in the list.
+        let written = self.write_grades();
+        if written.is_err() {
+            self.saved_grades.insert(index, grade);
+        }
+        written
     }
 
     /// Give the selected clip colour preset `index`'s colour work in place
@@ -21071,6 +21080,19 @@ mod tests {
         let mut after = shell();
         after.keep_grades_file(file.clone());
         assert_eq!(after.saved_grades().len(), 2);
+
+        // The file reads and the write beside it cannot be made: the list
+        // shows no preset that was not saved and hides none still kept.
+        let taken = file.with_file_name(".colour.json.saving");
+        std::fs::create_dir_all(&taken).unwrap();
+        let refused = closed.save_grade_preset().unwrap_err().to_string();
+        assert!(refused.contains("were not saved"), "{refused}");
+        assert_eq!(closed.saved_grades().len(), 2);
+        assert!(closed.delete_grade_preset(0).is_err());
+        assert_eq!(closed.saved_grades().len(), 2);
+        std::fs::remove_dir(&taken).unwrap();
+        closed.save_grade_preset().unwrap();
+        assert_eq!(closed.notice(), "Saved Preset 3");
     }
 
     #[test]

@@ -964,6 +964,15 @@ inspector-matte-luma = Яркость
 # en: d3ad9492
 inspector-matte-invert = Инвертировать
 
+# en: 28e7c188
+inspector-edge-corners = Углы
+
+# en: 578d3950
+inspector-edge-border = Рамка
+
+# en: 8cd3f767
+inspector-edge-border-color = Цвет рамки
+
 # en: a76f4d3d
 inspector-backdrop-color = Цвет
 

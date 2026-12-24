@@ -962,6 +962,15 @@ inspector-matte-luma = लूमा
 # en: d3ad9492
 inspector-matte-invert = इनवर्ट करें
 
+# en: 28e7c188
+inspector-edge-corners = कोने
+
+# en: 578d3950
+inspector-edge-border = बॉर्डर
+
+# en: 8cd3f767
+inspector-edge-border-color = बॉर्डर का रंग
+
 # en: a76f4d3d
 inspector-backdrop-color = रंग
 

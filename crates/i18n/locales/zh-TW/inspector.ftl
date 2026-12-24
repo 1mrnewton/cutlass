@@ -955,6 +955,15 @@ inspector-matte-luma = 亮度
 # en: d3ad9492
 inspector-matte-invert = 反轉
 
+# en: 28e7c188
+inspector-edge-corners = 圓角
+
+# en: 578d3950
+inspector-edge-border = 邊框
+
+# en: 8cd3f767
+inspector-edge-border-color = 邊框顏色
+
 # en: a76f4d3d
 inspector-backdrop-color = 顏色
 

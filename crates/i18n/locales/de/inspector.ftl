@@ -958,6 +958,15 @@ inspector-matte-luma = Luma
 # en: d3ad9492
 inspector-matte-invert = Umkehren
 
+# en: 28e7c188
+inspector-edge-corners = Ecken
+
+# en: 578d3950
+inspector-edge-border = Rand
+
+# en: 8cd3f767
+inspector-edge-border-color = Randfarbe
+
 # en: a76f4d3d
 inspector-backdrop-color = Farbe
 

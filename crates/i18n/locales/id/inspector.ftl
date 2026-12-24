@@ -958,6 +958,15 @@ inspector-matte-luma = Luma
 # en: d3ad9492
 inspector-matte-invert = Balikkan
 
+# en: 28e7c188
+inspector-edge-corners = Sudut
+
+# en: 578d3950
+inspector-edge-border = Bingkai
+
+# en: 8cd3f767
+inspector-edge-border-color = Warna bingkai
+
 # en: a76f4d3d
 inspector-backdrop-color = Warna
 

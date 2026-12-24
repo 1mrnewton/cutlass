@@ -958,6 +958,15 @@ inspector-matte-luma = Luma
 # en: d3ad9492
 inspector-matte-invert = Inverser
 
+# en: 28e7c188
+inspector-edge-corners = Coins
+
+# en: 578d3950
+inspector-edge-border = Bordure
+
+# en: 8cd3f767
+inspector-edge-border-color = Coul. bordure
+
 # en: a76f4d3d
 inspector-backdrop-color = Couleur
 

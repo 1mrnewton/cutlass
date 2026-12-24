@@ -958,6 +958,15 @@ inspector-matte-luma = Luma
 # en: d3ad9492
 inspector-matte-invert = Inverter
 
+# en: 28e7c188
+inspector-edge-corners = Cantos
+
+# en: 578d3950
+inspector-edge-border = Borda
+
+# en: 8cd3f767
+inspector-edge-border-color = Cor da borda
+
 # en: a76f4d3d
 inspector-backdrop-color = Cor
 

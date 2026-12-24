@@ -978,6 +978,15 @@ inspector-matte-luma = لوما
 # en: d3ad9492
 inspector-matte-invert = عكس
 
+# en: 28e7c188
+inspector-edge-corners = الزوايا
+
+# en: 578d3950
+inspector-edge-border = الحدود
+
+# en: 8cd3f767
+inspector-edge-border-color = لون الحدود
+
 # en: a76f4d3d
 inspector-backdrop-color = اللون
 

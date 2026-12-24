@@ -787,6 +787,18 @@ inspector-matte-luma = Luma
 # where it showed. A command, a verb.
 inspector-matte-invert = Invert
 
+## A clip's rounded corners and the line around it: rows of the part inspector-position-size
+
+# A row's name: how far the corners of a video, photo or compound clip are rounded, in
+# pixels. A noun in the plural. The names of rows have room for about 14 letters.
+inspector-edge-corners = Corners
+# A row's name: how wide the line around the clip is, in pixels; at 0 there is none. A
+# noun. Room for about 14 letters.
+inspector-edge-border = Border
+# A row's name, beside a small field with a color: the color of that line. Use the word of
+# inspector-edge-border. Room for about 14 letters.
+inspector-edge-border-color = Border color
+
 ## The drawn backgrounds, in the part inspector-canvas
 
 # The first of two choices side by side at the top of the part inspector-canvas: one plain

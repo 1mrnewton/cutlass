@@ -955,6 +955,15 @@ inspector-matte-luma = ルミナンス
 # en: d3ad9492
 inspector-matte-invert = 反転
 
+# en: 28e7c188
+inspector-edge-corners = 角の丸み
+
+# en: 578d3950
+inspector-edge-border = 枠線
+
+# en: 8cd3f767
+inspector-edge-border-color = 枠線の色
+
 # en: a76f4d3d
 inspector-backdrop-color = 色
 

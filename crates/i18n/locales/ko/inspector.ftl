@@ -955,6 +955,15 @@ inspector-matte-luma = 루마
 # en: d3ad9492
 inspector-matte-invert = 반전
 
+# en: 28e7c188
+inspector-edge-corners = 모서리
+
+# en: 578d3950
+inspector-edge-border = 테두리
+
+# en: 8cd3f767
+inspector-edge-border-color = 테두리 색상
+
 # en: a76f4d3d
 inspector-backdrop-color = 색상
 

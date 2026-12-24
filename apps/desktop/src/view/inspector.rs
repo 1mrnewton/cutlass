@@ -3204,7 +3204,10 @@ fn font_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspecti
                     .icon("search")
                     .focus()
                     .show(ui);
-                if ui.add(ui::Choice::new(false, "Add font file…").wide()).clicked() {
+                if ui
+                    .add(ui::Choice::new(false, "Add font file…").wide())
+                    .clicked()
+                {
                     add = true;
                     ui.close();
                 }

@@ -41,6 +41,22 @@ impl MaterialAudio {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MaterialAudioFade {
+    #[serde(default)]
+    pub id: MaterialId,
+    #[serde(default, rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub fade_type: i32,
+    #[serde(default)]
+    pub fade_in_duration: Micros,
+    #[serde(default)]
+    pub fade_out_duration: Micros,
+    #[serde(flatten, default)]
+    pub rest: Map<String, Value>,
+}
+
 #[cfg(test)]
 mod name_tests {
     use super::*;
@@ -58,20 +74,4 @@ mod name_tests {
         let back: MaterialAudio = serde_json::from_value(json).unwrap();
         assert_eq!(back.name(), Some("Talk voice"));
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct MaterialAudioFade {
-    #[serde(default)]
-    pub id: MaterialId,
-    #[serde(default, rename = "type")]
-    pub kind: String,
-    #[serde(default)]
-    pub fade_type: i32,
-    #[serde(default)]
-    pub fade_in_duration: Micros,
-    #[serde(default)]
-    pub fade_out_duration: Micros,
-    #[serde(flatten, default)]
-    pub rest: Map<String, Value>,
 }

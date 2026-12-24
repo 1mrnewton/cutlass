@@ -1283,7 +1283,7 @@ pub(crate) fn inverse_depth(
     if transform.space.is_none() {
         // Drawn flat: on the canvas plane, as far as the camera stands.
         let away = Camera::of(at, canvas).at[2] - clip.space.z * f64::from(canvas.0) / 2.0;
-        return (away > 0.0).then(|| [0.0, 0.0, 1.0 / away]);
+        return (away > 0.0).then_some([0.0, 0.0, 1.0 / away]);
     }
     // The picture's size only moves its pivot, so the plane, a little.
     let picture = match draft.materials.get(segment.material_id.as_str()) {

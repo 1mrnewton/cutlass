@@ -15613,6 +15613,7 @@ mod tests {
         let (decoders, encoders) = crate::register_codecs();
         let mut shell = Shell::new(decoders, encoders, Settings::default());
         shell.open_folder(&temp).unwrap();
+        shell.hold_notices_for_test();
         let mut view = ViewState::new();
         let picture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../crates/engine/fixtures/pattern.png");

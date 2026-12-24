@@ -148,9 +148,9 @@ impl Search {
                     let ending: Vec<char> = ending.chars().collect();
                     let one = word.strip_suffix(ending.as_slice())?;
                     (one.len() >= 3)
-                            .then(|| word_cost(one, &name, others, groups, &mut typed))?
-                            // Only a whole word is the one the plural is of.
-                            .filter(|cost| cost % 2 == 0)
+                        .then(|| word_cost(one, &name, others, groups, &mut typed))?
+                        // Only a whole word is the one the plural is of.
+                        .filter(|cost| cost % 2 == 0)
                 })
             })?;
         }

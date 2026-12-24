@@ -1133,7 +1133,7 @@ fn evaluated_frame<D: Device>(input: FrameInputs<'_, D>) -> Result<Evaluated, Ex
     let picture = match renderer {
         Some(renderer) => {
             // A frame with work counted in pixels (a grain, a sharpening,
-            // a recipe effect) is drawn at the canvas's size and its pixels
+            // outlines) is drawn at the canvas's size and its pixels
             // repeated, so it looks as the preview and a canvas sized
             // export show it. Which a frame is shows only in its layers,
             // and titles are laid out for the size chosen, so the choice

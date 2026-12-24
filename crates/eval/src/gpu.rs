@@ -657,11 +657,13 @@ impl GpuSource {
             | Self::Defocus(_)
             | Self::MoveBlur(_)
             | Self::Vector(_) => false,
-            // Recipe blocks count grains, edges and scratches in pixels,
-            // and the stand-ins, the relighting and the retouching have
-            // not been measured at another size.
-            Self::Effect(..)
-            | Self::BodyEffect { .. }
+            // A recipe effect is as its steps are: most are sized in shares
+            // of the frame, a few count grains, outlines and scratches in
+            // pixels.
+            Self::Effect(steps, _) => steps.iter().any(Step::works_in_pixels),
+            // The body effects, the glass, the stand-ins, the relighting
+            // and the retouching have not been measured at another size.
+            Self::BodyEffect { .. }
             | Self::Glass { .. }
             | Self::Package(_)
             | Self::Relight { .. }
@@ -672,14 +674,18 @@ impl GpuSource {
                 .any(cutlass_effects::ColourPass::works_in_pixels),
             Self::Nested(layers) | Self::Erase(layers) => layers.works_in_pixels(),
             Self::Blend { layers, .. } | Self::Matte { layers, .. } => layers.works_in_pixels(),
-            // A recipe transition runs each side through recipe blocks.
+            // A recipe transition is as its steps and its swap are at
+            // this moment; the built-in ones move, mix and wipe by shares.
             Self::Transition {
                 kind,
+                t,
                 outgoing,
                 incoming,
-                ..
             } => {
-                kind.recipe().is_some() || outgoing.works_in_pixels() || incoming.works_in_pixels()
+                kind.recipe()
+                    .is_some_and(|recipe| recipe.at(*t).works_in_pixels())
+                    || outgoing.works_in_pixels()
+                    || incoming.works_in_pixels()
             }
         }
     }

@@ -142,21 +142,6 @@ fn compound(child: Draft) -> Draft {
     draft
 }
 
-/// `draft` under the blur effect.
-fn blurred(mut draft: Draft) -> Draft {
-    draft.materials.video_effects.push(MaterialVideoEffect {
-        id: "fx".into(),
-        effect_id: "recipe/blur".to_owned(),
-        ..MaterialVideoEffect::default()
-    });
-    let mut row = Track::main("effects");
-    row.kind = TrackType::Effect;
-    row.segments
-        .push(Segment::new("fx", "fx", TimeRange::new(0, SPAN)));
-    draft.tracks.insert(0, row);
-    draft
-}
-
 /// The first picture of `draft` exported `short_side` pixels high.
 fn picture(draft: &Draft, short_side: u32, renderer: Option<&Renderer>) -> Vec<u8> {
     picture_at(draft, short_side, renderer, CANVAS)
@@ -169,7 +154,7 @@ fn picture_at(
     renderer: Option<&Renderer>,
     canvas: (u32, u32),
 ) -> Vec<u8> {
-    let mut frames = exported(draft, short_side, renderer, 1, canvas);
+    let mut frames = exported(draft, short_side, renderer, 1, canvas, 0);
     frames.remove(0)
 }
 
@@ -180,7 +165,7 @@ fn pictures(
     renderer: Option<&Renderer>,
     count: usize,
 ) -> Vec<Vec<u8>> {
-    exported(draft, short_side, renderer, count, CANVAS)
+    exported(draft, short_side, renderer, count, CANVAS, 0)
 }
 
 fn exported(
@@ -189,6 +174,7 @@ fn exported(
     renderer: Option<&Renderer>,
     count: usize,
     canvas: (u32, u32),
+    start: i64,
 ) -> Vec<Vec<u8>> {
     let factory = super::tests::factory();
     let mut mux = MuxDraft::new(
@@ -204,7 +190,7 @@ fn exported(
             draft,
             device: &mut SoftwareDevice::new(),
             request: &ExportRequest {
-                range: TimeRange::new(0, 33_334 * frames - (frames - 1)),
+                range: TimeRange::new(start, 33_334 * frames - (frames - 1)),
                 short_side,
                 codec: CodecId::Gif,
                 bitrate: 2_000_000,
@@ -358,16 +344,17 @@ fn under(mut draft: Draft, name: &str) -> Draft {
 
 /// Work counted in pixels looks one way at the canvas's size and another
 /// with more pixels: a grain half the size and half as strong, a
-/// sharpening a quarter as strong. A frame with any is the canvas's own
-/// picture with its pixels repeated, so the larger file shows what the
-/// preview and a canvas sized export show.
+/// sharpening a quarter as strong, an outline half as thick. A frame with
+/// any is the canvas's own picture with its pixels repeated, so the larger
+/// file shows what the preview and a canvas sized export show. Of the
+/// recipe blocks only the grain, the outlines and the reveal grain by
+/// grain are such work.
 #[test]
 fn work_counted_in_pixels_looks_the_same_in_a_larger_export() {
     let Some(renderer) = gpu() else { return };
     let file = Photo::new("pixels", 3);
     let plain = photo(&file);
     let cases = [
-        ("blur", blurred(plain.clone())),
         ("sharpen", adjusted(plain.clone(), "sharpen", 1.0)),
         ("grain", adjusted(plain.clone(), "particle", 1.0)),
         ("film grain", under(plain.clone(), "film-grain")),
@@ -414,7 +401,8 @@ fn colour_work_a_pixel_at_a_time_keeps_a_larger_exports_detail() {
 }
 
 /// Where such work starts and stops within one export, each frame is drawn
-/// its own way: the frames around it keep their detail.
+/// its own way: the frames around it keep their detail. Only a frame
+/// under a grain, a sharpening or outlines pays this.
 #[test]
 fn only_the_frames_with_work_counted_in_pixels_repeat_theirs() {
     let Some(renderer) = gpu() else { return };
@@ -465,4 +453,110 @@ fn without_a_gpu_a_larger_export_repeats_the_canvas() {
         scale_rgba(CANVAS.0, CANVAS.1, &small, LARGE.0, LARGE.1).expect("grown")
     );
     assert!(repeated(&large));
+}
+
+/// The photo for `micros` from `start`, as the clip `id`.
+fn shown(draft: &mut Draft, file: &Photo, id: &str, start: i64, micros: i64) {
+    let mut video = MaterialVideo::new(id);
+    video.path = file.0.display().to_string();
+    draft.materials.videos.push(video);
+    let mut segment = Segment::new(id, id, TimeRange::new(start, micros));
+    segment.source_range = Some(TimeRange::new(0, micros));
+    draft.tracks[0].segments.push(segment);
+}
+
+/// The furthest two pictures at the large size are apart, the two pixels
+/// along each edge left out: a card's edge is a pixel soft.
+fn furthest_inside(a: &[u8], b: &[u8]) -> u8 {
+    let (wide, tall) = (LARGE.0 as usize, LARGE.1 as usize);
+    let mut most = 0;
+    for y in 2..tall - 2 {
+        let row = (y * wide + 2) * 4..((y + 1) * wide - 2) * 4;
+        most = most.max(furthest(&a[row.clone()], &b[row]));
+    }
+    most
+}
+
+/// A recipe transition whose steps are sized in shares of the frame joins
+/// its clips as sharp as they are alone: Photo Slide only places each
+/// picture as a card. Every frame of it has the detail the canvas has no
+/// pixels for, and it starts and ends on the clips as they are.
+#[test]
+fn a_recipe_transition_that_places_its_pictures_keeps_their_detail() {
+    let Some(renderer) = gpu() else { return };
+    let file = Photo::new("slide", 1);
+    let mut draft = canvas("slide");
+    draft.duration = Micros(1_000_000);
+    shown(&mut draft, &file, "first", 0, 500_000);
+    shown(&mut draft, &file, "second", 500_000, 500_000);
+    draft.materials.transitions.push(MaterialTransition {
+        id: "join".into(),
+        effect_id: "cutlass-photo-slide".to_owned(),
+        duration: Micros(400_000),
+        is_overlap: true,
+        ..MaterialTransition::default()
+    });
+    draft.tracks[0].segments[0]
+        .extra_material_refs
+        .push("join".into());
+    let frames = pictures(&draft, LARGE.1, Some(&renderer), 30);
+    let photo = lines(1);
+    let mut moved = 0;
+    for (at, frame) in frames.iter().enumerate() {
+        assert!(
+            !repeated(frame),
+            "frame {at} is the canvas's pixels repeated"
+        );
+        moved += usize::from(furthest_inside(frame, &photo) > 40);
+    }
+    assert!(moved >= 6, "the transition shows on {moved} frames");
+    for at in [0, 29] {
+        let off = furthest(&frames[at], &photo);
+        assert!(off <= 3, "frame {at} is {off} from the photo");
+    }
+    // Around the frames it moves on there is no step in sharpness: each
+    // frame beside one is the photo itself, or moves too.
+    let first = frames
+        .iter()
+        .position(|frame| furthest_inside(frame, &photo) > 40)
+        .expect("a moving frame");
+    let off = furthest_inside(&frames[first - 1], &photo);
+    assert!(
+        off <= 3,
+        "the frame before the move is {off} from the photo"
+    );
+}
+
+/// A recipe effect that colours a pixel at a time, moves the picture or
+/// softens it by a share of the frame keeps a larger export's detail, on
+/// every frame and where it starts and stops.
+#[test]
+fn an_effect_sized_in_shares_of_the_frame_keeps_a_larger_exports_detail() {
+    let Some(renderer) = gpu() else { return };
+    let file = Photo::new("shares", 1);
+    let plain = photo(&file);
+    let bare = picture(&plain, LARGE.1, Some(&renderer));
+    for name in ["invert", "color-cycle", "dutch-angle", "blur", "vignette"] {
+        let large = picture(&under(plain.clone(), name), LARGE.1, Some(&renderer));
+        assert_ne!(large, bare, "{name} changes the picture");
+        assert!(!repeated(&large), "{name}");
+    }
+    // Inverted, every line of the photo is still there, a pixel wide.
+    let inverted: Vec<u8> = lines(1)
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|pixel| [255 - pixel[0], 255 - pixel[1], 255 - pixel[2], 255])
+        .collect();
+    let large = picture(&under(plain.clone(), "invert"), LARGE.1, Some(&renderer));
+    let off = furthest(&large, &inverted);
+    assert!(off <= 3, "{off} from the photo inverted");
+    // Over the second of three frames only: no frame steps down in
+    // sharpness.
+    let mut draft = under(plain, "invert");
+    draft.tracks[0].segments[0].target = TimeRange::new(33_334, 33_333);
+    let frames = pictures(&draft, LARGE.1, Some(&renderer), 3);
+    assert!(furthest(&frames[0], &lines(1)) <= 3, "before the effect");
+    assert!(furthest(&frames[1], &inverted) <= 3, "under the effect");
+    assert!(furthest(&frames[2], &lines(1)) <= 3, "after the effect");
 }

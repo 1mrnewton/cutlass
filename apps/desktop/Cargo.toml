@@ -10,79 +10,79 @@ description = "The desktop editor."
 public-release = ["cutlass-logger/public-release"]
 
 [dependencies]
-cutlass-decode = { path = "../../crates/decode", version = "0.9.2" }
-cutlass-encode = { path = "../../crates/encode", version = "0.9.2" }
-cutlass-editor = { path = "../../crates/editor", version = "0.9.2" }
-cutlass-captions = { path = "../../crates/captions", version = "0.9.2" }
-cutlass-playback = { path = "../../crates/playback", version = "0.9.2" }
-cutlass-export = { path = "../../crates/export", version = "0.9.2" }
-cutlass-effects = { path = "../../crates/effects", version = "0.9.2" }
-cutlass-store = { path = "../../crates/store", version = "0.9.2" }
-cutlass-storage = { path = "../../crates/storage", version = "0.9.2" }
-cutlass-agent-cloud = { path = "../../crates/agent-cloud", version = "0.9.2" }
-cutlass-content = { path = "../../crates/content", version = "0.9.2" }
-cutlass-download = { path = "../../crates/download", version = "0.9.2", features = ["http"] }
-cutlass-session = { path = "../../crates/session", version = "0.9.2" }
-cutlass-eval = { path = "../../crates/eval", version = "0.9.2" }
-cutlass-engine = { path = "../../crates/engine", version = "0.9.2" }
-cutlass-picture = { path = "../../crates/picture", version = "0.9.2" }
-cutlass-audio = { path = "../../crates/audio", version = "0.9.2" }
-cutlass-speech = { path = "../../crates/speech", version = "0.9.2" }
-cutlass-voice = { path = "../../crates/voice", version = "0.9.2" }
-cutlass-transcription = { path = "../../crates/transcription", version = "0.9.2" }
-cutlass-vision = { path = "../../crates/vision", version = "0.9.2" }
-cutlass-picks = { path = "../../crates/picks", version = "0.9.2" }
-cutlass-ai = { path = "../../crates/ai", version = "0.9.2" }
-cutlass-font = { path = "../../crates/font", version = "0.9.2" }
-cutlass-icons = { path = "../../crates/icons", version = "0.9.2" }
-cutlass-agent = { path = "../../crates/agent", version = "0.9.2", features = ["script"] }
-cutlass-settings = { path = "../../crates/settings", version = "0.9.2" }
-cutlass-logger = { path = "../../crates/logger", version = "0.9.2" }
+cutlass-decode = { path = "../../crates/decode", version = "0.10.0" }
+cutlass-encode = { path = "../../crates/encode", version = "0.10.0" }
+cutlass-editor = { path = "../../crates/editor", version = "0.10.0" }
+cutlass-captions = { path = "../../crates/captions", version = "0.10.0" }
+cutlass-playback = { path = "../../crates/playback", version = "0.10.0" }
+cutlass-export = { path = "../../crates/export", version = "0.10.0" }
+cutlass-effects = { path = "../../crates/effects", version = "0.10.0" }
+cutlass-store = { path = "../../crates/store", version = "0.10.0" }
+cutlass-storage = { path = "../../crates/storage", version = "0.10.0" }
+cutlass-agent-cloud = { path = "../../crates/agent-cloud", version = "0.10.0" }
+cutlass-content = { path = "../../crates/content", version = "0.10.0" }
+cutlass-download = { path = "../../crates/download", version = "0.10.0", features = ["http"] }
+cutlass-session = { path = "../../crates/session", version = "0.10.0" }
+cutlass-eval = { path = "../../crates/eval", version = "0.10.0" }
+cutlass-engine = { path = "../../crates/engine", version = "0.10.0" }
+cutlass-picture = { path = "../../crates/picture", version = "0.10.0" }
+cutlass-audio = { path = "../../crates/audio", version = "0.10.0" }
+cutlass-speech = { path = "../../crates/speech", version = "0.10.0" }
+cutlass-voice = { path = "../../crates/voice", version = "0.10.0" }
+cutlass-transcription = { path = "../../crates/transcription", version = "0.10.0" }
+cutlass-vision = { path = "../../crates/vision", version = "0.10.0" }
+cutlass-picks = { path = "../../crates/picks", version = "0.10.0" }
+cutlass-ai = { path = "../../crates/ai", version = "0.10.0" }
+cutlass-font = { path = "../../crates/font", version = "0.10.0" }
+cutlass-icons = { path = "../../crates/icons", version = "0.10.0" }
+cutlass-agent = { path = "../../crates/agent", version = "0.10.0", features = ["script"] }
+cutlass-settings = { path = "../../crates/settings", version = "0.10.0" }
+cutlass-logger = { path = "../../crates/logger", version = "0.10.0" }
 serde_json = "1.0.154"
-cutlass-licenses = { path = "../../crates/licenses", version = "0.9.2" }
-cutlass-renderer-software = { path = "../../crates/renderer-software", version = "0.9.2" }
-cutlass-render = { path = "../../crates/render", version = "0.9.2" }
-cutlass-isobmff = { path = "../../crates/containers/isobmff", version = "0.9.2" }
-cutlass-matroska = { path = "../../crates/containers/matroska", version = "0.9.2" }
-cutlass-mpegts = { path = "../../crates/containers/mpegts", version = "0.9.2" }
-cutlass-avi = { path = "../../crates/containers/avi", version = "0.9.2" }
-cutlass-riff = { path = "../../crates/containers/riff", version = "0.9.2" }
-cutlass-aiff = { path = "../../crates/containers/aiff", version = "0.9.2" }
-cutlass-still = { path = "../../crates/containers/still", version = "0.9.2" }
-cutlass-mp3-container = { path = "../../crates/containers/mp3", version = "0.9.2" }
-cutlass-adts = { path = "../../crates/containers/adts", version = "0.9.2" }
-cutlass-probe = { path = "../../crates/probe", version = "0.9.2" }
-cutlass-ogg = { path = "../../crates/containers/ogg", version = "0.9.2" }
-cutlass-flac-container = { path = "../../crates/containers/flac", version = "0.9.2" }
-cutlass-caf = { path = "../../crates/containers/caf", version = "0.9.2" }
-cutlass-h264 = { path = "../../crates/codecs/h264", version = "0.9.2" }
-cutlass-heic = { path = "../../crates/codecs/heic", version = "0.9.2" }
-cutlass-hevc = { path = "../../crates/codecs/hevc", version = "0.9.2" }
-cutlass-av1 = { path = "../../crates/codecs/av1", version = "0.9.2" }
-cutlass-vp8 = { path = "../../crates/codecs/vp8", version = "0.9.2" }
-cutlass-vp9 = { path = "../../crates/codecs/vp9", version = "0.9.2" }
-cutlass-mpeg4 = { path = "../../crates/codecs/mpeg4", version = "0.9.2" }
-cutlass-mpeg2 = { path = "../../crates/codecs/mpeg2", version = "0.9.2" }
-cutlass-mjpeg = { path = "../../crates/codecs/mjpeg", version = "0.9.2" }
-cutlass-prores = { path = "../../crates/codecs/prores", version = "0.9.2" }
-cutlass-aac = { path = "../../crates/codecs/aac", version = "0.9.2" }
-cutlass-opus = { path = "../../crates/codecs/opus", version = "0.9.2" }
-cutlass-mp3 = { path = "../../crates/codecs/mp3", version = "0.9.2" }
-cutlass-flac = { path = "../../crates/codecs/flac", version = "0.9.2" }
-cutlass-pcm = { path = "../../crates/codecs/pcm", version = "0.9.2" }
-cutlass-vorbis = { path = "../../crates/codecs/vorbis", version = "0.9.2" }
-cutlass-alac = { path = "../../crates/codecs/alac", version = "0.9.2" }
-cutlass-ac3 = { path = "../../crates/codecs/ac3", version = "0.9.2" }
-cutlass-jpeg = { path = "../../crates/codecs/jpeg", version = "0.9.2" }
-cutlass-png = { path = "../../crates/codecs/png", version = "0.9.2" }
-cutlass-webp = { path = "../../crates/codecs/webp", version = "0.9.2" }
-cutlass-gif = { path = "../../crates/codecs/gif", version = "0.9.2" }
-cutlass-fonts = { path = "../../crates/fonts", version = "0.9.2" }
-cutlass-theme = { path = "../../crates/theme", version = "0.9.2" }
-cutlass-backgrounds = { path = "../../crates/backgrounds", version = "0.9.2" }
-cutlass-stickers = { path = "../../crates/stickers", version = "0.9.2" }
-cutlass-text = { path = "../../crates/text", version = "0.9.2" }
-cutlass-update = { path = "../../crates/update", version = "0.9.2" }
+cutlass-licenses = { path = "../../crates/licenses", version = "0.10.0" }
+cutlass-renderer-software = { path = "../../crates/renderer-software", version = "0.10.0" }
+cutlass-render = { path = "../../crates/render", version = "0.10.0" }
+cutlass-isobmff = { path = "../../crates/containers/isobmff", version = "0.10.0" }
+cutlass-matroska = { path = "../../crates/containers/matroska", version = "0.10.0" }
+cutlass-mpegts = { path = "../../crates/containers/mpegts", version = "0.10.0" }
+cutlass-avi = { path = "../../crates/containers/avi", version = "0.10.0" }
+cutlass-riff = { path = "../../crates/containers/riff", version = "0.10.0" }
+cutlass-aiff = { path = "../../crates/containers/aiff", version = "0.10.0" }
+cutlass-still = { path = "../../crates/containers/still", version = "0.10.0" }
+cutlass-mp3-container = { path = "../../crates/containers/mp3", version = "0.10.0" }
+cutlass-adts = { path = "../../crates/containers/adts", version = "0.10.0" }
+cutlass-probe = { path = "../../crates/probe", version = "0.10.0" }
+cutlass-ogg = { path = "../../crates/containers/ogg", version = "0.10.0" }
+cutlass-flac-container = { path = "../../crates/containers/flac", version = "0.10.0" }
+cutlass-caf = { path = "../../crates/containers/caf", version = "0.10.0" }
+cutlass-h264 = { path = "../../crates/codecs/h264", version = "0.10.0" }
+cutlass-heic = { path = "../../crates/codecs/heic", version = "0.10.0" }
+cutlass-hevc = { path = "../../crates/codecs/hevc", version = "0.10.0" }
+cutlass-av1 = { path = "../../crates/codecs/av1", version = "0.10.0" }
+cutlass-vp8 = { path = "../../crates/codecs/vp8", version = "0.10.0" }
+cutlass-vp9 = { path = "../../crates/codecs/vp9", version = "0.10.0" }
+cutlass-mpeg4 = { path = "../../crates/codecs/mpeg4", version = "0.10.0" }
+cutlass-mpeg2 = { path = "../../crates/codecs/mpeg2", version = "0.10.0" }
+cutlass-mjpeg = { path = "../../crates/codecs/mjpeg", version = "0.10.0" }
+cutlass-prores = { path = "../../crates/codecs/prores", version = "0.10.0" }
+cutlass-aac = { path = "../../crates/codecs/aac", version = "0.10.0" }
+cutlass-opus = { path = "../../crates/codecs/opus", version = "0.10.0" }
+cutlass-mp3 = { path = "../../crates/codecs/mp3", version = "0.10.0" }
+cutlass-flac = { path = "../../crates/codecs/flac", version = "0.10.0" }
+cutlass-pcm = { path = "../../crates/codecs/pcm", version = "0.10.0" }
+cutlass-vorbis = { path = "../../crates/codecs/vorbis", version = "0.10.0" }
+cutlass-alac = { path = "../../crates/codecs/alac", version = "0.10.0" }
+cutlass-ac3 = { path = "../../crates/codecs/ac3", version = "0.10.0" }
+cutlass-jpeg = { path = "../../crates/codecs/jpeg", version = "0.10.0" }
+cutlass-png = { path = "../../crates/codecs/png", version = "0.10.0" }
+cutlass-webp = { path = "../../crates/codecs/webp", version = "0.10.0" }
+cutlass-gif = { path = "../../crates/codecs/gif", version = "0.10.0" }
+cutlass-fonts = { path = "../../crates/fonts", version = "0.10.0" }
+cutlass-theme = { path = "../../crates/theme", version = "0.10.0" }
+cutlass-backgrounds = { path = "../../crates/backgrounds", version = "0.10.0" }
+cutlass-stickers = { path = "../../crates/stickers", version = "0.10.0" }
+cutlass-text = { path = "../../crates/text", version = "0.10.0" }
+cutlass-update = { path = "../../crates/update", version = "0.10.0" }
 # Wayland and the portal dialog build with the banned `cc` crate.
 # Linux uses X11 for the window and GTK for the file dialog.
 eframe = { version = "0.37", default-features = false, features = [
@@ -102,22 +102,22 @@ egui-winit = { version = "0.37", default-features = false, features = [
     "bytemuck",
 ] }
 rfd = { version = "0.15", default-features = false, features = ["gtk3"] }
-cutlass-model = { version = "0.9.2", path = "../../crates/model" }
+cutlass-model = { version = "0.10.0", path = "../../crates/model" }
 egui = "0.37"
 # The faces egui draws the window with, which the app already carries:
 # they are also offered for titles, so every system has a face to set
 # text in.
 epaint_default_fonts = { version = "0.37", features = ["monochrome_emoji_fonts"] }
-cutlass-container = { version = "0.9.2", path = "../../crates/container" }
-cutlass-codec = { path = "../../crates/codec", version = "0.9.2" }
+cutlass-container = { version = "0.10.0", path = "../../crates/container" }
+cutlass-codec = { path = "../../crates/codec", version = "0.10.0" }
 ctrlc = { version = "3.5.2", features = ["termination"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-cutlass-platform-apple = { path = "../../crates/platform-apple", version = "0.9.2" }
+cutlass-platform-apple = { path = "../../crates/platform-apple", version = "0.10.0" }
 muda = { version = "0.21.2", default-features = false }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-cutlass-platform-windows = { path = "../../crates/platform-windows", version = "0.9.2" }
+cutlass-platform-windows = { path = "../../crates/platform-windows", version = "0.10.0" }
 
 [lints]
 workspace = true
@@ -126,5 +126,5 @@ workspace = true
 pollster = "1.0"
 egui_kittest = { version = "=0.37.0", features = ["wgpu"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
-cutlass-color = { path = "../../crates/color", version = "0.9.2" }
-cutlass-motion = { path = "../../crates/motion", version = "0.9.2" }
+cutlass-color = { path = "../../crates/color", version = "0.10.0" }
+cutlass-motion = { path = "../../crates/motion", version = "0.10.0" }

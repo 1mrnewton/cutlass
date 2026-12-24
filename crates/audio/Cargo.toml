@@ -7,8 +7,8 @@ license.workspace = true
 description = "PCM resample, stretch, fades, the limiter, and speech enhancement on the on-device engine."
 
 [dependencies]
-cutlass-codec = { path = "../codec", version = "0.9.2" }
-cutlass-ml = { path = "../ml", version = "0.9.2" }
+cutlass-codec = { path = "../codec", version = "0.10.0" }
+cutlass-ml = { path = "../ml", version = "0.10.0" }
 rustfft = "6.4.1"
 
 [[bench]]

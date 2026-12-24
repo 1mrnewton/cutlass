@@ -7,7 +7,7 @@ license.workspace = true
 description = "The CPU device."
 
 [dependencies]
-cutlass-gpu = { path = "../gpu", version = "0.9.2" }
+cutlass-gpu = { path = "../gpu", version = "0.10.0" }
 
 [lints]
 workspace = true

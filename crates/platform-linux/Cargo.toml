@@ -7,7 +7,7 @@ license.workspace = true
 description = "The ALSA preview queue."
 
 [dependencies]
-cutlass-audio-stream = { path = "../audio-stream", version = "0.9.2" }
+cutlass-audio-stream = { path = "../audio-stream", version = "0.10.0" }
 
 # Cargo cannot mix `workspace = true` with one overridden lint, and `forbid`
 # cannot be allowed in a module. These are the workspace lints with

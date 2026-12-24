@@ -7,7 +7,7 @@ license.workspace = true
 description = "Demux and mux traits."
 
 [dependencies]
-cutlass-codec = { path = "../codec", version = "0.9.2" }
+cutlass-codec = { path = "../codec", version = "0.10.0" }
 
 [lints]
 workspace = true

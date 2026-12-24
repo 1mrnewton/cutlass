@@ -915,6 +915,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_timeline_rows(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_timing_written(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_tool_bar(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_transition_categories(
@@ -2512,6 +2514,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_timeline_rows(`lanes`: RustBuffer.ByValue,`focus`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_timing_written(`atMostMs`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
     external fun uniffi_cutlass_ffi_bindings_fn_func_tool_bar(`bar`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_transition_categories(uniffi_out_err: UniffiRustCallStatus, 
@@ -2944,6 +2948,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_timeline_rows() and 0xFFFF) != 35858) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_timing_written() and 0xFFFF) != 50890) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_tool_bar() and 0xFFFF) != 18374) {
@@ -28415,6 +28422,27 @@ public object FfiConverterSequenceTypePickFeature: FfiConverterRustBuffer<List<P
         
         FfiConverterSequenceTypeLane.lower(`lanes`),
         FfiConverterOptionalTypeRowGroup.lower(`focus`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Wait until the timing lines Rust has handed to the log so far are in
+         * it, `at_most_ms` milliseconds at most. A thread of its own writes them,
+         * so a call that found a report due comes back before its lines: a
+         * benchmark that sums them from the log file asks this after the call and
+         * before it reads. False when the time ran out or a report was dropped,
+         * and the lines in the file are then not all there were.
+         *
+         * Waits, so never from the main thread.
+         */ fun `timingWritten`(`atMostMs`: kotlin.UInt): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_timing_written(
+    
+        
+        FfiConverterUInt.lower(`atMostMs`),_status)
 }
     )
     }

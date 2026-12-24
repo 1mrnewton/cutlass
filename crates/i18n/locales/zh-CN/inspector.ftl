@@ -1093,6 +1093,18 @@ inspector-voice-model-downloading = 正在下载模型 { $percent }%
 # en: aab2c6ae
 inspector-voice-wait = 请等待当前任务完成。
 
+# en: fb1e6775
+inspector-sync-title = 同步视频和音频
+
+# en: 4db20d51
+inspector-sync-about = 片段会移动，使同一段声音在各片段中同时播放。视频保持原位不动。
+
+# en: 4adf39ba
+inspector-sync-mute = 将视频自带的声音静音
+
+# en: 6ec86481
+inspector-sync-confirm = 同步
+
 # en: eb3e8267
 inspector-reframe = 自动重新构图
 

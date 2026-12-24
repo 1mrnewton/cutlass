@@ -1096,6 +1096,18 @@ inspector-voice-model-downloading = Mengunduh model { $percent }%
 # en: aab2c6ae
 inspector-voice-wait = Tunggu pekerjaan yang sedang berjalan.
 
+# en: fb1e6775
+inspector-sync-title = Sinkronkan video dan audio
+
+# en: 4db20d51
+inspector-sync-about = Klip-klip digeser agar suara yang sama terdengar pada waktu yang sama di setiap klip. Videonya tetap di tempatnya.
+
+# en: 4adf39ba
+inspector-sync-mute = Bisukan suara asli video
+
+# en: 6ec86481
+inspector-sync-confirm = Sinkronkan
+
 # en: eb3e8267
 inspector-reframe = Bingkai ulang otomatis
 

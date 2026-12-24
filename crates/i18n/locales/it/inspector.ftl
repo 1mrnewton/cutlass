@@ -1096,6 +1096,18 @@ inspector-voice-model-downloading = Download del modello: { $percent }%
 # en: aab2c6ae
 inspector-voice-wait = Attendi la fine dell’operazione in corso.
 
+# en: fb1e6775
+inspector-sync-title = Sincronizza video e audio
+
+# en: 4db20d51
+inspector-sync-about = Le clip si spostano in modo che lo stesso suono si senta nello stesso momento in ognuna. Il video resta dov’è.
+
+# en: 4adf39ba
+inspector-sync-mute = Disattiva l’audio del video
+
+# en: 6ec86481
+inspector-sync-confirm = Sincronizza
+
 # en: eb3e8267
 inspector-reframe = Reinquadramento automatico
 

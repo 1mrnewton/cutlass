@@ -1102,6 +1102,18 @@ inspector-voice-model-downloading = Скачивание модели: { $percen
 # en: aab2c6ae
 inspector-voice-wait = Дождитесь конца текущей задачи.
 
+# en: fb1e6775
+inspector-sync-title = Синхронизировать видео и звук
+
+# en: 4db20d51
+inspector-sync-about = Клипы сдвинутся так, чтобы один и тот же звук играл в каждом в одно и то же время. Видео останется на месте.
+
+# en: 4adf39ba
+inspector-sync-mute = Выключить собственный звук видео
+
+# en: 6ec86481
+inspector-sync-confirm = Синхронизировать
+
 # en: eb3e8267
 inspector-reframe = Автокадрирование
 

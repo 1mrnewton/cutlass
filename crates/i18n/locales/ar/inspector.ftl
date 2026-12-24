@@ -1116,6 +1116,18 @@ inspector-voice-model-downloading = جارٍ تنزيل النموذج { $percen
 # en: aab2c6ae
 inspector-voice-wait = انتظر انتهاء العملية الجارية.
 
+# en: fb1e6775
+inspector-sync-title = مزامنة الفيديو والصوت
+
+# en: 4db20d51
+inspector-sync-about = تتحرك المقاطع ليُسمع الصوت نفسه في الوقت نفسه في كل منها. ويبقى الفيديو في مكانه.
+
+# en: 4adf39ba
+inspector-sync-mute = كتم الصوت الأصلي للفيديو
+
+# en: 6ec86481
+inspector-sync-confirm = مزامنة
+
 # en: eb3e8267
 inspector-reframe = إعادة التأطير التلقائية
 

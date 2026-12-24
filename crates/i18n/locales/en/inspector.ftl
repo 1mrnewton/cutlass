@@ -946,6 +946,22 @@ inspector-voice-model-downloading = Downloading the model { $percent }%
 # There is room.
 inspector-voice-wait = Wait for the job that is running.
 
+## The question Sync video and audio asks, in a small dialog over the window, when a separate sound recording is among the picked clips
+
+# The title of that dialog. Use the words of menu-sync, the menu item that opens it.
+inspector-sync-title = Sync video and audio
+# The text of that dialog, over the box to tick: what will happen. Glossary term "clip".
+# The video is the video clip among the picked ones. There is room; the dialog is 420
+# points wide.
+inspector-sync-about = The clips move so the same sound plays at the same time in each. The video stays where it is.
+# A box to tick in that dialog: the sound the camera recorded is silenced, so that only
+# the separate recording is heard. A command. Glossary term "mute"; use the verb of
+# common-mute. One line of about 40 letters.
+inspector-sync-mute = Mute the video's own sound
+# The button that starts, beside common-cancel at the foot of that dialog. A verb, a
+# command, one word: use the verb of inspector-sync-title.
+inspector-sync-confirm = Sync
+
 ## Auto reframe: fits a video into another aspect ratio and keeps its subject in view
 
 # The name of a part of the panel, beside a box to tick that turns it on: cuts a video to

@@ -1093,6 +1093,18 @@ inspector-voice-model-downloading = モデルをダウンロード中 { $percent
 # en: aab2c6ae
 inspector-voice-wait = 実行中の処理が終わるまでお待ちください。
 
+# en: fb1e6775
+inspector-sync-title = ビデオとオーディオを同期
+
+# en: 4db20d51
+inspector-sync-about = 同じ音がどのクリップでも同じタイミングで再生されるように、クリップを移動します。ビデオの位置は変わりません。
+
+# en: 4adf39ba
+inspector-sync-mute = ビデオ自体のオーディオをミュート
+
+# en: 6ec86481
+inspector-sync-confirm = 同期
+
 # en: eb3e8267
 inspector-reframe = 自動リフレーム
 

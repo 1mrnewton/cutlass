@@ -1100,6 +1100,18 @@ inspector-voice-model-downloading = मॉडल डाउनलोड हो �
 # en: aab2c6ae
 inspector-voice-wait = चल रहा काम पूरा होने तक रुकें।
 
+# en: fb1e6775
+inspector-sync-title = वीडियो और ऑडियो सिंक करें
+
+# en: 4db20d51
+inspector-sync-about = क्लिप इस तरह खिसकती हैं कि हर क्लिप में एक ही आवाज़ एक ही समय पर चले। वीडियो अपनी जगह पर रहता है।
+
+# en: 4adf39ba
+inspector-sync-mute = वीडियो की अपनी आवाज़ म्यूट करें
+
+# en: 6ec86481
+inspector-sync-confirm = सिंक करें
+
 # en: eb3e8267
 inspector-reframe = ऑटो रीफ़्रेम
 

@@ -1093,6 +1093,18 @@ inspector-voice-model-downloading = 모델 다운로드 중 { $percent }%
 # en: aab2c6ae
 inspector-voice-wait = 진행 중인 작업이 끝날 때까지 기다리십시오.
 
+# en: fb1e6775
+inspector-sync-title = 비디오와 오디오 동기화
+
+# en: 4db20d51
+inspector-sync-about = 같은 소리가 각 클립에서 같은 시간에 재생되도록 클립을 옮깁니다. 비디오는 제자리에 그대로 있습니다.
+
+# en: 4adf39ba
+inspector-sync-mute = 비디오 자체의 오디오 음소거
+
+# en: 6ec86481
+inspector-sync-confirm = 동기화
+
 # en: eb3e8267
 inspector-reframe = 자동 리프레임
 

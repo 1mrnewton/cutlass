@@ -1095,3 +1095,39 @@ inspector-grade-offset = 오프셋
 
 # en: e0dd0599
 inspector-grade-offset-note = 모든 톤을 한꺼번에 이동합니다.
+
+# en: f7fda9b9
+inspector-speed-page-normal = 일반
+
+# en: 2991e99d
+inspector-speed-page-curve = 곡선
+
+# en: f4f10f41
+inspector-speed-on-curve = 클립이 곡선에 따라 재생됩니다. 여기서 속도를 설정하면 곡선을 대신합니다.
+
+# en: 4c2c65a8
+inspector-speed-pitch = 음높이 변경
+
+# en: 657737cc
+inspector-speed-pitch-tip = 빨라지면 음성이 높아지고 느려지면 낮아지게 하기
+
+# en: 3c8c95e4
+inspector-speed-duration-later = 길이 입력은 추후 지원할 예정입니다. 지금은 속도를 설정하십시오
+
+# en: 9f5cb70d
+inspector-speed-reset = 재설정
+
+# en: e4aa19de
+inspector-speed-reset-tip = 원래 속도로 되돌리기
+
+# en: e989a4d0
+inspector-speed-curve-none = 없음
+
+# en: 88b2c3f1
+inspector-speed-curve-custom = 사용자 설정
+
+# en: f5df4acc
+inspector-speed-curve-pick = 재생 중에 클립이 빨라지고 느려지도록 곡선을 선택하십시오.
+
+# en: 5e704b6b
+inspector-speed-curve-help = 길이 { $seconds }초. 점을 드래그하십시오. 클릭하면 점이 추가되고, 이중 클릭하면 제거됩니다.

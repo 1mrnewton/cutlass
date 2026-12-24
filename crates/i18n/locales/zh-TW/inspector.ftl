@@ -1095,3 +1095,39 @@ inspector-grade-offset = 偏移
 
 # en: e0dd0599
 inspector-grade-offset-note = 一次偏移所有明暗階調。
+
+# en: f7fda9b9
+inspector-speed-page-normal = 一般
+
+# en: 2991e99d
+inspector-speed-page-curve = 曲線
+
+# en: f4f10f41
+inspector-speed-on-curve = 此片段目前依曲線變速；在這裡設定速度會取代曲線。
+
+# en: 4c2c65a8
+inspector-speed-pitch = 聲音變調
+
+# en: 657737cc
+inspector-speed-pitch-tip = 加快時讓音高升高，放慢時讓音高降低
+
+# en: 3c8c95e4
+inspector-speed-duration-later = 輸入時間長度的功能即將推出；請先改為設定速度
+
+# en: 9f5cb70d
+inspector-speed-reset = 重置
+
+# en: e4aa19de
+inspector-speed-reset-tip = 恢復正常速度
+
+# en: e989a4d0
+inspector-speed-curve-none = 無
+
+# en: 88b2c3f1
+inspector-speed-curve-custom = 自訂
+
+# en: f5df4acc
+inspector-speed-curve-pick = 選擇一條曲線，讓片段在播放時加速和減速。
+
+# en: 5e704b6b
+inspector-speed-curve-help = 長度 { $seconds } 秒。拖移控制點；按一下可加入，按兩下可移除。

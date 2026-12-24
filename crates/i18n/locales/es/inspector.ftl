@@ -1098,3 +1098,39 @@ inspector-grade-offset = Desplazamiento
 
 # en: e0dd0599
 inspector-grade-offset-note = Desplaza todos los tonos a la vez.
+
+# en: f7fda9b9
+inspector-speed-page-normal = Normal
+
+# en: 2991e99d
+inspector-speed-page-curve = Curva
+
+# en: f4f10f41
+inspector-speed-on-curve = El clip sigue una curva; una velocidad puesta aquí la reemplaza.
+
+# en: 4c2c65a8
+inspector-speed-pitch = Cambiar tono
+
+# en: 657737cc
+inspector-speed-pitch-tip = Dejar que la voz suene más aguda al acelerar y más grave al ralentizar
+
+# en: 3c8c95e4
+inspector-speed-duration-later = Pronto se podrá escribir una duración; por ahora, ajusta la velocidad
+
+# en: 9f5cb70d
+inspector-speed-reset = Restablecer
+
+# en: e4aa19de
+inspector-speed-reset-tip = Volver a la velocidad normal
+
+# en: e989a4d0
+inspector-speed-curve-none = Ninguna
+
+# en: 88b2c3f1
+inspector-speed-curve-custom = Personalizada
+
+# en: f5df4acc
+inspector-speed-curve-pick = Elige una curva para acelerar y ralentizar el clip mientras se reproduce.
+
+# en: 5e704b6b
+inspector-speed-curve-help = Duración: { $seconds } s. Arrastra un punto; haz clic para añadir uno y doble clic para quitar uno.

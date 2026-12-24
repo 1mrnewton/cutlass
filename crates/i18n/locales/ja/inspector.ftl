@@ -1095,3 +1095,39 @@ inspector-grade-offset = オフセット
 
 # en: e0dd0599
 inspector-grade-offset-note = すべての階調をまとめてずらします。
+
+# en: f7fda9b9
+inspector-speed-page-normal = 通常
+
+# en: 2991e99d
+inspector-speed-page-curve = カーブ
+
+# en: f4f10f41
+inspector-speed-on-curve = このクリップにはカーブが適用されています。ここで速度を設定すると、カーブは置き換えられます。
+
+# en: 4c2c65a8
+inspector-speed-pitch = ピッチを変更
+
+# en: 657737cc
+inspector-speed-pitch-tip = 速くすると声が高く、遅くすると声が低くなるようにする
+
+# en: 3c8c95e4
+inspector-speed-duration-later = 長さの入力は今後対応します。代わりに速度を設定してください
+
+# en: 9f5cb70d
+inspector-speed-reset = リセット
+
+# en: e4aa19de
+inspector-speed-reset-tip = 通常の速度に戻す
+
+# en: e989a4d0
+inspector-speed-curve-none = なし
+
+# en: 88b2c3f1
+inspector-speed-curve-custom = カスタム
+
+# en: f5df4acc
+inspector-speed-curve-pick = カーブを選ぶと、再生中にクリップの速度が上がったり下がったりします。
+
+# en: 5e704b6b
+inspector-speed-curve-help = 長さ { $seconds }秒。点をドラッグして動かし、クリックで追加、ダブルクリックで削除します。

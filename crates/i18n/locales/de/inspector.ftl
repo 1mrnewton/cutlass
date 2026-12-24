@@ -1098,3 +1098,39 @@ inspector-grade-offset = Offset
 
 # en: e0dd0599
 inspector-grade-offset-note = Alle Tonwerte auf einmal verschieben.
+
+# en: f7fda9b9
+inspector-speed-page-normal = Normal
+
+# en: 2991e99d
+inspector-speed-page-curve = Kurve
+
+# en: f4f10f41
+inspector-speed-on-curve = Der Clip folgt einer Kurve; ein hier eingestelltes Tempo ersetzt sie.
+
+# en: 4c2c65a8
+inspector-speed-pitch = Tonhöhe ändern
+
+# en: 657737cc
+inspector-speed-pitch-tip = Die Stimme schneller höher und langsamer tiefer klingen lassen
+
+# en: 3c8c95e4
+inspector-speed-duration-later = Die Dauer lässt sich später eingeben; stelle stattdessen das Tempo ein
+
+# en: 9f5cb70d
+inspector-speed-reset = Zurücksetzen
+
+# en: e4aa19de
+inspector-speed-reset-tip = Zurück zur normalen Geschwindigkeit
+
+# en: e989a4d0
+inspector-speed-curve-none = Keine
+
+# en: 88b2c3f1
+inspector-speed-curve-custom = Eigene
+
+# en: f5df4acc
+inspector-speed-curve-pick = Wähle eine Kurve, um den Clip beim Abspielen schneller und langsamer zu machen.
+
+# en: 5e704b6b
+inspector-speed-curve-help = Dauer { $seconds } s. Ziehe einen Punkt; ein Klick fügt einen hinzu, ein Doppelklick entfernt einen.

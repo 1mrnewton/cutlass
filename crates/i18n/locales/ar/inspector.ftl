@@ -1118,3 +1118,39 @@ inspector-grade-offset = الإزاحة
 
 # en: e0dd0599
 inspector-grade-offset-note = إزاحة كل درجات السطوع دفعة واحدة.
+
+# en: f7fda9b9
+inspector-speed-page-normal = عادي
+
+# en: 2991e99d
+inspector-speed-page-curve = منحنى
+
+# en: f4f10f41
+inspector-speed-on-curve = يعمل المقطع وفق منحنى؛ وتحديد سرعة هنا يحل محله.
+
+# en: 4c2c65a8
+inspector-speed-pitch = تغيير طبقة الصوت
+
+# en: 657737cc
+inspector-speed-pitch-tip = السماح بارتفاع طبقة الصوت عند الإسراع وانخفاضها عند الإبطاء
+
+# en: 3c8c95e4
+inspector-speed-duration-later = كتابة المدة ستتوفر لاحقًا؛ اضبط السرعة بدلًا منها
+
+# en: 9f5cb70d
+inspector-speed-reset = إعادة ضبط
+
+# en: e4aa19de
+inspector-speed-reset-tip = العودة إلى السرعة العادية
+
+# en: e989a4d0
+inspector-speed-curve-none = بلا
+
+# en: 88b2c3f1
+inspector-speed-curve-custom = مخصص
+
+# en: f5df4acc
+inspector-speed-curve-pick = اختر منحنى لتسريع المقطع وإبطائه أثناء تشغيله.
+
+# en: 5e704b6b
+inspector-speed-curve-help = المدة { $seconds } ث. اسحب نقطة، وانقر لإضافة نقطة، وانقر نقرًا مزدوجًا لإزالة نقطة.

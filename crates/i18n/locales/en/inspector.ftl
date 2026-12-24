@@ -953,3 +953,49 @@ inspector-grade-offset = Offset
 # Under inspector-grade-offset. A tone is a level of light in the picture, from dark to
 # light; Shift is a command. There is room.
 inspector-grade-offset-note = Shift every tone at once.
+
+## The Speed tab (inspector-tab-speed): how fast a clip plays, evenly or on a speed curve
+
+# A page's name on the Speed tab, beside inspector-speed-page-curve: the clip plays at one
+# even speed, set with a slider. An adjective, one short word.
+inspector-speed-page-normal = Normal
+# A page's name on the Speed tab, beside inspector-speed-page-normal: the clip's speed
+# rises and falls along a line the user shapes. Glossary term "speed curve"; a noun in the
+# singular, one short word. Not the bent line of words of inspector-curve.
+inspector-speed-page-curve = Curve
+# On the page inspector-speed-page-normal, over the slider inspector-speed, while the clip
+# has a speed curve: setting one speed with the slider takes the curve away. Use the word
+# of inspector-speed-page-curve for curve. There is room.
+inspector-speed-on-curve = The clip runs on a curve; a speed here replaces it.
+# A switch at the foot of the Speed tab: on, the sound gets higher when the clip plays
+# faster and lower when it plays slower; off, it keeps its height. Pitch is how high or
+# low a sound is. The names of switches may be longer than those of rows.
+inspector-speed-pitch = Change pitch
+# Over the switch inspector-speed-pitch, when the mouse rests on it. A command. There is
+# room.
+inspector-speed-pitch-tip = Let the voice go higher when faster and lower when slower
+# Over the row inspector-duration on a sound clip's Speed tab, when the mouse rests on it:
+# the row shows how many seconds the clip plays, and beside it the mark menu-later, as the
+# number cannot be typed yet. Length is a length of time. There is room.
+inspector-speed-duration-later = Typing a length comes later; set the speed instead
+# A button at the foot of a sound clip's Speed tab: puts the clip back to normal speed. A
+# command, one word.
+inspector-speed-reset = Reset
+# Over the button inspector-speed-reset, when the mouse rests on it. Normal speed is the
+# speed the clip was recorded at.
+inspector-speed-reset-tip = Back to normal speed
+# The first of a row of small buttons on the page inspector-speed-page-curve: the clip has
+# no speed curve. After it come the ready curves, then inspector-speed-curve-custom. It
+# speaks of a curve. One word.
+inspector-speed-curve-none = None
+# The last of that row of small buttons: a speed curve of the user's own, in place of a
+# ready one. An adjective that speaks of a curve. One word.
+inspector-speed-curve-custom = Custom
+# Under that row of small buttons, while the clip has no speed curve. A command to the
+# user. There is room.
+inspector-speed-curve-pick = Pick a curve to speed the clip up and slow it down as it plays.
+# Under the drawing of the speed curve. $seconds is how long the clip plays with this
+# curve, a number such as 4.5; s is the sign of the second and stands right after it, or
+# with a space if your language writes it so. A point is one of the dots on the curve that
+# bend it. There is room.
+inspector-speed-curve-help = Length { $seconds }s. Drag a point; click to add one, double-click to take one away.

@@ -1098,3 +1098,39 @@ inspector-grade-offset = Décalage
 
 # en: e0dd0599
 inspector-grade-offset-note = Décale tous les tons à la fois.
+
+# en: f7fda9b9
+inspector-speed-page-normal = Normale
+
+# en: 2991e99d
+inspector-speed-page-curve = Courbe
+
+# en: f4f10f41
+inspector-speed-on-curve = Le clip suit une courbe ; une vitesse définie ici la remplace.
+
+# en: 4c2c65a8
+inspector-speed-pitch = Modifier la hauteur tonale
+
+# en: 657737cc
+inspector-speed-pitch-tip = Laisser la voix devenir plus aiguë en accéléré et plus grave au ralenti
+
+# en: 3c8c95e4
+inspector-speed-duration-later = Saisir une durée sera bientôt possible ; réglez plutôt la vitesse
+
+# en: 9f5cb70d
+inspector-speed-reset = Réinitialiser
+
+# en: e4aa19de
+inspector-speed-reset-tip = Revenir à la vitesse normale
+
+# en: e989a4d0
+inspector-speed-curve-none = Aucune
+
+# en: 88b2c3f1
+inspector-speed-curve-custom = Personnalisée
+
+# en: f5df4acc
+inspector-speed-curve-pick = Choisissez une courbe pour accélérer et ralentir le clip pendant sa lecture.
+
+# en: 5e704b6b
+inspector-speed-curve-help = Durée : { $seconds } s. Faites glisser un point ; cliquez pour en ajouter un, double-cliquez pour en retirer un.

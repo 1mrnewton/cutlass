@@ -1098,3 +1098,39 @@ inspector-grade-offset = Offset
 
 # en: e0dd0599
 inspector-grade-offset-note = Geser seluruh rentang gelap-terang sekaligus.
+
+# en: f7fda9b9
+inspector-speed-page-normal = Normal
+
+# en: 2991e99d
+inspector-speed-page-curve = Kurva
+
+# en: f4f10f41
+inspector-speed-on-curve = Klip ini memakai kurva; kecepatan yang diatur di sini akan menggantikannya.
+
+# en: 4c2c65a8
+inspector-speed-pitch = Ubah nada
+
+# en: 657737cc
+inspector-speed-pitch-tip = Biarkan suara meninggi saat dipercepat dan merendah saat diperlambat
+
+# en: 3c8c95e4
+inspector-speed-duration-later = Mengetik durasi baru bisa nanti; untuk sekarang, atur kecepatannya
+
+# en: 9f5cb70d
+inspector-speed-reset = Atur ulang
+
+# en: e4aa19de
+inspector-speed-reset-tip = Kembali ke kecepatan normal
+
+# en: e989a4d0
+inspector-speed-curve-none = Tidak ada
+
+# en: 88b2c3f1
+inspector-speed-curve-custom = Khusus
+
+# en: f5df4acc
+inspector-speed-curve-pick = Pilih kurva untuk mempercepat dan memperlambat klip selama diputar.
+
+# en: 5e704b6b
+inspector-speed-curve-help = Durasi { $seconds } dtk. Seret titik; klik untuk menambah titik, klik dua kali untuk menghapusnya.

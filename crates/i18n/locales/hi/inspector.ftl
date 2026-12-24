@@ -1102,3 +1102,39 @@ inspector-grade-offset = ऑफ़सेट
 
 # en: e0dd0599
 inspector-grade-offset-note = हर टोन को एक साथ खिसकाएँ।
+
+# en: f7fda9b9
+inspector-speed-page-normal = सामान्य
+
+# en: 2991e99d
+inspector-speed-page-curve = कर्व
+
+# en: f4f10f41
+inspector-speed-on-curve = क्लिप कर्व पर चल रही है; यहाँ स्पीड सेट करने पर कर्व हट जाएगा।
+
+# en: 4c2c65a8
+inspector-speed-pitch = पिच बदलें
+
+# en: 657737cc
+inspector-speed-pitch-tip = स्पीड बढ़ने पर आवाज़ ऊँची और घटने पर नीची होने दें
+
+# en: 3c8c95e4
+inspector-speed-duration-later = अवधि टाइप करने की सुविधा जल्द आएगी; तब तक स्पीड सेट करें
+
+# en: 9f5cb70d
+inspector-speed-reset = रीसेट करें
+
+# en: e4aa19de
+inspector-speed-reset-tip = सामान्य स्पीड पर वापस
+
+# en: e989a4d0
+inspector-speed-curve-none = कोई नहीं
+
+# en: 88b2c3f1
+inspector-speed-curve-custom = कस्टम
+
+# en: f5df4acc
+inspector-speed-curve-pick = कोई कर्व चुनें, ताकि चलते समय क्लिप की स्पीड बढ़े और घटे।
+
+# en: 5e704b6b
+inspector-speed-curve-help = अवधि { $seconds } सेकंड। पॉइंट खींचें; जोड़ने के लिए क्लिक करें, हटाने के लिए डबल-क्लिक करें।

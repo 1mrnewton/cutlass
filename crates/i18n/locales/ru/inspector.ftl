@@ -1104,3 +1104,39 @@ inspector-grade-offset = Смещение
 
 # en: e0dd0599
 inspector-grade-offset-note = Сдвинуть все тона сразу.
+
+# en: f7fda9b9
+inspector-speed-page-normal = Обычная
+
+# en: 2991e99d
+inspector-speed-page-curve = Кривая
+
+# en: f4f10f41
+inspector-speed-on-curve = Скорость клипа задана кривой; скорость, выбранная здесь, заменит её.
+
+# en: 4c2c65a8
+inspector-speed-pitch = Менять высоту тона
+
+# en: 657737cc
+inspector-speed-pitch-tip = Голос звучит выше при ускорении и ниже при замедлении
+
+# en: 3c8c95e4
+inspector-speed-duration-later = Ввод длительности появится позже; пока задайте скорость
+
+# en: 9f5cb70d
+inspector-speed-reset = Сбросить
+
+# en: e4aa19de
+inspector-speed-reset-tip = Вернуть обычную скорость
+
+# en: e989a4d0
+inspector-speed-curve-none = Нет
+
+# en: 88b2c3f1
+inspector-speed-curve-custom = Своя
+
+# en: f5df4acc
+inspector-speed-curve-pick = Выберите кривую, чтобы клип ускорялся и замедлялся по ходу воспроизведения.
+
+# en: 5e704b6b
+inspector-speed-curve-help = Длительность: { $seconds } с. Перетащите точку; щелчок добавляет точку, двойной щелчок убирает.

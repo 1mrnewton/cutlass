@@ -17,3 +17,10 @@ common-hide = Hide
 common-lock = Lock
 # A switch of a track: only its sound is heard, the other tracks are silent. One short word.
 common-solo = Solo
+# A button, on a Mac: shows a file in the system's file manager. Use the words macOS
+# itself uses. Finder is its name.
+common-show-finder = Show in Finder
+# A button, on Windows: shows a file in the system's file manager, File Explorer.
+common-show-explorer = Show in Explorer
+# A button, on Linux: opens the folder a file is in.
+common-show-folder = Show in folder

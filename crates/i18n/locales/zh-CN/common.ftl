@@ -18,3 +18,12 @@ common-lock = 锁定
 
 # en: 141bfa2d
 common-solo = 独奏
+
+# en: 5e9184c6
+common-show-finder = 在访达中显示
+
+# en: ac097b4d
+common-show-explorer = 在文件资源管理器中显示
+
+# en: a351de1a
+common-show-folder = 在文件夹中显示

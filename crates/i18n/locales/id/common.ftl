@@ -18,3 +18,12 @@ common-lock = Kunci
 
 # en: 141bfa2d
 common-solo = Solo
+
+# en: 5e9184c6
+common-show-finder = Tampilkan di Finder
+
+# en: ac097b4d
+common-show-explorer = Tampilkan di File Explorer
+
+# en: a351de1a
+common-show-folder = Tampilkan di folder

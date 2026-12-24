@@ -18,3 +18,12 @@ common-lock = Blocca
 
 # en: 141bfa2d
 common-solo = Solo
+
+# en: 5e9184c6
+common-show-finder = Mostra nel Finder
+
+# en: ac097b4d
+common-show-explorer = Mostra in Esplora file
+
+# en: a351de1a
+common-show-folder = Mostra nella cartella

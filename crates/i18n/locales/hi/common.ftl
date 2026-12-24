@@ -18,3 +18,12 @@ common-lock = लॉक करें
 
 # en: 141bfa2d
 common-solo = सोलो
+
+# en: 5e9184c6
+common-show-finder = Finder में दिखाएँ
+
+# en: ac097b4d
+common-show-explorer = फ़ाइल एक्सप्लोरर में दिखाएँ
+
+# en: a351de1a
+common-show-folder = फ़ोल्डर में दिखाएँ

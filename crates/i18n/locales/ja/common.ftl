@@ -18,3 +18,12 @@ common-lock = ロック
 
 # en: 141bfa2d
 common-solo = ソロ
+
+# en: 5e9184c6
+common-show-finder = Finderに表示
+
+# en: ac097b4d
+common-show-explorer = エクスプローラーで表示
+
+# en: a351de1a
+common-show-folder = フォルダで表示

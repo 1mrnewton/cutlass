@@ -18,3 +18,12 @@ common-lock = Verrouiller
 
 # en: 141bfa2d
 common-solo = Solo
+
+# en: 5e9184c6
+common-show-finder = Afficher dans le Finder
+
+# en: ac097b4d
+common-show-explorer = Afficher dans l’Explorateur
+
+# en: a351de1a
+common-show-folder = Afficher dans le dossier

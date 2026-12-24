@@ -18,3 +18,12 @@ common-lock = Sperren
 
 # en: 141bfa2d
 common-solo = Solo
+
+# en: 5e9184c6
+common-show-finder = Im Finder anzeigen
+
+# en: ac097b4d
+common-show-explorer = Im Explorer anzeigen
+
+# en: a351de1a
+common-show-folder = Im Ordner anzeigen

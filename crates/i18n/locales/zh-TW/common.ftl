@@ -18,3 +18,12 @@ common-lock = 鎖定
 
 # en: 141bfa2d
 common-solo = 獨奏
+
+# en: 5e9184c6
+common-show-finder = 在 Finder 中顯示
+
+# en: ac097b4d
+common-show-explorer = 在檔案總管中顯示
+
+# en: a351de1a
+common-show-folder = 在檔案夾中顯示

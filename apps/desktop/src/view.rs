@@ -778,10 +778,11 @@ fn running_strip(shell: &mut Shell, ui: &mut Ui, job: &crate::jobs::JobView, wid
     egui::Frame::popup(ui.style()).show(ui, |ui| {
         ui.set_width(width);
         ui.horizontal(|ui| {
+            let name = crate::shell::job_name(&job.label);
             let line = if job.stage.is_empty() {
-                job.label.clone()
+                name.to_owned()
             } else {
-                format!("{}: {}", job.label, job.stage)
+                format!("{name}: {}", job.stage)
             };
             ui.label(line);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -818,7 +819,10 @@ pub(crate) fn spoken_duration(left: std::time::Duration) -> String {
 fn failed_strips(shell: &mut Shell, ui: &mut Ui, width: f32) {
     let failed: Vec<(String, String)> = shell
         .failed_jobs()
-        .map(|(label, reason)| (format!("{label} failed"), reason.to_owned()))
+        .map(|(label, reason)| {
+            let label = crate::shell::job_name(label);
+            (format!("{label} failed"), reason.to_owned())
+        })
         .collect();
     let mut closed = None;
     for (index, (title, reason)) in failed.into_iter().enumerate() {
@@ -860,7 +864,7 @@ fn exported_strip(shell: &mut Shell, ui: &mut Ui, width: f32) {
                     shell.forget_export();
                 }
                 if ui
-                    .add(ui::Button::new(crate::shell::REVEAL_LABEL))
+                    .add(ui::Button::new(crate::shell::reveal_label()))
                     .clicked()
                 {
                     if let Err(error) = crate::shell::reveal(&path) {
@@ -12850,7 +12854,7 @@ fn shortcuts(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
         }
         if let Some(chord) = chord_of(key, modifiers)
             && let Err(error) = shell.run_shortcut(&chord)
-            && !error.to_string().contains("not available")
+            && !error.is_quiet()
         {
             shell.notice_error(&error);
         }
@@ -24506,7 +24510,7 @@ mod tests {
             "Still failed",
             "the picture could not be written",
             "Exported cut.mp4",
-            crate::shell::REVEAL_LABEL,
+            crate::shell::reveal_label(),
         ] {
             assert!(text.contains(wanted), "{wanted} is not shown in: {text}");
         }
@@ -24642,7 +24646,7 @@ mod tests {
             let mut strips = vec![
                 rect_of(&harness, "Still failed"),
                 rect_of(&harness, "Exported first.mp4"),
-                rect_of(&harness, crate::shell::REVEAL_LABEL),
+                rect_of(&harness, crate::shell::reveal_label()),
             ];
             if running {
                 strips.push(rect_of(&harness, "Download"));
@@ -24847,7 +24851,7 @@ mod tests {
         let output = frame(&mut shell, &mut view, Vec::new());
         let text = painted_text(&output);
         assert!(text.contains("Exported cut.mp4"), "{text}");
-        assert!(text.contains(crate::shell::REVEAL_LABEL));
+        assert!(text.contains(crate::shell::reveal_label()));
         let close = last_text_pos(&output, "Close").expect("a Close button");
         for events in click(close) {
             frame(&mut shell, &mut view, events);

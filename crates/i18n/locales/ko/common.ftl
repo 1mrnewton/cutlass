@@ -18,3 +18,12 @@ common-lock = 잠금
 
 # en: 141bfa2d
 common-solo = 솔로
+
+# en: 5e9184c6
+common-show-finder = Finder에서 보기
+
+# en: ac097b4d
+common-show-explorer = 파일 탐색기에서 보기
+
+# en: a351de1a
+common-show-folder = 폴더에서 보기

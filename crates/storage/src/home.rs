@@ -387,10 +387,20 @@ mod tests {
         }
     }
 
+    /// `path`, which starts at the root, as a full path on this system: one
+    /// names its drive on Windows, where `/data` is not full.
+    fn full(path: &str) -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from(format!("C:{path}"))
+        } else {
+            PathBuf::from(path)
+        }
+    }
+
     #[test]
     fn every_folder_is_under_the_one_root() {
-        let home = Home::at("/data/cutlass").unwrap();
-        let root = Path::new("/data/cutlass");
+        let root = full("/data/cutlass");
+        let home = Home::at(&root).unwrap();
         assert_eq!(home.root(), root);
         assert_eq!(home.projects(), root.join("Projects"));
         assert_eq!(home.cache(), root.join("Cache"));
@@ -506,13 +516,15 @@ mod tests {
 
     #[test]
     fn each_desktop_has_its_private_root() {
-        let home = Path::new("/Users/someone");
+        let home = full("/Users/someone");
+        let home = home.as_path();
         assert_eq!(
             root_from(Host::Mac, Some(home), None, None).unwrap(),
             home.join("Library/Application Support/Cutlass")
         );
         assert_eq!(root_from(Host::Mac, None, None, None), None);
-        let roaming = Path::new("/roaming");
+        let roaming = full("/roaming");
+        let roaming = roaming.as_path();
         assert_eq!(
             root_from(Host::Windows, Some(home), Some(roaming), None).unwrap(),
             roaming.join("Cutlass")
@@ -521,7 +533,8 @@ mod tests {
             root_from(Host::Windows, Some(home), None, None).unwrap(),
             home.join("AppData/Roaming/Cutlass")
         );
-        let xdg = Path::new("/xdg/data");
+        let xdg = full("/xdg/data");
+        let xdg = xdg.as_path();
         assert_eq!(
             root_from(Host::Other, Some(home), None, Some(xdg)).unwrap(),
             xdg.join("cutlass")

@@ -34,6 +34,15 @@ fn backends(
     }
 }
 
+/// A graphics instance for a test, on the backend the window draws on: on
+/// Windows the Vulkan driver the window avoids ends the tests too.
+#[cfg(test)]
+pub(crate) fn test_instance() -> eframe::wgpu::Instance {
+    let mut on = eframe::wgpu::InstanceDescriptor::new_without_display_handle();
+    on.backends = backends(eframe::wgpu::Backends::from_env(), on.backends);
+    eframe::wgpu::Instance::new(on)
+}
+
 /// Open the window on the projects, or on what the command line names.
 pub fn run() -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
@@ -94,6 +103,8 @@ pub fn run() -> eframe::Result {
             }
             if let Some(state) = creation.wgpu_render_state.as_ref() {
                 shell.attach_gpu(state);
+                let ctx = creation.egui_ctx.clone();
+                shell.draw_without_waiting(state, move || ctx.request_repaint());
             }
             shell.open_preview_audio(cutlass_playback::AudioHost::current());
             let ctx = creation.egui_ctx.clone();
@@ -114,6 +125,7 @@ pub fn run() -> eframe::Result {
                 shell,
                 view: ViewState::new(),
                 last_time: None,
+                told_of_lost_graphics: false,
                 #[cfg(target_os = "macos")]
                 menu_bar: None,
             }))
@@ -177,9 +189,37 @@ struct DesktopWindow {
     shell: Shell,
     view: ViewState,
     last_time: Option<f64>,
+    /// Whether the message about a lost graphics device was shown.
+    told_of_lost_graphics: bool,
     /// The system menu bar, kept for as long as the window is up.
     #[cfg(target_os = "macos")]
     menu_bar: Option<crate::menubar::Native>,
+}
+
+impl DesktopWindow {
+    /// The graphics driver reset and took everything the window draws with
+    /// it: save, say so in a system message, as the window can show none,
+    /// and close. Opening Cutlass again starts on the driver as it is now.
+    fn close_without_graphics(&mut self, ctx: &egui::Context) {
+        let saved = !self.shell.unsaved() || self.shell.save().is_ok();
+        let work = if saved {
+            "Your project is saved."
+        } else {
+            "Your latest changes could not be saved."
+        };
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("Cutlass has to close")
+            .set_description(format!(
+                "The graphics driver stopped and restarted, so Cutlass can no longer draw. \
+                 {work} Open Cutlass again to go on. If this keeps happening, update the \
+                 graphics driver."
+            ))
+            .show();
+        // Past the close button's way back to the projects.
+        self.view.quitting = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
 }
 
 impl eframe::App for DesktopWindow {
@@ -193,6 +233,10 @@ impl eframe::App for DesktopWindow {
     /// button is caught even while the window is minimised.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         crate::view::close_to_projects(&mut self.shell, &mut self.view, ctx);
+        if self.shell.graphics_lost() && !self.told_of_lost_graphics {
+            self.told_of_lost_graphics = true;
+            self.close_without_graphics(ctx);
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {

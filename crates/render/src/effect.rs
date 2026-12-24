@@ -604,9 +604,9 @@ pub(crate) struct Effects {
     /// Each kernel's pipeline for each stage, built on first use: a shader
     /// with every kernel in it took about 5 s a pipeline to build on a
     /// Galaxy Note10+, and one with only the kernel drawn takes about 10 ms.
-    built: std::sync::Mutex<
-        std::collections::HashMap<(u32, Stage), std::sync::Arc<wgpu::RenderPipeline>>,
-    >,
+    built: std::sync::Mutex<std::collections::HashMap<Wanted, Slot>>,
+    /// Where a draw that must not wait asks for a pipeline.
+    asks: std::sync::Arc<std::sync::OnceLock<std::sync::mpsc::Sender<Wanted>>>,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     /// A clear picture one pixel wide, bound as the subject when a chain
@@ -624,9 +624,19 @@ pub(crate) struct Effects {
     pool: std::sync::Arc<crate::pool::Pool>,
 }
 
+/// One kernel's pipeline: its code, and the draw it is for.
+pub(crate) type Wanted = (u32, Stage);
+
+/// A kernel's pipeline, or the place it goes. One is built with the map
+/// unlocked, so only a draw that needs it waits.
+type Slot = std::sync::Arc<std::sync::OnceLock<wgpu::RenderPipeline>>;
+
+/// The code of no kernel, whose shader hands the picture on as it is.
+const NO_KERNEL: u32 = u32::MAX;
+
 /// Which draw of a chain a kernel's pipeline is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Stage {
+pub(crate) enum Stage {
     /// Into a light picture for the next draw.
     Plain,
     /// The chain's last draw, into the canvas format, from encoded values
@@ -688,6 +698,10 @@ struct Kernels {
 
 impl Kernels {
     fn new(whole: String) -> Self {
+        // Git on Windows may check the shaders out with its own line ends.
+        // The cut then found nothing, and each effect's pipeline compiled
+        // the shader of every effect.
+        let whole = whole.replace("\r\n", "\n");
         let split = whole.find(KERNEL_FN).and_then(|start| {
             let length = whole[start..].find("\n}\n")? + 3;
             Some((start, start + length))
@@ -829,34 +843,80 @@ fn texture_entry(binding: u32, filterable: bool) -> wgpu::BindGroupLayoutEntry {
 }
 
 impl Effects {
-    /// `kernel`'s pipeline for `stage`, built now if no draw has used it.
-    fn pipeline(&self, kernel: u32, stage: Stage) -> std::sync::Arc<wgpu::RenderPipeline> {
+    /// The place of `wanted`'s pipeline, and whether no draw asked before.
+    fn slot(&self, wanted: Wanted) -> (Slot, bool) {
         let mut built = match self.built.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if let Some(pipeline) = built.get(&(kernel, stage)) {
-            return std::sync::Arc::clone(pipeline);
+        let new = !built.contains_key(&wanted);
+        (std::sync::Arc::clone(built.entry(wanted).or_default()), new)
+    }
+
+    /// `kernel`'s pipeline for `stage`, built now if no draw has used it.
+    /// `None` when the draw must not wait for it: it is asked for.
+    fn pipeline(&self, kernel: u32, stage: Stage) -> Option<wgpu::RenderPipeline> {
+        let wanted = (kernel, stage);
+        let (slot, new) = self.slot(wanted);
+        if let Some(pipeline) = slot.get() {
+            return Some(pipeline.clone());
         }
+        if crate::ahead::must_not_wait() {
+            if new {
+                crate::Renderer::ask(&self.asks, wanted);
+            }
+            crate::ahead::leave_out();
+            return None;
+        }
+        Some(slot.get_or_init(|| self.compile(wanted)).clone())
+    }
+
+    /// Build `wanted`'s pipeline unless it is built, or being built.
+    pub(crate) fn build(&self, wanted: Wanted) {
+        self.slot(wanted).0.get_or_init(|| self.compile(wanted));
+    }
+
+    /// Compile `kernel`'s shader for `stage`. One the driver refuses is
+    /// logged and hands the picture on as it is: the error would otherwise
+    /// end the program.
+    fn compile(&self, (kernel, stage): Wanted) -> wgpu::RenderPipeline {
+        let started = std::time::Instant::now();
+        let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let refused = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = self
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("cutlass-render effect"),
                 source: wgpu::ShaderSource::Wgsl(self.kernels.source(kernel).into()),
             });
-        let pipeline = std::sync::Arc::new(full_screen(
+        let pipeline = full_screen(
             &self.device,
             "cutlass-render effect",
             &module,
             &self.layout,
             stage.entry(),
             stage.format(),
-        ));
-        built.insert((kernel, stage), std::sync::Arc::clone(&pipeline));
-        pipeline
+        );
+        let refused = pollster::block_on(refused.pop());
+        let internal = pollster::block_on(internal.pop());
+        cutlass_logger::debug!(
+            "effect shader {kernel} {stage:?} built in {:?}",
+            started.elapsed()
+        );
+        match refused.or(internal) {
+            Some(error) if kernel != NO_KERNEL => {
+                cutlass_logger::error!("effect shader {kernel} {stage:?} was refused: {error}");
+                self.compile((NO_KERNEL, stage))
+            }
+            _ => pipeline,
+        }
     }
 
-    pub(crate) fn new(device: &wgpu::Device, pool: std::sync::Arc<crate::pool::Pool>) -> Self {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        pool: std::sync::Arc<crate::pool::Pool>,
+        asks: std::sync::Arc<std::sync::OnceLock<std::sync::mpsc::Sender<Wanted>>>,
+    ) -> Self {
         let kernels = Kernels::new(format!("{LIGHT}{SHADER}{NOISE}{MATTES}{DRAWN}{BODY}"));
         let layout = effect_layout(device);
         let convert = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -919,6 +979,7 @@ impl Effects {
             device: device.clone(),
             kernels,
             built: std::sync::Mutex::new(std::collections::HashMap::new()),
+            asks,
             pool,
             no_subject,
             layout,
@@ -991,9 +1052,36 @@ impl Effects {
         self.run_full(device, queue, encoder, input, size, steps, subject, None)
     }
 
-    /// [`Self::run_with`], its result drawn into `into` when given.
+    /// [`Self::run_with`], its result drawn into `into` when given. When a
+    /// step cannot be drawn yet, the picture comes back as it went in: half
+    /// of a chain can be anything, a mask or black.
     #[allow(clippy::too_many_arguments)]
     fn run_full(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        input: &wgpu::TextureView,
+        size: (u32, u32),
+        steps: &[Step],
+        subject: Option<&wgpu::TextureView>,
+        into: Option<&wgpu::TextureView>,
+    ) -> wgpu::TextureView {
+        let before = crate::ahead::left_out();
+        let output = self.chain(device, queue, encoder, input, size, steps, subject, into);
+        if crate::ahead::left_out() == before {
+            return output;
+        }
+        let Some(into) = into else {
+            return input.clone();
+        };
+        self.convert(device, encoder, &self.out_of_encoded, input, into);
+        into.clone()
+    }
+
+    /// Every step of [`Self::run_full`], in order.
+    #[allow(clippy::too_many_arguments)]
+    fn chain(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -1106,19 +1194,21 @@ impl Effects {
                     (false, _, Some(Space::Light)) => Stage::IntoLight,
                     (false, _, None) => Stage::Plain,
                 };
-                let pipeline = self.pipeline(draw.kernel, stage);
-                self.pass(
-                    device,
-                    queue,
-                    encoder,
-                    &pipeline,
-                    read,
-                    other,
-                    subject,
-                    target,
-                    target_size,
-                    &draw,
-                );
+                // A draw that must not wait still asks for the rest.
+                if let Some(pipeline) = self.pipeline(draw.kernel, stage) {
+                    self.pass(
+                        device,
+                        queue,
+                        encoder,
+                        &pipeline,
+                        read,
+                        other,
+                        subject,
+                        target,
+                        target_size,
+                        &draw,
+                    );
+                }
                 if last {
                     return output;
                 }
@@ -1307,6 +1397,18 @@ mod tests {
             crate::drawn::DRAWN,
             crate::body::BODY
         )
+    }
+
+    #[test]
+    fn a_shader_with_windows_line_ends_is_cut_the_same() {
+        let whole = whole_shader().replace("\r\n", "\n");
+        let kernels = super::Kernels::new(whole.clone());
+        let windows = super::Kernels::new(whole.replace('\n', "\r\n"));
+        assert!(!kernels.cases.is_empty());
+        assert_eq!(windows.cases, kernels.cases);
+        for code in [4, 9_999] {
+            assert_eq!(windows.source(code), kernels.source(code));
+        }
     }
 
     #[test]

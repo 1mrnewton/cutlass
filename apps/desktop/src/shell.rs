@@ -1134,6 +1134,8 @@ pub struct Shell {
     export_left_out: Option<LeftOut>,
     /// The canvas shows a clip's earlier picture while the asked one decodes.
     preview_stale: bool,
+    /// Turns on when the window's graphics device is lost.
+    graphics_lost: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// The revision of the open draft the picture on the canvas was drawn
     /// from. `None` while a render plays in its place.
     shown_revision: std::cell::Cell<Option<u64>>,
@@ -1279,6 +1281,7 @@ impl Shell {
             offscreen: offscreen::Offscreen::Off,
             export_left_out: None,
             preview_stale: false,
+            graphics_lost: None,
             shown_revision: std::cell::Cell::new(None),
             scrubbing: false,
             preview_error: None,
@@ -3075,6 +3078,30 @@ impl Shell {
         self.gpu = Some(crate::gpu::Preview::new(state));
     }
 
+    /// Build shaders off the window's thread from now on, and keep a
+    /// graphics error from ending the program. For the window; a test and a
+    /// job with no window wait for each shader instead. `wake` runs when
+    /// [`Self::graphics_lost`] turns true.
+    pub fn draw_without_waiting(
+        &mut self,
+        state: &eframe::egui_wgpu::RenderState,
+        wake: impl Fn() + Send + 'static,
+    ) {
+        self.graphics_lost = Some(crate::gpu::survive_errors(&state.device, wake));
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.build_ahead();
+        }
+    }
+
+    /// Whether the graphics device is gone, and with it everything the
+    /// window draws.
+    #[must_use]
+    pub fn graphics_lost(&self) -> bool {
+        self.graphics_lost
+            .as_ref()
+            .is_some_and(|lost| lost.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
     /// The preview as a GPU texture and its size, or `None` before
     /// [`Self::attach_gpu`]. A frame already on the canvas is not drawn again.
     pub fn preview_texture(&mut self) -> Result<Option<(egui::TextureId, [u32; 2])>, ShellError> {
@@ -3116,6 +3143,14 @@ impl Shell {
             self.shown_revision.set(revision);
             return Ok(Some(shown));
         }
+        gpu.start_frame();
+        if gpu.builds_ahead() {
+            for transition in &session.draft().materials.transitions {
+                if let Some(kind) = cutlass_effects::TransitionKind::of(transition) {
+                    gpu.ask_for_transition(kind);
+                }
+            }
+        }
         let mut device = SoftwareDevice::new();
         let mut cache = preview_cache.borrow_mut();
         cache.set_patient(false);
@@ -3146,6 +3181,9 @@ impl Shell {
             .show(layers, key)
             .map_err(|error| ShellError::Eval(error.to_string()))?;
         self.shown_revision.set(revision);
+        // Drawn again until every clip has its picture and every effect its
+        // shader.
+        let stale = stale || gpu.incomplete();
         if stale {
             gpu.forget();
         }
@@ -11316,9 +11354,7 @@ mod tests {
 
     #[test]
     fn a_lower_preview_quality_draws_a_smaller_frame_laid_out_the_same() {
-        let instance = eframe::wgpu::Instance::new(
-            eframe::wgpu::InstanceDescriptor::new_without_display_handle(),
-        );
+        let instance = crate::window::test_instance();
         let Ok(state) = pollster::block_on(eframe::egui_wgpu::RenderState::create(
             &eframe::egui_wgpu::WgpuConfiguration::default(),
             &instance,
@@ -11375,9 +11411,7 @@ mod tests {
             eprintln!("skipped: the 4K60 HDR movie is missing");
             return;
         }
-        let instance = eframe::wgpu::Instance::new(
-            eframe::wgpu::InstanceDescriptor::new_without_display_handle(),
-        );
+        let instance = crate::window::test_instance();
         let Ok(state) = pollster::block_on(eframe::egui_wgpu::RenderState::create(
             &eframe::egui_wgpu::WgpuConfiguration::default(),
             &instance,
@@ -12123,9 +12157,7 @@ mod tests {
             eprintln!("skipped: the 4K movie is missing");
             return;
         }
-        let instance = eframe::wgpu::Instance::new(
-            eframe::wgpu::InstanceDescriptor::new_without_display_handle(),
-        );
+        let instance = crate::window::test_instance();
         let Ok(state) = pollster::block_on(eframe::egui_wgpu::RenderState::create(
             &eframe::egui_wgpu::WgpuConfiguration::default(),
             &instance,
@@ -12198,9 +12230,7 @@ mod tests {
             eprintln!("skipped: the 4K movie is missing");
             return;
         }
-        let instance = eframe::wgpu::Instance::new(
-            eframe::wgpu::InstanceDescriptor::new_without_display_handle(),
-        );
+        let instance = crate::window::test_instance();
         let Ok(state) = pollster::block_on(eframe::egui_wgpu::RenderState::create(
             &eframe::egui_wgpu::WgpuConfiguration::default(),
             &instance,
@@ -12322,9 +12352,7 @@ mod tests {
             eprintln!("skipped: ../local-files/IMG_8143.MP4 is missing");
             return;
         }
-        let instance = eframe::wgpu::Instance::new(
-            eframe::wgpu::InstanceDescriptor::new_without_display_handle(),
-        );
+        let instance = crate::window::test_instance();
         let state = match pollster::block_on(eframe::egui_wgpu::RenderState::create(
             &eframe::egui_wgpu::WgpuConfiguration::default(),
             &instance,
@@ -14816,9 +14844,7 @@ mod tests {
 
     #[test]
     fn a_job_that_lands_draws_the_preview_again() {
-        let instance = eframe::wgpu::Instance::new(
-            eframe::wgpu::InstanceDescriptor::new_without_display_handle(),
-        );
+        let instance = crate::window::test_instance();
         let Ok(state) = pollster::block_on(eframe::egui_wgpu::RenderState::create(
             &eframe::egui_wgpu::WgpuConfiguration::default(),
             &instance,
@@ -22010,9 +22036,7 @@ mod tests {
     /// first frame: with eframe's GPU the corners are darker than the middle.
     #[test]
     fn an_export_draws_an_effect_clip_through_the_preview_gpu() {
-        let instance = eframe::wgpu::Instance::new(
-            eframe::wgpu::InstanceDescriptor::new_without_display_handle(),
-        );
+        let instance = crate::window::test_instance();
         let state = match pollster::block_on(eframe::egui_wgpu::RenderState::create(
             &eframe::egui_wgpu::WgpuConfiguration::default(),
             &instance,

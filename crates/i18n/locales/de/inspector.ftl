@@ -939,3 +939,72 @@ inspector-sound-voice-strength = Stärke
 
 # en: 827bd4f5
 inspector-sound-voice-note = Die Tonhöhe ändert sich, die Geschwindigkeit bleibt.
+
+# en: eaa78ae2
+inspector-voice-reduce-noise = Rauschen reduzieren
+
+# en: eac5c4f2
+inspector-voice-reduce-noise-note = Entfernt Brummen, Rauschen und Hintergrundgeräusche; die Stimme bleibt.
+
+# en: b9d3ee8e
+inspector-voice-enhance = Stimme verbessern
+
+# en: 570a6014
+inspector-voice-enhance-note = Macht Sprache klarer und voller: Rauschen wird gedämpft, Rumpeln entfernt, die Präsenz angehoben und der Pegel ausgeglichen, mit höherer Intensität stärker.
+
+# en: 0a0211d1
+inspector-voice-isolate = Stimme isolieren
+
+# en: 203e3b41
+inspector-voice-separate = Audio trennen
+
+# en: 79cda196
+inspector-voice-isolate-note = Die Stimme auf einen eigenen Clip legen.
+
+# en: 8578704f
+inspector-voice-isolating = Wird isoliert: { $percent } %
+
+# en: cf851b8c
+inspector-voice-stem-voice = Stimme
+
+# en: ca829260
+inspector-voice-stem-instruments = Instrumente
+
+# en: 71b06db7
+inspector-voice-stem-drums = Schlagzeug
+
+# en: 8ffd4684
+inspector-voice-stem-guitar = Gitarre
+
+# en: 9e579fb1
+inspector-voice-stem-bass = Bass
+
+# en: 9303aad0
+inspector-voice-stem-strings = Streicher
+
+# en: c10dad11
+inspector-voice-stem-others = Andere
+
+# en: ff4dfc18
+inspector-voice-stems-later = Instrumente und der Rest
+
+# en: 267b6905
+inspector-voice-keep-rest = Restliches Audio behalten
+
+# en: 3b9de65f
+inspector-voice-isolate-start = Isolieren
+
+# en: 913f252f
+inspector-voice-separate-start = Trennen
+
+# en: 53825643
+inspector-voice-isolate-unready = Lade das Modell, warte, bis der laufende Vorgang fertig ist, oder wähle einen Clip mit gleichbleibender Geschwindigkeit.
+
+# en: 4fe9ac41
+inspector-voice-pending = Der Clip wird unverändert abgespielt, bis sein Ton bereinigt ist.
+
+# en: 56b880d7
+inspector-voice-model-downloading = Modell wird geladen: { $percent } %
+
+# en: aab2c6ae
+inspector-voice-wait = Warte, bis der laufende Vorgang fertig ist.

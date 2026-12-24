@@ -936,3 +936,72 @@ inspector-sound-voice-strength = 강도
 
 # en: 827bd4f5
 inspector-sound-voice-note = 속도는 그대로 두고 음높이만 바꿉니다.
+
+# en: eaa78ae2
+inspector-voice-reduce-noise = 노이즈 감소
+
+# en: eac5c4f2
+inspector-voice-reduce-noise-note = 험·히스 노이즈와 배경 소음을 제거하고 음성은 그대로 둡니다.
+
+# en: b9d3ee8e
+inspector-voice-enhance = 음성 향상
+
+# en: 570a6014
+inspector-voice-enhance-note = 말소리를 더 또렷하고 풍성하게 합니다. 노이즈를 줄이고, 저음 울림을 걷어 내고, 존재감을 높이고, 레벨을 고르게 하며, 강도를 높일수록 더 강하게 적용합니다.
+
+# en: 0a0211d1
+inspector-voice-isolate = 음성 분리
+
+# en: 203e3b41
+inspector-voice-separate = 오디오 분리
+
+# en: 79cda196
+inspector-voice-isolate-note = 음성을 추출하여 별도의 클립에 넣습니다.
+
+# en: 8578704f
+inspector-voice-isolating = 분리 중 { $percent }%
+
+# en: cf851b8c
+inspector-voice-stem-voice = 음성
+
+# en: ca829260
+inspector-voice-stem-instruments = 악기
+
+# en: 71b06db7
+inspector-voice-stem-drums = 드럼
+
+# en: 8ffd4684
+inspector-voice-stem-guitar = 기타
+
+# en: 9e579fb1
+inspector-voice-stem-bass = 베이스
+
+# en: 9303aad0
+inspector-voice-stem-strings = 현악기
+
+# en: c10dad11
+inspector-voice-stem-others = 나머지
+
+# en: ff4dfc18
+inspector-voice-stems-later = 악기 및 나머지
+
+# en: 267b6905
+inspector-voice-keep-rest = 나머지 오디오 유지
+
+# en: 3b9de65f
+inspector-voice-isolate-start = 분리
+
+# en: 913f252f
+inspector-voice-separate-start = 분리
+
+# en: 53825643
+inspector-voice-isolate-unready = 모델을 다운로드하거나, 진행 중인 작업이 끝날 때까지 기다리거나, 속도가 일정한 클립을 선택하십시오.
+
+# en: 4fe9ac41
+inspector-voice-pending = 오디오 처리가 끝나기 전까지 클립은 원래대로 재생됩니다.
+
+# en: 56b880d7
+inspector-voice-model-downloading = 모델 다운로드 중 { $percent }%
+
+# en: aab2c6ae
+inspector-voice-wait = 진행 중인 작업이 끝날 때까지 기다리십시오.

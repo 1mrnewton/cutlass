@@ -936,3 +936,72 @@ inspector-sound-voice-strength = 强度
 
 # en: 827bd4f5
 inspector-sound-voice-note = 音调改变，速度不变。
+
+# en: eaa78ae2
+inspector-voice-reduce-noise = 降噪
+
+# en: eac5c4f2
+inspector-voice-reduce-noise-note = 去除嗡嗡声、嘶嘶声和背景噪声，保留人声。
+
+# en: b9d3ee8e
+inspector-voice-enhance = 人声增强
+
+# en: 570a6014
+inspector-voice-enhance-note = 让语音更清晰、更饱满：降低噪声、切除低频隆隆声、提升临场感并均衡音量；强度越高，效果越明显。
+
+# en: 0a0211d1
+inspector-voice-isolate = 人声分离
+
+# en: 203e3b41
+inspector-voice-separate = 分离音轨
+
+# en: 79cda196
+inspector-voice-isolate-note = 将人声提取到单独的片段上。
+
+# en: 8578704f
+inspector-voice-isolating = 正在分离 { $percent }%
+
+# en: cf851b8c
+inspector-voice-stem-voice = 人声
+
+# en: ca829260
+inspector-voice-stem-instruments = 乐器
+
+# en: 71b06db7
+inspector-voice-stem-drums = 鼓
+
+# en: 8ffd4684
+inspector-voice-stem-guitar = 吉他
+
+# en: 9e579fb1
+inspector-voice-stem-bass = 贝斯
+
+# en: 9303aad0
+inspector-voice-stem-strings = 弦乐
+
+# en: c10dad11
+inspector-voice-stem-others = 其他
+
+# en: ff4dfc18
+inspector-voice-stems-later = 乐器及其余部分
+
+# en: 267b6905
+inspector-voice-keep-rest = 保留其余音频
+
+# en: 3b9de65f
+inspector-voice-isolate-start = 分离
+
+# en: 913f252f
+inspector-voice-separate-start = 分离
+
+# en: 53825643
+inspector-voice-isolate-unready = 请下载模型、等待当前任务完成，或选择一个速度恒定的片段。
+
+# en: 4fe9ac41
+inspector-voice-pending = 声音处理完成前，片段按原样播放。
+
+# en: 56b880d7
+inspector-voice-model-downloading = 正在下载模型 { $percent }%
+
+# en: aab2c6ae
+inspector-voice-wait = 请等待当前任务完成。

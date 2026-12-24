@@ -959,3 +959,72 @@ inspector-sound-voice-strength = الشدة
 
 # en: 827bd4f5
 inspector-sound-voice-note = تتغيّر طبقة الصوت دون أن تتغيّر السرعة.
+
+# en: eaa78ae2
+inspector-voice-reduce-noise = تقليل الضوضاء
+
+# en: eac5c4f2
+inspector-voice-reduce-noise-note = يزيل الطنين والهسهسة وضوضاء الخلفية، ويبقى الكلام.
+
+# en: b9d3ee8e
+inspector-voice-enhance = تحسين الكلام
+
+# en: 570a6014
+inspector-voice-enhance-note = يجعل الكلام أوضح وأكثر امتلاءً: تُخفَّض الضوضاء، ويُزال الهدير، ويُبرَز الحضور، ويُوازَن المستوى، ويزداد ذلك كله بزيادة الشدة.
+
+# en: 0a0211d1
+inspector-voice-isolate = عزل الكلام
+
+# en: 203e3b41
+inspector-voice-separate = فصل الصوت
+
+# en: 79cda196
+inspector-voice-isolate-note = استخراج الكلام إلى مقطع مستقل.
+
+# en: 8578704f
+inspector-voice-isolating = جارٍ العزل { $percent }%
+
+# en: cf851b8c
+inspector-voice-stem-voice = الصوت البشري
+
+# en: ca829260
+inspector-voice-stem-instruments = الآلات
+
+# en: 71b06db7
+inspector-voice-stem-drums = الطبول
+
+# en: 8ffd4684
+inspector-voice-stem-guitar = الغيتار
+
+# en: 9e579fb1
+inspector-voice-stem-bass = الباص
+
+# en: 9303aad0
+inspector-voice-stem-strings = الوتريات
+
+# en: c10dad11
+inspector-voice-stem-others = أخرى
+
+# en: ff4dfc18
+inspector-voice-stems-later = الآلات وبقية الأجزاء
+
+# en: 267b6905
+inspector-voice-keep-rest = الاحتفاظ ببقية الصوت
+
+# en: 3b9de65f
+inspector-voice-isolate-start = عزل
+
+# en: 913f252f
+inspector-voice-separate-start = فصل
+
+# en: 53825643
+inspector-voice-isolate-unready = نزّل النموذج، أو انتظر انتهاء العملية الجارية، أو اختر مقطعًا سرعته ثابتة.
+
+# en: 4fe9ac41
+inspector-voice-pending = يُشغَّل المقطع كما كان إلى أن يُنظَّف صوته.
+
+# en: 56b880d7
+inspector-voice-model-downloading = جارٍ تنزيل النموذج { $percent }%
+
+# en: aab2c6ae
+inspector-voice-wait = انتظر انتهاء العملية الجارية.

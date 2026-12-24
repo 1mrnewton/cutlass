@@ -945,3 +945,72 @@ inspector-sound-voice-strength = Сила
 
 # en: 827bd4f5
 inspector-sound-voice-note = Высота тона меняется без изменения скорости.
+
+# en: eaa78ae2
+inspector-voice-reduce-noise = Уменьшить шум
+
+# en: eac5c4f2
+inspector-voice-reduce-noise-note = Убирает гул, шипение и фоновый шум; голос остаётся.
+
+# en: b9d3ee8e
+inspector-voice-enhance = Улучшить голос
+
+# en: 570a6014
+inspector-voice-enhance-note = Делает речь чище и насыщеннее: шум приглушён, низкий гул срезан, голос звучит ближе, а громкость выровнена — тем сильнее, чем выше интенсивность.
+
+# en: 0a0211d1
+inspector-voice-isolate = Изолировать голос
+
+# en: 203e3b41
+inspector-voice-separate = Разделить звук
+
+# en: 79cda196
+inspector-voice-isolate-note = Вынести голос на отдельный клип.
+
+# en: 8578704f
+inspector-voice-isolating = Изоляция голоса: { $percent } %
+
+# en: cf851b8c
+inspector-voice-stem-voice = Голос
+
+# en: ca829260
+inspector-voice-stem-instruments = Инструменты
+
+# en: 71b06db7
+inspector-voice-stem-drums = Ударные
+
+# en: 8ffd4684
+inspector-voice-stem-guitar = Гитара
+
+# en: 9e579fb1
+inspector-voice-stem-bass = Бас
+
+# en: 9303aad0
+inspector-voice-stem-strings = Струнные
+
+# en: c10dad11
+inspector-voice-stem-others = Остальное
+
+# en: ff4dfc18
+inspector-voice-stems-later = Инструменты и остальное
+
+# en: 267b6905
+inspector-voice-keep-rest = Сохранить остальное
+
+# en: 3b9de65f
+inspector-voice-isolate-start = Изолировать
+
+# en: 913f252f
+inspector-voice-separate-start = Разделить
+
+# en: 53825643
+inspector-voice-isolate-unready = Скачайте модель, дождитесь конца текущей задачи или выберите клип с постоянной скоростью.
+
+# en: 4fe9ac41
+inspector-voice-pending = Клип звучит как раньше, пока его звук не очищен.
+
+# en: 56b880d7
+inspector-voice-model-downloading = Скачивание модели: { $percent } %
+
+# en: aab2c6ae
+inspector-voice-wait = Дождитесь конца текущей задачи.

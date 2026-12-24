@@ -939,3 +939,72 @@ inspector-sound-voice-strength = Intensidade
 
 # en: 827bd4f5
 inspector-sound-voice-note = O tom muda sem alterar a velocidade.
+
+# en: eaa78ae2
+inspector-voice-reduce-noise = Reduzir ruído
+
+# en: eac5c4f2
+inspector-voice-reduce-noise-note = Tira zumbido, chiado e ruído de fundo; a voz fica.
+
+# en: b9d3ee8e
+inspector-voice-enhance = Melhorar voz
+
+# en: 570a6014
+inspector-voice-enhance-note = Deixa a fala mais clara e encorpada: menos ruído, sem o ronco dos graves, mais presença e volume uniforme; quanto maior a intensidade, maior o efeito.
+
+# en: 0a0211d1
+inspector-voice-isolate = Isolar voz
+
+# en: 203e3b41
+inspector-voice-separate = Separar áudio
+
+# en: 79cda196
+inspector-voice-isolate-note = Leva a voz para um clipe só dela.
+
+# en: 8578704f
+inspector-voice-isolating = Isolando: { $percent }%
+
+# en: cf851b8c
+inspector-voice-stem-voice = Voz
+
+# en: ca829260
+inspector-voice-stem-instruments = Instrumentos
+
+# en: 71b06db7
+inspector-voice-stem-drums = Bateria
+
+# en: 8ffd4684
+inspector-voice-stem-guitar = Guitarra
+
+# en: 9e579fb1
+inspector-voice-stem-bass = Baixo
+
+# en: 9303aad0
+inspector-voice-stem-strings = Cordas
+
+# en: c10dad11
+inspector-voice-stem-others = Outros
+
+# en: ff4dfc18
+inspector-voice-stems-later = Instrumentos e o restante
+
+# en: 267b6905
+inspector-voice-keep-rest = Manter áudio restante
+
+# en: 3b9de65f
+inspector-voice-isolate-start = Isolar
+
+# en: 913f252f
+inspector-voice-separate-start = Separar
+
+# en: 53825643
+inspector-voice-isolate-unready = Baixe o modelo, aguarde a operação em andamento terminar ou selecione um clipe de velocidade constante.
+
+# en: 4fe9ac41
+inspector-voice-pending = O clipe toca como estava até o som dele ser limpo.
+
+# en: 56b880d7
+inspector-voice-model-downloading = Baixando o modelo: { $percent }%
+
+# en: aab2c6ae
+inspector-voice-wait = Aguarde a operação em andamento terminar.

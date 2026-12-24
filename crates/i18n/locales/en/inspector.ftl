@@ -762,3 +762,81 @@ inspector-sound-voice-strength = Strength
 # Small note under the row inspector-sound-voice-strength: the voice gets higher or lower
 # but no faster or slower. Pitch is how high or low a sound is. There is room.
 inspector-sound-voice-note = Pitch moves without the speed changing.
+
+## The voice tools on the page of sound settings: Reduce noise, Enhance voice, and Isolate voice or Separate audio
+
+# The name of a part of the panel, beside a box to tick that turns it on: takes hum and
+# hiss out of the sound of a clip. A command. Use the words that timeline-reduce-noise and
+# licenses-voice have for it. It is about sound; inspector-denoise is the one for the
+# picture.
+inspector-voice-reduce-noise = Reduce noise
+# Note under inspector-voice-reduce-noise. Hum is a low steady tone, hiss a high steady
+# one. There is room.
+inspector-voice-reduce-noise-note = Takes out hum, hiss and background noise; the voice stays.
+# The name of a part of the panel, beside a box to tick that turns it on: makes speech
+# clearer. A command. Use the words that timeline-enhance-voice and licenses-voice have
+# for it.
+inspector-voice-enhance = Enhance voice
+# Note under inspector-voice-enhance. Rumble is a very low noise; presence is the part of
+# a voice that makes it sound near and clear; the level is how loud it is. Intensity is
+# the row above it: use the word of inspector-intensity. There is room.
+inspector-voice-enhance-note = Makes speech clearer and fuller: noise turned down, rumble cut, presence lifted and the level evened, more with more intensity.
+# The name of a part of the panel, on a video clip: puts the voice of the clip on a clip
+# of its own. A command. Use the words that licenses-voice has for it.
+inspector-voice-isolate = Isolate voice
+# The name of the same part on a sound clip: takes the sound apart into its parts, such as
+# the voice. A command. Use the words of menu-separate-audio.
+inspector-voice-separate = Separate audio
+# Note under inspector-voice-isolate and inspector-voice-separate. A command. Glossary
+# term "clip". There is room.
+inspector-voice-isolate-note = Pull the voice out onto its own clip.
+# Note in that part while the app takes the voice out of the sound. $percent is a whole
+# number from 0 to 100. Write the percent sign as your language does.
+inspector-voice-isolating = Isolating { $percent }%
+# A button in the part inspector-voice-separate, the first of seven that stand two to a
+# row: the part of the sound to take out, here the speech or singing. A noun. About 14
+# letters.
+inspector-voice-stem-voice = Voice
+# A greyed button, one of those seven: the music without the voice. Use the word of
+# menu-stem-instruments. About 14 letters.
+inspector-voice-stem-instruments = Instruments
+# A greyed button, one of those seven. Use the word of menu-stem-drums. About 14 letters.
+inspector-voice-stem-drums = Drums
+# A greyed button, one of those seven. Use the word of menu-stem-guitar. About 14 letters.
+inspector-voice-stem-guitar = Guitar
+# A greyed button, one of those seven: the bass guitar or low line of the music. Use the
+# word of menu-stem-bass. About 14 letters.
+inspector-voice-stem-bass = Bass
+# A greyed button, one of those seven: violins and the like. Use the word of
+# menu-stem-strings. About 14 letters.
+inspector-voice-stem-strings = Strings
+# A greyed button, the last of those seven: all of the sound that is none of the other
+# parts. Use the word of menu-stem-others. About 14 letters.
+inspector-voice-stem-others = Others
+# Under those buttons, before a small mark with the word of menu-later: the parts that
+# cannot be taken out yet. Use the word of inspector-voice-stem-instruments.
+inspector-voice-stems-later = Instruments and the rest
+# A box to tick beside the button that starts, and what a screen reader calls it: the
+# sound without the voice is put on a clip too. A command. Keep it short, about 22
+# letters.
+inspector-voice-keep-rest = Keep remaining audio
+# The button that starts the work, in the part inspector-voice-isolate. A command, one
+# word; use the verb of inspector-voice-isolate.
+inspector-voice-isolate-start = Isolate
+# The button that starts the work, in the part inspector-voice-separate. A command, one
+# word; use the verb of inspector-voice-separate.
+inspector-voice-separate-start = Separate
+# Tip over that button while it is greyed: the three things that may be in the way. The
+# model is the file the app needs for the voice tools; the app does one job at a time; a
+# clip at one speed is one whose speed does not change along its length. There is room.
+inspector-voice-isolate-unready = Download the model, wait for the job that is running, or pick a clip at one speed.
+# Note under inspector-voice-reduce-noise or inspector-voice-enhance, after it is turned
+# on and before the app has made the new sound. Glossary term "clip". There is room.
+inspector-voice-pending = The clip plays as it was until its sound is cleaned.
+# Note in place of the settings while a file is fetched from the internet. The model is
+# the file the app needs for the voice tools. $percent is a whole number from 0 to 100.
+# Write the percent sign as your language does.
+inspector-voice-model-downloading = Downloading the model { $percent }%
+# Tip over the greyed button common-download: the app does one job at a time. A command.
+# There is room.
+inspector-voice-wait = Wait for the job that is running.

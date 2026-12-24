@@ -7,6 +7,8 @@
 
 use egui::{Align, Layout, RichText, Ui, Vec2};
 
+use cutlass_i18n::t;
+
 use crate::shell::Shell;
 use crate::ui;
 
@@ -16,21 +18,30 @@ use super::inspector::{
 };
 
 /// The parts Separate audio can pull out of a clip; only the voice yet.
-const STEMS: [(&str, bool); 7] = [
-    ("Voice", true),
-    ("Instruments", false),
-    ("Drums", false),
-    ("Guitar", false),
-    ("Bass", false),
-    ("Strings", false),
-    ("Others", false),
-];
+fn stems() -> [(&'static str, bool); 7] {
+    [
+        (t!("inspector-voice-stem-voice"), true),
+        (t!("inspector-voice-stem-instruments"), false),
+        (t!("inspector-voice-stem-drums"), false),
+        (t!("inspector-voice-stem-guitar"), false),
+        (t!("inspector-voice-stem-bass"), false),
+        (t!("inspector-voice-stem-strings"), false),
+        (t!("inspector-voice-stem-others"), false),
+    ]
+}
 
 /// The key in the inspector's open set that marks Keep remaining audio off.
+// i18n: not shown: a key in the inspector's state.
 const DROP_REST: &str = "voice drop rest";
 
 /// The key the intensity waits under while its slider is held.
+// i18n: not shown: a key in the inspector's state.
 const HELD_INTENSITY: &str = "voice intensity held";
+
+/// How far a job is, `done` from 0 to 1, as a whole number of percent.
+fn percent_done(done: f32) -> i64 {
+    (f64::from(done) * 100.0).round() as i64
+}
 
 /// Reduce noise: on, the clip plays its sound with hum, hiss and the
 /// room's noise taken out, once that is made.
@@ -40,7 +51,7 @@ pub(super) fn reduce_noise(shell: &mut Shell, ui: &mut Ui, state: &mut Inspector
         ui,
         state,
         "voice-noise",
-        "Reduce noise",
+        t!("inspector-voice-reduce-noise"),
         Some((on, true)),
         false,
     );
@@ -56,10 +67,7 @@ pub(super) fn reduce_noise(shell: &mut Shell, ui: &mut Ui, state: &mut Inspector
             return;
         }
         progress_note(shell, ui);
-        note(
-            ui,
-            "Takes out hum, hiss and background noise; the voice stays.",
-        );
+        note(ui, t!("inspector-voice-reduce-noise-note"));
     });
 }
 
@@ -73,7 +81,7 @@ pub(super) fn enhance_voice(shell: &mut Shell, ui: &mut Ui, state: &mut Inspecto
         ui,
         state,
         "voice-enhance",
-        "Enhance voice",
+        t!("inspector-voice-enhance"),
         Some((on, true)),
         false,
     );
@@ -99,7 +107,7 @@ pub(super) fn enhance_voice(shell: &mut Shell, ui: &mut Ui, state: &mut Inspecto
                 ui,
                 state,
                 "voice-intensity",
-                "Intensity",
+                t!("inspector-intensity"),
                 stored,
                 0.0..=cutlass_model::CleanVoice::MAX_INTENSITY,
                 |value| format!("{value:.0}"),
@@ -116,11 +124,7 @@ pub(super) fn enhance_voice(shell: &mut Shell, ui: &mut Ui, state: &mut Inspecto
                 send(shell, move |shell| shell.set_enhance_voice(Some(value)));
             }
         }
-        note(
-            ui,
-            "Makes speech clearer and fuller: noise turned down, rumble cut, presence \
-             lifted and the level evened, more with more intensity.",
-        );
+        note(ui, t!("inspector-voice-enhance-note"));
     });
 }
 
@@ -133,11 +137,12 @@ pub(super) fn isolate_voice(
     stems: bool,
 ) {
     let (key, label) = if stems {
-        ("voice-separate", "Separate audio")
+        ("voice-separate", t!("inspector-voice-separate"))
     } else {
-        ("voice-isolate", "Isolate voice")
+        ("voice-isolate", t!("inspector-voice-isolate"))
     };
     // It starts open, as the section it replaces did.
+    // i18n: not shown: a key in the inspector's state.
     let seen = format!("{key} seen");
     if !state.open.contains(&seen) {
         state.open.insert(seen);
@@ -148,9 +153,12 @@ pub(super) fn isolate_voice(
         return;
     }
     body(ui, |ui| {
-        note(ui, "Pull the voice out onto its own clip.");
+        note(ui, t!("inspector-voice-isolate-note"));
         if let Some(done) = shell.isolate_progress() {
-            note(ui, &format!("Isolating {:.0}%", done * 100.0));
+            note(
+                ui,
+                &t!("inspector-voice-isolating", percent = percent_done(done)),
+            );
             return;
         }
         if stems {
@@ -161,20 +169,21 @@ pub(super) fn isolate_voice(
         let free = ready && shell.job().is_none() && shell.isolate_enabled();
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let button =
-                    ui::Button::new(if stems { "Separate" } else { "Isolate" }).text_size(12.0);
+                let button = ui::Button::new(if stems {
+                    t!("inspector-voice-separate-start")
+                } else {
+                    t!("inspector-voice-isolate-start")
+                })
+                .text_size(12.0);
                 if ui
                     .add_enabled(free, button)
-                    .on_disabled_hover_text(
-                        "Download the model, wait for the job that is running, or pick a \
-                         clip at one speed.",
-                    )
+                    .on_disabled_hover_text(t!("inspector-voice-isolate-unready"))
                     .clicked()
                 {
                     send(shell, move |shell| shell.isolate_voice(keep));
                 }
-                ui.label(RichText::new("Keep remaining audio").size(12.0));
-                if check_box(ui, keep, "Keep remaining audio").clicked() {
+                ui.label(RichText::new(t!("inspector-voice-keep-rest")).size(12.0));
+                if check_box(ui, keep, t!("inspector-voice-keep-rest")).clicked() {
                     if keep {
                         state.open.insert(DROP_REST.to_owned());
                     } else {
@@ -195,7 +204,7 @@ pub(super) fn isolate_voice(
 fn stem_grid(ui: &mut Ui) {
     let gap = 8.0;
     let width = ((ui.available_width() - gap) / 2.0).max(40.0);
-    for pair in STEMS.chunks(2) {
+    for pair in stems().chunks(2) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             for (stem, ready) in pair {
@@ -213,7 +222,7 @@ fn stem_grid(ui: &mut Ui) {
         ui.add_space(gap);
     }
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Instruments and the rest").size(12.0));
+        ui.label(RichText::new(t!("inspector-voice-stems-later")).size(12.0));
         later_badge(ui);
     });
     ui.add_space(ROW_GAP);
@@ -223,9 +232,12 @@ fn stem_grid(ui: &mut Ui) {
 /// until it is done.
 fn progress_note(shell: &Shell, ui: &mut Ui) {
     if let Some(done) = shell.voice_progress() {
-        note(ui, &format!("Processing {:.0}%", done * 100.0));
+        note(
+            ui,
+            &t!("inspector-processing", percent = percent_done(done)),
+        );
     } else if (shell.reduce_noise_on() || shell.enhance_voice().is_some()) && !shell.voice_made() {
-        note(ui, "The clip plays as it was until its sound is cleaned.");
+        note(ui, t!("inspector-voice-pending"));
     }
 }
 
@@ -233,7 +245,13 @@ fn progress_note(shell: &Shell, ui: &mut Ui) {
 /// its download is.
 fn download_row(shell: &mut Shell, ui: &mut Ui) {
     if let Some(done) = shell.voice_model_progress() {
-        note(ui, &format!("Downloading the model {:.0}%", done * 100.0));
+        note(
+            ui,
+            &t!(
+                "inspector-voice-model-downloading",
+                percent = percent_done(done)
+            ),
+        );
         return;
     }
     note(ui, &shell.clean_voice_model_question());
@@ -241,8 +259,8 @@ fn download_row(shell: &mut Shell, ui: &mut Ui) {
         row_label(ui, "");
         let free = shell.job().is_none();
         if ui
-            .add_enabled(free, ui::Button::new("Download").text_size(12.0))
-            .on_disabled_hover_text("Wait for the job that is running.")
+            .add_enabled(free, ui::Button::new(t!("common-download")).text_size(12.0))
+            .on_disabled_hover_text(t!("inspector-voice-wait"))
             .clicked()
         {
             send(shell, Shell::download_clean_voice_model);

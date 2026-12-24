@@ -936,3 +936,72 @@ inspector-sound-voice-strength = 強さ
 
 # en: 827bd4f5
 inspector-sound-voice-note = 速度は変わらず、ピッチだけが変わります。
+
+# en: eaa78ae2
+inspector-voice-reduce-noise = ノイズ低減
+
+# en: eac5c4f2
+inspector-voice-reduce-noise-note = ハムノイズ、ヒスノイズ、周囲の雑音を取り除きます。声はそのまま残ります。
+
+# en: b9d3ee8e
+inspector-voice-enhance = ボイス強調
+
+# en: 570a6014
+inspector-voice-enhance-note = 話し声をよりクリアで豊かにします。ノイズを抑え、低いうなり音をカットし、声の存在感を高め、音量のばらつきをそろえます。「強さ」を上げるほど効果が強くなります。
+
+# en: 0a0211d1
+inspector-voice-isolate = ボイス分離
+
+# en: 203e3b41
+inspector-voice-separate = オーディオを分離
+
+# en: 79cda196
+inspector-voice-isolate-note = 声を取り出して、専用のクリップにします。
+
+# en: 8578704f
+inspector-voice-isolating = 分離中 { $percent }%
+
+# en: cf851b8c
+inspector-voice-stem-voice = ボイス
+
+# en: ca829260
+inspector-voice-stem-instruments = 楽器
+
+# en: 71b06db7
+inspector-voice-stem-drums = ドラム
+
+# en: 8ffd4684
+inspector-voice-stem-guitar = ギター
+
+# en: 9e579fb1
+inspector-voice-stem-bass = ベース
+
+# en: 9303aad0
+inspector-voice-stem-strings = ストリングス
+
+# en: c10dad11
+inspector-voice-stem-others = その他
+
+# en: ff4dfc18
+inspector-voice-stems-later = 楽器など
+
+# en: 267b6905
+inspector-voice-keep-rest = 残りのオーディオも保持
+
+# en: 3b9de65f
+inspector-voice-isolate-start = 分離
+
+# en: 913f252f
+inspector-voice-separate-start = 分離
+
+# en: 53825643
+inspector-voice-isolate-unready = モデルをダウンロードするか、実行中の処理が終わるまで待つか、速度が一定のクリップを選択してください。
+
+# en: 4fe9ac41
+inspector-voice-pending = オーディオの処理が終わるまで、クリップは元のまま再生されます。
+
+# en: 56b880d7
+inspector-voice-model-downloading = モデルをダウンロード中 { $percent }%
+
+# en: aab2c6ae
+inspector-voice-wait = 実行中の処理が終わるまでお待ちください。

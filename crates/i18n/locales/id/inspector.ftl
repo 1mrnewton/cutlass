@@ -939,3 +939,72 @@ inspector-sound-voice-strength = Kekuatan
 
 # en: 827bd4f5
 inspector-sound-voice-note = Nada berubah tanpa mengubah kecepatan.
+
+# en: eaa78ae2
+inspector-voice-reduce-noise = Kurangi derau
+
+# en: eac5c4f2
+inspector-voice-reduce-noise-note = Menghilangkan dengung, desis, dan derau latar; suara orangnya tetap ada.
+
+# en: b9d3ee8e
+inspector-voice-enhance = Perjelas suara
+
+# en: 570a6014
+inspector-voice-enhance-note = Membuat ucapan lebih jelas dan berisi: derau dikecilkan, gemuruh dibuang, kejernihan vokal diangkat, dan levelnya diratakan; makin besar Intensitas, makin kuat efeknya.
+
+# en: 0a0211d1
+inspector-voice-isolate = Isolasi suara
+
+# en: 203e3b41
+inspector-voice-separate = Pisahkan audio
+
+# en: 79cda196
+inspector-voice-isolate-note = Memisahkan vokal ke klip tersendiri.
+
+# en: 8578704f
+inspector-voice-isolating = Mengisolasi { $percent }%
+
+# en: cf851b8c
+inspector-voice-stem-voice = Vokal
+
+# en: ca829260
+inspector-voice-stem-instruments = Instrumen
+
+# en: 71b06db7
+inspector-voice-stem-drums = Drum
+
+# en: 8ffd4684
+inspector-voice-stem-guitar = Gitar
+
+# en: 9e579fb1
+inspector-voice-stem-bass = Bas
+
+# en: 9303aad0
+inspector-voice-stem-strings = Alat gesek
+
+# en: c10dad11
+inspector-voice-stem-others = Lainnya
+
+# en: ff4dfc18
+inspector-voice-stems-later = Instrumen dan lainnya
+
+# en: 267b6905
+inspector-voice-keep-rest = Pertahankan sisa audio
+
+# en: 3b9de65f
+inspector-voice-isolate-start = Isolasi
+
+# en: 913f252f
+inspector-voice-separate-start = Pisahkan
+
+# en: 53825643
+inspector-voice-isolate-unready = Unduh modelnya, tunggu pekerjaan yang sedang berjalan, atau pilih klip dengan satu kecepatan.
+
+# en: 4fe9ac41
+inspector-voice-pending = Klip diputar seperti semula sampai suaranya selesai dibersihkan.
+
+# en: 56b880d7
+inspector-voice-model-downloading = Mengunduh model { $percent }%
+
+# en: aab2c6ae
+inspector-voice-wait = Tunggu pekerjaan yang sedang berjalan.

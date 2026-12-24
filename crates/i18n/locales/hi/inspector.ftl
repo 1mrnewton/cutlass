@@ -943,3 +943,72 @@ inspector-sound-voice-strength = तीव्रता
 
 # en: 827bd4f5
 inspector-sound-voice-note = पिच बदलती है, स्पीड नहीं।
+
+# en: eaa78ae2
+inspector-voice-reduce-noise = नॉइज़ कम करें
+
+# en: eac5c4f2
+inspector-voice-reduce-noise-note = भनभनाहट, सरसराहट और बैकग्राउंड नॉइज़ हटाता है; आवाज़ बनी रहती है।
+
+# en: b9d3ee8e
+inspector-voice-enhance = आवाज़ निखारें
+
+# en: 570a6014
+inspector-voice-enhance-note = बोली को ज़्यादा साफ़ और भरी-पूरी बनाता है: नॉइज़ कम, गड़गड़ाहट हटी, प्रेज़ेंस बढ़ी और स्तर एक समान; तीव्रता बढ़ाने पर असर और बढ़ता है।
+
+# en: 0a0211d1
+inspector-voice-isolate = आवाज़ अलग करें
+
+# en: 203e3b41
+inspector-voice-separate = ऑडियो अलग करें
+
+# en: 79cda196
+inspector-voice-isolate-note = आवाज़ को निकालकर उसकी अपनी क्लिप पर रखें।
+
+# en: 8578704f
+inspector-voice-isolating = अलग किया जा रहा है { $percent }%
+
+# en: cf851b8c
+inspector-voice-stem-voice = आवाज़
+
+# en: ca829260
+inspector-voice-stem-instruments = वाद्य
+
+# en: 71b06db7
+inspector-voice-stem-drums = ड्रम
+
+# en: 8ffd4684
+inspector-voice-stem-guitar = गिटार
+
+# en: 9e579fb1
+inspector-voice-stem-bass = बेस
+
+# en: 9303aad0
+inspector-voice-stem-strings = तार वाद्य
+
+# en: c10dad11
+inspector-voice-stem-others = अन्य
+
+# en: ff4dfc18
+inspector-voice-stems-later = वाद्य और बाकी
+
+# en: 267b6905
+inspector-voice-keep-rest = बाकी ऑडियो रखें
+
+# en: 3b9de65f
+inspector-voice-isolate-start = अलग करें
+
+# en: 913f252f
+inspector-voice-separate-start = अलग करें
+
+# en: 53825643
+inspector-voice-isolate-unready = मॉडल डाउनलोड करें, चल रहा काम पूरा होने तक रुकें, या एक ही स्पीड वाली क्लिप चुनें।
+
+# en: 4fe9ac41
+inspector-voice-pending = आवाज़ साफ़ होने तक क्लिप पहले जैसी चलती है।
+
+# en: 56b880d7
+inspector-voice-model-downloading = मॉडल डाउनलोड हो रहा है { $percent }%
+
+# en: aab2c6ae
+inspector-voice-wait = चल रहा काम पूरा होने तक रुकें।

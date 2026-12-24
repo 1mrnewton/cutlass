@@ -276,6 +276,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     /** The editor without the debug watch, handed to an export. */
     private var raw: Editor? = null
 
+    /** Why the project did not open, said again with what was then not done, so the reason is not lost under it. */
+    private var openFailed: String? = null
+
     /** Done once the project has opened, or has failed to: [isOpening] for those who wait. */
     private val openEnded = CompletableDeferred<Unit>()
 
@@ -448,6 +451,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
                 findMissingFaces()
             }.onFailure {
                 show(it)
+                openFailed = it.rustError.let { why -> why.message ?: why.toString() }
                 isOpening = false
                 openEnded.complete(Unit)
             }
@@ -1600,9 +1604,44 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     /** Put a main clip at `place` in the main row's order. */
     fun reorder(clip: String, place: Int) = edit { it.reorder(clip, place.coerceAtLeast(0).toUInt()) }
 
-    fun undo() = edit { it.undo() }
+    /**
+     * Undo the last step. Words typed in a panel and not sent yet are the
+     * last step: left waiting, an older one was undone, and the words then
+     * sent on top of it took the redo away.
+     */
+    fun undo() {
+        sendTyped()
+        edit(then = { _: Unit -> history += 1 }) { it.undo() }
+    }
 
-    fun redo() = edit { it.redo() }
+    fun redo() {
+        sendTyped()
+        edit(then = { _: Unit -> history += 1 }) { it.redo() }
+    }
+
+    /** Counts the steps undone and redone: a field showing what it sent last shows the project's words again. */
+    var history by mutableIntStateOf(0)
+        private set
+
+    /** The sends of what panels hold typed and not sent yet, such as a template's words. */
+    private val typed = mutableListOf<() -> Unit>()
+
+    /**
+     * Keep `send`, which sends what a panel holds typed and not sent yet,
+     * until the call returned is made. A field sends its words when it is
+     * left or its panel goes, but neither happens at a tap on Export, Undo
+     * or a compound clip's Back, which do not take the cursor: those call
+     * [sendTyped] first.
+     */
+    internal fun holdTyped(send: () -> Unit): () -> Unit {
+        typed += send
+        return { typed -= send }
+    }
+
+    /** Send what panels hold typed and not sent yet, before something reads the whole project or steps its history. */
+    fun sendTyped() {
+        typed.toList().forEach { it() }
+    }
 
     fun clearNotice() {
         notice = null
@@ -1679,7 +1718,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
      */
     private fun notMade() {
         if (closed || exporting) return
-        say(if (isOpening) NOT_OPEN_YET else NOT_OPEN)
+        say(if (isOpening) NOT_OPEN_YET else openFailed?.let { "$NOT_OPEN $it" } ?: NOT_OPEN)
     }
 
     /** What an [edit] brings back: its answer, the project read again, and whether a save was asked for and what it said. */

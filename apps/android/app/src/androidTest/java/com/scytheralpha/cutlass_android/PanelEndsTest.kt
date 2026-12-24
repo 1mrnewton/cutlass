@@ -31,8 +31,13 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import uniffi.cutlass_ffi_bindings.BodyPart
+import uniffi.cutlass_ffi_bindings.CanvasRect
 import uniffi.cutlass_ffi_bindings.EditorInterface
+import uniffi.cutlass_ffi_bindings.JobProgress
+import uniffi.cutlass_ffi_bindings.PickStroke
 import uniffi.cutlass_ffi_bindings.PickTap
+import uniffi.cutlass_ffi_bindings.PickTarget
 import uniffi.cutlass_ffi_bindings.ProjectSummary
 import uniffi.cutlass_ffi_bindings.createProject
 import uniffi.cutlass_ffi_bindings.deleteProject
@@ -53,10 +58,53 @@ class PanelEndsTest {
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>()
 
-    /** The Rust editor, but for the cut that taps make. */
-    private class Cuts(real: EditorInterface) : EditorInterface by real {
+    /** The Rust editor, but for the cut that taps make, the pick that takes it and what finds a face. */
+    private class Cuts(private val real: EditorInterface) : EditorInterface by real {
         val cut: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
         val asked: MutableList<Pair<String, Int>> = Collections.synchronizedList(mutableListOf())
+
+        /** The clips whose cut was taken off on its own, each time it was asked. */
+        val cleared: MutableList<String> = Collections.synchronizedList(mutableListOf())
+
+        /** The clips still cut when the compound clip they are in was left. */
+        @Volatile var cutAtLeave: Set<String>? = null
+
+        /** Closed, a pick is being added, or a face looked for, until it opens. */
+        @Volatile var filled = CountDownLatch(0)
+        @Volatile var adding = false
+        @Volatile var finding = false
+
+        /** Whether the pick is refused before it changes anything. */
+        @Volatile var refuses = false
+
+        override fun addPick(
+            clipId: String,
+            timeUs: Long,
+            target: PickTarget,
+            taps: List<PickTap>,
+            strokes: List<PickStroke>,
+            progress: JobProgress,
+        ) {
+            adding = true
+            if (refuses) {
+                filled.await(30, TimeUnit.SECONDS)
+                error("nothing lands on the clip")
+            }
+            // The real one takes the cut off in the edit that adds the pick, then fills.
+            cut -= clipId
+            filled.await(30, TimeUnit.SECONDS)
+        }
+
+        override fun findTrackPart(itemId: String, timeUs: Long, part: BodyPart): CanvasRect? {
+            finding = true
+            filled.await(30, TimeUnit.SECONDS)
+            return CanvasRect(1.0, 1.0, 5.0, 5.0)
+        }
+
+        override fun closeCompound(): String {
+            cutAtLeave = cut.toSet()
+            return real.closeCompound()
+        }
 
         /** Closed, finding the object takes until it opens. */
         @Volatile var found = CountDownLatch(0)
@@ -69,6 +117,7 @@ class PanelEndsTest {
         }
 
         override fun clearPickSelection(clipId: String) {
+            cleared += clipId
             cut -= clipId
         }
     }
@@ -249,6 +298,136 @@ class PanelEndsTest {
         compose.waitForIdle()
         settle()
         assertEquals(emptySet<String>(), cuts.cut.toSet())
+        nothingIsPicked()
+    }
+
+    /** Apply the marks on `clip` to AI remove, with the models' download stood in for. */
+    private fun apply(clip: String) {
+        compose.runOnUiThread {
+            model.applyPicks(clip, PickTarget.REMOVE)
+            // Asked about when the models are not on this device.
+            model.acceptPickModels { _, _, _ -> }
+        }
+        until("the pick is being added") { cuts.adding }
+    }
+
+    @Test
+    fun back_while_apply_fills_the_clip_sends_no_edit_of_its_own() {
+        cuts.filled = CountDownLatch(1)
+        openTool(clips[0], "AI remove")
+        tapObject(clips[0])
+        until("the clip is cut") { clips[0] in cuts.cut && !model.picks.selecting }
+        apply(clips[0])
+        back()
+        settle()
+        // An edit here drew the clip as not yet filled, and that picture stayed.
+        assertEquals("the panel's leaving sent an edit while the clip was filled", emptyList<String>(), cuts.cleared.toList())
+        cuts.filled.countDown()
+        until("the fill ends") { model.picks.work == null }
+        settle()
+        assertEquals(emptyList<String>(), cuts.cleared.toList())
+        assertEquals(emptySet<String>(), cuts.cut.toSet())
+        nothingIsPicked()
+        assertEquals(null, model.notice)
+
+        // The next clip starts with nothing marked, and its own cut comes off with Back.
+        openTool(clips[1], "AI remove")
+        nothingIsPicked()
+        tapObject(clips[1])
+        until("the second clip is cut") { clips[1] in cuts.cut && !model.picks.selecting }
+        back()
+        settle()
+        assertEquals(listOf(clips[1]), cuts.cleared.toList())
+        assertEquals(emptySet<String>(), cuts.cut.toSet())
+    }
+
+    @Test
+    fun an_apply_refused_after_back_still_takes_the_cut_off() {
+        cuts.filled = CountDownLatch(1)
+        cuts.refuses = true
+        openTool(clips[0], "AI remove")
+        tapObject(clips[0])
+        until("the clip is cut") { clips[0] in cuts.cut && !model.picks.selecting }
+        apply(clips[0])
+        back()
+        settle()
+        cuts.filled.countDown()
+        until("the pick is refused") { model.picks.work == null }
+        settle()
+        assertEquals("the clip stays cut to what was tapped", emptySet<String>(), cuts.cut.toSet())
+        nothingIsPicked()
+    }
+
+    @Test
+    fun leaving_a_compound_clip_takes_the_cut_off_before_the_way_out() {
+        compose.runOnUiThread {
+            model.picked = clips
+            model.compoundPicked()
+        }
+        until("the compound clip is made") { model.selectedClip != null && model.selectedClip !in clips }
+        settle()
+        // "Compound clip made" is said.
+        compose.runOnUiThread { model.clearNotice() }
+        compose.runOnUiThread { model.openCompound() }
+        until("the compound clip is open") { model.compoundDepth == 1 }
+        settle()
+        val inside = model.lanes.flatMap { it.clips }.map { it.id }.first()
+        openTool(inside, "Remove BG")
+        tapObject(inside)
+        until("the clip is cut") { inside in cuts.cut && !model.picks.selecting }
+        compose.onNodeWithContentDescription("Back out of the compound clip").performClick()
+        compose.waitForIdle()
+        until("the compound clip is left") { model.compoundDepth == 0 }
+        settle()
+        assertEquals("the clip inside was still cut when the compound clip was left", emptySet<String>(), cuts.cutAtLeave)
+        assertEquals(emptySet<String>(), cuts.cut.toSet())
+        nothingIsPicked()
+        assertEquals(null, model.notice)
+    }
+
+    @Test
+    fun a_face_found_after_back_gives_the_next_tool_no_box() {
+        var title: String? = null
+        compose.runOnUiThread { model.edit(then = { title = it }) { it.addText("Follow", "", 0L) } }
+        until("the title is in") { title != null }
+        settle()
+        cuts.filled = CountDownLatch(1)
+        openTool(title!!, "Tracking")
+        compose.runOnUiThread {
+            model.findTrackPart(title!!, BodyPart.FACE)
+            model.acceptPickModels { _, _, _ -> }
+        }
+        until("the face is looked for") { cuts.finding }
+        back()
+        settle()
+        cuts.filled.countDown()
+        Thread.sleep(500)
+        settle()
+        assertEquals("the face found late left its box", null, model.picks.box)
+        nothingIsPicked()
+
+        // Remove BG on a photo then opens on its choices, not in the picking view.
+        openTool(clips[0], "Remove BG")
+        nothingIsPicked()
+        assertFalse("the picking view is open", shows("Apply"))
+    }
+
+    @Test
+    fun tap_to_follow_chosen_before_back_does_not_start_once_its_models_are_in() {
+        var title: String? = null
+        compose.runOnUiThread { model.edit(then = { title = it }) { it.addText("Follow", "", 0L) } }
+        until("the title is in") { title != null }
+        settle()
+        openTool(title!!, "Tracking")
+        compose.onNodeWithText("Tap").performClick()
+        compose.waitForIdle()
+        // With the models here the tap tool starts at once, and Back ends it.
+        if (model.picks.ask == null) assertEquals(PickFinger.TAP_BOX, model.picks.finger)
+        back()
+        settle()
+        compose.runOnUiThread { model.acceptPickModels { _, _, _ -> } }
+        until("the download ends") { model.picks.work == null }
+        settle()
         nothingIsPicked()
     }
 

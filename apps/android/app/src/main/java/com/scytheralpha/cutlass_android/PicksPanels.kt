@@ -339,9 +339,7 @@ fun TrackingPanel(model: EditorModel, item: String, done: () -> Unit) {
                             "face" -> model.findTrackPart(item, BodyPart.FACE)
                             "body" -> model.findTrackPart(item, BodyPart.BODY)
                             "hand" -> model.findTrackPart(item, BodyPart.HAND)
-                            "tap" -> model.withPickModels(uniffi.cutlass_ffi_bindings.PickFeature.TRACKING) {
-                                picks.finger = PickFinger.TAP_BOX
-                            }
+                            "tap" -> model.startTrackTap()
                             else -> {
                                 picks.finger = PickFinger.BOX
                                 if (picks.box == null) model.startTrackBox(item)

@@ -8,8 +8,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
 import java.io.File
 
@@ -44,6 +46,66 @@ internal fun rememberClipPickers(model: EditorModel): (Pick) -> Unit {
             )
             else -> Unit
         }
+    }
+}
+
+/**
+ * The pickers a panel opens: a photo or video for a template's place, a
+ * sound for its music, and files for your own stickers.
+ */
+internal class PanelPickers(
+    val templatePlace: (clip: String, slot: String) -> Unit,
+    val templateMusic: (clip: String) -> Unit,
+    val ownStickers: () -> Unit,
+)
+
+/** The editor screen's [PanelPickers]; none where a panel is drawn on its own, which then keeps its own. */
+internal val LocalPanelPickers = staticCompositionLocalOf<PanelPickers?> { null }
+
+/**
+ * [PanelPickers], kept where it is called. The editor screen calls it, not
+ * the panels: Android may end the app behind a system picker and start it
+ * again with the picked file, and the editor then comes back with no panel
+ * open and nothing selected. A picker kept by a panel was not there to
+ * hear the file, which was dropped without a word. What was asked for is
+ * kept across that too.
+ */
+@Composable
+internal fun rememberPanelPickers(model: EditorModel): PanelPickers {
+    val context = LocalContext.current
+    var placeClip by rememberSaveable { mutableStateOf<String?>(null) }
+    var placeSlot by rememberSaveable { mutableStateOf<String?>(null) }
+    var musicClip by rememberSaveable { mutableStateOf<String?>(null) }
+    val place = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        val clip = placeClip
+        val slot = placeSlot
+        placeClip = null
+        placeSlot = null
+        if (clip != null && slot != null) model.takePicked(context, uri) { model.fillTemplateSlot(clip, slot, it) }
+    }
+    val music = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val clip = musicClip
+        musicClip = null
+        if (clip != null) model.takePicked(context, uri) { model.setTemplateMusic(clip, it) }
+    }
+    val stickers = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        model.importOwnStickers(context, uris)
+    }
+    return remember(place, music, stickers) {
+        PanelPickers(
+            templatePlace = { clip, slot ->
+                placeClip = clip
+                placeSlot = slot
+                place.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+            },
+            templateMusic = { clip ->
+                musicClip = clip
+                music.launch("audio/*")
+            },
+            ownStickers = {
+                stickers.launch(arrayOf("image/png", "image/gif", "image/webp", "application/json"))
+            },
+        )
     }
 }
 

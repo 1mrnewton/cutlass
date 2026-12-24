@@ -3,8 +3,6 @@ package com.scytheralpha.cutlass_android
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -58,7 +56,6 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -223,10 +220,9 @@ fun StickersPanel(model: EditorModel, close: () -> Unit) {
     var query by remember { mutableStateOf("") }
     var set by remember { mutableStateOf("") }
     var mine by remember { mutableStateOf(emptyList<OwnStickerChoice>()) }
-    val context = LocalContext.current
-    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        model.importOwnStickers(context, uris)
-    }
+    // The editor screen's picker: it hears the picked files when Android
+    // ended the app behind the picker and this panel is not open again.
+    val pickers = LocalPanelPickers.current ?: rememberPanelPickers(model)
     // Read again when an import ends: it may have begun under a panel closed since.
     LaunchedEffect(model, model.ownStickersKept) { model.ownStickers { mine = it } }
     LaunchedEffect(model) { StickerSetShelf.appear() }
@@ -312,9 +308,7 @@ fun StickersPanel(model: EditorModel, close: () -> Unit) {
                                     .background(Palette.white(0.18), RoundedCornerShape(8.dp))
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable {
-                                        importer.launch(
-                                            arrayOf("image/png", "image/gif", "image/webp", "application/json"),
-                                        )
+                                        pickers.ownStickers()
                                     }
                                     .semantics { contentDescription = "Import a sticker" },
                                 horizontalAlignment = Alignment.CenterHorizontally,

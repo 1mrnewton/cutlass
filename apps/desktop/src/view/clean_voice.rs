@@ -11,7 +11,7 @@ use crate::shell::Shell;
 use crate::ui;
 
 use super::inspector::{
-    InspectorState, LATER, ROW_GAP, body, check_box, later_badge, note, row_label, section, send,
+    InspectorState, ROW_GAP, body, check_box, later, later_badge, note, row_label, section, send,
     slider,
 };
 
@@ -205,7 +205,8 @@ fn stem_grid(ui: &mut Ui) {
                 if *ready {
                     ui.add(button.on(true));
                 } else {
-                    ui.add_enabled(false, button).on_disabled_hover_text(LATER);
+                    ui.add_enabled(false, button)
+                        .on_disabled_hover_text(later());
                 }
             }
         });

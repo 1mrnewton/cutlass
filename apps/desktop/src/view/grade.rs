@@ -11,7 +11,7 @@ use crate::shell::{Inspection, KeyedSetting, Shell};
 use crate::{tokens, ui, widgets};
 
 use super::audio::{choice_row, later_value};
-use super::inspector::{InspectorState, LATER, later_badge, note, send, setting_row, slider};
+use super::inspector::{InspectorState, later, later_badge, note, send, setting_row, slider};
 
 /// Where each HSL colour's swatch sits on the hue circle, in degrees.
 const SWATCH_HUES: [f32; 8] = [0.0, 30.0, 60.0, 120.0, 180.0, 240.0, 275.0, 310.0];
@@ -271,7 +271,7 @@ pub(super) fn wheels_page(
         choice_row(ui, None, "Primary");
     })
     .response
-    .on_disabled_hover_text(LATER);
+    .on_disabled_hover_text(later());
     later_value(ui, "Intensity", 100.0);
     for wheel in Wheel::ALL {
         let setting = inspection.grade.wheel(wheel);
@@ -333,7 +333,7 @@ pub(super) fn wheels_page(
         );
     })
     .response
-    .on_disabled_hover_text(LATER);
+    .on_disabled_hover_text(later());
 }
 
 /// The wheel to drag, with its puck where `setting` has it. Answers where the

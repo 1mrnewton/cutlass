@@ -134,7 +134,7 @@ library-project = Projeto
 library-stock = Banco grátis
 
 # en: ab022d92
-library-yours = Suas
+library-yours = Pessoais
 
 # en: 9a556e0d
 library-yours-import = Importar figurinhas

@@ -17,7 +17,7 @@ use crate::shell::{
     Inspection, KeyedSetting, LetterCase, Panel, SILENT_DB, Shell, ShellError, TextLook, volume_db,
 };
 use crate::{icons, tokens, ui, widgets};
-use cutlass_i18n::t;
+use cutlass_i18n::{decimal, t};
 use cutlass_model::{AnimType, Micros, SegmentId};
 
 use super::ViewState;
@@ -38,7 +38,18 @@ const TAB_GAP: f32 = 18.0;
 const TAB_GAP_MIN: f32 = 8.0;
 use cutlass_model::TextStyleKey as Style;
 
-pub(super) const LATER: &str = "Later: Cutlass has no edit for this yet";
+/// Over a control with no edit yet.
+pub(super) fn later() -> &'static str {
+    t!("inspector-later")
+}
+
+/// The Captions list's search, among the fields.
+// i18n: not shown: what the typed text is kept under.
+const CAPTION_SEARCH: &str = "caption search";
+
+/// The name an effect is kept by, among the fields.
+// i18n: not shown: what the typed text is kept under.
+const EFFECT_PRESET_NAME: &str = "effect preset name";
 
 /// Which tab, page, and sections are open. They reset when another clip
 /// is picked, as the prototype's panels do.
@@ -113,51 +124,95 @@ impl InspectorState {
 }
 
 /// The tabs each kind of clip has, across the inspector's header.
-pub(super) fn tab_labels(panel: Panel) -> &'static [&'static str] {
+pub(super) fn tab_labels(panel: Panel) -> Vec<&'static str> {
+    let speed = t!("inspector-tab-speed");
+    let animation = t!("inspector-tab-animation");
+    let adjust = t!("inspector-tab-adjust");
+    let tracking = t!("inspector-tab-tracking");
+    let text = t!("inspector-tab-text");
+    let speech = t!("inspector-tab-speech");
     match panel {
         // AI stylize, a generative tab, waits for the next version.
-        Panel::Main { .. } => &["Video", "Audio", "Speed", "Animation", "Adjust"],
+        Panel::Main { .. } => vec![
+            t!("inspector-tab-video"),
+            t!("inspector-tab-audio"),
+            speed,
+            animation,
+            adjust,
+        ],
         // A picture over the main row can follow what moves under it.
-        Panel::Overlay { .. } => &["Video", "Audio", "Speed", "Animation", "Adjust", "Tracking"],
+        Panel::Overlay { .. } => vec![
+            t!("inspector-tab-video"),
+            t!("inspector-tab-audio"),
+            speed,
+            animation,
+            adjust,
+            tracking,
+        ],
         // A 3D model has no sound, and no frames to work on.
-        Panel::Model { main: true } => &["3D model", "Speed", "Animation", "Adjust"],
-        Panel::Model { main: false } => &["3D model", "Speed", "Animation", "Adjust", "Tracking"],
+        Panel::Model { main: true } => {
+            vec![t!("inspector-tab-model"), speed, animation, adjust]
+        }
+        Panel::Model { main: false } => {
+            vec![
+                t!("inspector-tab-model"),
+                speed,
+                animation,
+                adjust,
+                tracking,
+            ]
+        }
         // A caption's tabs lead with its list. AI avatars, generative,
         // waits for the next version.
-        Panel::Caption => &[
-            "Captions",
-            "Text",
-            "Animation",
-            "Tracking",
-            "Text to speech",
+        Panel::Caption => vec![
+            t!("inspector-tab-captions"),
+            text,
+            animation,
+            tracking,
+            speech,
         ],
-        Panel::Text => &["Text", "Animation", "Tracking", "Text to speech"],
-        Panel::Audio => &["Basic", "Voice changer", "Speed"],
-        Panel::Sticker => &["Sticker", "Animation", "Tracking"],
-        Panel::Shape => &["Vector image", "Animation", "Tracking"],
-        Panel::Effect => &["Effect"],
-        Panel::Filter => &["Filter"],
-        Panel::Adjust => &["Adjust"],
-        Panel::Camera => &["Camera"],
-        Panel::Other => &["Clip"],
+        Panel::Text => vec![text, animation, tracking, speech],
+        Panel::Audio => vec![t!("inspector-basic"), t!("inspector-tab-voice"), speed],
+        Panel::Sticker => vec![t!("inspector-tab-sticker"), animation, tracking],
+        Panel::Shape => vec![t!("inspector-tab-shape"), animation, tracking],
+        Panel::Effect => vec![t!("inspector-tab-effect")],
+        Panel::Filter => vec![t!("inspector-tab-filter")],
+        Panel::Adjust => vec![adjust],
+        Panel::Camera => vec![t!("inspector-tab-camera")],
+        Panel::Other => vec![t!("inspector-tab-clip")],
     }
 }
 
-const ANGLES_TAB: &str = "Angles";
-const TEXT_TAB: &str = "Text";
+/// A tab ahead of a clip's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Leading {
+    /// The angles of a multi-camera clip.
+    Angles,
+    /// The words of the titles in a compound clip.
+    Text,
+}
+
+impl Leading {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Angles => t!("inspector-tab-angles"),
+            Self::Text => t!("inspector-tab-text"),
+        }
+    }
+}
 
 /// The tabs before a clip's own: the angles of a multi-camera clip, then
 /// the words of a compound clip's titles.
-fn leading_tabs(shell: &Shell, panel: Panel) -> Vec<&'static str> {
+fn leading_tabs(shell: &Shell, panel: Panel) -> Vec<Leading> {
     if !matches!(panel, Panel::Main { .. } | Panel::Overlay { .. }) {
         return Vec::new();
     }
     let mut tabs = Vec::new();
     if shell.multicam().is_some() {
-        tabs.push(ANGLES_TAB);
+        tabs.push(Leading::Angles);
     }
     if !shell.compound_texts().is_empty() {
-        tabs.push(TEXT_TAB);
+        tabs.push(Leading::Text);
     }
     tabs
 }
@@ -168,7 +223,10 @@ fn leading_tabs(shell: &Shell, panel: Panel) -> Vec<&'static str> {
 /// another tab starts it on its first page.
 pub(super) fn clip_tabs(shell: &Shell, ui: &mut Ui, view: &mut ViewState, inspection: &Inspection) {
     let panel = shell.panel().unwrap_or(Panel::Other);
-    let mut labels = leading_tabs(shell, panel);
+    let mut labels: Vec<&str> = leading_tabs(shell, panel)
+        .into_iter()
+        .map(Leading::label)
+        .collect();
     let leading = labels.len();
     let state = &mut view.inspector;
     let pending = state.pending.take();
@@ -216,7 +274,7 @@ pub(super) fn clip_tabs(shell: &Shell, ui: &mut Ui, view: &mut ViewState, inspec
     // A template is one closed clip with a panel of its own.
     if shell.selected_template().is_some() {
         state.tab = 0;
-        labels = vec!["Template"];
+        labels = vec![t!("inspector-tab-template")];
     } else {
         labels.extend(tab_labels(panel));
     }
@@ -238,7 +296,7 @@ pub(super) fn clip_panel(
     let panel = shell.panel().unwrap_or(Panel::Other);
     let state = &mut view.inspector;
     if inspection.locked {
-        note(ui, "This clip's row is locked.");
+        note(ui, t!("inspector-locked"));
     }
     if let Some(template) = shell.selected_template() {
         ui.add_enabled_ui(!inspection.locked, |ui| {
@@ -250,8 +308,8 @@ pub(super) fn clip_panel(
     ui.add_enabled_ui(!inspection.locked, |ui| match panel {
         Panel::Main { still } | Panel::Overlay { still } => {
             match leading.get(state.tab).copied() {
-                Some(ANGLES_TAB) => return super::multicam::angles_tab(shell, ui, state),
-                Some(_) => return compound_text_tab(shell, ui, state, inspection),
+                Some(Leading::Angles) => return super::multicam::angles_tab(shell, ui, state),
+                Some(Leading::Text) => return compound_text_tab(shell, ui, state, inspection),
                 None => {}
             }
             // The video tabs count from after the leading ones.
@@ -286,10 +344,10 @@ pub(super) fn transition_panel(
     let state = &mut view.inspector;
     let id = bar.segment_id.clone();
     ui.horizontal(|ui| {
-        row_label(ui, "Name");
+        row_label(ui, t!("inspector-name"));
         ui.label(RichText::new(&bar.name).size(12.0).color(tokens::TEXT));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if icon_toggle(ui, "reset", "Reset the duration", false).clicked() {
+            if icon_toggle(ui, "reset", t!("inspector-transition-reset"), false).clicked() {
                 send(shell, |shell| shell.reset_transition_length(&id));
             }
         });
@@ -297,12 +355,13 @@ pub(super) fn transition_panel(
     ui.add_space(ROW_GAP);
     let seconds = |time: Micros| (time.0 as f64 / 100_000.0).round() / 10.0;
     if let Some((shortest, longest)) = shell.transition_limits(&id) {
+        // i18n: not shown: what the dragged value is kept under.
         let key = format!("transition {}", id.as_str());
         let moved = slider(
             ui,
             state,
             &key,
-            "Duration",
+            t!("inspector-duration"),
             seconds(bar.duration),
             seconds(shortest)..=seconds(longest),
             |v| format!("{v:.1}s"),
@@ -315,9 +374,9 @@ pub(super) fn transition_panel(
     ui.add_space(12.0);
     if ui
         .add(
-            ui::Button::new("Apply to all")
+            ui::Button::new(t!("inspector-apply-all"))
                 .text_size(12.0)
-                .tip("Put this transition on every other cut of the track"),
+                .tip(t!("inspector-transition-all")),
         )
         .clicked()
     {
@@ -338,7 +397,12 @@ fn video_panel(
         0 => {
             pages(
                 ui,
-                &["Basic", "Remove BG", "Mask", "Retouch"],
+                &[
+                    t!("inspector-basic"),
+                    t!("inspector-page-background"),
+                    t!("inspector-page-mask"),
+                    t!("inspector-page-retouch"),
+                ],
                 &mut state.page,
             );
             if state.page != 3 {
@@ -357,7 +421,7 @@ fn video_panel(
                 super::retouch::retouch_page(shell, ui, state);
                 return;
             }
-            position_size(shell, ui, state, inspection, "Rotate");
+            position_size(shell, ui, state, inspection, Turn::Rotate);
             blend(shell, ui, state, inspection, true);
             super::track_matte::track_matte(shell, ui, state);
             super::frameless::frameless(shell, ui, state);
@@ -381,9 +445,13 @@ fn video_panel(
             super::template::template_section(shell, ui, state, super::template::MarkKind::Picture);
         }
         1 => {
-            pages(ui, &["Basic", "Voice changer"], &mut state.page);
+            pages(
+                ui,
+                &[t!("inspector-basic"), t!("inspector-tab-voice")],
+                &mut state.page,
+            );
             if still {
-                note(ui, "A photo has no sound.");
+                note(ui, t!("inspector-photo-no-sound"));
                 return;
             }
             if state.page == 1 {
@@ -397,13 +465,12 @@ fn video_panel(
             super::clean_voice::isolate_voice(shell, ui, state, false);
             super::clip_sound::fill_channel_section(shell, ui, state);
         }
-        2 if still => note(ui, "A photo has no speed."),
+        2 if still => note(ui, t!("inspector-photo-no-speed")),
         2 => super::speed::speed_tab(shell, ui, state, inspection),
         3 => {
             // A clip in 3D takes loops, which play now; Combo is to come.
             let loops = shell.animations().is_some_and(|clip| clip.has_loop_side());
-            let third = if loops { "Loop" } else { "Combo" };
-            animation_tab(shell, ui, state, &["In", "Out", third], VIDEO_MOTIONS);
+            animation_tab(shell, ui, state, loops, Motions::Video);
         }
         5 => super::follow::follow_tab(shell, ui, state),
         _ => adjust_tab(shell, ui, state, inspection),
@@ -420,7 +487,11 @@ fn model_panel(
 ) {
     match state.tab {
         0 => {
-            pages(ui, &["Basic", "Mask"], &mut state.page);
+            pages(
+                ui,
+                &[t!("inspector-basic"), t!("inspector-page-mask")],
+                &mut state.page,
+            );
             if state.page == 1 {
                 super::mask::mask_page(shell, ui, state, false);
                 return;
@@ -430,8 +501,8 @@ fn model_panel(
                 ui,
                 state,
                 inspection,
-                "Position & Size",
-                Some("Rotate"),
+                t!("inspector-position-size"),
+                Some(Turn::Rotate),
                 false,
             );
             super::model3d::model_section(shell, ui, state);
@@ -443,7 +514,7 @@ fn model_panel(
             Some(why) => note(ui, why),
             None => super::speed::speed_tab(shell, ui, state, inspection),
         },
-        2 => animation_tab(shell, ui, state, &["In", "Out", "Loop"], VIDEO_MOTIONS),
+        2 => animation_tab(shell, ui, state, true, Motions::Video),
         4 => super::follow::follow_tab(shell, ui, state),
         _ => adjust_tab(shell, ui, state, inspection),
     }
@@ -458,12 +529,13 @@ fn compound_text_tab(
     inspection: &Inspection,
 ) {
     for (index, text) in shell.compound_texts().into_iter().enumerate() {
-        let name = format!("Text {}", index + 1);
+        let name = t!("inspector-compound-text", number = index + 1);
         ui.label(
             RichText::new(&name)
                 .size(tokens::TYPE_SIZE - 1.0)
                 .color(tokens::MUTED),
         );
+        // i18n: not shown: what the typed text is kept under.
         let key = format!("compound-text {}", text.segment_id.as_str());
         let typed = state.fields.entry(key).or_default();
         let response = ui::Field::multiline(typed, 2)
@@ -494,50 +566,57 @@ fn text_panel(
     inspection: &Inspection,
     caption: bool,
 ) {
-    let labels = tab_labels(if caption { Panel::Caption } else { Panel::Text });
-    match labels.get(state.tab).copied().unwrap_or_default() {
-        "Captions" => caption_list(shell, ui, state),
-        "Text" => {
+    // The tabs of [`tab_labels`]: a caption's list comes before the tabs a
+    // title has too.
+    match state.tab + usize::from(!caption) {
+        0 => caption_list(shell, ui, state),
+        1 => {
             // A caption has its presets before its bubble.
-            let names: &[&str] = if caption {
-                &["Basic", "Presets", "Bubble", "Effects"]
+            let (basic, bubble) = (t!("inspector-basic"), t!("inspector-page-bubble"));
+            let effects = t!("inspector-page-effects");
+            let names = if caption {
+                [basic, t!("inspector-page-presets"), bubble, effects]
             } else {
-                &["Basic", "Bubble", "Effects", "Mask"]
+                [basic, bubble, effects, t!("inspector-page-mask")]
             };
-            pages(ui, names, &mut state.page);
+            pages(ui, &names, &mut state.page);
             // "Apply to all main captions" has its own row under the pages,
             // the same on each: a change on any page can style every
             // caption.
             if caption {
                 all_captions_box(shell, ui);
             }
-            match names.get(state.page).copied().unwrap_or_default() {
-                "Basic" => {
+            match (state.page, caption) {
+                (0, _) => {
                     text_basic(shell, ui, state, inspection, caption);
                     ui.add_space(8.0);
                     if ui
-                        .add(ui::Button::new("Save as preset").text_size(12.0))
-                        .on_hover_text("Keep this look in Preset style for every project")
+                        .add(ui::Button::new(t!("inspector-save-preset")).text_size(12.0))
+                        .on_hover_text(t!("inspector-text-save"))
                         .clicked()
                     {
                         send(shell, Shell::save_text_preset);
                     }
                 }
-                "Presets" => {
+                (1, true) => {
                     caption_presets(shell, ui, state);
                     if !inspection.words.text.is_empty() {
                         ui.add_space(12.0);
-                        ui.label(RichText::new("Word styles").size(12.0).color(tokens::MUTED));
+                        ui.label(
+                            RichText::new(t!("inspector-word-styles"))
+                                .size(12.0)
+                                .color(tokens::MUTED),
+                        );
                         caption_styles(shell, ui, inspection);
                     }
                 }
-                "Bubble" => bubble_page(shell, ui, state),
-                "Mask" => super::mask::mask_page(shell, ui, state, false),
+                (1, false) | (2, true) => bubble_page(shell, ui, state),
+                (3, false) => super::mask::mask_page(shell, ui, state, false),
                 _ => effect_page(shell, ui, state),
             }
         }
-        "Animation" => animation_tab(shell, ui, state, &["In", "Out", "Loop"], TEXT_MOTIONS),
-        "Text to speech" => speech_tab(shell, ui, state, caption),
+        2 => animation_tab(shell, ui, state, true, Motions::Text),
+        4 => speech_tab(shell, ui, state, caption),
         _ => super::follow::follow_tab(shell, ui, state),
     }
 }
@@ -548,28 +627,31 @@ fn text_panel(
 fn speech_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, caption: bool) {
     let lines = shell.speech_lines();
     if lines.is_empty() {
-        note(ui, "This clip has no words to say.");
+        note(ui, t!("inspector-speech-none"));
         return;
     }
     note(
         ui,
         if caption {
-            "Says every caption on this list, each from its own start, on audio rows under them."
+            t!("inspector-speech-captions")
         } else {
-            "Says this clip's words from its start, on an audio row under it."
+            t!("inspector-speech-title")
         },
     );
     let voice = shell.speech_voice();
     let shown = |entry: &cutlass_voice::catalog::VoiceEntry| {
-        let accent = match entry.accent {
-            cutlass_voice::Accent::American => "American",
-            cutlass_voice::Accent::British => "British",
-        };
-        format!("{} · {accent} {}", entry.name, entry.kind.to_lowercase())
+        use cutlass_voice::Accent;
+        // Kokoro's own list says "Female" or "Male".
+        match (entry.accent, entry.kind == "Male") {
+            (Accent::American, false) => t!("inspector-voice-american-female", name = entry.name),
+            (Accent::American, true) => t!("inspector-voice-american-male", name = entry.name),
+            (Accent::British, false) => t!("inspector-voice-british-female", name = entry.name),
+            (Accent::British, true) => t!("inspector-voice-british-male", name = entry.name),
+        }
     };
     let mut picked = None;
     let mut preview = false;
-    label_row(ui, "Voice", |ui| {
+    label_row(ui, t!("inspector-voice"), |ui| {
         let pick = egui::ComboBox::from_id_salt("speech-voice")
             .selected_text(shown(voice))
             .show_ui(ui, |ui| {
@@ -582,10 +664,10 @@ fn speech_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, captio
                     }
                 }
             });
-        widgets::named_pick(&pick.response, "Voice", &shown(voice));
+        widgets::named_pick(&pick.response, t!("inspector-voice"), &shown(voice));
         preview = ui
-            .add(ui::Button::new("Preview").text_size(12.0))
-            .on_hover_text("Hear a few words in this voice")
+            .add(ui::Button::new(t!("inspector-voice-preview")).text_size(12.0))
+            .on_hover_text(t!("inspector-voice-preview-tip"))
             .clicked();
     });
     if let Some(id) = picked {
@@ -593,9 +675,16 @@ fn speech_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, captio
     }
     let speed = f64::from(shell.speech_speed());
     let range = f64::from(crate::shell::SPEECH_SLOWEST)..=f64::from(crate::shell::SPEECH_FASTEST);
-    let moved = slider(ui, state, "speech speed", "Speed", speed, range, |value| {
-        format!("{value:.1}x")
-    });
+    let moved = slider(
+        ui,
+        state,
+        // i18n: not shown: what the dragged value is kept under.
+        "speech speed",
+        t!("inspector-speed"),
+        speed,
+        range,
+        |value| format!("{value:.1}x"),
+    );
     // The settings file is written when the slider is let go, not for
     // every value a drag passes.
     let held = ui.input(|input| input.pointer.any_down());
@@ -610,23 +699,16 @@ fn speech_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, captio
         send(shell, |shell| shell.preview_voice(id));
     }
     ui.add_space(8.0);
-    let label = if lines.len() == 1 {
-        "Generate".to_owned()
-    } else {
-        format!("Generate {} lines", lines.len())
-    };
+    let label = t!("inspector-speech-generate", count = lines.len());
     if ui
         .add_enabled(shell.job().is_none(), ui::Button::primary(&label))
-        .on_hover_text("Make the speech on this computer and place it on the timeline")
+        .on_hover_text(t!("inspector-speech-generate-tip"))
         .clicked()
     {
         send(shell, Shell::speak_selected);
     }
     if !shell.voice_model_present() {
-        note(
-            ui,
-            "The voice model downloads the first time (about 340 MB). It runs on this computer.",
-        );
+        note(ui, t!("inspector-speech-download"));
     }
 }
 
@@ -648,12 +730,14 @@ fn caption_list(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
         // The tools sit at the right; the search takes what is left.
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add(ui::Button::new("?").text_size(12.0))
-                .on_hover_text(CAPTION_LIST_HELP);
+                .on_hover_text(t!("inspector-captions-help"));
             let open = state.open.contains(REPLACE_ROW);
-            let toggle = ui::Button::new("Replace").text_size(12.0).on(open);
+            let toggle = ui::Button::new(t!("common-replace"))
+                .text_size(12.0)
+                .on(open);
             if ui
                 .add(toggle)
-                .on_hover_text("Find and replace across every caption")
+                .on_hover_text(t!("inspector-captions-replace-tip"))
                 .clicked()
                 && !state.open.remove(REPLACE_ROW)
             {
@@ -662,24 +746,29 @@ fn caption_list(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
             rerun = ui
                 .add_enabled(
                     shell.rerun_caption_enabled(),
-                    ui::Button::new("Re-run").text_size(12.0),
+                    ui::Button::new(t!("inspector-captions-rerun")).text_size(12.0),
                 )
-                .on_hover_text("Hear this caption's clip again, keeping its look")
-                .on_disabled_hover_text("This caption was not heard from a clip on the timeline")
+                .on_hover_text(t!("inspector-captions-rerun-tip"))
+                .on_disabled_hover_text(t!("inspector-captions-rerun-none"))
                 .clicked();
             let translating = state.open.contains(TRANSLATE_ROW);
             if ui
-                .add(ui::Button::new("Translate").text_size(12.0).on(translating))
-                .on_hover_text(
-                    "Translate these captions onto a new lane with the assistant's model",
+                .add(
+                    ui::Button::new(t!("inspector-captions-translate"))
+                        .text_size(12.0)
+                        .on(translating),
                 )
+                .on_hover_text(t!("inspector-captions-translate-tip"))
                 .clicked()
                 && !state.open.remove(TRANSLATE_ROW)
             {
                 state.open.insert(TRANSLATE_ROW.to_owned());
             }
-            let query = state.fields.entry("caption search".to_owned()).or_default();
-            ui::Field::new(query).hint("Search").icon("search").show(ui);
+            let query = state.fields.entry(CAPTION_SEARCH.to_owned()).or_default();
+            ui::Field::new(query)
+                .hint(t!("inspector-captions-search"))
+                .icon("search")
+                .show(ui);
         });
     });
     if rerun {
@@ -693,16 +782,16 @@ fn caption_list(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
     }
     let query = state
         .fields
-        .get("caption search")
+        .get(CAPTION_SEARCH)
         .cloned()
         .unwrap_or_default();
     let shown = cutlass_editor::rows_matching(&rows, &query);
     if rows.is_empty() {
-        note(ui, "This clip is not on a caption row.");
+        note(ui, t!("inspector-captions-off-row"));
         return;
     }
     if shown.is_empty() {
-        note(ui, "No caption says that.");
+        note(ui, t!("inspector-captions-none"));
         return;
     }
     let mut edit = None;
@@ -804,10 +893,10 @@ fn caption_row(
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let remove = ui
                 .add(ui::Button::icon("delete"))
-                .on_hover_text("Delete this caption");
+                .on_hover_text(t!("inspector-caption-delete"));
             let add = ui
                 .add(ui::Button::new("+").text_size(12.0))
-                .on_hover_text("Add a caption after this one");
+                .on_hover_text(t!("inspector-caption-add"));
             let color = if on { ACCENT } else { tokens::TEXT };
             let letters = crate::direction::Letters::body(ui, color);
             let field = crate::direction::edit(ui, text, &letters, |text| {
@@ -816,7 +905,7 @@ fn caption_row(
                     .text_color(color)
                     .desired_width(f32::INFINITY)
             });
-            widgets::named_text(&field, &format!("Caption {}", index + 1), text);
+            widgets::named_text(&field, &t!("inspector-caption", number = index + 1), text);
             focused = remove.has_focus() || add.has_focus() || field.has_focus();
             if super::commits(ui, &field) && *text != row.text {
                 asked = Some(RowAsk::Say);
@@ -833,26 +922,26 @@ fn caption_row(
     (asked, focused)
 }
 
-/// What the Captions list's "?" says.
-const CAPTION_LIST_HELP: &str = "Search shows the captions that say it. Replace swaps what the \
-search finds in every caption, as one undo step. Re-run hears the clip a caption was heard from \
-again and keeps its look; on a translated lane it translates the new words too. Translate puts the captions, in another language, on a new lane with \
-the same times and look, using the assistant's model. Click a line to type over it; + adds a caption after it.";
-
-/// The Captions list's replace row opens under the search.
+/// The Captions list's replace row opens under the search. What it puts in
+/// is kept among the fields by the same name.
+// i18n: not shown: the row's own key.
 const REPLACE_ROW: &str = "caption replace";
 
 /// The Captions list's translate row opens under the search.
+// i18n: not shown: the row's own key.
 const TRANSLATE_ROW: &str = "caption translate";
 
 /// The language Translate is set to, by name, among the fields.
+// i18n: not shown: what the choice is kept under.
 const TRANSLATE_LANGUAGE: &str = "caption translate language";
 
 /// Where Translate's language search is typed, among the fields.
+// i18n: not shown: what the typed text is kept under.
 const TRANSLATE_SEARCH: &str = "caption translate search";
 
 /// Which captions Translate sends, among the chips: 0 the lane's, 1 the
 /// selected ones.
+// i18n: not shown: what the choice is kept under.
 const TRANSLATE_SCOPE: &str = "caption translate scope";
 
 /// Translate's choice: which model translates and where the words go (or
@@ -873,7 +962,7 @@ fn translate_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
     ui.add_space(4.0);
     let search = state.fields.entry(TRANSLATE_SEARCH.to_owned()).or_default();
     ui::Field::new(search)
-        .hint("Search languages")
+        .hint(t!("timeline-speech-search"))
         .icon("search")
         .show(ui);
     let query = search.trim().to_lowercase();
@@ -915,10 +1004,9 @@ fn translate_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
     }
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        let noun = if all == 1 { "caption" } else { "captions" };
         if ui
             .add(
-                ui::Button::new(format!("All {all} {noun}"))
+                ui::Button::new(t!("inspector-translate-all", count = all))
                     .text_size(12.0)
                     .on(*scope == 0),
             )
@@ -929,11 +1017,11 @@ fn translate_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
         let picked = ui
             .add_enabled(
                 selected > 0,
-                ui::Button::new(format!("Selected {selected}"))
+                ui::Button::new(t!("inspector-translate-selected", count = selected))
                     .text_size(12.0)
                     .on(*scope == 1),
             )
-            .on_disabled_hover_text("Select captions on this lane to translate only those")
+            .on_disabled_hover_text(t!("inspector-translate-selected-tip"))
             .clicked();
         if picked {
             *scope = 1;
@@ -948,9 +1036,9 @@ fn translate_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
     let busy = shell.job().is_some();
     ui.add_space(4.0);
     let label = if language.is_empty() {
-        "Choose a language".to_owned()
+        t!("inspector-translate-choose").to_owned()
     } else {
-        format!("Translate into {language}")
+        t!("inspector-translate-into", language = language.as_str())
     };
     let go = ui
         .add_enabled(
@@ -958,9 +1046,9 @@ fn translate_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
             ui::Button::new(label).text_size(12.0),
         )
         .on_disabled_hover_text(if busy {
-            "Another job is running"
+            t!("inspector-translate-busy")
         } else {
-            "Choose a language above"
+            t!("inspector-translate-above")
         })
         .clicked();
     if go {
@@ -978,18 +1066,15 @@ fn translate_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
 fn replace_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
     let mut replace = false;
     ui.horizontal(|ui| {
-        let with = state
-            .fields
-            .entry("caption replace".to_owned())
-            .or_default();
+        let with = state.fields.entry(REPLACE_ROW.to_owned()).or_default();
         let response = ui::Field::new(with)
-            .hint("Replace with")
+            .hint(t!("inspector-replace-with"))
             .width(ui.available_width() - 90.0)
             .show(ui)
             .response;
         replace = response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
         replace |= ui
-            .add(ui::Button::new("Replace all").text_size(12.0))
+            .add(ui::Button::new(t!("inspector-replace-all")).text_size(12.0))
             .clicked();
     });
     if !replace {
@@ -997,20 +1082,15 @@ fn replace_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
     }
     let find = state
         .fields
-        .get("caption search")
+        .get(CAPTION_SEARCH)
         .cloned()
         .unwrap_or_default();
-    let with = state
-        .fields
-        .get("caption replace")
-        .cloned()
-        .unwrap_or_default();
+    let with = state.fields.get(REPLACE_ROW).cloned().unwrap_or_default();
     match shell.replace_in_captions(&find, &with) {
         Ok(count) => {
-            let noun = if count == 1 { "match" } else { "matches" };
-            shell.set_notice(format!("Replaced {count} {noun}"));
+            shell.set_notice(t!("inspector-replaced", count = count));
             // The list shows every caption again, the new words in it.
-            state.fields.remove("caption search");
+            state.fields.remove(CAPTION_SEARCH);
         }
         Err(error) => shell.notice_error(&error),
     }
@@ -1036,20 +1116,10 @@ fn sticker_panel(
         return;
     }
     if state.tab == 1 {
-        animation_tab(
-            shell,
-            ui,
-            state,
-            &["In", "Out", "Loop"],
-            &[
-                &["Pop", "Spin", "Fade"],
-                &["Pop", "Spin", "Fade"],
-                &["Pop", "Spin", "Fade"],
-            ],
-        );
+        animation_tab(shell, ui, state, true, Motions::Sticker);
         return;
     }
-    position_size(shell, ui, state, inspection, "Rotate");
+    position_size(shell, ui, state, inspection, Turn::Rotate);
     body(ui, |ui| opacity_slider(shell, ui, state, inspection));
     super::track_matte::track_matte(shell, ui, state);
     super::template::template_section(shell, ui, state, super::template::MarkKind::Sticker);
@@ -1073,15 +1143,21 @@ fn effect_panel(
             // Only a filter's Amount is played, so only it keys.
             let keyed = filter && shell.is_filter();
             let changed = setting_row(shell, ui, KeyedSetting::FilterStrength, keyed, |ui| {
-                slider(ui, state, "amount", "Amount", amount, 0.0..=100.0, |v| {
-                    format!("{v:.0}")
-                })
+                slider(
+                    ui,
+                    state,
+                    "amount",
+                    t!("inspector-amount"),
+                    amount,
+                    0.0..=100.0,
+                    |v| format!("{v:.0}"),
+                )
             });
             if let Some(value) = changed {
                 send(shell, |shell| shell.set_effect_strength(value / 100.0));
             }
         } else {
-            later_slider(ui, "Amount", 0.0, "0");
+            later_slider(ui, t!("inspector-amount"), 0.0, "0");
         }
         if filter {
             adjust_row(
@@ -1090,10 +1166,16 @@ fn effect_panel(
                 state,
                 inspection,
                 cutlass_effects::AdjustKey::Temperature,
-                "Temp",
+                t!("inspector-temperature"),
             );
         }
     });
+}
+
+/// What a recipe control's value is kept under while it is dragged.
+fn effect_control_key(control: &cutlass_effects::Control) -> String {
+    // i18n: not shown: the control's own key.
+    format!("control {}", control.id)
 }
 
 /// A recipe effect's pages: Basic holds the recipe's own controls, Mask
@@ -1104,7 +1186,11 @@ fn recipe_pages(
     state: &mut InspectorState,
     controls: &[(cutlass_effects::Control, f32)],
 ) {
-    pages(ui, &["Basic", "Mask"], &mut state.page);
+    pages(
+        ui,
+        &[t!("inspector-basic"), t!("inspector-page-mask")],
+        &mut state.page,
+    );
     if state.page != 0 {
         super::mask::mask_page(shell, ui, state, true);
         return;
@@ -1113,7 +1199,7 @@ fn recipe_pages(
     body(ui, |ui| {
         if controls.is_empty() {
             ui.label(
-                RichText::new("This effect has no settings of its own.")
+                RichText::new(t!("inspector-effect-plain"))
                     .size(12.0)
                     .color(tokens::MUTED),
             );
@@ -1122,7 +1208,7 @@ fn recipe_pages(
             // A colour is a swatch, set once the picker lets go, and not
             // keyed.
             if control.unit == cutlass_effects::ControlUnit::Colour {
-                let key = format!("control {}", control.id);
+                let key = effect_control_key(control);
                 let stored = cutlass_editor::colour_hex(f64::from(*value));
                 if let Some(next) = color_row(ui, state, &key, &control.name, &stored)
                     .and_then(|hex| cutlass_editor::colour_value(&hex))
@@ -1157,7 +1243,7 @@ fn recipe_pages(
         // An in, out or reveal can run over its whole clip instead of on
         // its own clock.
         if let Some(fit) = shell.effect_fit()
-            && switch_row(ui, "Fit to clip", fit, true).clicked()
+            && switch_row(ui, t!("inspector-effect-fit"), fit, true).clicked()
         {
             send(shell, move |shell| shell.set_effect_fit(!fit));
         }
@@ -1177,27 +1263,31 @@ fn effect_preset_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState)
     let default = shell.effect_name().unwrap_or_default();
     let name = state
         .fields
-        .entry("effect preset name".to_owned())
+        .entry(EFFECT_PRESET_NAME.to_owned())
         .or_insert_with(|| default.clone());
     let mut save = false;
     ui.horizontal(|ui| {
         let letters = crate::direction::Letters::body(ui, tokens::TEXT);
         let field = crate::direction::edit(ui, name, &letters, |name| {
             egui::TextEdit::singleline(name)
-                .hint_text("Preset name")
+                .hint_text(t!("inspector-effect-name"))
                 .desired_width(140.0)
         });
-        widgets::named_text(&field, "Preset name", name);
+        widgets::named_text(&field, t!("inspector-effect-name"), name);
         if field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
             save = true;
         }
         let tip = if together > 1 {
-            format!("Keep the {together} effects on this clip, as set now, as one effect in Yours")
+            t!("inspector-effect-save-many", count = together)
         } else {
-            "Keep this effect, as set now, in Yours on the effects shelf".to_owned()
+            t!("inspector-effect-save").to_owned()
         };
         if ui
-            .add(ui::Button::new("Save as preset").text_size(12.0).tip(&tip))
+            .add(
+                ui::Button::new(t!("inspector-save-preset"))
+                    .text_size(12.0)
+                    .tip(&tip),
+            )
             .clicked()
         {
             save = true;
@@ -1206,7 +1296,7 @@ fn effect_preset_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState)
     if save {
         let name = name.trim().to_owned();
         let name = if name.is_empty() { default } else { name };
-        state.fields.remove("effect preset name");
+        state.fields.remove(EFFECT_PRESET_NAME);
         send(shell, move |shell| shell.save_effect_preset(&name));
     }
 }
@@ -1226,7 +1316,7 @@ fn control_slider(
         1.0
     };
     let range = f64::from(control.min) * scale..=f64::from(control.max) * scale;
-    let key = format!("control {}", control.id);
+    let key = effect_control_key(control);
     let shown = (f64::from(value) * scale * 100.0).round() / 100.0;
     let moved = slider(ui, state, &key, &control.name, shown, range, |v| {
         cutlass_editor::control_label(control, (v / scale) as f32)
@@ -1242,7 +1332,13 @@ fn adjust_panel(
 ) {
     pages(
         ui,
-        &["Basic", "HSL", "Curves", "Color wheel", "Mask"],
+        &[
+            t!("inspector-basic"),
+            t!("inspector-page-hsl"),
+            t!("inspector-page-curves"),
+            t!("inspector-page-wheels"),
+            t!("inspector-page-mask"),
+        ],
         &mut state.page,
     );
     if colour_page(shell, ui, state, inspection) {
@@ -1254,20 +1350,38 @@ fn adjust_panel(
 
 // Sections shared by panels.
 
+/// A clip's rotation row, and the buttons that come with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Turn {
+    /// A picture's, with the buttons that align it on the canvas.
+    Rotate,
+    /// A title's, beside its turns in 3D, with a flip upside down.
+    Plane,
+}
+
+impl Turn {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Rotate => t!("inspector-rotate"),
+            Self::Plane => t!("inspector-plane-rotation"),
+        }
+    }
+}
+
 fn position_size(
     shell: &mut Shell,
     ui: &mut Ui,
     state: &mut InspectorState,
     inspection: &Inspection,
-    rotate_label: &str,
+    turn: Turn,
 ) {
     placement(
         shell,
         ui,
         state,
         inspection,
-        "Position & Size",
-        Some(rotate_label),
+        t!("inspector-position-size"),
+        Some(turn),
         false,
     );
 }
@@ -1275,7 +1389,15 @@ fn position_size(
 /// A caption's Transform: scale, uniform scale and position, each with its
 /// keyframe controls, as the video panel keys them.
 fn transform(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspection: &Inspection) {
-    placement(shell, ui, state, inspection, "Transform", None, false);
+    placement(
+        shell,
+        ui,
+        state,
+        inspection,
+        t!("inspector-transform"),
+        None,
+        false,
+    );
 }
 
 /// The clip's place on the canvas, then its 3D section. With `size`, a
@@ -1286,10 +1408,10 @@ pub(super) fn placement(
     state: &mut InspectorState,
     inspection: &Inspection,
     title: &str,
-    rotate_label: Option<&str>,
+    turn: Option<Turn>,
     size: bool,
 ) {
-    flat_placement(shell, ui, state, inspection, title, rotate_label, size);
+    flat_placement(shell, ui, state, inspection, title, turn, size);
     super::space::space_section(shell, ui, state);
 }
 
@@ -1299,7 +1421,7 @@ fn flat_placement(
     state: &mut InspectorState,
     inspection: &Inspection,
     title: &str,
-    rotate_label: Option<&str>,
+    turn: Option<Turn>,
     size: bool,
 ) {
     let header = section(ui, state, "position", title, None, true);
@@ -1327,7 +1449,15 @@ fn flat_placement(
         if inspection.uniform_scale {
             let scale = (inspection.scale_x * 100.0).round();
             let scaled = keyed_row(ui, scale_keys.as_ref(), playhead, &mut scale_step, |ui| {
-                slider(ui, state, "scale", "Scale", scale, 1.0..=500.0, percent)
+                slider(
+                    ui,
+                    state,
+                    "scale",
+                    t!("inspector-scale"),
+                    scale,
+                    1.0..=500.0,
+                    percent,
+                )
             });
             if let Some(value) = scaled {
                 send(shell, |shell| shell.set_scale(value / 100.0));
@@ -1339,10 +1469,26 @@ fn flat_placement(
             let wide = (x.abs() * 100.0).round();
             let tall = (y.abs() * 100.0).round();
             let width = keyed_row(ui, scale_keys.as_ref(), playhead, &mut scale_step, |ui| {
-                slider(ui, state, "scale-x", "Scale X", wide, 1.0..=500.0, percent)
+                slider(
+                    ui,
+                    state,
+                    "scale-x",
+                    t!("inspector-scale-x"),
+                    wide,
+                    1.0..=500.0,
+                    percent,
+                )
             });
             let height = keyed_row(ui, scale_keys.as_ref(), playhead, &mut scale_step, |ui| {
-                slider(ui, state, "scale-y", "Scale Y", tall, 1.0..=500.0, percent)
+                slider(
+                    ui,
+                    state,
+                    "scale-y",
+                    t!("inspector-scale-y"),
+                    tall,
+                    1.0..=500.0,
+                    percent,
+                )
             });
             if width.is_some() || height.is_some() {
                 let sign = |axis: f64| if axis < 0.0 { -1.0 } else { 1.0 };
@@ -1351,7 +1497,14 @@ fn flat_placement(
                 send(shell, |shell| shell.set_scale_axes(new_x, new_y));
             }
         }
-        if switch_row(ui, "Uniform scale", inspection.uniform_scale, true).clicked() {
+        if switch_row(
+            ui,
+            t!("inspector-uniform-scale"),
+            inspection.uniform_scale,
+            true,
+        )
+        .clicked()
+        {
             let on = !inspection.uniform_scale;
             send(shell, |shell| shell.set_uniform_scale(on));
         }
@@ -1359,7 +1512,7 @@ fn flat_placement(
         let (x, y) =
             cutlass_editor::canvas_pixels((inspection.transform_x, inspection.transform_y), canvas);
         let (new_x, new_y) = keyed_row(ui, place_keys.as_ref(), playhead, &mut place_step, |ui| {
-            pair_row(ui, state, "Position", ("X", x), ("Y", y))
+            pair_row(ui, state, t!("inspector-position"), ("X", x), ("Y", y))
         });
         if new_x.is_some() || new_y.is_some() {
             let (stored_x, stored_y) =
@@ -1377,9 +1530,9 @@ fn flat_placement(
             send(shell, |shell| shell.set_position(stored_x, stored_y));
         }
         let rotation = inspection.rotation;
-        let turned = rotate_label.map_or((None, None), |label| {
+        let turned = turn.map_or((None, None), |turn| {
             keyed_row(ui, turn_keys.as_ref(), playhead, &mut turn_step, |ui| {
-                pair_row(ui, state, label, ("°", rotation), ("", f64::NAN))
+                pair_row(ui, state, turn.label(), ("°", rotation), ("", f64::NAN))
             })
         });
         setting_step(shell, KeyedSetting::Scale, scale_step);
@@ -1389,7 +1542,7 @@ fn flat_placement(
             send(shell, |shell| shell.set_rotation(value));
         }
         if keys.is_some() {
-            ease_rows(shell, ui, state, &EASED_PARTS);
+            ease_rows(shell, ui, state, &eased_parts());
         }
         // How much of its own travel smears the clip: 100% is a frame's.
         let blur = (inspection.move_blur * 100.0).round();
@@ -1398,7 +1551,7 @@ fn flat_placement(
             ui,
             state,
             "move-blur",
-            "Move blur",
+            t!("inspector-move-blur"),
             blur,
             0.0..=most,
             percent,
@@ -1406,15 +1559,35 @@ fn flat_placement(
             send(shell, |shell| shell.set_move_blur(value / 100.0));
         }
         super::clip_edge::edge_rows(shell, ui, state);
-        if rotate_label == Some("Rotate") {
+        if turn == Some(Turn::Rotate) {
             use cutlass_editor::StageAlign;
             let aims = [
-                ("alignLeft", "Align left", Some(StageAlign::Left)),
-                ("alignCenter", "Align center", Some(StageAlign::Center)),
-                ("alignRight", "Align right", Some(StageAlign::Right)),
-                ("alignTop", "Align top", Some(StageAlign::Top)),
-                ("alignMiddle", "Align middle", Some(StageAlign::Middle)),
-                ("alignBottom", "Align bottom", Some(StageAlign::Bottom)),
+                (
+                    "alignLeft",
+                    t!("inspector-align-left"),
+                    Some(StageAlign::Left),
+                ),
+                (
+                    "alignCenter",
+                    t!("inspector-align-center"),
+                    Some(StageAlign::Center),
+                ),
+                (
+                    "alignRight",
+                    t!("inspector-align-right"),
+                    Some(StageAlign::Right),
+                ),
+                ("alignTop", t!("inspector-align-top"), Some(StageAlign::Top)),
+                (
+                    "alignMiddle",
+                    t!("inspector-align-middle"),
+                    Some(StageAlign::Middle),
+                ),
+                (
+                    "alignBottom",
+                    t!("inspector-align-bottom"),
+                    Some(StageAlign::Bottom),
+                ),
             ];
             if let Some(align) = icon_bar(ui, &aims) {
                 send(shell, |shell| shell.align_selected(align));
@@ -1422,9 +1595,9 @@ fn flat_placement(
         }
         // Mirror, side to side, is on the timeline toolbar. A video or
         // photo clip has no upside-down flip here, as in the reference.
-        if rotate_label != Some("Rotate") && shell.mirror_enabled() {
+        if turn != Some(Turn::Rotate) && shell.mirror_enabled() {
             let flipped = shell.flipped();
-            if switch_row(ui, "Flip upside down", flipped, true).clicked() {
+            if switch_row(ui, t!("inspector-flip"), flipped, true).clicked() {
                 send(shell, Shell::toggle_vertical_flip);
             }
         }
@@ -1439,7 +1612,14 @@ fn blend(
     mode: bool,
 ) {
     let on = inspection.blend_on;
-    let header = section(ui, state, "blend", "Blend", Some((on, true)), false);
+    let header = section(
+        ui,
+        state,
+        "blend",
+        t!("inspector-blend"),
+        Some((on, true)),
+        false,
+    );
     if header.toggled {
         send(shell, |shell| shell.set_blend_on(!on));
     }
@@ -1462,7 +1642,7 @@ fn blend_rows(
     {
         if mode {
             let mut picked = None;
-            label_row(ui, "Mode", |ui| {
+            label_row(ui, t!("inspector-blend-mode"), |ui| {
                 let pick = egui::ComboBox::from_id_salt("blend-mode")
                     .selected_text(inspection.blend.label())
                     .show_ui(ui, |ui| {
@@ -1478,7 +1658,11 @@ fn blend_rows(
                             }
                         }
                     });
-                widgets::named_pick(&pick.response, "Mode", inspection.blend.label());
+                widgets::named_pick(
+                    &pick.response,
+                    t!("inspector-blend-mode"),
+                    inspection.blend.label(),
+                );
             });
             if let Some(choice) = picked.filter(|choice| *choice != inspection.blend) {
                 send(shell, |shell| shell.set_blend(choice));
@@ -1489,11 +1673,20 @@ fn blend_rows(
 }
 
 /// The steadying levels, as the stored level and the name shown.
-const STABLE_LEVELS: [(i64, &str); 3] = [
-    (cutlass_model::VideoStable::RECOMMENDED, "Recommended"),
-    (cutlass_model::VideoStable::MINIMUM_CUT, "Minimum cut"),
-    (cutlass_model::VideoStable::MOST_STABLE, "Most stable"),
-];
+fn stable_levels() -> [(i64, &'static str); 3] {
+    use cutlass_model::VideoStable;
+    [
+        (VideoStable::RECOMMENDED, t!("inspector-stable-recommended")),
+        (VideoStable::MINIMUM_CUT, t!("inspector-stable-minimum")),
+        (VideoStable::MOST_STABLE, t!("inspector-stable-most")),
+    ]
+}
+
+/// How far the work on the clip is, `done` from 0 to 1.
+fn processing(ui: &mut Ui, done: f32) {
+    let percent = decimal(f64::from(done) * 100.0, 1);
+    note(ui, &t!("inspector-processing", percent = percent));
+}
 
 /// Stabilize: on, it steadies the clip at a level, measuring the movie
 /// first if the project has not; the measuring shows its progress here.
@@ -1503,7 +1696,7 @@ fn stabilize(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
         ui,
         state,
         "stabilize",
-        "Stabilize",
+        t!("inspector-stabilize"),
         Some((level > 0, true)),
         false,
     );
@@ -1521,18 +1714,18 @@ fn stabilize(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
     let progress = shell.stable_progress();
     body(ui, |ui| {
         if let Some(done) = progress {
-            note(ui, &format!("Processing {:.1}%", done * 100.0));
+            processing(ui, done);
         }
-        let shown = STABLE_LEVELS
-            .iter()
+        let shown = stable_levels()
+            .into_iter()
             .find(|(value, _)| *value == level)
-            .map_or("Recommended", |(_, name)| name);
+            .map_or(t!("inspector-stable-recommended"), |(_, name)| name);
         let mut picked = None;
-        label_row(ui, "Level", |ui| {
+        label_row(ui, t!("inspector-level"), |ui| {
             let pick = egui::ComboBox::from_id_salt("stable-level")
                 .selected_text(shown)
                 .show_ui(ui, |ui| {
-                    for (value, name) in STABLE_LEVELS {
+                    for (value, name) in stable_levels() {
                         if ui
                             .add(ui::Choice::new(value == level, name).wide())
                             .clicked()
@@ -1541,7 +1734,7 @@ fn stabilize(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
                         }
                     }
                 });
-            widgets::named_pick(&pick.response, "Level", shown);
+            widgets::named_pick(&pick.response, t!("inspector-level"), shown);
         });
         if let Some(value) = picked.filter(|value| *value != level) {
             send(shell, move |shell| shell.set_stable(value));
@@ -1552,6 +1745,7 @@ fn stabilize(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
 /// The Enhance quality levels, as the stored level and the name shown.
 const ENHANCE_LEVELS: [(i64, &str); 2] = [
     (cutlass_model::Algorithm::HD, "HD"),
+    // i18n: not shown: the size's own sign, the same in every language.
     (cutlass_model::Algorithm::UHD, "UHD"),
 ];
 
@@ -1563,7 +1757,7 @@ fn enhance_quality(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
         ui,
         state,
         "enhance",
-        "Enhance quality",
+        t!("inspector-enhance"),
         Some((level > 0, true)),
         false,
     );
@@ -1581,14 +1775,14 @@ fn enhance_quality(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
     let progress = shell.enhance_progress();
     body(ui, |ui| {
         if let Some(done) = progress {
-            note(ui, &format!("Processing {:.1}%", done * 100.0));
+            processing(ui, done);
         }
         let shown = ENHANCE_LEVELS
             .iter()
             .find(|(value, _)| *value == level)
             .map_or("HD", |(_, name)| name);
         let mut picked = None;
-        label_row(ui, "Level", |ui| {
+        label_row(ui, t!("inspector-level"), |ui| {
             let pick = egui::ComboBox::from_id_salt("enhance-level")
                 .selected_text(shown)
                 .show_ui(ui, |ui| {
@@ -1601,7 +1795,7 @@ fn enhance_quality(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
                         }
                     }
                 });
-            widgets::named_pick(&pick.response, "Level", shown);
+            widgets::named_pick(&pick.response, t!("inspector-level"), shown);
         });
         if let Some(value) = picked.filter(|value| *value != level) {
             send(shell, move |shell| shell.set_enhance(value));
@@ -1610,10 +1804,13 @@ fn enhance_quality(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
 }
 
 /// The Reduce image noise levels, as the stored level and the name shown.
-const DENOISE_LEVELS: [(i64, &str); 2] = [
-    (cutlass_model::Algorithm::WEAK, "Weak"),
-    (cutlass_model::Algorithm::STRONG, "Strong"),
-];
+fn denoise_levels() -> [(i64, &'static str); 2] {
+    use cutlass_model::Algorithm;
+    [
+        (Algorithm::WEAK, t!("inspector-denoise-weak")),
+        (Algorithm::STRONG, t!("inspector-denoise-strong")),
+    ]
+}
 
 /// Reduce image noise: on, it makes the clip's denoised copy at a level as
 /// a job, unless the project has one. With Enhance quality on as well, the
@@ -1624,7 +1821,7 @@ fn reduce_noise(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
         ui,
         state,
         "denoise",
-        "Reduce image noise",
+        t!("inspector-denoise"),
         Some((level > 0, true)),
         false,
     );
@@ -1642,18 +1839,18 @@ fn reduce_noise(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
     let progress = shell.denoise_progress();
     body(ui, |ui| {
         if let Some(done) = progress {
-            note(ui, &format!("Processing {:.1}%", done * 100.0));
+            processing(ui, done);
         }
-        let shown = DENOISE_LEVELS
-            .iter()
+        let shown = denoise_levels()
+            .into_iter()
             .find(|(value, _)| *value == level)
-            .map_or("Weak", |(_, name)| name);
+            .map_or(t!("inspector-denoise-weak"), |(_, name)| name);
         let mut picked = None;
-        label_row(ui, "Level", |ui| {
+        label_row(ui, t!("inspector-level"), |ui| {
             let pick = egui::ComboBox::from_id_salt("denoise-level")
                 .selected_text(shown)
                 .show_ui(ui, |ui| {
-                    for (value, name) in DENOISE_LEVELS {
+                    for (value, name) in denoise_levels() {
                         if ui
                             .add(ui::Choice::new(value == level, name).wide())
                             .clicked()
@@ -1662,7 +1859,7 @@ fn reduce_noise(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
                         }
                     }
                 });
-            widgets::named_pick(&pick.response, "Level", shown);
+            widgets::named_pick(&pick.response, t!("inspector-level"), shown);
         });
         if let Some(value) = picked.filter(|value| *value != level) {
             send(shell, move |shell| shell.set_denoise(value));
@@ -1680,7 +1877,7 @@ fn remove_flicker(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
         ui,
         state,
         "deflicker",
-        "Remove flicker",
+        t!("inspector-deflicker"),
         Some((level > 0, true)),
         false,
     );
@@ -1698,13 +1895,9 @@ fn remove_flicker(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
     let progress = shell.deflicker_progress();
     body(ui, |ui| {
         if let Some(done) = progress {
-            note(ui, &format!("Processing {:.1}%", done * 100.0));
+            processing(ui, done);
         }
-        note(
-            ui,
-            "Evens out brightness that pulses from frame to frame. Bands that roll \
-             across the picture stay.",
-        );
+        note(ui, t!("inspector-deflicker-note"));
     });
 }
 
@@ -1719,7 +1912,7 @@ fn optical_flow(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
         ui,
         state,
         "interpolate",
-        "Optical flow",
+        t!("inspector-optical-flow"),
         Some((fps > 0, true)),
         false,
     );
@@ -1737,31 +1930,38 @@ fn optical_flow(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
     let progress = shell.interpolate_progress();
     body(ui, |ui| {
         if let Some(done) = progress {
-            note(ui, &format!("Processing {:.1}%", done * 100.0));
+            processing(ui, done);
         }
         let mut picked = None;
-        label_row(ui, "Frame rate", |ui| {
+        label_row(ui, t!("project-frame-rate"), |ui| {
             let pick = egui::ComboBox::from_id_salt("interpolate-rate")
-                .selected_text(format!("{fps} fps"))
+                .selected_text(t!("inspector-fps", rate = fps))
                 .show_ui(ui, |ui| {
                     for value in cutlass_model::Algorithm::FRAME_RATES {
                         if ui
-                            .add(ui::Choice::new(value == fps, format!("{value} fps")).wide())
+                            .add(
+                                ui::Choice::new(value == fps, t!("inspector-fps", rate = value))
+                                    .wide(),
+                            )
                             .clicked()
                         {
                             picked = Some(value);
                         }
                     }
                 });
-            widgets::named_pick(&pick.response, "Frame rate", &format!("{fps} fps"));
+            widgets::named_pick(
+                &pick.response,
+                t!("project-frame-rate"),
+                &t!("inspector-fps", rate = fps),
+            );
         });
         if let Some(value) = picked.filter(|value| *value != fps) {
             send(shell, move |shell| shell.set_interpolate(value));
         }
         ui.add_space(6.0);
         if ui
-            .add(ui::Button::new("Apply to all").text_size(12.0))
-            .on_hover_text("Fill every video clip to this frame rate")
+            .add(ui::Button::new(t!("inspector-apply-all")).text_size(12.0))
+            .on_hover_text(t!("inspector-optical-flow-all"))
             .clicked()
         {
             send(shell, move |shell| shell.set_interpolate_all(fps));
@@ -1779,9 +1979,15 @@ pub(super) fn opacity_slider(
     let keys = pose_keys(shell, KeyedSetting::Opacity);
     let mut step = None;
     let changed = keyed_row(ui, keys.as_ref(), shell.playhead(), &mut step, |ui| {
-        slider(ui, state, "opacity", "Opacity", opacity, 0.0..=100.0, |v| {
-            format!("{v:.0}%")
-        })
+        slider(
+            ui,
+            state,
+            "opacity",
+            t!("inspector-opacity"),
+            opacity,
+            0.0..=100.0,
+            |v| format!("{v:.0}%"),
+        )
     });
     if let Some(value) = changed {
         send(shell, |shell| shell.set_opacity(value / 100.0));
@@ -1798,14 +2004,21 @@ fn pose_keys(shell: &Shell, setting: KeyedSetting) -> Option<cutlass_editor::Cli
 
 fn canvas(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspection: &Inspection) {
     if !shell.crop_enabled() {
-        later_row(ui, "Canvas");
+        later_row(ui, t!("inspector-canvas"));
         return;
     }
     let design = shell
         .letterbox_pattern()
         .map(|pattern| pattern.name.clone());
     let on = design.is_some() || !inspection.letterbox.is_empty();
-    let header = section(ui, state, "canvas", "Canvas", Some((on, true)), false);
+    let header = section(
+        ui,
+        state,
+        "canvas",
+        t!("inspector-canvas"),
+        Some((on, true)),
+        false,
+    );
     if header.toggled {
         let color = if on { "" } else { "#000000" };
         send(shell, |shell| shell.set_letterbox(color));
@@ -1823,16 +2036,16 @@ fn canvas(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspection
                 };
                 let keyed = on && design.is_none();
                 let picked = setting_row(shell, ui, KeyedSetting::CanvasColor, keyed, |ui| {
-                    color_row(ui, state, "canvas-color", "Color", color)
+                    color_row(ui, state, "canvas-color", t!("inspector-color"), color)
                 });
                 if let Some(color) = picked {
                     send(shell, |shell| shell.set_letterbox(&color));
                 }
             }
             ui.add_space(6.0);
-            let button = ui::Button::new("Apply to all")
+            let button = ui::Button::new(t!("inspector-apply-all"))
                 .text_size(12.0)
-                .tip("Give every movie clip on this row this canvas");
+                .tip(t!("inspector-canvas-all"));
             if ui.add(button).clicked() {
                 send(shell, Shell::apply_letterbox_to_all);
             }
@@ -1846,7 +2059,14 @@ pub(super) fn sound_section(
     state: &mut InspectorState,
     inspection: &Inspection,
 ) {
-    let header = section(ui, state, "sound", "Basic", Some((true, false)), true);
+    let header = section(
+        ui,
+        state,
+        "sound",
+        t!("inspector-basic"),
+        Some((true, false)),
+        true,
+    );
     if header.reset {
         send(shell, Shell::reset_sound);
     }
@@ -1866,9 +2086,15 @@ fn sound_sliders(
     let playhead = shell.playhead();
     let mut step = None;
     let changed = keyed_row(ui, keys.as_ref(), playhead, &mut step, |ui| {
-        slider(ui, state, "volume", "Volume", db, SILENT_DB..=12.0, |v| {
-            format!("{v:.1}dB")
-        })
+        slider(
+            ui,
+            state,
+            "volume",
+            t!("inspector-volume"),
+            db,
+            SILENT_DB..=12.0,
+            |v| format!("{v:.1}dB"),
+        )
     });
     if let Some(value) = changed {
         send(shell, |shell| shell.set_volume_db(value));
@@ -1879,9 +2105,15 @@ fn sound_sliders(
     }
     let seconds = |micros: i64| (micros as f64 / 100_000.0).round() / 10.0;
     let fade_in = seconds(inspection.fade_in);
-    if let Some(value) = slider(ui, state, "fade-in", "Fade in", fade_in, 0.0..=10.0, |v| {
-        format!("{v:.1}s")
-    }) {
+    if let Some(value) = slider(
+        ui,
+        state,
+        "fade-in",
+        t!("inspector-fade-in"),
+        fade_in,
+        0.0..=10.0,
+        |v| format!("{v:.1}s"),
+    ) {
         send(shell, |shell| shell.set_fade_in(value));
     }
     let fade_out = seconds(inspection.fade_out);
@@ -1889,7 +2121,7 @@ fn sound_sliders(
         ui,
         state,
         "fade-out",
-        "Fade out",
+        t!("inspector-fade-out"),
         fade_out,
         0.0..=10.0,
         |v| format!("{v:.1}s"),
@@ -1898,88 +2130,142 @@ fn sound_sliders(
     }
 }
 
-const VIDEO_MOTIONS: &[&[&str]] = &[
-    &[
-        "Fade in",
-        "Slide up",
-        "Slide down",
-        "Slide left",
-        "Slide right",
-        "Zoom in",
-        "Pop",
-        "Spin",
-        "Wipe",
-        "Blur in",
-        "Rise",
-        "Flip",
-    ],
-    &[
-        "Fade out",
-        "Slide up",
-        "Slide down",
-        "Slide left",
-        "Slide right",
-        "Zoom out",
-        "Shrink",
-        "Spin",
-        "Wipe",
-        "Blur out",
-        "Fall",
-        "Flip",
-    ],
-    &[
-        "Shake", "Pulse", "Float", "Bounce", "Drift", "Flicker", "Swing", "Breathe",
-    ],
-];
+/// Whose animations a tab offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Motions {
+    Video,
+    Text,
+    /// A sticker's, and a drawn shape's.
+    Sticker,
+}
 
-const TEXT_MOTIONS: &[&[&str]] = &[
-    &[
-        "Fade", "Rise", "Drop", "Slide", "Pop", "Type on", "Blur", "Spin", "Bounce", "Unfold",
-    ],
-    &[
-        "Fade", "Rise", "Drop", "Slide", "Shrink", "Type off", "Blur", "Spin",
-    ],
-    &["Pulse", "Flicker", "Float", "Shake", "Swing", "Breathe"],
-];
+impl Motions {
+    /// The names shown on `page` (0 in, 1 out, 2 the third) of a clip whose
+    /// animations are still to come.
+    fn names(self, page: usize) -> Vec<&'static str> {
+        match (self, page) {
+            (Self::Video, 0) => vec![
+                t!("inspector-motion-fade-in"),
+                t!("inspector-motion-slide-up"),
+                t!("inspector-motion-slide-down"),
+                t!("inspector-motion-slide-left"),
+                t!("inspector-motion-slide-right"),
+                t!("inspector-motion-zoom-in"),
+                t!("inspector-motion-pop"),
+                t!("inspector-motion-spin"),
+                t!("inspector-motion-wipe"),
+                t!("inspector-motion-blur-in"),
+                t!("inspector-motion-rise"),
+                t!("inspector-motion-flip"),
+            ],
+            (Self::Video, 1) => vec![
+                t!("inspector-motion-fade-out"),
+                t!("inspector-motion-slide-up"),
+                t!("inspector-motion-slide-down"),
+                t!("inspector-motion-slide-left"),
+                t!("inspector-motion-slide-right"),
+                t!("inspector-motion-zoom-out"),
+                t!("inspector-motion-shrink"),
+                t!("inspector-motion-spin"),
+                t!("inspector-motion-wipe"),
+                t!("inspector-motion-blur-out"),
+                t!("inspector-motion-fall"),
+                t!("inspector-motion-flip"),
+            ],
+            (Self::Video, 2) => vec![
+                t!("inspector-motion-shake"),
+                t!("inspector-motion-pulse"),
+                t!("inspector-motion-float"),
+                t!("inspector-motion-bounce"),
+                t!("inspector-motion-drift"),
+                t!("inspector-motion-flicker"),
+                t!("inspector-motion-swing"),
+                t!("inspector-motion-breathe"),
+            ],
+            (Self::Text, 0) => vec![
+                t!("inspector-motion-fade"),
+                t!("inspector-motion-rise"),
+                t!("inspector-motion-drop"),
+                t!("inspector-motion-slide"),
+                t!("inspector-motion-pop"),
+                t!("inspector-motion-type-on"),
+                t!("inspector-motion-blur"),
+                t!("inspector-motion-spin"),
+                t!("inspector-motion-bounce"),
+                t!("inspector-motion-unfold"),
+            ],
+            (Self::Text, 1) => vec![
+                t!("inspector-motion-fade"),
+                t!("inspector-motion-rise"),
+                t!("inspector-motion-drop"),
+                t!("inspector-motion-slide"),
+                t!("inspector-motion-shrink"),
+                t!("inspector-motion-type-off"),
+                t!("inspector-motion-blur"),
+                t!("inspector-motion-spin"),
+            ],
+            (Self::Text, 2) => vec![
+                t!("inspector-motion-pulse"),
+                t!("inspector-motion-flicker"),
+                t!("inspector-motion-float"),
+                t!("inspector-motion-shake"),
+                t!("inspector-motion-swing"),
+                t!("inspector-motion-breathe"),
+            ],
+            (Self::Sticker, 0..=2) => vec![
+                t!("inspector-motion-pop"),
+                t!("inspector-motion-spin"),
+                t!("inspector-motion-fade"),
+            ],
+            _ => Vec::new(),
+        }
+    }
+}
 
 /// The In, Out, and Combo or Loop slots, each a grid of animations that
 /// starts with None. In, Out and Loop store the shared presets on a
 /// picture or title, with a length (a loop's is one round); Combo is still
-/// to come.
+/// to come. `loops` says that the third slot is Loop.
 pub(super) fn animation_tab(
     shell: &mut Shell,
     ui: &mut Ui,
     state: &mut InspectorState,
-    slots: &[&str],
-    motions: &[&[&str]],
+    loops: bool,
+    motions: Motions,
 ) {
-    pages(ui, slots, &mut state.page);
-    let kind = match (state.page, slots.get(2)) {
-        (0, _) => Some(AnimType::In),
-        (1, _) => Some(AnimType::Out),
-        (2, Some(&"Loop")) => Some(AnimType::Loop),
+    let third = if loops {
+        t!("inspector-page-loop")
+    } else {
+        t!("inspector-page-combo")
+    };
+    let slots = [t!("inspector-page-in"), t!("inspector-page-out"), third];
+    pages(ui, &slots, &mut state.page);
+    let kind = match state.page {
+        0 => Some(AnimType::In),
+        1 => Some(AnimType::Out),
+        2 if loops => Some(AnimType::Loop),
         _ => None,
     };
     if let Some(kind) = kind
         && let Some(animations) = shell.animations()
     {
-        let letters = std::ptr::eq(motions, TEXT_MOTIONS);
+        let letters = motions == Motions::Text;
         animation_side(shell, ui, state, &animations, kind, letters);
         return;
     }
-    later_note(ui, "Animations");
+    note(ui, t!("inspector-animations-later"));
     ui.add_enabled_ui(false, |ui| {
         let mut query = String::new();
         ui::Field::new(&mut query)
-            .hint("Search animations")
+            .hint(t!("inspector-animations-search"))
             .icon("search")
             .width(ui.available_width() - 28.0)
             .show(ui);
     });
-    let mut names = vec!["None"];
-    names.extend_from_slice(motions.get(state.page).copied().unwrap_or_default());
+    let mut names = vec![t!("inspector-animation-none")];
+    names.extend(motions.names(state.page));
     later_tiles(ui, &names);
-    later_slider(ui, "Duration", 2.0, "2.0s");
+    later_slider(ui, t!("inspector-duration"), 2.0, "2.0s");
 }
 
 /// `row` with `setting`'s own keyframe buttons at its end when `keyed`,
@@ -2083,21 +2369,21 @@ fn key_buttons(ui: &mut Ui, keys: &cutlass_editor::ClipKeys, playhead: Micros) -
         (
             KeyStep::Back,
             keys.before(playhead).is_some(),
-            "Previous keyframe",
+            t!("inspector-key-previous"),
         ),
         (
             KeyStep::Toggle,
             true,
             if on {
-                "Remove keyframe"
+                t!("inspector-key-remove")
             } else {
-                "Add keyframe"
+                t!("inspector-key-add")
             },
         ),
         (
             KeyStep::Forward,
             keys.after(playhead).is_some(),
-            "Next keyframe",
+            t!("inspector-key-next"),
         ),
     ];
     ui.spacing_mut().item_spacing.x = KEY_GAP;
@@ -2154,12 +2440,14 @@ fn key_buttons(ui: &mut Ui, keys: &cutlass_editor::ClipKeys, playhead: Micros) -
 /// each curve drawn in its tile, the one easing the span outlined. A
 /// press answers the curve to ease along, or `None` inside for none.
 /// The pose parts the Graphs row can ease, and their names on its chips.
-pub(super) const EASED_PARTS: [(KeyedSetting, &str); 4] = [
-    (KeyedSetting::Position, "Position"),
-    (KeyedSetting::Scale, "Scale"),
-    (KeyedSetting::Rotation, "Rotate"),
-    (KeyedSetting::Opacity, "Opacity"),
-];
+fn eased_parts() -> [(KeyedSetting, &'static str); 4] {
+    [
+        (KeyedSetting::Position, t!("inspector-position")),
+        (KeyedSetting::Scale, t!("inspector-scale")),
+        (KeyedSetting::Rotation, t!("inspector-rotate")),
+        (KeyedSetting::Opacity, t!("inspector-opacity")),
+    ]
+}
 
 /// A chip for each of `eased` (a setting and its chip's name) with keys
 /// on both sides of the playhead, and the Graphs row for the one picked: a
@@ -2194,7 +2482,11 @@ pub(super) fn ease_rows(
                     .on(*part == picked)
                     .text_size(12.0)
                     .radius(12);
-                if ui.add(chip).on_hover_text(format!("Ease {name}")).clicked() {
+                if ui
+                    .add(chip)
+                    .on_hover_text(t!("inspector-ease", setting = *name))
+                    .clicked()
+                {
                     state.ease_part = Some(*part);
                 }
             }
@@ -2211,7 +2503,7 @@ pub(super) fn ease_rows(
 fn graph_row(ui: &mut Ui, keys: &cutlass_editor::ClipKeys) -> Option<Option<String>> {
     let mut picked = None;
     ui.add_space(ROW_GAP);
-    row_label(ui, "Graphs");
+    row_label(ui, t!("inspector-graphs"));
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(6.0);
         let straight = cutlass_editor::KeyGraph {
@@ -2250,7 +2542,7 @@ fn graph_row(ui: &mut Ui, keys: &cutlass_editor::ClipKeys) -> Option<Option<Stri
             crate::direction::upright(painter, inner, |painter| {
                 painter.line(line, Stroke::new(1.5, tokens::TEXT));
             });
-            let tip = name.as_deref().unwrap_or("None");
+            let tip = name.as_deref().unwrap_or(t!("inspector-graph-none"));
             widgets::named_choice(&response, tip, on);
             if response.on_hover_text(tip).clicked() && !on {
                 picked = Some(name);
@@ -2282,7 +2574,7 @@ fn animation_side(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(6.0);
         let presets = animations.choices(kind, letters).into_iter();
-        let tiles = std::iter::once(("None", None)).chain(
+        let tiles = std::iter::once((t!("inspector-animation-none"), None)).chain(
             presets.map(|preset| (preset.name, Some((preset.resource_id, preset.duration)))),
         );
         for (name, preset) in tiles {
@@ -2321,9 +2613,9 @@ fn animation_side(
         });
     let longest = (longest.0 as f64 / 1e6).max(0.1);
     let (key, label) = match kind {
-        AnimType::In => ("anim-in", "Duration"),
-        AnimType::Out => ("anim-out", "Duration"),
-        _ => ("anim-loop", "Speed"),
+        AnimType::In => ("anim-in", t!("inspector-duration")),
+        AnimType::Out => ("anim-out", t!("inspector-duration")),
+        _ => ("anim-loop", t!("inspector-speed")),
     };
     if let Some(value) = slider(ui, state, key, label, seconds, 0.1..=longest, |v| {
         format!("{v:.1}s")
@@ -2338,7 +2630,13 @@ fn animation_side(
 fn adjust_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspection: &Inspection) {
     pages(
         ui,
-        &["Basic", "HSL", "Curves", "Color wheel", "Mask"],
+        &[
+            t!("inspector-basic"),
+            t!("inspector-page-hsl"),
+            t!("inspector-page-curves"),
+            t!("inspector-page-wheels"),
+            t!("inspector-page-mask"),
+        ],
         &mut state.page,
     );
     if colour_page(shell, ui, state, inspection) {
@@ -2354,15 +2652,15 @@ fn adjust_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspec
     adjust_sliders(shell, ui, state, inspection);
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        let button = ui::Button::new("Apply to all")
+        let button = ui::Button::new(t!("inspector-apply-all"))
             .text_size(12.0)
-            .tip("Give every clip on this row this clip's colour, in place of its own");
+            .tip(t!("inspector-grade-all"));
         if ui.add(button).clicked() {
             send(shell, Shell::apply_grade_to_all);
         }
-        let keep = ui::Button::new("Save as preset")
+        let keep = ui::Button::new(t!("inspector-save-preset"))
             .text_size(12.0)
-            .tip("Keep this clip's colour for every project");
+            .tip(t!("inspector-grade-save"));
         if ui.add_enabled(shell.can_save_grade(), keep).clicked() {
             send(shell, Shell::save_grade_preset);
         }
@@ -2378,7 +2676,7 @@ fn grade_presets(shell: &mut Shell, ui: &mut Ui) {
     }
     ui.add_space(8.0);
     ui.label(
-        RichText::new("Your presets")
+        RichText::new(t!("inspector-grade-saved"))
             .size(12.0)
             .color(tokens::MUTED),
     );
@@ -2395,7 +2693,7 @@ fn grade_presets(shell: &mut Shell, ui: &mut Ui) {
             let response = ui.add(
                 ui::Button::new(name)
                     .text_size(12.0)
-                    .tip("Give this clip the preset's colour. Right-click to delete it"),
+                    .tip(t!("inspector-grade-saved-tip")),
             );
             if response.clicked() {
                 picked = Some(index);
@@ -2430,7 +2728,7 @@ fn color_correction(
         ui,
         state,
         "color-correction",
-        "Color correction",
+        t!("inspector-correction"),
         Some((on, true)),
         false,
     );
@@ -2442,7 +2740,7 @@ fn color_correction(
     }
     body(ui, |ui| {
         ui.label(
-            RichText::new("Correct the colour cast and exposure for you.")
+            RichText::new(t!("inspector-correction-note"))
                 .size(12.0)
                 .color(tokens::MUTED),
         );
@@ -2454,7 +2752,7 @@ fn color_correction(
                     ui,
                     state,
                     "correction-intensity",
-                    "Intensity",
+                    t!("inspector-intensity"),
                     shown.round(),
                     1.0..=100.0,
                     |v| format!("{v:.0}%"),
@@ -2470,7 +2768,14 @@ fn color_correction(
 /// Auto adjust: Apply evens out the clip's exposure, contrast and colour
 /// cast in one step. How strongly comes later.
 fn auto_adjust(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
-    let header = section(ui, state, "auto-adjust", "Auto adjust", None, false);
+    let header = section(
+        ui,
+        state,
+        "auto-adjust",
+        t!("inspector-auto-adjust"),
+        None,
+        false,
+    );
     if !header.open {
         return;
     }
@@ -2478,22 +2783,22 @@ fn auto_adjust(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
         ui.horizontal(|ui| {
             row_label(ui, "");
             if ui
-                .add(ui::Button::new("Apply").text_size(12.0))
-                .on_hover_text("Even out exposure, contrast and colour cast")
+                .add(ui::Button::new(t!("inspector-apply")).text_size(12.0))
+                .on_hover_text(t!("inspector-auto-adjust-tip"))
                 .clicked()
             {
                 send(shell, Shell::auto_adjust);
             }
         });
         ui.add_space(ROW_GAP);
-        super::audio::later_value(ui, "Intensity", 80.0);
+        super::audio::later_value(ui, t!("inspector-intensity"), 80.0);
     });
 }
 
 /// Color match: pick another clip and this one takes its colours. A still
 /// picked from the clip or an imported image, and how strongly, come later.
 fn color_match(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
-    let header = section(ui, state, "color-match", "Color match", None, false);
+    let header = section(ui, state, "color-match", t!("inspector-match"), None, false);
     if !header.open {
         return;
     }
@@ -2501,15 +2806,15 @@ fn color_match(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
     let mut matched = None;
     body(ui, |ui| {
         ui.label(
-            RichText::new("Pick a clip to match, or import an image.")
+            RichText::new(t!("inspector-match-note"))
                 .size(12.0)
                 .color(tokens::MUTED),
         );
         ui.add_space(ROW_GAP);
-        label_row(ui, "Clip", |ui| {
+        label_row(ui, t!("inspector-tab-clip"), |ui| {
             ui.add_enabled_ui(!choices.is_empty(), |ui| {
                 let pick = egui::ComboBox::from_id_salt("color-match")
-                    .selected_text(RichText::new("Match to…").size(12.0))
+                    .selected_text(RichText::new(t!("inspector-match-pick")).size(12.0))
                     .show_ui(ui, |ui| {
                         for (id, name) in &choices {
                             if ui.add(ui::Choice::new(false, name).wide()).clicked() {
@@ -2517,9 +2822,13 @@ fn color_match(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
                             }
                         }
                     });
-                widgets::named_pick(&pick.response, "Clip", "Match to…");
+                widgets::named_pick(
+                    &pick.response,
+                    t!("inspector-tab-clip"),
+                    t!("inspector-match-pick"),
+                );
                 pick.response
-                    .on_disabled_hover_text("Add another picture clip to match");
+                    .on_disabled_hover_text(t!("inspector-match-none"));
             });
         });
         ui.add_space(ROW_GAP);
@@ -2528,7 +2837,11 @@ fn color_match(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
                 let (rect, response) =
                     ui.allocate_exact_size(Vec2::splat(CATALOG_TILE), Sense::click());
                 response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, false, "Import an image")
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        false,
+                        t!("inspector-match-import"),
+                    )
                 });
                 tile_frame(ui, rect, &response, false);
                 let (centre, arm) = (rect.center(), 12.0);
@@ -2545,9 +2858,9 @@ fn color_match(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
             });
         })
         .response
-        .on_disabled_hover_text(LATER);
+        .on_disabled_hover_text(later());
         ui.add_space(ROW_GAP);
-        super::audio::later_value(ui, "Intensity", 80.0);
+        super::audio::later_value(ui, t!("inspector-intensity"), 80.0);
     });
     if let Some(reference) = matched {
         send(shell, |shell| shell.match_colour(&reference));
@@ -2581,7 +2894,14 @@ fn lut_section(
     inspection: &Inspection,
 ) {
     let on = inspection.lut.is_some();
-    let header = section(ui, state, "lut", "LUT", Some((on, true)), false);
+    let header = section(
+        ui,
+        state,
+        "lut",
+        t!("inspector-lut"),
+        Some((on, true)),
+        false,
+    );
     if header.toggled {
         if on {
             send(shell, Shell::remove_lut);
@@ -2595,14 +2915,14 @@ fn lut_section(
     }
     body(ui, |ui| {
         ui.horizontal(|ui| {
-            row_label(ui, "Name");
+            row_label(ui, t!("inspector-name"));
             let name = inspection
                 .lut
                 .as_ref()
-                .map_or("None", |(name, _)| name.as_str());
+                .map_or(t!("inspector-lut-none"), |(name, _)| name.as_str());
             ui.label(RichText::new(name).size(12.0).color(Color32::WHITE));
             if ui
-                .add(ui::Button::new("Choose .cube…").text_size(12.0))
+                .add(ui::Button::new(t!("inspector-lut-choose")).text_size(12.0))
                 .clicked()
             {
                 state.wants_lut = true;
@@ -2616,7 +2936,7 @@ fn lut_section(
                     ui,
                     state,
                     "lut-strength",
-                    "Intensity",
+                    t!("inspector-intensity"),
                     stored,
                     0.0..=100.0,
                     |v| format!("{v:.0}"),
@@ -2632,15 +2952,15 @@ fn lut_section(
             .add_enabled_ui(has_lut, |ui| {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("Protect skin tone").size(12.0));
+                        ui.label(RichText::new(t!("inspector-lut-skin")).size(12.0));
                         ui.label(
-                            RichText::new("Keep skin tones natural under the LUT.")
+                            RichText::new(t!("inspector-lut-skin-note"))
                                 .size(11.0)
                                 .color(tokens::MUTED),
                         );
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        check_box(ui, protect, "Protect skin tone").clicked()
+                        check_box(ui, protect, t!("inspector-lut-skin")).clicked()
                     })
                     .inner
                 })
@@ -2661,7 +2981,14 @@ fn adjust_sliders(
     inspection: &Inspection,
 ) {
     let on = !inspection.adjust.is_identity();
-    let header = section(ui, state, "adjust", "Adjust", Some((on, true)), false);
+    let header = section(
+        ui,
+        state,
+        "adjust",
+        t!("inspector-tab-adjust"),
+        Some((on, true)),
+        false,
+    );
     if header.toggled {
         if on {
             send(shell, Shell::reset_adjust);
@@ -2677,11 +3004,11 @@ fn adjust_sliders(
     // does not show, sit with their kind.
     let groups: [(&str, &[Key]); 3] = [
         (
-            "Color",
+            t!("inspector-adjust-color"),
             &[Key::Temperature, Key::Tint, Key::Saturation, Key::Hue],
         ),
         (
-            "Lightness",
+            t!("inspector-adjust-lightness"),
             &[
                 Key::Exposure,
                 Key::Brightness,
@@ -2694,7 +3021,7 @@ fn adjust_sliders(
             ],
         ),
         (
-            "Effects",
+            t!("inspector-adjust-effects"),
             &[
                 Key::Sharpen,
                 Key::Clarity,
@@ -2754,7 +3081,7 @@ fn text_basic(
     body(ui, |ui| {
         if caption && !inspection.words.text.is_empty() {
             caption_paragraphs(shell, ui, state);
-            egui::CollapsingHeader::new(RichText::new("Words").size(12.0))
+            egui::CollapsingHeader::new(RichText::new(t!("inspector-words")).size(12.0))
                 .id_salt("caption words")
                 .show(ui, |ui| caption_words(shell, ui, state, inspection));
             #[allow(clippy::cast_precision_loss)]
@@ -2764,8 +3091,9 @@ fn text_basic(
             if let Some(value) = slider(
                 ui,
                 state,
+                // i18n: not shown: what the dragged value is kept under.
                 "caption stagger",
-                "Stagger",
+                t!("inspector-stagger"),
                 stored,
                 0.0..=most,
                 |value| format!("{value:.0} ms"),
@@ -2783,10 +3111,18 @@ fn text_basic(
                 };
                 let chosen = !inspection.caption_accent.is_empty();
                 let mut reset = false;
-                let picked = color_row_with(ui, state, "caption-accent", "Accent", shown, |ui| {
-                    reset = chosen
-                        && icon_toggle(ui, "reset", "Use the style's own colour", false).clicked();
-                });
+                let picked = color_row_with(
+                    ui,
+                    state,
+                    "caption-accent",
+                    t!("inspector-accent"),
+                    shown,
+                    |ui| {
+                        reset = chosen
+                            && icon_toggle(ui, "reset", t!("inspector-accent-reset"), false)
+                                .clicked();
+                    },
+                );
                 if reset {
                     send(shell, |shell| shell.set_caption_accent(""));
                 } else if let Some(color) = picked {
@@ -2810,7 +3146,7 @@ fn text_basic(
                     ui,
                     state,
                     "font-size",
-                    "Font size",
+                    t!("inspector-size"),
                     size,
                     1.0..=cutlass_model::MAX_TEXT_SIZE,
                     |v| format!("{v:.0}"),
@@ -2822,11 +3158,11 @@ fn text_basic(
         }
         pattern_row(shell, ui, state, inspection);
         slant_row(shell, ui, state);
-        label_row(ui, "Case", |ui| {
+        label_row(ui, t!("inspector-case"), |ui| {
             for (label, tip, case) in [
-                ("TT", "Upper case", LetterCase::Upper),
-                ("tt", "Lower case", LetterCase::Lower),
-                ("Tt", "Title case", LetterCase::Title),
+                ("TT", t!("inspector-case-upper"), LetterCase::Upper),
+                ("tt", t!("inspector-case-lower"), LetterCase::Lower),
+                ("Tt", t!("inspector-case-title"), LetterCase::Title),
             ] {
                 if ui
                     .add(ui::Button::new(label).text_size(12.0))
@@ -2843,7 +3179,15 @@ fn text_basic(
             let stored = shell
                 .text_range_color(start, end)
                 .unwrap_or_else(|| inspection.text_color.clone());
-            let row = ui.scope(|ui| color_row(ui, state, "text-range-color", "Color", &stored));
+            let row = ui.scope(|ui| {
+                color_row(
+                    ui,
+                    state,
+                    "text-range-color",
+                    t!("inspector-color"),
+                    &stored,
+                )
+            });
             state.color_rect = Some(row.response.rect);
             if let Some(color) = row.inner {
                 send(shell, |shell| {
@@ -2856,7 +3200,13 @@ fn text_basic(
             let playhead = shell.playhead();
             let mut step = None;
             let picked = keyed_row(ui, keys.as_ref(), playhead, &mut step, |ui| {
-                color_row(ui, state, "text-color", "Color", &inspection.text_color)
+                color_row(
+                    ui,
+                    state,
+                    "text-color",
+                    t!("inspector-color"),
+                    &inspection.text_color,
+                )
             });
             if let Some(color) = picked {
                 send(shell, |shell| shell.set_text_color(&color));
@@ -2876,7 +3226,7 @@ fn text_basic(
                 pair_row(
                     ui,
                     state,
-                    "Line width",
+                    t!("inspector-line-width"),
                     ("px", inspection.line_width.round()),
                     ("", f64::NAN),
                 )
@@ -2891,7 +3241,7 @@ fn text_basic(
     if caption {
         transform(shell, ui, state, inspection);
     } else {
-        position_size(shell, ui, state, inspection, "Plane rotation");
+        position_size(shell, ui, state, inspection, Turn::Plane);
     }
     blend(shell, ui, state, inspection, false);
     super::track_matte::track_matte(shell, ui, state);
@@ -2907,7 +3257,10 @@ fn text_basic(
 fn words_box(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
     let stored = shell.text_words().unwrap_or_default();
     let text = state.fields.entry("words".to_owned()).or_default();
-    let response = ui::Field::multiline(text, 3).name("Text").show(ui).response;
+    let response = ui::Field::multiline(text, 3)
+        .name(t!("inspector-words-field"))
+        .show(ui)
+        .response;
     let focused = response.has_focus();
     let typed = text.clone();
     if super::commits(ui, &response) && *text != stored {
@@ -3015,17 +3368,18 @@ fn caption_paragraphs(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState
     for (index, paragraph) in paragraphs.iter().enumerate() {
         ui.add_space(6.0);
         ui.label(
-            RichText::new(format!("The {} paragraph", index + 1))
+            RichText::new(t!("inspector-paragraph", number = index + 1))
                 .size(12.0)
                 .strong()
                 .color(tokens::TEXT),
         );
         let text = state
             .fields
+            // i18n: not shown: what the typed text is kept under.
             .entry(format!("paragraph {index}"))
             .or_default();
         let response = ui::Field::new(text)
-            .name(format!("Paragraph {}", index + 1))
+            .name(t!("inspector-paragraph-field", number = index + 1))
             .show(ui)
             .response;
         if super::commits(ui, &response) && *text != paragraph.text {
@@ -3057,6 +3411,7 @@ fn caption_words(
             continue;
         }
         let start = columns.start_time.get(index).copied().unwrap_or_default();
+        // i18n: not shown: what the typed text is kept under.
         let text = state.fields.entry(format!("word {index}")).or_default();
         let mut edited = None;
         let mut join = false;
@@ -3068,9 +3423,9 @@ fn caption_words(
                 if ui
                     .add(ui::Button::icon("star").icon_size(12.0).on(marked))
                     .on_hover_text(if marked {
-                        "Take the keyword mark off"
+                        t!("inspector-word-keyword-off")
                     } else {
-                        "Mark as a keyword, drawn in the spoken look"
+                        t!("inspector-word-keyword-on")
                     })
                     .clicked()
                 {
@@ -3085,21 +3440,22 @@ fn caption_words(
                         index + 1 < count && next_is_word,
                         ui::Button::new("+").text_size(11.0),
                     )
-                    .on_hover_text("Join with the next word")
+                    .on_hover_text(t!("inspector-word-join"))
                     .clicked();
                 let broken = cutlass_editor::breaks_before(columns, index);
                 line = ui
                     // A pilcrow: the fonts have no return arrow to write.
                     .add_enabled(index > 0, ui::Button::new("¶").text_size(11.0).on(broken))
                     .on_hover_text(if broken {
-                        "Join this line to the one before"
+                        t!("inspector-line-join")
                     } else {
-                        "Start a new line here"
+                        t!("inspector-line-new")
                     })
                     .clicked();
                 #[allow(clippy::cast_precision_loss)]
+                let seconds = decimal(start as f64 / 1000.0, 2);
                 let response = ui::Field::new(text)
-                    .name(format!("Word at {:.2} s", start as f64 / 1000.0))
+                    .name(t!("inspector-word-at", seconds = seconds))
                     .show(ui)
                     .response;
                 if super::commits(ui, &response) && text != word {
@@ -3139,15 +3495,19 @@ fn pattern_row(
     let mut picked = None;
     let row = ui
         .scope(|ui| {
-            label_row(ui, "Pattern", |ui| {
+            label_row(ui, t!("inspector-pattern"), |ui| {
                 let (bold, underline, italic) = if selected.is_some() {
                     (
-                        "Bold the selected letters",
-                        "Underline the selected letters",
-                        "Italic the selected letters",
+                        t!("inspector-bold-selected"),
+                        t!("inspector-underline-selected"),
+                        t!("inspector-italic-selected"),
                     )
                 } else {
-                    ("Bold", "Underline", "Italic")
+                    (
+                        t!("inspector-bold"),
+                        t!("inspector-underline"),
+                        t!("inspector-italic"),
+                    )
                 };
                 if icon_toggle(ui, "bold", bold, stored.bold).clicked() {
                     picked = Some(PatternPart::Bold);
@@ -3182,9 +3542,15 @@ fn slant_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
     let degrees = look.slant.round();
     let setting = KeyedSetting::TextStyle(Style::Slant);
     let changed = setting_row(shell, ui, setting, true, |ui| {
-        slider(ui, state, "slant", "Slant", degrees, -most..=most, |v| {
-            format!("{v:.0}°")
-        })
+        slider(
+            ui,
+            state,
+            "slant",
+            t!("inspector-slant"),
+            degrees,
+            -most..=most,
+            |v| format!("{v:.0}°"),
+        )
     });
     if let Some(value) = changed {
         send(shell, |shell| {
@@ -3210,6 +3576,7 @@ fn reselect(ui: &Ui, state: &InspectorState, start: usize, end: usize) {
 }
 
 /// Where the font menu's search keeps what was typed.
+// i18n: not shown: what the typed text is kept under.
 const FONT_SEARCH: &str = "font search";
 
 /// A slider for each axis the title's face varies along: weight, width
@@ -3258,7 +3625,7 @@ fn gradient_rows(
     inspection: &Inspection,
 ) {
     let gradient = shell.text_gradient();
-    if switch_row(ui, "Gradient", gradient.is_some(), true).clicked() {
+    if switch_row(ui, t!("inspector-gradient"), gradient.is_some(), true).clicked() {
         let stops = if gradient.is_some() {
             Vec::new()
         } else {
@@ -3284,21 +3651,33 @@ fn gradient_rows(
         return;
     };
     let mut changed: Option<cutlass_model::TextGradient> = None;
-    if let Some(color) = color_row(ui, state, "gradient-start", "Start", &first) {
+    if let Some(color) = color_row(
+        ui,
+        state,
+        "gradient-start",
+        t!("inspector-gradient-start"),
+        &first,
+    ) {
         let mut next = gradient.clone();
         if let Some(stop) = next.stops.first_mut() {
             stop.color = color;
         }
         changed = Some(next);
     }
-    if let Some(color) = color_row(ui, state, "gradient-end", "End", &last) {
+    if let Some(color) = color_row(
+        ui,
+        state,
+        "gradient-end",
+        t!("inspector-gradient-end"),
+        &last,
+    ) {
         let mut next = changed.clone().unwrap_or_else(|| gradient.clone());
         if let Some(stop) = next.stops.last_mut() {
             stop.color = color;
         }
         changed = Some(next);
     }
-    if switch_row(ui, "Radial", gradient.radial, true).clicked() {
+    if switch_row(ui, t!("inspector-gradient-radial"), gradient.radial, true).clicked() {
         let mut next = changed.clone().unwrap_or_else(|| gradient.clone());
         next.radial = !next.radial;
         changed = Some(next);
@@ -3307,8 +3686,9 @@ fn gradient_rows(
         && let Some(angle) = slider(
             ui,
             state,
+            // i18n: not shown: what the dragged value is kept under.
             "gradient angle",
-            "Angle",
+            t!("inspector-angle"),
             gradient.angle.round(),
             0.0..=359.0,
             |v| format!("{v:.0}°"),
@@ -3330,17 +3710,18 @@ fn gradient_rows(
 fn font_feature_rows(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
     let stored = shell.text_font_features();
     let even = cutlass_model::read_font_features(&stored).contains(&(*b"tnum", true));
-    if switch_row(ui, "Even-width digits", even, true).clicked() {
+    if switch_row(ui, t!("inspector-even-digits"), even, true).clicked() {
         send(shell, |shell| shell.set_text_even_digits(!even));
     }
-    label_row(ui, "Features", |ui| {
+    label_row(ui, t!("inspector-features"), |ui| {
+        // i18n: not shown: what the typed text is kept under.
         let text = state.fields.entry("font features".to_owned()).or_default();
         let response = ui::Field::new(text)
             .hint("tnum=1,liga=0")
-            .name("Features")
+            .name(t!("inspector-features"))
             .show(ui)
             .response
-            .on_hover_text("OpenType features, each tag=1 to turn on or tag=0 to turn off");
+            .on_hover_text(t!("inspector-features-tip"));
         if super::commits(ui, &response) && *text != stored {
             let features = text.clone();
             send(shell, |shell| shell.set_text_font_features(&features));
@@ -3353,20 +3734,25 @@ fn font_feature_rows(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState)
 fn font_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspection: &Inspection) {
     let faces = shell.text_face_labels();
     let current = if inspection.font.is_empty() {
-        "System".to_owned()
+        t!("inspector-font-system").to_owned()
     } else {
         faces
             .iter()
             .find(|(name, _)| *name == inspection.font)
             .map_or_else(
-                || format!("{} (missing)", face_label(&inspection.font)),
+                || {
+                    t!(
+                        "inspector-font-missing",
+                        font = face_label(&inspection.font)
+                    )
+                },
                 |(_, label)| label.clone(),
             )
     };
     let query = state.fields.entry(FONT_SEARCH.to_owned()).or_default();
     let mut picked = None;
     let mut add = false;
-    label_row(ui, "Font", |ui| {
+    label_row(ui, t!("inspector-font"), |ui| {
         let shown = current.clone();
         let menu = egui::ComboBox::from_id_salt("text-font")
             .selected_text(current)
@@ -3378,12 +3764,12 @@ fn font_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspecti
                 // A machine has hundreds of faces: typing a part of a
                 // name leaves the ones that have it.
                 let field = ui::Field::new(query)
-                    .hint("Search fonts")
-                    .name("Search fonts")
+                    .hint(t!("inspector-font-search"))
+                    .name(t!("inspector-font-search"))
                     .icon("search")
                     .focus()
                     .show(ui);
-                if ui.add(ui::Choice::new(false, "Add font file…").wide()).clicked() {
+                if ui.add(ui::Choice::new(false, t!("inspector-font-add")).wide()).clicked() {
                     add = true;
                     ui.close();
                 }
@@ -3396,7 +3782,7 @@ fn font_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspecti
                 }
                 if matching.is_empty() {
                     ui.label(
-                        RichText::new("No font has that name")
+                        RichText::new(t!("inspector-font-unfound"))
                             .size(12.0)
                             .color(tokens::MUTED),
                     );
@@ -3417,7 +3803,7 @@ fn font_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspecti
         if menu.inner.is_none() {
             query.clear();
         }
-        widgets::named_pick(&menu.response, "Font", &shown);
+        widgets::named_pick(&menu.response, t!("inspector-font"), &shown);
     });
     if add {
         state.wants_font = true;
@@ -3453,7 +3839,7 @@ fn spacing_row(
             pair_row(
                 ui,
                 state,
-                "Character",
+                t!("inspector-letter-spacing"),
                 ("", inspection.letter_spacing),
                 ("", f64::NAN),
             )
@@ -3471,7 +3857,7 @@ fn spacing_row(
             pair_row(
                 ui,
                 state,
-                "Line spacing",
+                t!("inspector-line-spacing"),
                 ("", inspection.line_spacing),
                 ("", f64::NAN),
             )
@@ -3484,14 +3870,14 @@ fn spacing_row(
 
 fn alignment_row(shell: &mut Shell, ui: &mut Ui, inspection: &Inspection) {
     let mut picked = None;
-    label_row(ui, "Alignment", |ui| {
+    label_row(ui, t!("inspector-alignment"), |ui| {
         for (index, (icon, tip)) in [
-            ("textLeft", "Align left"),
-            ("textCenter", "Align center"),
-            ("textRight", "Align right"),
-            ("alignTop", "Vertical text, top"),
-            ("alignMiddle", "Vertical text, middle"),
-            ("alignBottom", "Vertical text, bottom"),
+            ("textLeft", t!("inspector-align-left")),
+            ("textCenter", t!("inspector-align-center")),
+            ("textRight", t!("inspector-align-right")),
+            ("alignTop", t!("inspector-vertical-top")),
+            ("alignMiddle", t!("inspector-vertical-middle")),
+            ("alignBottom", t!("inspector-vertical-bottom")),
         ]
         .into_iter()
         .enumerate()
@@ -3523,7 +3909,7 @@ enum Pick {
 fn preset_styles(shell: &mut Shell, ui: &mut Ui) {
     ui.add_space(6.0);
     ui.label(
-        RichText::new("Preset style")
+        RichText::new(t!("inspector-preset-style"))
             .size(12.0)
             .color(tokens::MUTED),
     );
@@ -3621,7 +4007,14 @@ fn text_parts(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, look: 
     let percent = |v: f64| format!("{v:.0}");
 
     let on = !look.outline_color.is_empty();
-    let header = section(ui, state, "stroke", "Stroke", Some((on, true)), false);
+    let header = section(
+        ui,
+        state,
+        "stroke",
+        t!("inspector-stroke"),
+        Some((on, true)),
+        false,
+    );
     if header.toggled {
         let color = if on { "" } else { "#FFFFFF" };
         send(shell, |shell| {
@@ -3630,8 +4023,13 @@ fn text_parts(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, look: 
     }
     if header.open {
         body(ui, |ui| {
-            if let Some(color) = color_row(ui, state, "stroke-color", "Color", &look.outline_color)
-            {
+            if let Some(color) = color_row(
+                ui,
+                state,
+                "stroke-color",
+                t!("inspector-color"),
+                &look.outline_color,
+            ) {
                 send(shell, |shell| {
                     shell.set_text_outline(&color, look.outline_width)
                 });
@@ -3648,7 +4046,7 @@ fn text_parts(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, look: 
                         ui,
                         state,
                         "thickness",
-                        "Thickness",
+                        t!("inspector-thickness"),
                         thickness,
                         0.0..=100.0,
                         percent,
@@ -3668,7 +4066,7 @@ fn text_parts(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, look: 
         ui,
         state,
         "background",
-        "Background",
+        t!("inspector-background"),
         Some((on, true)),
         false,
     );
@@ -3683,7 +4081,14 @@ fn text_parts(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, look: 
     }
 
     let on = !look.glow_color.is_empty();
-    let header = section(ui, state, "glow", "Glow", Some((on, true)), false);
+    let header = section(
+        ui,
+        state,
+        "glow",
+        t!("inspector-glow"),
+        Some((on, true)),
+        false,
+    );
     if header.toggled {
         let color = if on { "" } else { "#FFFFFF" };
         send(shell, |shell| {
@@ -3695,14 +4100,20 @@ fn text_parts(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, look: 
             // Rays first, then soft, as the reference has them.
             let picked = style_tiles(
                 ui,
-                &["Rays", "Soft"],
+                &[t!("inspector-glow-rays"), t!("inspector-glow-soft")],
                 usize::from(!look.glow_rays),
                 paint_glow_tile,
             );
             if let Some(index) = picked {
                 send(shell, |shell| shell.set_text_glow_rays(index == 0));
             }
-            if let Some(color) = color_row(ui, state, "glow-color", "Color", &look.glow_color) {
+            if let Some(color) = color_row(
+                ui,
+                state,
+                "glow-color",
+                t!("inspector-color"),
+                &look.glow_color,
+            ) {
                 send(shell, |shell| {
                     shell.set_text_glow(&color, look.glow_strength, look.glow_range)
                 });
@@ -3713,7 +4124,7 @@ fn text_parts(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, look: 
                     ui,
                     state,
                     "intensity",
-                    "Intensity",
+                    t!("inspector-intensity"),
                     strength,
                     0.0..=100.0,
                     percent,
@@ -3727,20 +4138,31 @@ fn text_parts(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, look: 
             let range = (look.glow_range * 100.0).round();
             let changed = setting_row(shell, ui, KeyedSetting::GlowRange, on, |ui| {
                 let most = cutlass_model::MAX_GLOW_RANGE * 100.0;
-                slider(ui, state, "range", "Range", range, 0.0..=most, percent)
+                slider(
+                    ui,
+                    state,
+                    "range",
+                    t!("inspector-glow-range"),
+                    range,
+                    0.0..=most,
+                    percent,
+                )
             });
             if let Some(value) = changed {
                 send(shell, |shell| {
                     shell.set_text_glow(&look.glow_color, look.glow_strength, value / 100.0)
                 });
             }
-            if on && switch_row(ui, "Even on thin letters", look.glow_even, true).clicked() {
+            if on && switch_row(ui, t!("inspector-glow-even"), look.glow_even, true).clicked() {
                 send(shell, |shell| shell.set_text_glow_even(!look.glow_even));
             }
             if look.glow_rays {
                 let lean = [look.glow_lean_x, look.glow_lean_y];
                 let most = cutlass_model::MAX_GLOW_LEAN;
-                for (axis, key, label) in [(1, "glow-y", "Y-offset"), (0, "glow-x", "X-offset")] {
+                for (axis, key, label) in [
+                    (1, "glow-y", t!("inspector-offset-y")),
+                    (0, "glow-x", t!("inspector-offset-x")),
+                ] {
                     let changed = unkeyed_row(ui, |ui| {
                         slider(
                             ui,
@@ -3763,7 +4185,14 @@ fn text_parts(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, look: 
     }
 
     let on = !look.shadow_color.is_empty();
-    let header = section(ui, state, "shadow", "Shadow", Some((on, true)), false);
+    let header = section(
+        ui,
+        state,
+        "shadow",
+        t!("inspector-shadow"),
+        Some((on, true)),
+        false,
+    );
     if header.toggled {
         let color = if on { "" } else { "#000000" };
         send(shell, |shell| {
@@ -3777,7 +4206,13 @@ fn text_parts(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, look: 
     }
     if header.open {
         body(ui, |ui| {
-            if let Some(color) = color_row(ui, state, "shadow-color", "Color", &look.shadow_color) {
+            if let Some(color) = color_row(
+                ui,
+                state,
+                "shadow-color",
+                t!("inspector-color"),
+                &look.shadow_color,
+            ) {
                 send(shell, |shell| {
                     shell.set_text_shadow(
                         &color,
@@ -3798,7 +4233,7 @@ fn text_parts(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, look: 
                         ui,
                         state,
                         "shadow-opacity",
-                        "Opacity",
+                        t!("inspector-opacity"),
                         opacity,
                         0.0..=100.0,
                         |v| format!("{v:.0}%"),
@@ -3815,9 +4250,15 @@ fn text_parts(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, look: 
                 KeyedSetting::TextStyle(Style::ShadowBlur),
                 true,
                 |ui| {
-                    slider(ui, state, "blur", "Bluriness", blur, 0.0..=100.0, |v| {
-                        format!("{v:.0}%")
-                    })
+                    slider(
+                        ui,
+                        state,
+                        "blur",
+                        t!("inspector-shadow-blur"),
+                        blur,
+                        0.0..=100.0,
+                        |v| format!("{v:.0}%"),
+                    )
                 },
             );
             if let Some(value) = changed {
@@ -3841,7 +4282,7 @@ fn text_parts(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, look: 
                         ui,
                         state,
                         "distance",
-                        "Distance",
+                        t!("inspector-shadow-distance"),
                         distance,
                         0.0..=100.0,
                         percent,
@@ -3865,9 +4306,15 @@ fn text_parts(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, look: 
                 KeyedSetting::TextStyle(Style::ShadowAngle),
                 true,
                 |ui| {
-                    slider(ui, state, "angle", "Angle", angle, -180.0..=180.0, |v| {
-                        format!("{v:.0}°")
-                    })
+                    slider(
+                        ui,
+                        state,
+                        "angle",
+                        t!("inspector-angle"),
+                        angle,
+                        -180.0..=180.0,
+                        |v| format!("{v:.0}°"),
+                    )
                 },
             );
             if let Some(value) = changed {
@@ -3884,7 +4331,14 @@ fn text_parts(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, look: 
     }
 
     let on = look.curve_on;
-    let header = section(ui, state, "curve", "Curve", Some((on, true)), false);
+    let header = section(
+        ui,
+        state,
+        "curve",
+        t!("inspector-curve"),
+        Some((on, true)),
+        false,
+    );
     if header.toggled {
         // A first curve arches gently; a curve turned back on keeps its own.
         let degrees = if look.curve == 0.0 {
@@ -3896,13 +4350,19 @@ fn text_parts(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, look: 
     }
     if header.open {
         body(ui, |ui| {
-            let _ = style_tiles(ui, &["Arc"], 0, paint_curve_tile);
+            let _ = style_tiles(ui, &[t!("inspector-curve-arc")], 0, paint_curve_tile);
             let most = cutlass_model::MAX_CURVE;
             let degrees = look.curve.round();
             let changed = setting_row(shell, ui, KeyedSetting::TextStyle(Style::Curve), on, |ui| {
-                slider(ui, state, "curve", "Strength", degrees, -most..=most, |v| {
-                    format!("{v:.0}°")
-                })
+                slider(
+                    ui,
+                    state,
+                    "curve",
+                    t!("inspector-curve-strength"),
+                    degrees,
+                    -most..=most,
+                    |v| format!("{v:.0}°"),
+                )
             });
             // Moving the strength bends the lines, on or not.
             if let Some(value) = changed {
@@ -3912,7 +4372,7 @@ fn text_parts(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, look: 
             }
             // A whole ring, its letters spread evenly round it.
             let fit = look.curve_fit;
-            if switch_row(ui, "Fit to circle", fit, true).clicked() {
+            if switch_row(ui, t!("inspector-curve-circle"), fit, true).clicked() {
                 let radius = look.curve_radius;
                 send(shell, |shell| shell.set_text_curve_fit(!fit, radius));
             }
@@ -3921,13 +4381,14 @@ fn text_parts(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, look: 
                 let moved = slider(
                     ui,
                     state,
+                    // i18n: not shown: what the dragged value is kept under.
                     "curve radius",
-                    "Radius",
+                    t!("inspector-curve-radius"),
                     look.curve_radius,
                     0.0..=most.min(20.0),
                     |v| {
                         if v <= 0.0 {
-                            "Own".to_owned()
+                            t!("inspector-curve-own").to_owned()
                         } else {
                             format!("{v:.1} em")
                         }
@@ -3961,7 +4422,7 @@ fn typing_section(
         ui,
         state,
         "typing",
-        "Typing",
+        t!("inspector-typing"),
         Some((typing.is_some(), true)),
         false,
     );
@@ -3992,13 +4453,14 @@ fn typing_section(
         let rate = slider(
             ui,
             state,
+            // i18n: not shown: what the dragged value is kept under.
             "typing rate",
-            "Speed",
+            t!("inspector-speed"),
             typing.rate.round(),
             0.0..=60.0,
             |v| {
                 if v <= 0.0 {
-                    "Clip".to_owned()
+                    t!("inspector-typing-clip").to_owned()
                 } else {
                     format!("{v:.0}/s")
                 }
@@ -4012,8 +4474,9 @@ fn typing_section(
         let delay = slider(
             ui,
             state,
+            // i18n: not shown: what the dragged value is kept under.
             "typing delay",
-            "Delay",
+            t!("inspector-typing-delay"),
             (typing.delay.max(0) as f64 / 100_000.0).round() / 10.0,
             0.0..=5.0,
             |v| format!("{v:.1} s"),
@@ -4024,7 +4487,7 @@ fn typing_section(
             changed = Some(next);
         }
         let caret = typing.caret.clone();
-        if switch_row(ui, "Caret", caret.is_some(), true).clicked() {
+        if switch_row(ui, t!("inspector-caret"), caret.is_some(), true).clicked() {
             let mut next = changed.clone().unwrap_or_else(|| typing.clone());
             next.caret = caret.is_none().then(|| {
                 cutlass_model::TextCaret::new("", cutlass_model::CARET_WIDTH, TYPING_BLINK)
@@ -4037,7 +4500,9 @@ fn typing_section(
             } else {
                 caret.color.as_str()
             };
-            if let Some(color) = color_row(ui, state, "caret-color", "Caret color", shown) {
+            if let Some(color) =
+                color_row(ui, state, "caret-color", t!("inspector-caret-color"), shown)
+            {
                 let mut next = changed.clone().unwrap_or_else(|| typing.clone());
                 if let Some(bar) = next.caret.as_mut() {
                     bar.color = color;
@@ -4047,13 +4512,14 @@ fn typing_section(
             let blink = slider(
                 ui,
                 state,
+                // i18n: not shown: what the dragged value is kept under.
                 "caret blink",
-                "Blink",
+                t!("inspector-caret-blink"),
                 caret.blink,
                 0.0..=cutlass_model::MAX_CARET_BLINK,
                 |v| {
                     if v <= 0.0 {
-                        "Steady".to_owned()
+                        t!("inspector-caret-steady").to_owned()
                     } else {
                         format!("{v:.1}/s")
                     }
@@ -4090,7 +4556,7 @@ fn background_rows(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, l
     let lines = look.background_lines;
     let picked = style_tiles(
         ui,
-        &["One box", "A box for each line"],
+        &[t!("inspector-box-one"), t!("inspector-box-lines")],
         usize::from(lines),
         paint_background_tile,
     );
@@ -4101,7 +4567,7 @@ fn background_rows(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, l
         ui,
         state,
         "background-color",
-        "Color",
+        t!("inspector-color"),
         &look.background_color,
     ) {
         send(shell, |shell| {
@@ -4119,7 +4585,7 @@ fn background_rows(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, l
                 ui,
                 state,
                 "box-opacity",
-                "Opacity",
+                t!("inspector-opacity"),
                 alpha,
                 0.0..=100.0,
                 percent,
@@ -4142,7 +4608,7 @@ fn background_rows(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, l
                 ui,
                 state,
                 "box-round",
-                "Round corners",
+                t!("inspector-round"),
                 round,
                 0.0..=100.0,
                 percent,
@@ -4156,8 +4622,18 @@ fn background_rows(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, l
     }
     // Height, then width, as the reference lists them.
     for (axis, key, label, setting) in [
-        (1, "box-height", "Height", Style::BackgroundHeight),
-        (0, "box-width", "Width", Style::BackgroundWidth),
+        (
+            1,
+            "box-height",
+            t!("inspector-height"),
+            Style::BackgroundHeight,
+        ),
+        (
+            0,
+            "box-width",
+            t!("inspector-width"),
+            Style::BackgroundWidth,
+        ),
     ] {
         let shown = (pad[axis] * 100.0).round();
         let changed = setting_row(shell, ui, KeyedSetting::TextStyle(setting), true, |ui| {
@@ -4170,8 +4646,18 @@ fn background_rows(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, l
         }
     }
     for (axis, key, label, setting) in [
-        (1, "box-y", "Y-offset", Style::BackgroundOffsetY),
-        (0, "box-x", "X-offset", Style::BackgroundOffsetX),
+        (
+            1,
+            "box-y",
+            t!("inspector-offset-y"),
+            Style::BackgroundOffsetY,
+        ),
+        (
+            0,
+            "box-x",
+            t!("inspector-offset-x"),
+            Style::BackgroundOffsetX,
+        ),
     ] {
         let shown = ((offset[axis] + 1.0) * 50.0).round();
         let changed = setting_row(shell, ui, KeyedSetting::TextStyle(setting), true, |ui| {
@@ -4234,6 +4720,7 @@ fn style_tiles(
 /// "ABC" over "AB" on a box: one box around both lines, or one for each.
 fn paint_background_tile(painter: &egui::Painter, rect: Rect, index: usize) {
     let font = FontId::proportional(12.0);
+    // i18n: not shown: letters drawn as a picture of a box, the same everywhere.
     let top = painter.layout_no_wrap("ABC".to_owned(), font.clone(), Color32::WHITE);
     let low = painter.layout_no_wrap("AB".to_owned(), font, Color32::WHITE);
     let left = rect.center().x - top.size().x / 2.0;
@@ -4491,7 +4978,9 @@ pub(super) fn section(
         }
         if reset {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                header.reset = icon_toggle(ui, "reset", &format!("Reset {label}"), false).clicked();
+                header.reset =
+                    icon_toggle(ui, "reset", &t!("inspector-reset", section = label), false)
+                        .clicked();
             });
         }
     });
@@ -4518,8 +5007,12 @@ fn section_name(ui: &mut Ui, label: &str) -> egui::Response {
 pub(super) fn chevron(ui: &mut Ui, open: bool, section: &str) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::click());
     response.widget_info(|| {
-        let does = if open { "Hide" } else { "Show" };
-        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{does} {section}"))
+        let does = if open {
+            t!("inspector-hide", section = section)
+        } else {
+            t!("inspector-show", section = section)
+        };
+        egui::WidgetInfo::labeled(egui::Role::Button, true, does)
     });
     let c = rect.center();
     let points = if open {
@@ -4560,27 +5053,22 @@ fn later_row(ui: &mut Ui, label: &str) {
         later_badge(ui);
     })
     .response
-    .on_hover_text(LATER);
+    .on_hover_text(later());
     divider(ui);
 }
 
 /// A small "Later" mark, painted at text height so it never stretches a row.
 pub(super) fn later_badge(ui: &mut Ui) {
-    let galley =
-        ui.painter()
-            .layout_no_wrap("Later".to_owned(), FontId::proportional(10.0), ACCENT);
+    let galley = ui.painter().layout_no_wrap(
+        t!("menu-later").to_owned(),
+        FontId::proportional(10.0),
+        ACCENT,
+    );
     let size = galley.size() + Vec2::new(10.0, 4.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(6), BOX);
     ui.painter()
         .galley(rect.center() - galley.size() / 2.0, galley, ACCENT);
-}
-
-pub(super) fn later_note(ui: &mut Ui, what: &str) {
-    note(
-        ui,
-        &format!("{what} comes later. Cutlass has no edit for it yet."),
-    );
 }
 
 pub(super) fn note(ui: &mut Ui, text: &str) {
@@ -4597,8 +5085,8 @@ fn all_captions_box(shell: &mut Shell, ui: &mut Ui) {
     ui.add_space(8.0);
     let mut all = shell.all_captions();
     if ui
-        .add(ui::Check::new(&mut all, "Apply to all main captions"))
-        .on_hover_text("A change to the look or place styles every caption on this row")
+        .add(ui::Check::new(&mut all, t!("inspector-captions-all")))
+        .on_hover_text(t!("inspector-captions-all-tip"))
         .changed()
     {
         shell.set_all_captions(all);
@@ -4613,7 +5101,7 @@ fn caption_styles(shell: &mut Shell, ui: &mut Ui, inspection: &Inspection) {
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(6.0);
-        let tiles = std::iter::once(("Plain", "")).chain(
+        let tiles = std::iter::once((t!("inspector-word-plain"), "")).chain(
             cutlass_captions::CAPTION_STYLES
                 .iter()
                 .map(|style| (style.name, style.key)),
@@ -4672,7 +5160,9 @@ fn catalog_page(
     items: &[CatalogItem],
     worn: Option<&str>,
 ) -> Option<&'static str> {
+    // i18n: not shown: what the typed text is kept under.
     let query_key = format!("catalog {} search", page.name);
+    // i18n: not shown: what the choice is kept under.
     let category_key = format!("catalog {} category", page.name);
     ui.add_space(8.0);
     if let Some(hint) = page.search {
@@ -4687,13 +5177,15 @@ fn catalog_page(
     }
     let query = state.fields.get(&query_key).cloned().unwrap_or_default();
     let mut category = state.fields.get(&category_key).cloned().unwrap_or_default();
+    // i18n: not shown: the row's own key.
     ui::Scroll::horizontal(("catalog chips", page.name))
         .without_bar()
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                for name in std::iter::once("All").chain(page.categories.iter().copied()) {
-                    let value = if name == "All" { "" } else { name };
+                let all = std::iter::once(("", t!("inspector-look-all")));
+                let kinds = page.categories.iter().map(|name| (*name, *name));
+                for (value, name) in all.chain(kinds) {
                     let chip = ui::Button::new(name)
                         .on(category == value)
                         .text_size(12.0)
@@ -4707,7 +5199,7 @@ fn catalog_page(
     state.fields.insert(category_key, category.clone());
     ui.add_space(8.0);
     let heading = if category.is_empty() {
-        "All"
+        t!("inspector-look-all")
     } else {
         &category
     };
@@ -4736,7 +5228,7 @@ fn catalog_page(
     if shown.is_empty() {
         ui.add_space(8.0);
         ui.label(
-            RichText::new("Nothing matches")
+            RichText::new(t!("inspector-look-none"))
                 .size(12.0)
                 .color(tokens::MUTED),
         );
@@ -4750,8 +5242,10 @@ fn catalog_page(
 /// The None tile: a ring with a slash.
 pub(super) fn none_tile(ui: &mut Ui, on: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(CATALOG_TILE), Sense::click());
-    let response = response.on_hover_text("None");
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "None"));
+    let response = response.on_hover_text(t!("inspector-none-tile"));
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, t!("inspector-none-tile"))
+    });
     tile_frame(ui, rect, &response, on);
     let painter = ui.painter();
     let stroke = Stroke::new(1.5, tokens::MUTED);
@@ -4799,6 +5293,7 @@ fn catalog_tile(
             let size = [picture.width as usize, picture.height as usize];
             let image = egui::ColorImage::from_rgba_unmultiplied(size, &picture.rgba);
             let texture = ui.ctx().load_texture(
+                // i18n: not shown: the picture's own key.
                 format!("catalog tile {}", item.id),
                 image,
                 egui::TextureOptions::LINEAR,
@@ -4850,7 +5345,7 @@ fn caption_presets(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
         state,
         &CatalogPage {
             name: "presets",
-            search: Some("Search caption presets"),
+            search: Some(t!("inspector-look-search-captions")),
             categories: cutlass_editor::PRESET_CATEGORIES,
         },
         &items,
@@ -4930,7 +5425,7 @@ fn effect_page(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
         state,
         &CatalogPage {
             name: "effects",
-            search: Some("Search text effects"),
+            search: Some(t!("inspector-look-search-text")),
             categories: cutlass_editor::EFFECT_CATEGORIES,
         },
         &items,
@@ -4956,7 +5451,7 @@ fn later_tiles(ui: &mut Ui, names: &[&str]) {
         });
     })
     .response
-    .on_disabled_hover_text(LATER);
+    .on_disabled_hover_text(later());
 }
 
 /// The indented body under a section.
@@ -5021,6 +5516,7 @@ pub(super) fn slider(
             moved = Some(value).filter(|value| *value != stored);
         }
         if typable {
+            // i18n: not shown: what the typed text is kept under.
             let text = state.fields.entry(format!("{key} value")).or_default();
             let salt = ("slider-value", key);
             // Show the value before the box draws, unless it is being typed in.
@@ -5083,7 +5579,7 @@ fn later_slider(ui: &mut Ui, label: &str, value: f64, shown: &str) {
         });
     })
     .response
-    .on_disabled_hover_text(LATER);
+    .on_disabled_hover_text(later());
     ui.add_space(ROW_GAP);
 }
 
@@ -5149,7 +5645,9 @@ pub(super) fn number_box(
     let response = shown.response;
     // A drag on the unit counts from the value at the press, one step a
     // point. The shell joins a held drag into one undo step.
+    // i18n: not shown: what the value at the press is kept under.
     let start_key = format!("{key} scrub start");
+    // i18n: not shown: what the drag's step is kept under.
     let step_key = format!("{key} scrub step");
     if let Some(moved) = shown.scrub {
         let start = *state.live.entry(start_key).or_insert(stored);

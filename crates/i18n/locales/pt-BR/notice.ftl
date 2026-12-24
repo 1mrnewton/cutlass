@@ -57,8 +57,8 @@ notice-imported = Arquivo importado: { $name }
 # en: 5c3a4764
 notice-stickers-added =
     { $count ->
-        [one] { $count } figurinha adicionada a “Suas”
-       *[other] { $count } figurinhas adicionadas a “Suas”
+        [one] { $count } figurinha adicionada a “Pessoais”
+       *[other] { $count } figurinhas adicionadas a “Pessoais”
     }
 
 # en: da45b994

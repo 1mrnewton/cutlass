@@ -11,8 +11,8 @@ use crate::shell::{Inspection, Shell};
 use crate::{tokens, ui, widgets};
 
 use super::inspector::{
-    BOX, CATALOG_TILE, InspectorState, LATER, ROW_GAP, ROW_HEIGHT, body, check_box, chevron,
-    divider, later_badge, row_label, sound_section, tile_frame, value_box,
+    BOX, CATALOG_TILE, InspectorState, ROW_GAP, ROW_HEIGHT, body, check_box, chevron, divider,
+    later, later_badge, row_label, sound_section, tile_frame, value_box,
 };
 
 pub(super) fn audio_panel(
@@ -76,7 +76,7 @@ pub(super) fn later_section(
         }
     })
     .response
-    .on_hover_text(LATER);
+    .on_hover_text(later());
     if let Some(about) = about {
         ui.label(RichText::new(about).size(12.0).color(tokens::MUTED));
         ui.add_space(ROW_GAP);
@@ -85,7 +85,7 @@ pub(super) fn later_section(
         body(ui, |ui| {
             ui.add_enabled_ui(false, |ui| controls(ui))
                 .response
-                .on_disabled_hover_text(LATER);
+                .on_disabled_hover_text(later());
         });
     }
     divider(ui);
@@ -124,7 +124,7 @@ pub(super) fn later_value(ui: &mut Ui, label: &str, value: f64) {
         later_track(ui, "", label, value);
     })
     .response
-    .on_disabled_hover_text(LATER);
+    .on_disabled_hover_text(later());
 }
 
 /// A drop-down look: a box with its text and a down mark.

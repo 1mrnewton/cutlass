@@ -170,7 +170,7 @@ refusal-blend-picture = Mischmodi gibt es nur für Clips mit Bild
 refusal-opacity-picture = Deckkraft gibt es nur für Clips mit Bild
 
 # en: 110a9f35
-refusal-move-blur-picture = Verschiebungsunschärfe gibt es nur für Clips mit Bild
+refusal-move-blur-picture = Den Wischeffekt gibt es nur für Clips mit Bild
 
 # en: 514c7160
 refusal-matte-picture = Eine Matte gibt es nur für Clips mit Bild
@@ -458,7 +458,7 @@ refusal-volume = Die Lautstärke muss null oder größer sein
 refusal-opacity = Die Deckkraft muss zwischen null und eins liegen
 
 # en: 8da5ecb6
-refusal-move-blur = Die Verschiebungsunschärfe muss zwischen null und vier Frames liegen
+refusal-move-blur = Der Wischeffekt muss zwischen null und vier Frames liegen
 
 # en: b89560bb
 refusal-matte = Eine Matte muss ein anderer Clip mit Bild auf dieser Timeline sein
@@ -488,7 +488,7 @@ refusal-flow-rate = „Optischer Fluss“ bringt einen Clip auf 30, 50 oder 60 F
 refusal-text-range = Diese Buchstaben sind nicht mehr im Text
 
 # en: 0352a19c
-refusal-letter-spacing = Der Zeichenabstand muss zwischen -1 und 4 liegen
+refusal-letter-spacing = Die Laufweite muss zwischen -1 und 4 liegen
 
 # en: 87273403
 refusal-line-spacing = Der Zeilenabstand muss größer als -1 und höchstens 4 sein

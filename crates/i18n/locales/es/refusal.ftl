@@ -170,7 +170,7 @@ refusal-blend-picture = Los modos de fusión solo se aplican a clips con imagen
 refusal-opacity-picture = La opacidad solo se aplica a clips con imagen
 
 # en: 110a9f35
-refusal-move-blur-picture = El desenfoque de desplazamiento solo se aplica a clips con imagen
+refusal-move-blur-picture = La estela solo se aplica a clips con imagen
 
 # en: 514c7160
 refusal-matte-picture = Los mates solo se aplican a clips con imagen
@@ -458,7 +458,7 @@ refusal-volume = El volumen debe ser cero o más
 refusal-opacity = La opacidad debe estar entre cero y uno
 
 # en: 8da5ecb6
-refusal-move-blur = El desenfoque de desplazamiento debe estar entre cero y cuatro fotogramas
+refusal-move-blur = La estela debe estar entre cero y cuatro fotogramas
 
 # en: b89560bb
 refusal-matte = Un mate debe ser otro clip con imagen de esta línea de tiempo
@@ -488,7 +488,7 @@ refusal-flow-rate = Flujo óptico lleva un clip a 30, 50 o 60 fotogramas por seg
 refusal-text-range = Esas letras ya no están en el texto
 
 # en: 0352a19c
-refusal-letter-spacing = El espacio entre letras debe estar entre -1 y 4
+refusal-letter-spacing = El interletraje debe estar entre -1 y 4
 
 # en: 87273403
 refusal-line-spacing = El interlineado debe ser mayor que -1 y como máximo 4

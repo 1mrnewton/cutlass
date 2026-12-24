@@ -1,2 +1,869 @@
 # en: d56c7c29
 inspector-transition = 전환
+
+# en: 6bbc6601
+inspector-tab-video = 비디오
+
+# en: 4710b664
+inspector-tab-audio = 오디오
+
+# en: 3d2f44ad
+inspector-tab-speed = 속도
+
+# en: 66c3a568
+inspector-tab-animation = 애니메이션
+
+# en: 2940fd19
+inspector-tab-adjust = 조정
+
+# en: 4afd3d47
+inspector-tab-tracking = 트래킹
+
+# en: d4f0d7f4
+inspector-tab-model = 3D 모델
+
+# en: 4fb394c5
+inspector-tab-captions = 자막
+
+# en: 1eb71701
+inspector-tab-text = 텍스트
+
+# en: 0730efb0
+inspector-tab-speech = 음성 읽기
+
+# en: f54a8612
+inspector-tab-voice = 음성 변조
+
+# en: 532ef865
+inspector-tab-sticker = 스티커
+
+# en: 3daaa868
+inspector-tab-shape = 도형
+
+# en: 3ae8bc77
+inspector-tab-effect = 효과
+
+# en: 688d7a24
+inspector-tab-filter = 필터
+
+# en: 3597a439
+inspector-tab-camera = 카메라
+
+# en: f4358b9c
+inspector-tab-clip = 클립
+
+# en: 3db0608e
+inspector-tab-angles = 앵글
+
+# en: d8691fec
+inspector-tab-template = 템플릿
+
+# en: f5ff6fc0
+inspector-basic = 기본
+
+# en: c59a072d
+inspector-page-background = 배경 제거
+
+# en: fabcf892
+inspector-page-mask = 마스크
+
+# en: 730d19de
+inspector-page-retouch = 리터치
+
+# en: 61719896
+inspector-page-presets = 프리셋
+
+# en: e5cf67ec
+inspector-page-bubble = 말풍선
+
+# en: c05ffa4c
+inspector-page-effects = 효과
+
+# en: 9bbf5919
+inspector-page-hsl = HSL
+
+# en: 5eb341aa
+inspector-page-curves = 곡선
+
+# en: 2a2e6b2e
+inspector-page-wheels = 색상 휠
+
+# en: 8dc3c3b5
+inspector-page-in = 인
+
+# en: d9a6e39e
+inspector-page-out = 아웃
+
+# en: a0a415b8
+inspector-page-loop = 반복
+
+# en: f72b3a44
+inspector-page-combo = 콤보
+
+# en: 389999ad
+inspector-later = 예정: Cutlass에서 아직 편집할 수 없습니다
+
+# en: bb1917ec
+inspector-animations-later = 애니메이션은 추후 지원할 예정입니다. Cutlass에서 아직 편집할 수 없습니다.
+
+# en: 439e8b3a
+inspector-locked = 이 클립의 트랙이 잠겨 있습니다.
+
+# en: 091e8673
+inspector-show = { $section } 펼치기
+
+# en: 6ca598c4
+inspector-hide = { $section } 접기
+
+# en: 386a1381
+inspector-reset = { $section } 재설정
+
+# en: cd1db038
+inspector-apply-all = 모두 적용
+
+# en: 43273250
+inspector-save-preset = 프리셋으로 저장
+
+# en: 1fd64171
+inspector-name = 이름
+
+# en: 31945416
+inspector-duration = 길이
+
+# en: 3d2f44ad
+inspector-speed = 속도
+
+# en: 572002fb
+inspector-intensity = 강도
+
+# en: 43b5b728
+inspector-level = 수준
+
+# en: fe25e3a2
+inspector-processing = 처리 중 { $percent }%
+
+# en: e989a4d0
+inspector-none-tile = 없음
+
+# en: f6e55d1a
+inspector-transition-reset = 길이 재설정
+
+# en: a431cc65
+inspector-transition-all = 트랙의 다른 모든 컷에 이 전환 적용
+
+# en: 829e57e0
+inspector-position-size = 위치 및 크기
+
+# en: 0a92b3b2
+inspector-transform = 변형
+
+# en: a3dbbde0
+inspector-scale = 크기
+
+# en: c10e14c8
+inspector-scale-x = 가로 크기
+
+# en: c20e165b
+inspector-scale-y = 세로 크기
+
+# en: 5dbde838
+inspector-uniform-scale = 가로세로 비율 고정
+
+# en: 237ef6f5
+inspector-position = 위치
+
+# en: 0575f8a9
+inspector-rotate = 회전
+
+# en: 1f7e5f92
+inspector-plane-rotation = 평면 회전
+
+# en: 6819f018
+inspector-move-blur = 이동 블러
+
+# en: 07dbfa2c
+inspector-align-left = 왼쪽 정렬
+
+# en: 12779f90
+inspector-align-center = 가로 가운데 정렬
+
+# en: b4753a39
+inspector-align-right = 오른쪽 정렬
+
+# en: 0ff15530
+inspector-align-top = 위쪽 정렬
+
+# en: e454532c
+inspector-align-middle = 세로 가운데 정렬
+
+# en: ab1c932e
+inspector-align-bottom = 아래쪽 정렬
+
+# en: dbe7e803
+inspector-flip = 상하 반전
+
+# en: ff8144b1
+inspector-blend = 혼합
+
+# en: 8e8acd71
+inspector-blend-mode = 모드
+
+# en: d617cbbb
+inspector-opacity = 불투명도
+
+# en: 289aea6e
+inspector-canvas = 캔버스
+
+# en: 9d03c1fd
+inspector-canvas-all = 이 트랙의 모든 비디오 클립에 이 캔버스 적용
+
+# en: a76f4d3d
+inspector-color = 색상
+
+# en: e619962f
+inspector-stabilize = 흔들림 보정
+
+# en: 670aab61
+inspector-stable-recommended = 권장
+
+# en: 7703ac7a
+inspector-stable-minimum = 잘림 최소화
+
+# en: 5105c81c
+inspector-stable-most = 최대 안정화
+
+# en: a5007055
+inspector-enhance = 화질 향상
+
+# en: 21a7a7e3
+inspector-denoise = 화면 노이즈 감소
+
+# en: 0d15786a
+inspector-denoise-weak = 약하게
+
+# en: 3a4713bd
+inspector-denoise-strong = 강하게
+
+# en: 9c263a0a
+inspector-deflicker = 깜박임 제거
+
+# en: f047e7bf
+inspector-deflicker-note = 프레임마다 달라지는 밝기를 고르게 합니다. 화면을 가로질러 움직이는 줄무늬는 남습니다.
+
+# en: 54fe0e12
+inspector-optical-flow = 옵티컬 플로
+
+# en: 6f23617a
+inspector-fps = { $rate } fps
+
+# en: 8a971da1
+inspector-optical-flow-all = 모든 비디오 클립을 이 프레임 레이트로 보간
+
+# en: 7a757507
+inspector-photo-no-sound = 사진에는 오디오가 없습니다.
+
+# en: 2822ea8b
+inspector-photo-no-speed = 사진에는 속도가 없습니다.
+
+# en: 67c5e21c
+inspector-volume = 음량
+
+# en: 163e133b
+inspector-fade-in = 페이드 인
+
+# en: 7364f768
+inspector-fade-out = 페이드 아웃
+
+# en: bc776d55
+inspector-animations-search = 애니메이션 검색
+
+# en: e989a4d0
+inspector-animation-none = 없음
+
+# en: 163e133b
+inspector-motion-fade-in = 페이드 인
+
+# en: 7364f768
+inspector-motion-fade-out = 페이드 아웃
+
+# en: a379b30c
+inspector-motion-fade = 페이드
+
+# en: 71a86b78
+inspector-motion-slide-up = 위로 밀기
+
+# en: ed64accd
+inspector-motion-slide-down = 아래로 밀기
+
+# en: 5135c3b8
+inspector-motion-slide-left = 왼쪽 밀기
+
+# en: d47e350d
+inspector-motion-slide-right = 오른쪽 밀기
+
+# en: cf87c54f
+inspector-motion-slide = 밀기
+
+# en: de07d890
+inspector-motion-zoom-in = 확대
+
+# en: 4ba6f735
+inspector-motion-zoom-out = 축소
+
+# en: b608d819
+inspector-motion-pop = 팝
+
+# en: 1d52d8d2
+inspector-motion-spin = 회전
+
+# en: 2eaa5cf1
+inspector-motion-wipe = 와이프
+
+# en: fd8ffaa2
+inspector-motion-blur-in = 블러 인
+
+# en: 9b48a0bb
+inspector-motion-blur-out = 블러 아웃
+
+# en: 7e3878fb
+inspector-motion-blur = 블러
+
+# en: 2f3fb83f
+inspector-motion-rise = 떠오르기
+
+# en: 7a44fdef
+inspector-motion-drop = 떨어지기
+
+# en: ac66397f
+inspector-motion-fall = 가라앉기
+
+# en: f9e93da9
+inspector-motion-flip = 뒤집기
+
+# en: 72b8c34b
+inspector-motion-shrink = 작아지기
+
+# en: 6670e1f7
+inspector-motion-type-on = 타이핑
+
+# en: e49fa8bb
+inspector-motion-type-off = 글자 지움
+
+# en: ef86202a
+inspector-motion-bounce = 튀기
+
+# en: a372b92e
+inspector-motion-unfold = 펼치기
+
+# en: e4358b24
+inspector-motion-shake = 흔들기
+
+# en: d70a5aeb
+inspector-motion-pulse = 맥박
+
+# en: d30935b8
+inspector-motion-float = 떠다니기
+
+# en: 88105581
+inspector-motion-drift = 흐르기
+
+# en: c969b0ca
+inspector-motion-flicker = 깜박임
+
+# en: 30b1f914
+inspector-motion-swing = 스윙
+
+# en: 11866b3b
+inspector-motion-breathe = 호흡
+
+# en: c8468081
+inspector-key-previous = 이전 키프레임
+
+# en: c3412eb2
+inspector-key-remove = 키프레임 제거
+
+# en: 887a1b8b
+inspector-key-add = 키프레임 추가
+
+# en: 406a1589
+inspector-key-next = 다음 키프레임
+
+# en: 83d461a3
+inspector-graphs = 그래프
+
+# en: e989a4d0
+inspector-graph-none = 없음
+
+# en: 2355100b
+inspector-ease = { $setting } 가속 및 감속
+
+# en: 62aefb72
+inspector-grade-all = 이 트랙의 모든 클립 색상을 이 클립의 색상 조정으로 대치
+
+# en: c5f1573c
+inspector-grade-save = 이 클립의 색상 조정을 저장하여 모든 프로젝트에서 사용
+
+# en: c67ec7b1
+inspector-grade-saved = 내 프리셋
+
+# en: 3d74600f
+inspector-grade-saved-tip = 이 클립에 프리셋의 색상 조정 적용. 오른쪽 클릭하여 삭제
+
+# en: a9b377c7
+inspector-correction = 색상 보정
+
+# en: 8057d16c
+inspector-correction-note = 색 틀어짐과 노출을 자동으로 보정합니다.
+
+# en: 72c45170
+inspector-auto-adjust = 자동 조정
+
+# en: 854202c2
+inspector-apply = 적용
+
+# en: 6d6b3857
+inspector-auto-adjust-tip = 노출, 대비, 색 틀어짐을 고르게 조정
+
+# en: 09ffcb20
+inspector-match = 색상 일치
+
+# en: c23dddc8
+inspector-match-note = 색상을 맞출 클립을 선택하거나 이미지를 가져오십시오.
+
+# en: d88eaf9c
+inspector-match-pick = 맞출 대상…
+
+# en: 4ca36eb2
+inspector-match-none = 색상을 맞추려면 비디오나 그림 클립을 하나 더 추가하십시오
+
+# en: 50695967
+inspector-match-import = 이미지 가져오기
+
+# en: 5457db63
+inspector-lut = LUT
+
+# en: e989a4d0
+inspector-lut-none = 없음
+
+# en: d3151514
+inspector-lut-choose = .cube 선택…
+
+# en: 50dd4006
+inspector-lut-skin = 피부색 보호
+
+# en: d744e786
+inspector-lut-skin-note = LUT를 적용해도 피부색을 자연스럽게 유지합니다.
+
+# en: a76f4d3d
+inspector-adjust-color = 색상
+
+# en: 1a82a715
+inspector-adjust-lightness = 밝기
+
+# en: c05ffa4c
+inspector-adjust-effects = 효과
+
+# en: 15883f66
+inspector-amount = 적용량
+
+# en: 048312b0
+inspector-temperature = 색온도
+
+# en: d476f854
+inspector-effect-plain = 이 효과에는 따로 설정할 항목이 없습니다.
+
+# en: b38ec594
+inspector-effect-fit = 클립 길이에 맞추기
+
+# en: 8b586c58
+inspector-effect-name = 프리셋 이름
+
+# en: 9d8cce3f
+inspector-effect-save = 이 효과를 현재 설정 그대로 효과 페이지의 ‘내 항목’에 저장
+
+# en: 61cfddc3
+inspector-effect-save-many = 이 클립의 효과 { $count }개를 현재 설정 그대로 하나의 효과로 묶어 ‘내 항목’에 저장
+
+# en: 7ad3520b
+inspector-compound-text = 텍스트 { $number }
+
+# en: 1eb71701
+inspector-words-field = 텍스트
+
+# en: 6385e2ba
+inspector-text-save = 이 스타일을 ‘프리셋 스타일’에 저장하여 모든 프로젝트에서 사용
+
+# en: 704b2384
+inspector-word-styles = 단어 스타일
+
+# en: bb9fc15e
+inspector-word-plain = 기본
+
+# en: 3dadd570
+inspector-size = 텍스트 크기
+
+# en: 4b0f0b96
+inspector-case = 대소문자
+
+# en: af24715e
+inspector-case-upper = 모두 대문자
+
+# en: e86b3951
+inspector-case-lower = 모두 소문자
+
+# en: bca314a8
+inspector-case-title = 단어 첫 글자를 대문자로
+
+# en: 8ec2de74
+inspector-line-width = 줄 너비
+
+# en: 6bf9b590
+inspector-pattern = 글자 모양
+
+# en: dc6188cd
+inspector-bold = 볼드체
+
+# en: 16ced35e
+inspector-underline = 밑줄
+
+# en: 0d3f9a8e
+inspector-italic = 이탤릭체
+
+# en: 6f9c3782
+inspector-bold-selected = 선택한 글자를 볼드체로
+
+# en: 04b0b253
+inspector-underline-selected = 선택한 글자에 밑줄
+
+# en: 1ed04243
+inspector-italic-selected = 선택한 글자를 이탤릭체로
+
+# en: 5be1bf66
+inspector-slant = 기울기
+
+# en: 84ad461e
+inspector-gradient = 그라디언트
+
+# en: c42257d2
+inspector-gradient-start = 시작 색상
+
+# en: 07881857
+inspector-gradient-end = 끝 색상
+
+# en: c65ce711
+inspector-gradient-radial = 방사형
+
+# en: 6ff82d89
+inspector-angle = 각도
+
+# en: a8e4bf93
+inspector-even-digits = 숫자 너비 고정
+
+# en: 312fa6cd
+inspector-features = 서체 기능
+
+# en: 9864cb94
+inspector-features-tip = OpenType 기능: 켜려면 tag=1, 끄려면 tag=0으로 입력
+
+# en: 520dc6db
+inspector-font = 서체
+
+# en: 6f68e293
+inspector-font-system = 시스템
+
+# en: 6ccd312f
+inspector-font-missing = { $font }(없음)
+
+# en: 8d13c0fc
+inspector-font-search = 서체 검색
+
+# en: 88eddca4
+inspector-font-add = 서체 파일 추가…
+
+# en: be42330a
+inspector-font-unfound = 해당 이름의 서체가 없습니다
+
+# en: 0726fedd
+inspector-letter-spacing = 자간
+
+# en: 711e7249
+inspector-line-spacing = 행간
+
+# en: c1004dff
+inspector-alignment = 정렬
+
+# en: 4e66ba9a
+inspector-vertical-top = 세로쓰기, 위쪽
+
+# en: d004d65e
+inspector-vertical-middle = 세로쓰기, 가운데
+
+# en: e53f2ccc
+inspector-vertical-bottom = 세로쓰기, 아래쪽
+
+# en: 0cb9d784
+inspector-preset-style = 프리셋 스타일
+
+# en: 2c5236a6
+inspector-stroke = 외곽선
+
+# en: 0711d534
+inspector-thickness = 두께
+
+# en: cc65ab4a
+inspector-background = 배경
+
+# en: 00d679e3
+inspector-box-one = 전체에 상자 하나
+
+# en: b403692e
+inspector-box-lines = 줄마다 상자
+
+# en: 8a7e766c
+inspector-round = 둥근 모서리
+
+# en: 79703be9
+inspector-height = 높이
+
+# en: f5f9a956
+inspector-width = 너비
+
+# en: 8a2bb3fe
+inspector-offset-x = X 오프셋
+
+# en: 5d401c57
+inspector-offset-y = Y 오프셋
+
+# en: c5464827
+inspector-glow = 글로우
+
+# en: ac17691f
+inspector-glow-rays = 광선
+
+# en: 0d35870e
+inspector-glow-soft = 부드럽게
+
+# en: b73cc817
+inspector-glow-range = 퍼짐
+
+# en: 315edf6f
+inspector-glow-even = 가는 글자에도 고르게
+
+# en: 66d130a2
+inspector-shadow = 그림자
+
+# en: 74fbc76d
+inspector-shadow-blur = 흐림
+
+# en: d4fa0211
+inspector-shadow-distance = 거리
+
+# en: 2991e99d
+inspector-curve = 휘기
+
+# en: 7220914e
+inspector-curve-arc = 아치
+
+# en: 5dca222b
+inspector-curve-strength = 휘는 정도
+
+# en: fe7207ba
+inspector-curve-circle = 원에 맞추기
+
+# en: d72b6508
+inspector-curve-radius = 반지름
+
+# en: dfa26fe2
+inspector-curve-own = 자동
+
+# en: c516502d
+inspector-typing = 타이핑
+
+# en: f4358b9c
+inspector-typing-clip = 클립
+
+# en: 63a0cb6d
+inspector-typing-delay = 지연
+
+# en: 9fcd3965
+inspector-caret = 커서
+
+# en: eff76eae
+inspector-caret-color = 커서 색상
+
+# en: 5b964768
+inspector-caret-blink = 깜박임
+
+# en: 5d64524c
+inspector-caret-steady = 고정
+
+# en: 806e6034
+inspector-captions-all = 모든 메인 자막에 적용
+
+# en: 1a4a2474
+inspector-captions-all-tip = 모양이나 위치를 바꾸면 이 트랙의 모든 자막에 적용됩니다
+
+# en: f5d18762
+inspector-captions-search = 검색
+
+# en: 18bb7cf8
+inspector-captions-help = ‘검색’은 입력한 말이 들어 있는 자막을 보여 줍니다. ‘대치’는 찾은 말을 모든 자막에서 한꺼번에 바꾸며, 한 번에 실행 취소할 수 있습니다. ‘다시 만들기’는 자막을 만든 클립의 음성을 다시 인식하고 모양은 그대로 둡니다. 번역된 트랙에서는 새로 인식한 말도 번역합니다. ‘번역’은 어시스턴트의 모델을 사용하여 다른 언어로 된 자막을 같은 시간과 모양으로 새 트랙에 넣습니다. 줄을 클릭하면 고쳐 쓸 수 있고, +를 누르면 그 뒤에 자막이 추가됩니다.
+
+# en: 8c2c89a4
+inspector-captions-replace-tip = 모든 자막에서 찾아 대치
+
+# en: 4a1357c7
+inspector-captions-rerun = 다시 만들기
+
+# en: 93a6bc88
+inspector-captions-rerun-tip = 모양은 그대로 두고 이 자막의 클립 음성을 다시 인식
+
+# en: 36b8367e
+inspector-captions-rerun-none = 이 자막은 타임라인에 있는 클립의 음성에서 만든 것이 아닙니다
+
+# en: 92cb8d58
+inspector-captions-translate = 번역
+
+# en: 955044cd
+inspector-captions-translate-tip = 어시스턴트의 모델로 이 자막을 번역하여 새 트랙에 추가
+
+# en: 764fbf9b
+inspector-captions-off-row = 이 클립은 자막 트랙에 있지 않습니다.
+
+# en: 9eac9bc0
+inspector-captions-none = 해당하는 말이 있는 자막이 없습니다.
+
+# en: 0525427d
+inspector-caption-delete = 이 자막 삭제
+
+# en: 43d18356
+inspector-caption-add = 이 자막 뒤에 자막 추가
+
+# en: 165bc48a
+inspector-caption = 자막 { $number }
+
+# en: 3269db4e
+inspector-translate-all =
+    { $count ->
+       *[other] 모든 자막 { $count }개
+    }
+
+# en: dfcededb
+inspector-translate-selected = 선택한 자막 { $count }개
+
+# en: dd0471b2
+inspector-translate-selected-tip = 일부만 번역하려면 이 트랙에서 자막을 선택하십시오
+
+# en: 591f297a
+inspector-translate-choose = 언어 선택
+
+# en: bbb4e4f9
+inspector-translate-into = { $language } 번역
+
+# en: 225e1d49
+inspector-translate-busy = 다른 작업이 진행 중입니다
+
+# en: 528fbacf
+inspector-translate-above = 위에서 언어를 선택하십시오
+
+# en: 1921f89e
+inspector-replace-with = 바꿀 내용
+
+# en: 81ee1bc9
+inspector-replace-all = 모두 대치
+
+# en: d3f4dfdb
+inspector-replaced =
+    { $count ->
+       *[other] { $count }개를 대치했습니다
+    }
+
+# en: 9f5dc0fd
+inspector-paragraph = 단락 { $number }
+
+# en: b903eb0e
+inspector-paragraph-field = 단락 { $number }
+
+# en: eede0887
+inspector-words = 단어
+
+# en: ba4432bd
+inspector-stagger = 시간차
+
+# en: f92d4eec
+inspector-accent = 강조 색상
+
+# en: eeab3043
+inspector-accent-reset = 스타일의 원래 색상 사용
+
+# en: a909b067
+inspector-word-keyword-off = 키워드 표시 해제
+
+# en: 2598b910
+inspector-word-keyword-on = 키워드로 표시하여 항상 말하는 단어와 같은 모양으로 표시
+
+# en: 121f8472
+inspector-word-join = 다음 단어와 합치기
+
+# en: be62a715
+inspector-line-join = 이 줄을 앞줄과 합치기
+
+# en: 35972153
+inspector-line-new = 여기서 줄 바꾸기
+
+# en: 1e11ca00
+inspector-word-at = { $seconds }초의 단어
+
+# en: d81d0f8e
+inspector-speech-none = 이 클립에는 읽을 내용이 없습니다.
+
+# en: 862b80b9
+inspector-speech-captions = 이 목록의 모든 자막을 각각의 시작 위치부터 읽어 아래 오디오 트랙에 넣습니다.
+
+# en: f3f46658
+inspector-speech-title = 이 클립의 내용을 시작 위치부터 읽어 아래 오디오 트랙에 넣습니다.
+
+# en: cf851b8c
+inspector-voice = 목소리
+
+# en: b6f684df
+inspector-voice-american-female = { $name } · 미국 영어, 여성
+
+# en: 7bfa1caa
+inspector-voice-american-male = { $name } · 미국 영어, 남성
+
+# en: 51998c9a
+inspector-voice-british-female = { $name } · 영국 영어, 여성
+
+# en: 4240b663
+inspector-voice-british-male = { $name } · 영국 영어, 남성
+
+# en: 4c0f7746
+inspector-voice-preview = 들어 보기
+
+# en: 0ef8e6c9
+inspector-voice-preview-tip = 이 목소리로 짧은 말 들어 보기
+
+# en: 6ea9428e
+inspector-speech-generate =
+    { $count ->
+       *[other] { $count }개 생성
+    }
+
+# en: 859c7ab9
+inspector-speech-generate-tip = 이 컴퓨터에서 음성을 만들어 타임라인에 추가
+
+# en: cf050f84
+inspector-speech-download = 음성 읽기 모델은 처음 한 번 다운로드합니다(약 340 MB). 이 컴퓨터에서 실행됩니다.
+
+# en: 516104b1
+inspector-look-all = 전체
+
+# en: 6f975012
+inspector-look-none = 일치하는 항목 없음
+
+# en: 56dd5834
+inspector-look-search-captions = 자막 프리셋 검색
+
+# en: 2297197b
+inspector-look-search-text = 텍스트 효과 검색

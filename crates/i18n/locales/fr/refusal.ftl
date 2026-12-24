@@ -170,7 +170,7 @@ refusal-blend-picture = Les modes de fusion ne s’appliquent qu’aux clips ave
 refusal-opacity-picture = L’opacité ne s’applique qu’aux clips avec image
 
 # en: 110a9f35
-refusal-move-blur-picture = Le flou de déplacement ne s’applique qu’aux clips avec image
+refusal-move-blur-picture = Le flou de trajet ne s’applique qu’aux clips avec image
 
 # en: 514c7160
 refusal-matte-picture = Un cache ne s’applique qu’aux clips avec image
@@ -458,7 +458,7 @@ refusal-volume = Le volume doit être supérieur ou égal à zéro
 refusal-opacity = L’opacité doit être comprise entre zéro et un
 
 # en: 8da5ecb6
-refusal-move-blur = Le flou de déplacement doit être compris entre zéro et quatre images
+refusal-move-blur = Le flou de trajet doit être compris entre zéro et quatre images
 
 # en: b89560bb
 refusal-matte = Un cache doit être un autre clip avec image de cette timeline
@@ -488,7 +488,7 @@ refusal-flow-rate = Flux optique porte un clip à 30, 50 ou 60 images par second
 refusal-text-range = Ces lettres ne sont plus dans le texte
 
 # en: 0352a19c
-refusal-letter-spacing = L’espacement des lettres doit être compris entre -1 et 4
+refusal-letter-spacing = L’interlettrage doit être compris entre -1 et 4
 
 # en: 87273403
 refusal-line-spacing = L’interligne doit être supérieur à -1 et ne pas dépasser 4

@@ -6,6 +6,7 @@
 //! each switched on or off by its box. Each number row keys on its own; Tracking is the item's own, in
 //! `follow.rs`.
 
+use cutlass_i18n::t;
 use cutlass_model::{
     GradientStop, MAX_GRADIENT_STOPS, MaterialShape, SHAPE_FILL, SHAPE_SHADOW, SHAPE_STROKE_WIDTH,
     ShapeGlass, ShapeGradient, ShapeKind, ShapeStyleKey as Key, StrokeCap, StrokeJoin,
@@ -16,8 +17,8 @@ use crate::shell::{Inspection, KeyedSetting, Shell};
 use crate::ui;
 
 use super::inspector::{
-    InspectorState, ROW_GAP, animation_tab, body, color_row, opacity_slider, pair_row, placement,
-    row_label, section, send, setting_row, slider, switch_row,
+    InspectorState, Motions, ROW_GAP, Turn, animation_tab, body, color_row, opacity_slider,
+    pair_row, placement, row_label, section, send, setting_row, slider, switch_row,
 };
 
 /// The stroke's looks, in the order `border_line_style` numbers them.
@@ -47,17 +48,7 @@ pub(super) fn shape_panel(
 ) {
     match state.tab {
         1 => {
-            animation_tab(
-                shell,
-                ui,
-                state,
-                &["In", "Out", "Loop"],
-                &[
-                    &["Pop", "Spin", "Fade"],
-                    &["Pop", "Spin", "Fade"],
-                    &["Pop", "Spin", "Fade"],
-                ],
-            );
+            animation_tab(shell, ui, state, true, Motions::Sticker);
             return;
         }
         2 => {
@@ -79,8 +70,8 @@ pub(super) fn shape_panel(
         ui,
         state,
         inspection,
-        "Transform",
-        Some("Rotate"),
+        t!("inspector-transform"),
+        Some(Turn::Rotate),
         true,
     );
     body(ui, |ui| opacity_slider(shell, ui, state, inspection));

@@ -18,7 +18,7 @@ use crate::{tokens, ui};
 
 use super::audio::{later_section, name_tile};
 use super::inspector::{
-    InspectorState, LATER, ROW_GAP, VALUE_WIDTH, body, check_box, none_tile, note, row_label,
+    InspectorState, ROW_GAP, VALUE_WIDTH, body, check_box, later, none_tile, note, row_label,
     section, send, setting_row, slider, value_box,
 };
 
@@ -203,7 +203,7 @@ pub(super) fn retouch_page(shell: &mut Shell, ui: &mut Ui, state: &mut Inspector
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.add_enabled(false, ui::Button::new("Save as preset").text_size(12.0))
-            .on_disabled_hover_text(LATER);
+            .on_disabled_hover_text(later());
     });
 }
 
@@ -215,7 +215,7 @@ fn face(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
         });
     })
     .response
-    .on_disabled_hover_text(LATER);
+    .on_disabled_hover_text(later());
     ui.add_space(ROW_GAP);
     later_section(
         ui,
@@ -331,7 +331,7 @@ fn skin(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
             skin_tones(ui);
         })
         .response
-        .on_disabled_hover_text(LATER);
+        .on_disabled_hover_text(later());
     });
 }
 

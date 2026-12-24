@@ -2,3 +2,682 @@
 
 # The name of the panel's only tab while a transition is picked. One word.
 inspector-transition = Transition
+
+## The tabs at the panel's top: they stand side by side, so keep each to one or two short words
+
+# The tab with a clip's picture settings.
+inspector-tab-video = Video
+# The tab with a clip's sound settings.
+inspector-tab-audio = Audio
+# The tab with how fast a clip plays. Use the word of menu-speed.
+inspector-tab-speed = Speed
+# The tab with how a clip moves in, out and while it shows.
+inspector-tab-animation = Animation
+# The tab with a picture's color and light. Also the name of a section on it. Use the word
+# of timeline-lane-adjust.
+inspector-tab-adjust = Adjust
+# The tab that makes a clip follow something that moves in the picture under it.
+inspector-tab-tracking = Tracking
+# The tab of a 3D object on the timeline.
+inspector-tab-model = 3D model
+# The tab with the list of all captions of a lane. Captions are the words spoken, written
+# on the picture.
+inspector-tab-captions = Captions
+# The tab with a title's words and look.
+inspector-tab-text = Text
+# The tab that makes a voice say the words of a title.
+inspector-tab-speech = Text to speech
+# The tab that makes a voice sound like another. Also the name of a page.
+inspector-tab-voice = Voice changer
+# The tab of a sticker: a small picture or animation. Use the word of
+# timeline-lane-sticker.
+inspector-tab-sticker = Sticker
+# The tab of a drawn shape, such as a circle or an arrow.
+inspector-tab-shape = Vector image
+# The tab of an effect on the timeline. Use the word of timeline-lane-effect.
+inspector-tab-effect = Effect
+# The tab of a filter, a ready color look, on the timeline. Use the word of
+# timeline-lane-filter.
+inspector-tab-filter = Filter
+# The tab of a camera move. Use the word of library-camera.
+inspector-tab-camera = Camera
+# The tab of a clip of any other kind. Also a row's name, beside a choice of clips. Use
+# the word of menu-clip.
+inspector-tab-clip = Clip
+# The tab with the cameras of a multi-camera clip. An angle is what one of the cameras
+# filmed; see menu-angle.
+inspector-tab-angles = Angles
+# The tab of a template: a ready edit whose pictures and words can be changed. Use the
+# word of dialog-template-name.
+inspector-tab-template = Template
+
+## The pages under a tab: up to five stand side by side in the panel, so keep each short
+
+# A page's name: the settings used most. Also the name of a section with the main sound
+# settings.
+inspector-basic = Basic
+# A page's name: takes the background away from behind a person. BG is short for
+# background; a short form is fine.
+inspector-page-background = Remove BG
+# A page's name: shows only the part of a picture inside a shape.
+inspector-page-mask = Mask
+# A page's name: smooths skin and shapes a face.
+inspector-page-retouch = Retouch
+# A page's name: ready looks for captions.
+inspector-page-presets = Presets
+# A page's name: speech bubbles and other plates behind the words.
+inspector-page-bubble = Bubble
+# A page's name: ready looks for the letters of a title, such as neon.
+inspector-page-effects = Effects
+# A page's name: hue, saturation and lightness, set for one color at a time. Mostly the
+# same in every language.
+inspector-page-hsl = HSL
+# A page's name: curves that set the light of a picture. Unlike menu-speed, not about
+# time.
+inspector-page-curves = Curves
+# A page's name: round fields that tint the dark, middle and light parts of a picture.
+inspector-page-wheels = Color wheel
+# A page's name: how a clip comes in at its start. One short word.
+inspector-page-in = In
+# A page's name: how a clip leaves at its end. One short word.
+inspector-page-out = Out
+# A page's name: a movement that repeats while a clip shows. One short word.
+inspector-page-loop = Loop
+# A page's name: a movement for the start and the end in one. One short word.
+inspector-page-combo = Combo
+
+## Over the panel's rows, and on several of its pages
+
+# Over a greyed row, when the mouse rests on it: the row does nothing yet. Start with the
+# word of menu-later.
+inspector-later = Later: Cutlass has no edit for this yet
+# In place of the animations of a clip that can have none yet.
+inspector-animations-later = Animations comes later. Cutlass has no edit for it yet.
+# At the top of the panel. The row is the clip's lane on the timeline, locked against
+# changes; see common-lock.
+inspector-locked = This clip's row is locked.
+# What a screen reader calls the small arrow that opens a part of the panel. $section is
+# the part's name, such as Stroke.
+inspector-show = Show { $section }
+# What a screen reader calls the small arrow that closes a part of the panel. $section is
+# the part's name, such as Stroke.
+inspector-hide = Hide { $section }
+# Over the button that puts a part of the panel back as it was at first. $section is the
+# part's name, such as Position & Size.
+inspector-reset = Reset { $section }
+# A button: gives every clip of the row what this clip has. A command.
+inspector-apply-all = Apply to all
+# A button: keeps this look, to use it again later. A command.
+inspector-save-preset = Save as preset
+# A row's name: beside it stands the name of a transition, or of the file with a color
+# table. The names of rows have room for about 14 letters.
+inspector-name = Name
+# A row's name: how long a transition or an animation lasts.
+inspector-duration = Duration
+# A row's name: how fast a voice speaks, a title types itself or an animation moves.
+inspector-speed = Speed
+# A row's name: how strongly a color correction or a glow works.
+inspector-intensity = Intensity
+# A row's name: how strongly the picture is steadied or cleaned; one level is chosen from
+# a list.
+inspector-level = Level
+# While the app works on the clip. $percent is a number such as 42.5. Write the percent
+# sign as your language does.
+inspector-processing = Processing { $percent }%
+# The first tile of a page of looks: takes the look off. One word.
+inspector-none-tile = None
+
+## A transition between two clips
+
+# Over the button that gives the transition its first length again.
+inspector-transition-reset = Reset the duration
+# Over inspector-apply-all, for a transition. A cut is where two clips meet.
+inspector-transition-all = Put this transition on every other cut of the track
+
+## Where a clip is, and how large
+
+# The name of a part of the panel.
+inspector-position-size = Position & Size
+# The name of the same part, for a caption or a shape: its size, place and turn.
+inspector-transform = Transform
+# A row's name: how large the clip shows, in percent.
+inspector-scale = Scale
+# A row's name: the width alone, in percent.
+inspector-scale-x = Scale X
+# A row's name: the height alone, in percent.
+inspector-scale-y = Scale Y
+# A switch: the width and the height grow together. The names of switches may be longer
+# than those of rows.
+inspector-uniform-scale = Uniform scale
+# A row's name: how far the clip stands from the middle.
+inspector-position = Position
+# A row's name: how far the clip is turned, in degrees.
+inspector-rotate = Rotate
+# The same row for a title: turned flat, as a sheet on a table, unlike the turns in 3D.
+inspector-plane-rotation = Plane rotation
+# A row's name: how much a clip that is moved across the picture smears. Use the words of
+# refusal messages for it, if they name it.
+inspector-move-blur = Move blur
+# Over a small button: puts the clip, or the lines of a title, at the left.
+inspector-align-left = Align left
+# Over a small button: puts the clip, or the lines of a title, in the middle between left
+# and right.
+inspector-align-center = Align center
+# Over a small button: puts the clip, or the lines of a title, at the right.
+inspector-align-right = Align right
+# Over a small button: puts the clip at the picture's top.
+inspector-align-top = Align top
+# Over a small button: puts the clip in the middle between top and bottom. Unlike
+# inspector-align-center.
+inspector-align-middle = Align middle
+# Over a small button: puts the clip at the picture's bottom.
+inspector-align-bottom = Align bottom
+# A switch: shows a title mirrored, its top at the bottom.
+inspector-flip = Flip upside down
+# The name of a part of the panel: how a clip mixes with the picture under it.
+inspector-blend = Blend
+# A row's name: the way of mixing, chosen from a list.
+inspector-blend-mode = Mode
+# A row's name: how much a clip, a box or a shadow covers what is behind it, in percent.
+inspector-opacity = Opacity
+# The name of a part of the panel: what fills the picture beside a clip that is too narrow
+# or too low for it.
+inspector-canvas = Canvas
+# Over inspector-apply-all, for the canvas. The row is a lane of the timeline.
+inspector-canvas-all = Give every movie clip on this row this canvas
+# A row's name, beside a small field with a color.
+inspector-color = Color
+
+## Better pictures: each is a switch that starts work on the clip
+
+# A switch: steadies a shaky video.
+inspector-stabilize = Stabilize
+# How strongly: the level that suits most videos.
+inspector-stable-recommended = Recommended
+# How strongly: the level that cuts the least off the picture's edges.
+inspector-stable-minimum = Minimum cut
+# How strongly: the steadiest level.
+inspector-stable-most = Most stable
+# A switch: makes the picture sharper and larger.
+inspector-enhance = Enhance quality
+# A switch: takes the grain out of a dark or old picture.
+inspector-denoise = Reduce image noise
+# How strongly the grain is taken out: a little.
+inspector-denoise-weak = Weak
+# How strongly the grain is taken out: a lot.
+inspector-denoise-strong = Strong
+# A switch: evens out light that jumps from picture to picture.
+inspector-deflicker = Remove flicker
+# Under that switch. Bands are the dark stripes that lamps leave in a video.
+inspector-deflicker-note = Evens out brightness that pulses from frame to frame. Bands that roll across the picture stay.
+# A switch: adds pictures between those of a video, so that it moves more smoothly. Use
+# the words the refusal messages have for it.
+inspector-optical-flow = Optical flow
+# How many pictures a second, such as 60. fps is the short form of frames per second.
+inspector-fps = { $rate } fps
+# Over inspector-apply-all, for the smoother movement.
+inspector-optical-flow-all = Fill every video clip to this frame rate
+
+## Sound
+
+# On the page of sound settings, when the clip is a photo.
+inspector-photo-no-sound = A photo has no sound.
+# On the page of speed settings, when the clip is a photo.
+inspector-photo-no-speed = A photo has no speed.
+# A row's name: how loud, in decibels.
+inspector-volume = Volume
+# A row's name: how many seconds the sound takes to grow from silence.
+inspector-fade-in = Fade in
+# A row's name: how many seconds the sound takes to fall to silence.
+inspector-fade-out = Fade out
+
+## The names of movements, on small tiles (64 points wide, about 10 letters)
+
+# In the empty search field over the movements.
+inspector-animations-search = Search animations
+# The first tile: no movement. One word.
+inspector-animation-none = None
+# A clip grows visible out of nothing.
+inspector-motion-fade-in = Fade in
+# A clip grows invisible.
+inspector-motion-fade-out = Fade out
+# A title or sticker grows visible, or invisible.
+inspector-motion-fade = Fade
+# A clip glides upwards.
+inspector-motion-slide-up = Slide up
+# A clip glides downwards.
+inspector-motion-slide-down = Slide down
+# A clip glides to the left.
+inspector-motion-slide-left = Slide left
+# A clip glides to the right.
+inspector-motion-slide-right = Slide right
+# A title glides in or out from the side.
+inspector-motion-slide = Slide
+# A clip grows larger as it comes in.
+inspector-motion-zoom-in = Zoom in
+# A clip grows smaller as it leaves.
+inspector-motion-zoom-out = Zoom out
+# A clip springs up quickly, a little too large at first.
+inspector-motion-pop = Pop
+# A clip turns round and round.
+inspector-motion-spin = Spin
+# A clip is uncovered, or covered, from one side to the other.
+inspector-motion-wipe = Wipe
+# A clip starts blurred and grows sharp.
+inspector-motion-blur-in = Blur in
+# A clip grows blurred as it leaves.
+inspector-motion-blur-out = Blur out
+# A title starts or ends blurred.
+inspector-motion-blur = Blur
+# A clip comes up a little as it shows.
+inspector-motion-rise = Rise
+# A title falls into its place.
+inspector-motion-drop = Drop
+# A clip sinks away as it leaves.
+inspector-motion-fall = Fall
+# A clip turns over as a card does.
+inspector-motion-flip = Flip
+# A clip grows small until it is gone.
+inspector-motion-shrink = Shrink
+# The letters of a title come one after another, as if typed.
+inspector-motion-type-on = Type on
+# The letters of a title go one after another.
+inspector-motion-type-off = Type off
+# A clip hops up and down, as a ball does.
+inspector-motion-bounce = Bounce
+# A title opens as a folded sheet does.
+inspector-motion-unfold = Unfold
+# A clip trembles without stopping.
+inspector-motion-shake = Shake
+# A clip grows and shrinks, as a heart beats.
+inspector-motion-pulse = Pulse
+# A clip moves softly up and down, as on water.
+inspector-motion-float = Float
+# A clip wanders slowly to the side.
+inspector-motion-drift = Drift
+# A clip blinks irregularly, as a bad lamp does.
+inspector-motion-flicker = Flicker
+# A clip rocks from side to side, as a pendulum does.
+inspector-motion-swing = Swing
+# A clip grows and shrinks very slowly.
+inspector-motion-breathe = Breathe
+
+## Keyframes: the points in time at which a setting has a value of its own
+
+# Over a small arrow: goes to the keyframe before. Use the word of timeline-key.
+inspector-key-previous = Previous keyframe
+# Over the small diamond, on a keyframe.
+inspector-key-remove = Remove keyframe
+# Over the small diamond, where there is no keyframe.
+inspector-key-add = Add keyframe
+# Over a small arrow: goes to the keyframe after.
+inspector-key-next = Next keyframe
+# Over a row of small curves: how a setting speeds up and slows down between two
+# keyframes.
+inspector-graphs = Graphs
+# The first of those curves: an even movement. One word.
+inspector-graph-none = None
+# Over a button that chooses the setting the curves are for. To ease is to let it start
+# and stop softly. $setting is a row's name, such as Position.
+inspector-ease = Ease { $setting }
+
+## Color
+
+# Over inspector-apply-all, for the color settings. The row is a lane of the timeline.
+inspector-grade-all = Give every clip on this row this clip's colour, in place of its own
+# Over inspector-save-preset, for the color settings.
+inspector-grade-save = Keep this clip's colour for every project
+# Over the color looks the user has kept.
+inspector-grade-saved = Your presets
+# Over one of those looks.
+inspector-grade-saved-tip = Give this clip the preset's colour. Right-click to delete it
+# A switch: corrects a picture's color by itself.
+inspector-correction = Color correction
+# Under that switch. A color cast is a tint over the whole picture, exposure how light it
+# is.
+inspector-correction-note = Correct the colour cast and exposure for you.
+# The name of a part of the panel: evens out the light and color once.
+inspector-auto-adjust = Auto adjust
+# The button in that part. A command, one word.
+inspector-apply = Apply
+# Over that button.
+inspector-auto-adjust-tip = Even out exposure, contrast and colour cast
+# The name of a part of the panel: gives a clip the colors of another. Use the words the
+# refusal messages have for it.
+inspector-match = Color match
+# Under that name.
+inspector-match-note = Pick a clip to match, or import an image.
+# In the list of clips, before one is chosen.
+inspector-match-pick = Match to…
+# Over that list, when there is no other clip.
+inspector-match-none = Add another picture clip to match
+# What a screen reader calls the button with a plus.
+inspector-match-import = Import an image
+# The name of a part of the panel: a color table from a file. LUT is the name of such
+# tables; mostly the same in every language.
+inspector-lut = LUT
+# Where the table's name would be: none is chosen.
+inspector-lut-none = None
+# A button: opens a window to choose a file. .cube is the ending of such files and stays.
+inspector-lut-choose = Choose .cube…
+# A box to tick: the table leaves the color of skin alone.
+inspector-lut-skin = Protect skin tone
+# Under that box.
+inspector-lut-skin-note = Keep skin tones natural under the LUT.
+# A heading over rows about color, such as Saturation.
+inspector-adjust-color = Color
+# A heading over rows about light, such as Contrast.
+inspector-adjust-lightness = Lightness
+# A heading over rows such as Sharpen and Grain.
+inspector-adjust-effects = Effects
+
+## Effects and filters
+
+# A row's name: how strongly an effect or a filter works.
+inspector-amount = Amount
+# A row's name: the color temperature, from cold blue to warm yellow. A short form is
+# fine.
+inspector-temperature = Temp
+# In place of an effect's rows.
+inspector-effect-plain = This effect has no settings of its own.
+# A switch: the effect runs over the whole length of the clip.
+inspector-effect-fit = Fit to clip
+# In the empty field for the name of an effect to keep.
+inspector-effect-name = Preset name
+# Over inspector-save-preset, for an effect. Yours is the page library-yours; use its
+# word.
+inspector-effect-save = Keep this effect, as set now, in Yours on the effects shelf
+# The same when the clip has several effects. $count is a whole number, 2 or more. Yours
+# is the page library-yours; use its word.
+inspector-effect-save-many = Keep the { $count } effects on this clip, as set now, as one effect in Yours
+
+## The words of a title, and its letters
+
+# Over a field with the words of one of the titles inside a compound clip. $number counts
+# them from 1.
+inspector-compound-text = Text { $number }
+# What a screen reader calls the field with a title's words.
+inspector-words-field = Text
+# Over inspector-save-preset, for a title. Preset style is inspector-preset-style; use its
+# words.
+inspector-text-save = Keep this look in Preset style for every project
+# Over a row of ways to mark the word being spoken.
+inspector-word-styles = Word styles
+# The first of those ways: no word is marked. One short word.
+inspector-word-plain = Plain
+# A row's name.
+inspector-size = Font size
+# A row's name: large or small letters. In a language without them, name it as it is for
+# English words.
+inspector-case = Case
+# Over a button: makes every letter a capital.
+inspector-case-upper = Upper case
+# Over a button: makes every letter small.
+inspector-case-lower = Lower case
+# Over a button: makes the first letter of every word a capital.
+inspector-case-title = Title case
+# A row's name: how wide a line of words may grow before it breaks, in pixels.
+inspector-line-width = Line width
+# A row's name, beside the buttons for bold, underlined and slanted letters.
+inspector-pattern = Pattern
+# Over a button: thicker letters.
+inspector-bold = Bold
+# Over a button: a line under the letters.
+inspector-underline = Underline
+# Over a button: slanted letters.
+inspector-italic = Italic
+# Over the same button while some letters are selected.
+inspector-bold-selected = Bold the selected letters
+# Over the same button while some letters are selected.
+inspector-underline-selected = Underline the selected letters
+# Over the same button while some letters are selected.
+inspector-italic-selected = Italic the selected letters
+# A row's name: how far the letters lean, in degrees.
+inspector-slant = Slant
+# A switch: letters whose color changes from one end to the other. Use the word of
+# refusal-gradient.
+inspector-gradient = Gradient
+# A row's name: the first color.
+inspector-gradient-start = Start
+# A row's name: the last color.
+inspector-gradient-end = End
+# A switch: the color changes from the middle outwards.
+inspector-gradient-radial = Radial
+# A row's name: a direction in degrees. Unlike menu-angle, no camera.
+inspector-angle = Angle
+# A switch: every digit is equally wide, so that a counter does not shift.
+inspector-even-digits = Even-width digits
+# A row's name: special forms of letters a font has.
+inspector-features = Features
+# Over that row's field. OpenType is a name; tag=1 and tag=0 show what to type, tag
+# standing for a feature's four letters: keep both as they are.
+inspector-features-tip = OpenType features, each tag=1 to turn on or tag=0 to turn off
+# A row's name.
+inspector-font = Font
+# The font of the computer itself, while no other is chosen.
+inspector-font-system = System
+# $font is a font this computer does not have.
+inspector-font-missing = { $font } (missing)
+# In the empty search field of the list of fonts.
+inspector-font-search = Search fonts
+# The first row of that list: opens a window to choose a file.
+inspector-font-add = Add font file…
+# In that list, when nothing fits what was typed.
+inspector-font-unfound = No font has that name
+# A row's name: the room between two letters.
+inspector-letter-spacing = Character
+# A row's name: the room between two lines.
+inspector-line-spacing = Line spacing
+# A row's name, beside the buttons for left, center and right.
+inspector-alignment = Alignment
+# Over a button: the words run downwards and start at the top.
+inspector-vertical-top = Vertical text, top
+# Over a button: the words run downwards, in the middle.
+inspector-vertical-middle = Vertical text, middle
+# Over a button: the words run downwards and end at the bottom.
+inspector-vertical-bottom = Vertical text, bottom
+# Over a row of ready looks for the letters.
+inspector-preset-style = Preset style
+# The name of a part of the panel: a line around the letters.
+inspector-stroke = Stroke
+# A row's name: how thick that line is.
+inspector-thickness = Thickness
+# The name of a part of the panel: a box behind the letters.
+inspector-background = Background
+# Over a tile: one box behind all lines.
+inspector-box-one = One box
+# Over a tile: every line has its own box.
+inspector-box-lines = A box for each line
+# A row's name: how round the box's corners are, in percent.
+inspector-round = Round corners
+# A row's name: how much room the box has above and under the letters.
+inspector-height = Height
+# A row's name: how much room the box has beside the letters.
+inspector-width = Width
+# A row's name: how far a box or a glow is moved to the side. X is the direction across.
+inspector-offset-x = X-offset
+# A row's name: how far a box or a glow is moved up or down. Y is the direction up and
+# down.
+inspector-offset-y = Y-offset
+# The name of a part of the panel: light around the letters.
+inspector-glow = Glow
+# Over a tile: light in rays.
+inspector-glow-rays = Rays
+# Over a tile: soft light.
+inspector-glow-soft = Soft
+# A row's name: how far the light reaches. Unlike menu-range, not a length of time.
+inspector-glow-range = Range
+# A switch: the light is as strong around thin letters as around thick ones.
+inspector-glow-even = Even on thin letters
+# The name of a part of the panel: a shadow behind the letters.
+inspector-shadow = Shadow
+# A row's name: how soft the shadow's edge is.
+inspector-shadow-blur = Bluriness
+# A row's name: how far the shadow stands from the letters.
+inspector-shadow-distance = Distance
+# The name of a part of the panel: the line of words is bent. Unlike
+# inspector-page-curves.
+inspector-curve = Curve
+# Over a tile: bent as a bow.
+inspector-curve-arc = Arc
+# A row's name: how far the line is bent, in degrees.
+inspector-curve-strength = Strength
+# A switch: the words run once all round a circle.
+inspector-curve-circle = Fit to circle
+# A row's name: how large that circle is.
+inspector-curve-radius = Radius
+# In the box beside Radius, 60 points wide: the size the words need by themselves. One
+# short word.
+inspector-curve-own = Own
+# The name of a part of the panel: the words appear as if typed.
+inspector-typing = Typing
+# In the box beside Speed, 60 points wide: as fast as it takes to fill the whole clip. One
+# short word.
+inspector-typing-clip = Clip
+# A row's name: how long it takes until the typing starts.
+inspector-typing-delay = Delay
+# A switch: shows the upright line that stands where the next letter comes.
+inspector-caret = Caret
+# A row's name: that line's color.
+inspector-caret-color = Caret color
+# A row's name: how often that line blinks.
+inspector-caret-blink = Blink
+# In the box beside Blink, 60 points wide: it does not blink. One short word.
+inspector-caret-steady = Steady
+
+## The list of captions
+
+# A box to tick: changes go to every caption of the row.
+inspector-captions-all = Apply to all main captions
+# Over that box. The row is a lane of the timeline.
+inspector-captions-all-tip = A change to the look or place styles every caption on this row
+# In the empty search field over the list. There is little room.
+inspector-captions-search = Search
+# Over a button with a question mark. Search, Replace, Re-run and Translate are the field
+# and the buttons beside it: use the words of inspector-captions-search, common-replace,
+# inspector-captions-rerun and inspector-captions-translate.
+inspector-captions-help = Search shows the captions that say it. Replace swaps what the search finds in every caption, as one undo step. Re-run hears the clip a caption was heard from again and keeps its look; on a translated lane it translates the new words too. Translate puts the captions, in another language, on a new lane with the same times and look, using the assistant's model. Click a line to type over it; + adds a caption after it.
+# Over the button common-replace.
+inspector-captions-replace-tip = Find and replace across every caption
+# A small button: writes the caption down from the sound once more. A command.
+inspector-captions-rerun = Re-run
+# Over that button.
+inspector-captions-rerun-tip = Hear this caption's clip again, keeping its look
+# Over that button while it is greyed.
+inspector-captions-rerun-none = This caption was not heard from a clip on the timeline
+# A small button. A command, one word.
+inspector-captions-translate = Translate
+# Over that button. The model is the language model the user has chosen for the assistant.
+inspector-captions-translate-tip = Translate these captions onto a new lane with the assistant's model
+# In place of the list.
+inspector-captions-off-row = This clip is not on a caption row.
+# In place of the list, when nothing fits the search.
+inspector-captions-none = No caption says that.
+# Over the bin beside a caption.
+inspector-caption-delete = Delete this caption
+# Over the plus beside a caption.
+inspector-caption-add = Add a caption after this one
+# What a screen reader calls a caption's field. $number counts them from 1.
+inspector-caption = Caption { $number }
+# A choice of two: translate every caption of the lane. $count is a whole number.
+inspector-translate-all =
+    { $count ->
+        [one] All { $count } caption
+       *[other] All { $count } captions
+    }
+# The other choice: only the selected captions. $count is how many there are, 0 too.
+inspector-translate-selected = Selected { $count }
+# Over that choice while it is greyed.
+inspector-translate-selected-tip = Select captions on this lane to translate only those
+# On the button that starts, while no language is chosen.
+inspector-translate-choose = Choose a language
+# On the button that starts. $language is a language's name in English, such as German.
+inspector-translate-into = Translate into { $language }
+# Over that button while it is greyed: the app does one job at a time.
+inspector-translate-busy = Another job is running
+# Over that button while it is greyed: the list of languages is above it.
+inspector-translate-above = Choose a language above
+# In the empty field for the new words.
+inspector-replace-with = Replace with
+# The button beside that field. A command.
+inspector-replace-all = Replace all
+# After that button. $count is how many places were found and changed, a whole number.
+inspector-replaced =
+    { $count ->
+        [one] Replaced { $count } match
+       *[other] Replaced { $count } matches
+    }
+# Over a field with one page or line of a caption. $number counts them from 1; a plain
+# number is fine, as in "Paragraph 2".
+inspector-paragraph = The { $number } paragraph
+# What a screen reader calls that field.
+inspector-paragraph-field = Paragraph { $number }
+# The name of a part that opens: every word of the caption with its time.
+inspector-words = Words
+# A row's name: how much later each word comes in than the one before, in milliseconds.
+inspector-stagger = Stagger
+# A row's name: the color of the marked word. Not about how somebody speaks.
+inspector-accent = Accent
+# Over the button that takes the chosen color back.
+inspector-accent-reset = Use the style's own colour
+# Over the star beside a word that is marked as an important one.
+inspector-word-keyword-off = Take the keyword mark off
+# Over the star beside a word. It then always looks as the word being spoken does.
+inspector-word-keyword-on = Mark as a keyword, drawn in the spoken look
+# Over the plus beside a word: makes one of two.
+inspector-word-join = Join with the next word
+# Over a button beside the first word of a line.
+inspector-line-join = Join this line to the one before
+# Over the same button beside any other word.
+inspector-line-new = Start a new line here
+# What a screen reader calls a word's field. $seconds is when it is spoken, such as 2.45.
+# s is the sign of the second.
+inspector-word-at = Word at { $seconds } s
+
+## A voice that says the words
+
+# In place of the settings, when a title is empty.
+inspector-speech-none = This clip has no words to say.
+# At the top. The rows are lanes of the timeline.
+inspector-speech-captions = Says every caption on this list, each from its own start, on audio rows under them.
+# At the top, for a title.
+inspector-speech-title = Says this clip's words from its start, on an audio row under it.
+# A row's name, beside a list of voices.
+inspector-voice = Voice
+# One of those voices. $name is its name, such as Heart. The voice is a woman's and speaks
+# American English.
+inspector-voice-american-female = { $name } · American female
+# The voice is a man's and speaks American English. $name is its name.
+inspector-voice-american-male = { $name } · American male
+# The voice is a woman's and speaks British English. $name is its name.
+inspector-voice-british-female = { $name } · British female
+# The voice is a man's and speaks British English. $name is its name.
+inspector-voice-british-male = { $name } · British male
+# A small button: plays the voice. A command, or "Listen".
+inspector-voice-preview = Preview
+# Over that button.
+inspector-voice-preview-tip = Hear a few words in this voice
+# The button that makes the voice speak. $count is how many captions it will say; with
+# just one the number is left out. A command.
+inspector-speech-generate =
+    { $count ->
+        [one] Generate
+       *[other] Generate { $count } lines
+    }
+# Over that button.
+inspector-speech-generate-tip = Make the speech on this computer and place it on the timeline
+# Under that button. The voice model is the file the app needs to speak; see
+# dialog-voice-model.
+inspector-speech-download = The voice model downloads the first time (about 340 MB). It runs on this computer.
+
+## The pages of ready looks
+
+# The first of a row of small buttons: shows the looks of every kind. Also the heading
+# over them. One word.
+inspector-look-all = All
+# In place of the looks, when nothing fits the search.
+inspector-look-none = Nothing matches
+# In the empty search field over the looks for captions.
+inspector-look-search-captions = Search caption presets
+# In the empty search field over the looks for letters.
+inspector-look-search-text = Search text effects

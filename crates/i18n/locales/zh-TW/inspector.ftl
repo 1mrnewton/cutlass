@@ -1,2 +1,869 @@
 # en: d56c7c29
 inspector-transition = 轉場
+
+# en: 6bbc6601
+inspector-tab-video = 視訊
+
+# en: 4710b664
+inspector-tab-audio = 音訊
+
+# en: 3d2f44ad
+inspector-tab-speed = 速度
+
+# en: 66c3a568
+inspector-tab-animation = 動畫
+
+# en: 2940fd19
+inspector-tab-adjust = 調整
+
+# en: 4afd3d47
+inspector-tab-tracking = 追蹤
+
+# en: d4f0d7f4
+inspector-tab-model = 3D 模型
+
+# en: 4fb394c5
+inspector-tab-captions = 字幕
+
+# en: 1eb71701
+inspector-tab-text = 文字
+
+# en: 0730efb0
+inspector-tab-speech = 朗讀
+
+# en: f54a8612
+inspector-tab-voice = 變聲
+
+# en: 532ef865
+inspector-tab-sticker = 貼圖
+
+# en: 3daaa868
+inspector-tab-shape = 形狀
+
+# en: 3ae8bc77
+inspector-tab-effect = 特效
+
+# en: 688d7a24
+inspector-tab-filter = 濾鏡
+
+# en: 3597a439
+inspector-tab-camera = 攝影機
+
+# en: f4358b9c
+inspector-tab-clip = 片段
+
+# en: 3db0608e
+inspector-tab-angles = 機位
+
+# en: d8691fec
+inspector-tab-template = 範本
+
+# en: f5ff6fc0
+inspector-basic = 基本
+
+# en: c59a072d
+inspector-page-background = 去背
+
+# en: fabcf892
+inspector-page-mask = 遮罩
+
+# en: 730d19de
+inspector-page-retouch = 美顏
+
+# en: 61719896
+inspector-page-presets = 預設組
+
+# en: e5cf67ec
+inspector-page-bubble = 對話框
+
+# en: c05ffa4c
+inspector-page-effects = 特效
+
+# en: 9bbf5919
+inspector-page-hsl = HSL
+
+# en: 5eb341aa
+inspector-page-curves = 曲線
+
+# en: 2a2e6b2e
+inspector-page-wheels = 色輪
+
+# en: 8dc3c3b5
+inspector-page-in = 進場
+
+# en: d9a6e39e
+inspector-page-out = 退場
+
+# en: a0a415b8
+inspector-page-loop = 循環
+
+# en: f72b3a44
+inspector-page-combo = 組合
+
+# en: 389999ad
+inspector-later = 即將推出：Cutlass 目前還不支援這項編輯
+
+# en: bb1917ec
+inspector-animations-later = 動畫即將推出。Cutlass 目前還不支援這項編輯。
+
+# en: 439e8b3a
+inspector-locked = 此片段所在的軌道已鎖定。
+
+# en: 091e8673
+inspector-show = 展開「{ $section }」
+
+# en: 6ca598c4
+inspector-hide = 收合「{ $section }」
+
+# en: 386a1381
+inspector-reset = 重置「{ $section }」
+
+# en: cd1db038
+inspector-apply-all = 全部套用
+
+# en: 43273250
+inspector-save-preset = 儲存為預設組
+
+# en: 1fd64171
+inspector-name = 名稱
+
+# en: 31945416
+inspector-duration = 時間長度
+
+# en: 3d2f44ad
+inspector-speed = 速度
+
+# en: 572002fb
+inspector-intensity = 強度
+
+# en: 43b5b728
+inspector-level = 等級
+
+# en: fe25e3a2
+inspector-processing = 正在處理 { $percent }%
+
+# en: e989a4d0
+inspector-none-tile = 無
+
+# en: f6e55d1a
+inspector-transition-reset = 重置時間長度
+
+# en: a431cc65
+inspector-transition-all = 將此轉場套用到軌道上其他所有切點
+
+# en: 829e57e0
+inspector-position-size = 位置和大小
+
+# en: 0a92b3b2
+inspector-transform = 變形
+
+# en: a3dbbde0
+inspector-scale = 縮放
+
+# en: c10e14c8
+inspector-scale-x = 水平縮放
+
+# en: c20e165b
+inspector-scale-y = 垂直縮放
+
+# en: 5dbde838
+inspector-uniform-scale = 等比例縮放
+
+# en: 237ef6f5
+inspector-position = 位置
+
+# en: 0575f8a9
+inspector-rotate = 旋轉
+
+# en: 1f7e5f92
+inspector-plane-rotation = 平面旋轉
+
+# en: 6819f018
+inspector-move-blur = 移動模糊
+
+# en: 07dbfa2c
+inspector-align-left = 靠左對齊
+
+# en: 12779f90
+inspector-align-center = 水平置中
+
+# en: b4753a39
+inspector-align-right = 靠右對齊
+
+# en: 0ff15530
+inspector-align-top = 靠上對齊
+
+# en: e454532c
+inspector-align-middle = 垂直置中
+
+# en: ab1c932e
+inspector-align-bottom = 靠下對齊
+
+# en: dbe7e803
+inspector-flip = 上下翻轉
+
+# en: ff8144b1
+inspector-blend = 混合
+
+# en: 8e8acd71
+inspector-blend-mode = 模式
+
+# en: d617cbbb
+inspector-opacity = 不透明度
+
+# en: 289aea6e
+inspector-canvas = 畫布
+
+# en: 9d03c1fd
+inspector-canvas-all = 將此畫布套用到此軌道上的所有視訊片段
+
+# en: a76f4d3d
+inspector-color = 顏色
+
+# en: e619962f
+inspector-stabilize = 防手震
+
+# en: 670aab61
+inspector-stable-recommended = 建議
+
+# en: 7703ac7a
+inspector-stable-minimum = 裁切最少
+
+# en: 5105c81c
+inspector-stable-most = 最穩定
+
+# en: a5007055
+inspector-enhance = 增強畫質
+
+# en: 21a7a7e3
+inspector-denoise = 畫面降噪
+
+# en: 0d15786a
+inspector-denoise-weak = 弱
+
+# en: 3a4713bd
+inspector-denoise-strong = 強
+
+# en: 9c263a0a
+inspector-deflicker = 去除閃爍
+
+# en: f047e7bf
+inspector-deflicker-note = 讓逐格跳動的亮度保持均勻。在畫面中捲動的條紋仍會保留。
+
+# en: 54fe0e12
+inspector-optical-flow = 光流
+
+# en: 6f23617a
+inspector-fps = { $rate } fps
+
+# en: 8a971da1
+inspector-optical-flow-all = 將所有視訊片段補格到此影格率
+
+# en: 7a757507
+inspector-photo-no-sound = 照片沒有音訊。
+
+# en: 2822ea8b
+inspector-photo-no-speed = 照片沒有速度。
+
+# en: 67c5e21c
+inspector-volume = 音量
+
+# en: 163e133b
+inspector-fade-in = 淡入
+
+# en: 7364f768
+inspector-fade-out = 淡出
+
+# en: bc776d55
+inspector-animations-search = 搜尋動畫
+
+# en: e989a4d0
+inspector-animation-none = 無
+
+# en: 163e133b
+inspector-motion-fade-in = 淡入
+
+# en: 7364f768
+inspector-motion-fade-out = 淡出
+
+# en: a379b30c
+inspector-motion-fade = 淡化
+
+# en: 71a86b78
+inspector-motion-slide-up = 向上滑動
+
+# en: ed64accd
+inspector-motion-slide-down = 向下滑動
+
+# en: 5135c3b8
+inspector-motion-slide-left = 向左滑動
+
+# en: d47e350d
+inspector-motion-slide-right = 向右滑動
+
+# en: cf87c54f
+inspector-motion-slide = 滑動
+
+# en: de07d890
+inspector-motion-zoom-in = 放大
+
+# en: 4ba6f735
+inspector-motion-zoom-out = 縮小
+
+# en: b608d819
+inspector-motion-pop = 彈出
+
+# en: 1d52d8d2
+inspector-motion-spin = 旋轉
+
+# en: 2eaa5cf1
+inspector-motion-wipe = 擦除
+
+# en: fd8ffaa2
+inspector-motion-blur-in = 模糊淡入
+
+# en: 9b48a0bb
+inspector-motion-blur-out = 模糊淡出
+
+# en: 7e3878fb
+inspector-motion-blur = 模糊
+
+# en: 2f3fb83f
+inspector-motion-rise = 升起
+
+# en: 7a44fdef
+inspector-motion-drop = 落下
+
+# en: ac66397f
+inspector-motion-fall = 下沉
+
+# en: f9e93da9
+inspector-motion-flip = 翻轉
+
+# en: 72b8c34b
+inspector-motion-shrink = 收縮
+
+# en: 6670e1f7
+inspector-motion-type-on = 打字
+
+# en: e49fa8bb
+inspector-motion-type-off = 逐字消失
+
+# en: ef86202a
+inspector-motion-bounce = 彈跳
+
+# en: a372b92e
+inspector-motion-unfold = 展開
+
+# en: e4358b24
+inspector-motion-shake = 抖動
+
+# en: d70a5aeb
+inspector-motion-pulse = 脈動
+
+# en: d30935b8
+inspector-motion-float = 漂浮
+
+# en: 88105581
+inspector-motion-drift = 漂移
+
+# en: c969b0ca
+inspector-motion-flicker = 閃爍
+
+# en: 30b1f914
+inspector-motion-swing = 搖擺
+
+# en: 11866b3b
+inspector-motion-breathe = 呼吸
+
+# en: c8468081
+inspector-key-previous = 上一個關鍵影格
+
+# en: c3412eb2
+inspector-key-remove = 移除關鍵影格
+
+# en: 887a1b8b
+inspector-key-add = 加入關鍵影格
+
+# en: 406a1589
+inspector-key-next = 下一個關鍵影格
+
+# en: 83d461a3
+inspector-graphs = 曲線圖
+
+# en: e989a4d0
+inspector-graph-none = 無
+
+# en: 2355100b
+inspector-ease = 「{ $setting }」的緩動
+
+# en: 62aefb72
+inspector-grade-all = 以此片段的調色取代此軌道上所有片段的調色
+
+# en: c5f1573c
+inspector-grade-save = 儲存此片段的調色，供所有專案使用
+
+# en: c67ec7b1
+inspector-grade-saved = 我的預設組
+
+# en: 3d74600f
+inspector-grade-saved-tip = 將此預設組的調色套用到此片段。按右鍵可刪除
+
+# en: a9b377c7
+inspector-correction = 色彩校正
+
+# en: 8057d16c
+inspector-correction-note = 自動校正色偏和曝光。
+
+# en: 72c45170
+inspector-auto-adjust = 自動調整
+
+# en: 854202c2
+inspector-apply = 套用
+
+# en: 6d6b3857
+inspector-auto-adjust-tip = 均衡曝光、對比和色偏
+
+# en: 09ffcb20
+inspector-match = 色彩配對
+
+# en: c23dddc8
+inspector-match-note = 選擇要配對的片段，或輸入圖片。
+
+# en: d88eaf9c
+inspector-match-pick = 配對對象…
+
+# en: 4ca36eb2
+inspector-match-none = 請再加入一個視訊或圖片片段來配對
+
+# en: 50695967
+inspector-match-import = 輸入圖片
+
+# en: 5457db63
+inspector-lut = LUT
+
+# en: e989a4d0
+inspector-lut-none = 無
+
+# en: d3151514
+inspector-lut-choose = 選擇 .cube…
+
+# en: 50dd4006
+inspector-lut-skin = 保護膚色
+
+# en: d744e786
+inspector-lut-skin-note = 套用 LUT 時保持膚色自然。
+
+# en: a76f4d3d
+inspector-adjust-color = 色彩
+
+# en: 1a82a715
+inspector-adjust-lightness = 明暗
+
+# en: c05ffa4c
+inspector-adjust-effects = 效果
+
+# en: 15883f66
+inspector-amount = 程度
+
+# en: 048312b0
+inspector-temperature = 色溫
+
+# en: d476f854
+inspector-effect-plain = 此特效沒有可調整的設定。
+
+# en: b38ec594
+inspector-effect-fit = 符合片段長度
+
+# en: 8b586c58
+inspector-effect-name = 預設組名稱
+
+# en: 9d8cce3f
+inspector-effect-save = 將此特效依目前的設定儲存到特效頁面的「我的」
+
+# en: 61cfddc3
+inspector-effect-save-many = 將此片段上的 { $count } 個特效依目前的設定合併為一個特效，儲存到「我的」
+
+# en: 7ad3520b
+inspector-compound-text = 文字 { $number }
+
+# en: 1eb71701
+inspector-words-field = 文字
+
+# en: 6385e2ba
+inspector-text-save = 將此樣式儲存到「預設組樣式」，供所有專案使用
+
+# en: 704b2384
+inspector-word-styles = 字詞樣式
+
+# en: bb9fc15e
+inspector-word-plain = 一般
+
+# en: 3dadd570
+inspector-size = 文字大小
+
+# en: 4b0f0b96
+inspector-case = 大小寫
+
+# en: af24715e
+inspector-case-upper = 全部大寫
+
+# en: e86b3951
+inspector-case-lower = 全部小寫
+
+# en: bca314a8
+inspector-case-title = 單字字首大寫
+
+# en: 8ec2de74
+inspector-line-width = 行寬
+
+# en: 6bf9b590
+inspector-pattern = 字形
+
+# en: dc6188cd
+inspector-bold = 粗體
+
+# en: 16ced35e
+inspector-underline = 底線
+
+# en: 0d3f9a8e
+inspector-italic = 斜體
+
+# en: 6f9c3782
+inspector-bold-selected = 將所選文字設為粗體
+
+# en: 04b0b253
+inspector-underline-selected = 為所選文字加上底線
+
+# en: 1ed04243
+inspector-italic-selected = 將所選文字設為斜體
+
+# en: 5be1bf66
+inspector-slant = 傾斜
+
+# en: 84ad461e
+inspector-gradient = 漸層
+
+# en: c42257d2
+inspector-gradient-start = 起始顏色
+
+# en: 07881857
+inspector-gradient-end = 結束顏色
+
+# en: c65ce711
+inspector-gradient-radial = 放射狀
+
+# en: 6ff82d89
+inspector-angle = 角度
+
+# en: a8e4bf93
+inspector-even-digits = 等寬數字
+
+# en: 312fa6cd
+inspector-features = 字體功能
+
+# en: 9864cb94
+inspector-features-tip = OpenType 功能：輸入 tag=1 開啟，輸入 tag=0 關閉
+
+# en: 520dc6db
+inspector-font = 字體
+
+# en: 6f68e293
+inspector-font-system = 系統
+
+# en: 6ccd312f
+inspector-font-missing = { $font }（缺少）
+
+# en: 8d13c0fc
+inspector-font-search = 搜尋字體
+
+# en: 88eddca4
+inspector-font-add = 加入字體檔案…
+
+# en: be42330a
+inspector-font-unfound = 沒有該名稱的字體
+
+# en: 0726fedd
+inspector-letter-spacing = 字距
+
+# en: 711e7249
+inspector-line-spacing = 行距
+
+# en: c1004dff
+inspector-alignment = 對齊
+
+# en: 4e66ba9a
+inspector-vertical-top = 直排文字，靠上
+
+# en: d004d65e
+inspector-vertical-middle = 直排文字，置中
+
+# en: e53f2ccc
+inspector-vertical-bottom = 直排文字，靠下
+
+# en: 0cb9d784
+inspector-preset-style = 預設組樣式
+
+# en: 2c5236a6
+inspector-stroke = 外框
+
+# en: 0711d534
+inspector-thickness = 粗細
+
+# en: cc65ab4a
+inspector-background = 背景
+
+# en: 00d679e3
+inspector-box-one = 整體一個背景框
+
+# en: b403692e
+inspector-box-lines = 每行一個背景框
+
+# en: 8a7e766c
+inspector-round = 圓角
+
+# en: 79703be9
+inspector-height = 高度
+
+# en: f5f9a956
+inspector-width = 寬度
+
+# en: 8a2bb3fe
+inspector-offset-x = X 軸偏移
+
+# en: 5d401c57
+inspector-offset-y = Y 軸偏移
+
+# en: c5464827
+inspector-glow = 光暈
+
+# en: ac17691f
+inspector-glow-rays = 光束
+
+# en: 0d35870e
+inspector-glow-soft = 柔和
+
+# en: b73cc817
+inspector-glow-range = 擴散
+
+# en: 315edf6f
+inspector-glow-even = 細筆畫同樣明亮
+
+# en: 66d130a2
+inspector-shadow = 陰影
+
+# en: 74fbc76d
+inspector-shadow-blur = 模糊度
+
+# en: d4fa0211
+inspector-shadow-distance = 距離
+
+# en: 2991e99d
+inspector-curve = 彎曲
+
+# en: 7220914e
+inspector-curve-arc = 弧形
+
+# en: 5dca222b
+inspector-curve-strength = 彎曲程度
+
+# en: fe7207ba
+inspector-curve-circle = 環繞成圓
+
+# en: d72b6508
+inspector-curve-radius = 半徑
+
+# en: dfa26fe2
+inspector-curve-own = 自動
+
+# en: c516502d
+inspector-typing = 打字
+
+# en: f4358b9c
+inspector-typing-clip = 片段
+
+# en: 63a0cb6d
+inspector-typing-delay = 延遲
+
+# en: 9fcd3965
+inspector-caret = 游標
+
+# en: eff76eae
+inspector-caret-color = 游標顏色
+
+# en: 5b964768
+inspector-caret-blink = 閃爍
+
+# en: 5d64524c
+inspector-caret-steady = 恆亮
+
+# en: 806e6034
+inspector-captions-all = 套用到所有主字幕
+
+# en: 1a4a2474
+inspector-captions-all-tip = 更改外觀或位置時，此軌道上的所有字幕都會一起更改
+
+# en: f5d18762
+inspector-captions-search = 搜尋
+
+# en: 18bb7cf8
+inspector-captions-help = 「搜尋」會顯示包含輸入內容的字幕。「取代」會在所有字幕中取代找到的內容，只要還原一次就能全部復原。「重新辨識」會再次辨識產生該字幕的片段，並保留字幕的外觀；在翻譯軌道上，也會翻譯新的內容。「翻譯」使用助理的模型，將字幕譯成另一種語言，放到新軌道上，時間和外觀維持不變。按一下某一行即可改寫；按 + 可在其後加入字幕。
+
+# en: 8c2c89a4
+inspector-captions-replace-tip = 在所有字幕中尋找並取代
+
+# en: 4a1357c7
+inspector-captions-rerun = 重新辨識
+
+# en: 93a6bc88
+inspector-captions-rerun-tip = 重新辨識此字幕對應的片段，並保留外觀
+
+# en: 36b8367e
+inspector-captions-rerun-none = 此字幕不是從時間軸上的片段辨識而來
+
+# en: 92cb8d58
+inspector-captions-translate = 翻譯
+
+# en: 955044cd
+inspector-captions-translate-tip = 使用助理的模型翻譯這些字幕，並放到新軌道上
+
+# en: 764fbf9b
+inspector-captions-off-row = 此片段不在字幕軌道上。
+
+# en: 9eac9bc0
+inspector-captions-none = 沒有包含該內容的字幕。
+
+# en: 0525427d
+inspector-caption-delete = 刪除此字幕
+
+# en: 43d18356
+inspector-caption-add = 在此字幕後加入字幕
+
+# en: 165bc48a
+inspector-caption = 字幕 { $number }
+
+# en: 3269db4e
+inspector-translate-all =
+    { $count ->
+       *[other] 全部 { $count } 則字幕
+    }
+
+# en: dfcededb
+inspector-translate-selected = 所選 { $count } 則
+
+# en: dd0471b2
+inspector-translate-selected-tip = 若只要翻譯部分字幕，請在此軌道上選取
+
+# en: 591f297a
+inspector-translate-choose = 選擇語言
+
+# en: bbb4e4f9
+inspector-translate-into = 翻譯成{ $language }
+
+# en: 225e1d49
+inspector-translate-busy = 另一項工作正在進行
+
+# en: 528fbacf
+inspector-translate-above = 請在上方選擇語言
+
+# en: 1921f89e
+inspector-replace-with = 取代為
+
+# en: 81ee1bc9
+inspector-replace-all = 全部取代
+
+# en: d3f4dfdb
+inspector-replaced =
+    { $count ->
+       *[other] 已取代 { $count } 處
+    }
+
+# en: 9f5dc0fd
+inspector-paragraph = 段落 { $number }
+
+# en: b903eb0e
+inspector-paragraph-field = 段落 { $number }
+
+# en: eede0887
+inspector-words = 字詞
+
+# en: ba4432bd
+inspector-stagger = 逐詞間隔
+
+# en: f92d4eec
+inspector-accent = 強調色
+
+# en: eeab3043
+inspector-accent-reset = 使用樣式本身的顏色
+
+# en: a909b067
+inspector-word-keyword-off = 取消關鍵字標記
+
+# en: 2598b910
+inspector-word-keyword-on = 標記為關鍵字，一律以朗讀中的樣式顯示
+
+# en: 121f8472
+inspector-word-join = 與下一個字詞合併
+
+# en: be62a715
+inspector-line-join = 將此行與上一行合併
+
+# en: 35972153
+inspector-line-new = 從這裡另起一行
+
+# en: 1e11ca00
+inspector-word-at = { $seconds } 秒處的字詞
+
+# en: d81d0f8e
+inspector-speech-none = 此片段沒有可朗讀的文字。
+
+# en: 862b80b9
+inspector-speech-captions = 朗讀此列表中的所有字幕，每則從各自的起點開始，放到下方的音軌上。
+
+# en: f3f46658
+inspector-speech-title = 從此片段的起點開始朗讀其中的文字，放到下方的音軌上。
+
+# en: cf851b8c
+inspector-voice = 聲音
+
+# en: b6f684df
+inspector-voice-american-female = { $name } · 美式英語女聲
+
+# en: 7bfa1caa
+inspector-voice-american-male = { $name } · 美式英語男聲
+
+# en: 51998c9a
+inspector-voice-british-female = { $name } · 英式英語女聲
+
+# en: 4240b663
+inspector-voice-british-male = { $name } · 英式英語男聲
+
+# en: 4c0f7746
+inspector-voice-preview = 試聽
+
+# en: 0ef8e6c9
+inspector-voice-preview-tip = 用此聲音試聽幾個字
+
+# en: 6ea9428e
+inspector-speech-generate =
+    { $count ->
+       *[other] 產生 { $count } 則
+    }
+
+# en: 859c7ab9
+inspector-speech-generate-tip = 在這部電腦上產生語音，並放到時間軸上
+
+# en: cf050f84
+inspector-speech-download = 語音朗讀模型會在首次使用時下載（約 340 MB），並在這部電腦上執行。
+
+# en: 516104b1
+inspector-look-all = 全部
+
+# en: 6f975012
+inspector-look-none = 沒有相符的結果
+
+# en: 56dd5834
+inspector-look-search-captions = 搜尋字幕預設組
+
+# en: 2297197b
+inspector-look-search-text = 搜尋文字特效

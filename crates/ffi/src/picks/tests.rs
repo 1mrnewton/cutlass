@@ -768,3 +768,38 @@ fn a_made_file_the_shell_refuses_at_the_end_is_removed_and_the_job_stopped() {
     assert_eq!(asked, 0);
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+/// Another project is fetching the face finder: this one waits for it and
+/// asks no server for anything.
+#[test]
+fn a_model_on_its_way_for_another_project_is_waited_for() {
+    let temp = Temp::new();
+    let home = home(&temp);
+    let model = PickModel::Detect(cutlass_vision::Part::Face);
+    let dir = home.models().join(model.folder());
+    std::fs::create_dir_all(&dir).unwrap();
+    let (waiting, seen) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let second = cutlass_download::one_at_a_time(&dir, &|| false, &|_| {}, |fraction| {
+            fraction(0.25);
+            let home = &home;
+            let second = scope.spawn(move || {
+                let from = std::time::Instant::now();
+                let late = || from.elapsed() > std::time::Duration::from_secs(20);
+                download_pick_models(home, PhonePickFeature::Retouch, &late, &|part| {
+                    let _ = waiting.send(part);
+                })
+            });
+            assert_eq!(seen.recv().unwrap(), 0.25);
+            for file in model.loads() {
+                std::fs::write(dir.join(file), b"in").unwrap();
+            }
+            Ok(second)
+        })
+        .unwrap();
+        second.join().unwrap().unwrap();
+    });
+    for file in model.loads() {
+        assert_eq!(std::fs::read(dir.join(file)).unwrap(), b"in");
+    }
+}

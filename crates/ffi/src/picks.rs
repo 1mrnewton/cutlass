@@ -266,32 +266,59 @@ pub fn download_pick_models(
     fraction: &dyn Fn(f32),
 ) -> Result<(), FfiError> {
     let models = home.models();
-    let files: Vec<_> = feature
+    let missing: Vec<_> = feature
         .models()
         .iter()
-        .filter(|model| !model.ready(&models))
-        .flat_map(|model| model.downloads())
+        .map(|model| (*model, model.bytes_to_fetch(&models)))
+        .filter(|(_, bytes)| *bytes > 0)
         .collect();
-    let total: u64 = files.iter().map(|file| file.bytes).sum::<u64>().max(1);
+    let total: u64 = missing.iter().map(|(_, bytes)| bytes).sum::<u64>().max(1);
     let mut before = 0_u64;
-    for file in files {
-        let fetched = cutlass_download::fetch_model(file, &models, cancelled, &|share| {
+    for (model, bytes) in missing {
+        let share = |part: f32| {
             #[allow(clippy::cast_precision_loss)]
-            let done = (before as f32 + share * file.bytes as f32) / total as f32;
+            let done = (before as f32 + part * bytes as f32) / total as f32;
             fraction(done.min(1.0));
+        };
+        let folder = models.join(model.folder());
+        cutlass_download::one_at_a_time(&folder, cancelled, &share, |share| {
+            download_pick_model(model, &models, cancelled, share)
         })
         .map_err(|reason| {
             if cancelled() {
                 refused("stopped")
             } else {
-                refused(format!("the model did not download: {reason}"))
+                refused(reason)
             }
         })?;
-        cutlass_picks::models::install(file, &fetched, &models.join(file.folder))
-            .map_err(|reason| refused(format!("the model is not usable: {reason}")))?;
-        before += file.bytes;
+        before += bytes;
     }
     fraction(1.0);
+    Ok(())
+}
+
+/// Download and install `model`, unless another project just did.
+fn download_pick_model(
+    model: PickModel,
+    models: &Path,
+    cancelled: &dyn Fn() -> bool,
+    fraction: &dyn Fn(f32),
+) -> Result<(), String> {
+    let total = model.bytes_to_fetch(models);
+    if total == 0 {
+        return Ok(());
+    }
+    let mut before = 0_u64;
+    for file in model.downloads() {
+        let fetched = cutlass_download::fetch_model(file, models, cancelled, &|part| {
+            #[allow(clippy::cast_precision_loss)]
+            fraction((before as f32 + part * file.bytes as f32) / total as f32);
+        })
+        .map_err(|reason| format!("the model did not download: {reason}"))?;
+        cutlass_picks::models::install(file, &fetched, &models.join(file.folder))
+            .map_err(|reason| format!("the model is not usable: {reason}"))?;
+        before += file.bytes;
+    }
     Ok(())
 }
 

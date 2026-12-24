@@ -2292,9 +2292,13 @@ mod tests {
                 .output()
                 .unwrap();
             assert!(out.status.success() && out.stderr.is_empty());
-            // FFmpeg drops the priming packet the edit skips and decodes
-            // the other 141 whole, as it does for a file of its own.
-            assert_eq!(out.stdout.len(), 141 * 1024 * 2 * 4);
+            // FFmpeg drops the priming packet the edit skips, as it does
+            // for a file of its own. Then it decodes the other 141 whole,
+            // or, as 9.1 does, stops with the edit at the three seconds
+            // asked for.
+            let (whole, cut) = (141 * 1024 * 2 * 4, 144_000 * 2 * 4);
+            let decoded = out.stdout.len();
+            assert!(decoded == whole || decoded == cut, "{decoded}");
         }
         if let Some(ffprobe) = oracle("ffprobe") {
             // And it reports the track as the three seconds asked for.

@@ -100,6 +100,14 @@ class PicksState {
     /** The clip the taps cut to what they are on, until that is added or taken off again. */
     internal var cut: String? = null
 
+    /**
+     * The clip whose marks an Apply under way has taken. Its cut comes off
+     * in the edit that adds them, so the panel closing sends none of its
+     * own: an edit while the clip is filled drew the clip as not yet
+     * filled, and that picture stayed once it was.
+     */
+    internal var handed: String? = null
+
     /** Counts the visits to the picking tools: what a visit left waiting changes nothing in the next. */
     internal var visit = 0
     var lastSelectMs by mutableStateOf<Long?>(null)
@@ -235,6 +243,8 @@ fun EditorModel.runPicks(
     done: () -> Unit = {},
     stopped: () -> Unit = {},
     stage: String = "Working",
+    begun: () -> Unit = {},
+    failed: () -> Unit = {},
     work: (EditorInterface, JobProgress) -> Unit,
 ) {
     withPickModels(feature) {
@@ -245,6 +255,7 @@ fun EditorModel.runPicks(
         val stop = AtomicBoolean(false)
         state.work = PicksWork(tool, clip, stage, 0.0)
         state.stop = stop
+        begun()
         val progress = listener(stop)
         val started = System.nanoTime()
         picksScope.launch {
@@ -266,7 +277,12 @@ fun EditorModel.runPicks(
                 // export refuses as still to be cut.
                 edit {}
                 val cause = error.rustError
-                if (stop.get() || cause is EditorException.Failed && cause.message == "stopped") stopped() else show(error)
+                if (stop.get() || cause is EditorException.Failed && cause.message == "stopped") {
+                    stopped()
+                } else {
+                    failed()
+                    show(error)
+                }
             }
         }
     }
@@ -394,10 +410,13 @@ fun EditorModel.clearPickMarks(clip: String) {
  * it does not stay cut to what was tapped and no other clip gets the marks.
  */
 internal fun EditorModel.leavePicking() {
+    // Not for marks an Apply under way has: it takes their cut off itself.
     // Undo or a delete may have taken the clip itself.
-    picks.cut?.takeIf { cut -> lanes.any { lane -> lane.clips.any { it.id == cut } } }?.let(::clearPickMarks)
+    picks.cut?.takeIf { it != picks.handed && onTimeline(it) }?.let(::clearPickMarks)
     picks.reset()
 }
+
+private fun EditorModel.onTimeline(clip: String) = lanes.any { lane -> lane.clips.any { it.id == clip } }
 
 /** Add the taps and strokes to Custom removal (`KEEP`) or AI remove (`REMOVE`), and follow them. */
 fun EditorModel.applyPicks(clip: String, target: PickTarget) {
@@ -411,6 +430,7 @@ fun EditorModel.applyPicks(clip: String, target: PickTarget) {
     // Marks made since on another visit are not these.
     val visit = state.visit
     val added = {
+        state.handed = null
         if (state.visit == visit) {
             state.taps.clear()
             state.strokes.clear()
@@ -418,12 +438,27 @@ fun EditorModel.applyPicks(clip: String, target: PickTarget) {
             state.finger = null
         }
     }
+    // The panel closed while this ran and left the cut to it: when it did
+    // not add the marks, or was stopped, the cut is taken off here. It is
+    // no edit when the marks were added, which took the cut off.
+    val leftCut = {
+        if (state.visit != visit && onTimeline(clip)) onceFree { edit { it.clearPickSelection(clip) } }
+    }
     runPicks(
         if (keep) "Remove BG" else "AI remove",
         clip,
         if (keep) PickFeature.CUSTOM_REMOVAL else PickFeature.AI_REMOVE,
         done = added,
-        stopped = added,
+        stopped = {
+            added()
+            leftCut()
+        },
+        // Marks made on another visit while the models came in are not these.
+        begun = { if (state.visit == visit) state.handed = clip },
+        failed = {
+            state.handed = null
+            leftCut()
+        },
     ) { editor, progress -> editor.addPick(clip, at, target, taps, strokes, progress) }
 }
 
@@ -478,9 +513,12 @@ fun EditorModel.findTrackPart(item: String, part: BodyPart) {
         pause()
         val at = playheadUs
         val state = picks
+        val visit = state.visit
         state.finding = true
         picksScope.launch {
             val result = withContext(Dispatchers.Default) { runCatching { editor.findTrackPart(item, at, part) } }
+            // The panel closed while it was looked for: the next tool gets no box.
+            if (state.visit != visit) return@launch
             state.finding = false
             result.onSuccess { rect ->
                 if (rect == null) {
@@ -494,17 +532,28 @@ fun EditorModel.findTrackPart(item: String, part: BodyPart) {
     }
 }
 
+/** A tap on the preview boxes what to follow, once the tracking models are in. */
+fun EditorModel.startTrackTap() {
+    val visit = picks.visit
+    withPickModels(PickFeature.TRACKING) {
+        // The panel closed while the models came in.
+        if (picks.visit == visit) picks.finger = PickFinger.TAP_BOX
+    }
+}
+
 /** Box the object tapped at canvas `point` in the video under `item`. */
 fun EditorModel.tapTrackBox(item: String, point: Offset) {
     val editor = offMain ?: return
     val state = picks
     if (state.finding) return
     val at = playheadUs
+    val visit = state.visit
     state.finding = true
     picksScope.launch {
         val result = withContext(Dispatchers.Default) {
             runCatching { editor.tapTrackBox(item, at, point.x.toDouble(), point.y.toDouble()) }
         }
+        if (state.visit != visit) return@launch
         state.finding = false
         result.onSuccess {
             state.box = it
@@ -518,9 +567,13 @@ fun EditorModel.trackItem(item: String) {
     val state = picks
     val rect = state.box ?: return say("Draw a box around what to follow")
     val at = playheadUs
+    val visit = state.visit
     runPicks("Tracking", item, PickFeature.TRACKING, done = {
-        state.box = null
-        state.finger = null
+        // Ended with another clip being picked on: that one keeps its tool and marks.
+        if (state.visit == visit) {
+            state.box = null
+            state.finger = null
+        }
     }) { editor, progress -> editor.trackItem(item, at, rect, progress) }
 }
 

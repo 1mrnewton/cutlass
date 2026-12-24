@@ -1,8 +1,5 @@
 package com.scytheralpha.cutlass_android
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -51,7 +48,6 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -117,28 +113,29 @@ fun EditorModel.setTemplateMark(clip: String, mark: TemplateMarkKind) =
 @Composable
 fun TemplatePanel(model: EditorModel, clip: String, close: () -> Unit) = key(clip) {
     val view = model.templateView(clip)
-    val context = LocalContext.current
     val focus = LocalFocusManager.current
-    var filling by remember { mutableStateOf<String?>(null) }
     // The words typed and not yet sent, by text. They are sent when their
     // field is left, by the keyboard's Done, a tap elsewhere or the next
     // field, and when the panel goes, by its check, Back or another clip.
+    // Export, Undo and a compound clip's Back do neither, and ask the model
+    // for them first.
     val words = remember { mutableStateMapOf<String, String>() }
     val send = { text: String -> words.remove(text)?.let { model.setTemplateText(clip, text, it) } }
-    DisposableEffect(Unit) { onDispose { words.keys.toList().forEach { send(it) } } }
+    DisposableEffect(model) {
+        val all = { words.keys.toList().forEach { send(it) } }
+        val let = model.holdTyped(all)
+        onDispose {
+            let()
+            all()
+        }
+    }
     // The project's volume comes in after the panel's first frame, and changes with Undo.
     var volume by remember { mutableDoubleStateOf(view?.musicVolume ?: 1.0) }
     LaunchedEffect(view?.musicVolume) { view?.let { volume = it.musicVolume } }
 
-    // A picked file goes on being copied when the panel closes, and counts
-    // as an import, so leaving the project asks first.
-    val placePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        val slot = filling ?: return@rememberLauncherForActivityResult
-        model.takePicked(context, uri) { model.fillTemplateSlot(clip, slot, it) }
-    }
-    val musicPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        model.takePicked(context, uri) { model.setTemplateMusic(clip, it) }
-    }
+    // The editor screen's pickers: they hear the picked file when Android
+    // ended the app behind the picker and this panel is not open again.
+    val pickers = LocalPanelPickers.current ?: rememberPanelPickers(model)
 
     PanelFrame(title = view?.badge ?: "Template", close = close) {
         if (view == null) {
@@ -153,17 +150,13 @@ fun TemplatePanel(model: EditorModel, clip: String, close: () -> Unit) = key(cli
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 view.places.forEachIndexed { index, place ->
-                    PlaceTile(model, clip, place, index, view.flexible) {
-                        filling = place.slotId
-                        placePicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
-                        )
-                    }
+                    PlaceTile(model, clip, place, index, view.flexible) { pickers.templatePlace(clip, place.slotId) }
                 }
             }
             for (text in view.texts) {
-                // Sent words show until the project is read again with them.
-                var shown by remember(text.textId, text.words) { mutableStateOf(text.words) }
+                // Sent words show until the project is read again with them,
+                // or a step is undone or redone, which may take them back.
+                var shown by remember(text.textId, text.words, model.history) { mutableStateOf(text.words) }
                 val typed = words[text.textId] ?: shown
                 OutlinedTextField(
                     value = typed,
@@ -201,7 +194,7 @@ fun TemplatePanel(model: EditorModel, clip: String, close: () -> Unit) = key(cli
                         Modifier
                             .height(30.dp)
                             .background(Palette.white(0.2), RoundedCornerShape(6.dp))
-                            .clickable(role = Role.Button) { musicPicker.launch("audio/*") }
+                            .clickable(role = Role.Button) { pickers.templateMusic(clip) }
                             .padding(horizontal = 10.dp),
                         contentAlignment = Alignment.Center,
                     ) {

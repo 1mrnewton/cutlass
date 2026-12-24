@@ -244,6 +244,7 @@ private fun EditorScreenLaidOut(project: ProjectSummary, open: (CoroutineScope) 
         ActivityResultContracts.GetContent(),
     ) { uri -> importPicked(context, model, listOfNotNull(uri)) }
     val clipPick = rememberClipPickers(model)
+    val panelPickers = rememberPanelPickers(model)
     val pick = { what: Pick ->
         when (what) {
             Pick.OVERLAY -> overlayPicker.launch(
@@ -357,6 +358,9 @@ private fun EditorScreenLaidOut(project: ProjectSummary, open: (CoroutineScope) 
                             .background(Palette.button, CircleShape)
                             .clickable(role = Role.Button, enabled = enabled) {
                                 model.pause()
+                                // Words typed and not sent yet are for the movie: this tap
+                                // does not take the cursor from their field.
+                                model.sendTyped()
                                 // A clip cut only to show what was tapped is not for the movie.
                                 if (model.picks.cut != null) panel = null
                                 exporting = true
@@ -379,7 +383,10 @@ private fun EditorScreenLaidOut(project: ProjectSummary, open: (CoroutineScope) 
                 Transport(
                     model,
                     openGraphs = { panel = Panel.Graphs },
-                    openFullScreen = { fullScreen = true },
+                    openFullScreen = {
+                        model.sendTyped()
+                        fullScreen = true
+                    },
                 )
                 CompoundStrip(model)
                 if (!sideways && !keyboardUp) TimelineGrip(sizer)
@@ -397,6 +404,7 @@ private fun EditorScreenLaidOut(project: ProjectSummary, open: (CoroutineScope) 
                         .background(Palette.strip),
                     openCover = {
                         model.pause()
+                        model.sendTyped()
                         covering = true
                     },
                     addAudio = {
@@ -408,7 +416,10 @@ private fun EditorScreenLaidOut(project: ProjectSummary, open: (CoroutineScope) 
                         panel = Panel.Text(null)
                     },
                 )
-                CompositionLocalProvider(LocalPanelsCovered provides (exporting || fullScreen || covering)) {
+                CompositionLocalProvider(
+                    LocalPanelsCovered provides (exporting || fullScreen || covering),
+                    LocalPanelPickers provides panelPickers,
+                ) {
                     Bottom(
                         model = model,
                         panel = panel,

@@ -1603,6 +1603,24 @@ impl PhoneHost {
         Ok(())
     }
 
+    /// [`Self::import_subtitles`] with the picked file at `path`, read
+    /// here in whichever of the usual ways its letters are stored. One over
+    /// 8 MB is refused unread.
+    pub fn import_subtitle_file(&mut self, path: &Path) -> Result<(), FfiError> {
+        const LARGEST: u64 = 8 * 1024 * 1024;
+        let refused = |reason: String| FfiError::Refused { reason };
+        let unread = |error: std::io::Error| refused(format!("the file did not read: {error}"));
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if std::fs::metadata(path).map_err(unread)?.len() > LARGEST {
+            return Err(refused(format!("{name} is larger than 8 MB")));
+        }
+        let bytes = std::fs::read(path).map_err(unread)?;
+        self.import_subtitles(&name, &cutlass_editor::subtitle_text(&bytes))
+    }
+
     /// Change what `segment_id` says, as one undo step. Blank words are
     /// refused; delete the clip instead.
     pub fn set_text(&mut self, segment_id: &SegmentId, content: &str) -> Result<(), FfiError> {
@@ -3650,6 +3668,56 @@ mod tests {
         host.undo().unwrap();
         host.undo().unwrap();
         assert_eq!(host.text(&title), None);
+    }
+
+    #[test]
+    fn a_picked_subtitle_file_is_read_however_its_letters_are_stored() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let before = host.draft().clone();
+        let srt = "1\n00:00:00,000 --> 00:00:01,000\nCafé déjà vu\n";
+        let latin: Vec<u8> = srt.chars().map(|c| u8::try_from(c).unwrap()).collect();
+        let wide: Vec<u8> = std::iter::once(0xfeff)
+            .chain(srt.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        for (name, bytes) in [
+            ("a.srt", srt.as_bytes()),
+            ("b.srt", &latin),
+            ("c.SRT", &wide),
+        ] {
+            let file = temp.path.join(name);
+            fs::write(&file, bytes).unwrap();
+            host.import_subtitle_file(&file).unwrap();
+            let words: Vec<_> = host
+                .draft()
+                .tracks
+                .iter()
+                .flat_map(|track| &track.segments)
+                .filter_map(|caption| host.text(&caption.id))
+                .map(|text| text.content)
+                .collect();
+            assert_eq!(words, ["Café déjà vu"], "{name}");
+            host.undo().unwrap();
+            assert_eq!(host.draft(), &before);
+        }
+
+        let large = temp.path.join("large.srt");
+        let file = fs::File::create(&large).unwrap();
+        file.set_len(8 * 1024 * 1024 + 1).unwrap();
+        for (file, why) in [
+            (large, "8 MB"),
+            (temp.path.join("gone.srt"), "did not read"),
+            (temp.path.clone(), "did not read"),
+        ] {
+            let error = host.import_subtitle_file(&file).unwrap_err();
+            let FfiError::Refused { reason } = error else {
+                panic!("not refused");
+            };
+            assert!(reason.contains(why), "{reason}");
+        }
+        assert_eq!(host.draft(), &before);
     }
 
     #[test]

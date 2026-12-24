@@ -1153,6 +1153,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_import_sound_of(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_import_subtitle_file(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_import_subtitles(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_is_playing(
@@ -1806,6 +1808,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_import_sound_of(`ptr`: Long,`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_import_subtitle_file(`ptr`: Long,`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_import_subtitles(`ptr`: Long,`fileName`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_is_playing(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -3273,6 +3277,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_import_sound_of() and 0xFFFF) != 5995) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_import_subtitle_file() and 0xFFFF) != 63738) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_import_subtitles() and 0xFFFF) != 5378) {
@@ -5513,6 +5520,13 @@ public interface EditorInterface {
      * library, without its picture. Returns the material id, for `append`.
      */
     fun `importSoundOf`(`path`: kotlin.String): kotlin.String
+    
+    /**
+     * [`Self::import_subtitles`] with the picked file at `path`: Rust
+     * reads it, in UTF-8, UTF-16 or Windows-1252, and refuses one over
+     * 8 MB.
+     */
+    fun `importSubtitleFile`(`path`: kotlin.String)
     
     /**
      * Bring in a subtitle file (SRT or LRC, by the extension of
@@ -7866,6 +7880,25 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
     }
     )
     }
+    
+
+    
+    /**
+     * [`Self::import_subtitles`] with the picked file at `path`: Rust
+     * reads it, in UTF-8, UTF-16 or Windows-1252, and refuses one over
+     * 8 MB.
+     */
+    @Throws(EditorException::class)override fun `importSubtitleFile`(`path`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_import_subtitle_file(
+        it,
+        
+        FfiConverterString.lower(`path`),_status)
+}
+    }
+    
     
 
     

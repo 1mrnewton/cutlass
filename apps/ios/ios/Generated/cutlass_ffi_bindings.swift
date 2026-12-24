@@ -1315,6 +1315,13 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func importSoundOf(path: String) throws  -> String
     
     /**
+     * [`Self::import_subtitles`] with the picked file at `path`: Rust
+     * reads it, in UTF-8, UTF-16 or Windows-1252, and refuses one over
+     * 8 MB.
+     */
+    func importSubtitleFile(path: String) throws 
+    
+    /**
      * Bring in a subtitle file (SRT or LRC, by the extension of
      * `file_name`) whose `text` the phone read, as captions on a new
      * subtitle lane: one undo step.
@@ -3437,6 +3444,20 @@ nonisolated open func importSoundOf(path: String)throws  -> String  {
         FfiConverterString.lower(path),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * [`Self::import_subtitles`] with the picked file at `path`: Rust
+     * reads it, in UTF-8, UTF-16 or Windows-1252, and refuses one over
+     * 8 MB.
+     */
+nonisolated open func importSubtitleFile(path: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_import_subtitle_file(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -25575,6 +25596,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_sound_of() != 5995) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_subtitle_file() != 63738) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_subtitles() != 5378) {

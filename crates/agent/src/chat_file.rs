@@ -94,6 +94,11 @@ pub fn save_chat_of(file: &Path, project: &str, messages: &[Message]) -> std::io
 /// Write `text` to `file`, which on Unix only its owner can then read: the
 /// assistant's conversations and notes say what the user is working on.
 pub fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
+    written_private(file, text).map(|_| ())
+}
+
+/// [`write_private`], handing back the file still open for writing.
+fn written_private(file: &Path, text: &str) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -103,7 +108,8 @@ pub fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
     // no modes, as exFAT, cannot, and the text is still written.
     #[cfg(unix)]
     let _ = out.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600));
-    out.write_all(text.as_bytes())
+    out.write_all(text.as_bytes())?;
+    Ok(out)
 }
 
 /// Put `text` in place of `file`, the only copy of what it holds, in one
@@ -115,8 +121,10 @@ pub fn replace_private(file: &Path, text: &str) -> std::io::Result<()> {
     let mut beside = target.clone().into_os_string();
     beside.push(".part");
     let beside = std::path::PathBuf::from(beside);
-    let written = write_private(&beside, text)
-        .and_then(|()| std::fs::File::open(&beside)?.sync_all())
+    // Flushed through the handle that wrote it: Windows refuses to flush a
+    // file opened only to read, and the notes would never be saved there.
+    let written = written_private(&beside, text)
+        .and_then(|out| out.sync_all())
         .and_then(|()| std::fs::rename(&beside, &target));
     if written.is_err() {
         let _ = std::fs::remove_file(&beside);

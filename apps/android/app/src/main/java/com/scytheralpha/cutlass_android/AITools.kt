@@ -224,8 +224,11 @@ fun EditorModel.sweepVoices() {
     }
 }
 
-/** Download the model asked about, then run the tool that waited. */
-fun EditorModel.acceptAIModel() {
+/** Download the model asked about, then run the tool that waited: after the export, when one has the editor by then. */
+fun EditorModel.acceptAIModel() = acceptAIModel(::downloadAiModel)
+
+/** [acceptAIModel] with the download given, for a test. */
+internal fun EditorModel.acceptAIModel(download: (String, AiModelKind, AiProgress) -> Unit) {
     val ask = aiAsks.remove(this) ?: return
     val then = aiWaiting.remove(this)
     val model = this
@@ -235,10 +238,10 @@ fun EditorModel.acceptAIModel() {
     val listener = AIListener(model, stop)
     val root = Places.root
     aiScope.launch {
-        val result = withContext(Dispatchers.IO) { runCatching { downloadAiModel(root, ask.model, listener) } }
+        val result = withContext(Dispatchers.IO) { runCatching { download(root, ask.model, listener) } }
         aiJobs.remove(model)
         aiStops.remove(model)
-        result.onSuccess { then?.invoke() }.onFailure { error ->
+        result.onSuccess { then?.let(::onceFree) }.onFailure { error ->
             if (stop.get()) say("Download stopped. It goes on from here next time.") else show(error)
         }
     }

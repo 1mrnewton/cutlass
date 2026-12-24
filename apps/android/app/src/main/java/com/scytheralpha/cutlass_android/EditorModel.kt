@@ -726,6 +726,25 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
             speechAfterExport = null
             transcribe(clip)
         }
+        val due = afterExport.toList()
+        afterExport.clear()
+        due.forEach { it() }
+    }
+
+    /** What waits for the export that has the editor to hand it back, in the order it was asked for. */
+    private val afterExport = mutableListOf<() -> Unit>()
+
+    /**
+     * Run `job`, which needs the editor: now, or once the export that has
+     * it ends. A tool's model can finish downloading during one, and its
+     * job then found no editor and was dropped without a word.
+     */
+    internal fun onceFree(job: () -> Unit) {
+        when {
+            closed -> {}
+            exporting -> afterExport += job
+            else -> job()
+        }
     }
 
     // Edits
@@ -2261,6 +2280,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         pause()
         saves.shut()
         speechStop = true
+        afterExport.clear()
         leaveJobs()
         // Rust lets go of the preview's surface before it is destroyed, as
         // [previewGone] does when the surface goes first.

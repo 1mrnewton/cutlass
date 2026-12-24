@@ -184,8 +184,11 @@ private fun EditorModel.listener(stop: AtomicBoolean): JobProgress {
     }
 }
 
-/** Download the models asked about, then do what waited for them. */
-fun EditorModel.acceptPickModels() {
+/** Download the models asked about, then do what waited for them: after the export, when one has the editor by then. */
+fun EditorModel.acceptPickModels() = acceptPickModels(::downloadPickModels)
+
+/** [acceptPickModels] with the download given, for a test. */
+internal fun EditorModel.acceptPickModels(download: (String, PickFeature, JobProgress) -> Unit) {
     val ask = picks.ask ?: return
     picks.ask = null
     if (picks.work != null) return say("${picks.work?.tool} is still working")
@@ -197,11 +200,11 @@ fun EditorModel.acceptPickModels() {
     val root = Places.root
     picksScope.launch {
         val result = withContext(Dispatchers.Default) {
-            runCatching { downloadPickModels(root, ask.feature, progress) }
+            runCatching { download(root, ask.feature, progress) }
         }
         state.work = null
         state.stop = null
-        result.onSuccess { ask.then() }.onFailure {
+        result.onSuccess { onceFree(ask.then) }.onFailure {
             if (stop.get()) say("Download stopped. It goes on from here next time.") else show(it)
         }
     }
@@ -345,7 +348,7 @@ private fun EditorModel.select(clip: String) {
         if (state.cut != clip) {
             // Its marks went while the object was being found: what landed
             // after them comes off too, and nothing is said of a miss.
-            if (result.isSuccess) edit { it.clearPickSelection(clip) }
+            if (result.isSuccess) onceFree { edit { it.clearPickSelection(clip) } }
         } else {
             result.onSuccess {
                 state.lastSelectMs = it.toLong()

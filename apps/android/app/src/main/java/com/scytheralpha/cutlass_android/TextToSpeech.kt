@@ -203,8 +203,11 @@ fun EditorModel.declineVoiceModel() {
     voiceAsks.remove(this)
 }
 
-/** Download the voice model with its voices, then do the job that waited for it. */
-fun EditorModel.acceptVoiceModel() {
+/** Download the voice model with its voices, then do the job that waited for it: after the export, when one has the editor by then. */
+fun EditorModel.acceptVoiceModel() = acceptVoiceModel(::downloadVoiceModel)
+
+/** [acceptVoiceModel] with the download given, for a test. */
+internal fun EditorModel.acceptVoiceModel(download: (String, ULong, VoiceProgress) -> Unit) {
     val ask = voiceAsks.remove(this) ?: return
     val model = this
     val stop = AtomicBoolean(false)
@@ -213,11 +216,11 @@ fun EditorModel.acceptVoiceModel() {
     val listener = listener(model, stop)
     voiceScope.launch {
         val result = withContext(Dispatchers.IO) {
-            runCatching { downloadVoiceModel(Places.root, Places.memory, listener) }
+            runCatching { download(Places.root, Places.memory, listener) }
         }
         voiceJobs.remove(model)
         voiceStops.remove(model)
-        result.onSuccess { runVoice(ask.job) }.onFailure { error ->
+        result.onSuccess { onceFree { runVoice(ask.job) } }.onFailure { error ->
             if (stop.get()) say("Download stopped. It goes on from here next time.") else show(error)
         }
     }

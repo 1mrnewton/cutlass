@@ -3109,6 +3109,94 @@ mod tests {
         assert_eq!(rows(&middle, 16, 1, 16), picture);
     }
 
+    /// The bars after `set_letterbox` on a clip whose color keys a drawn
+    /// background hid: the color asked for, or the project's when cleared,
+    /// not the keys.
+    #[test]
+    fn a_letterbox_color_set_over_a_drawn_background_draws_without_its_hidden_keys() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../engine/fixtures/pattern.png");
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 16;
+        draft.canvas_config.height = 18;
+        draft.canvas_config.background = Some("#102030".to_owned());
+        let mut video = MaterialVideo::new("still");
+        video.path = path.display().to_string();
+        draft.materials.videos.push(video);
+        let mut segment = Segment::new("still", "still", TimeRange::new(0, 1_000_000));
+        segment.source_range = Some(TimeRange::new(0, 1_000_000));
+        draft.tracks[0].segments.push(segment);
+        let [r, g, b] = cutlass_model::CANVAS_COLOR_KEYS;
+        let letterbox = |color: &str| cutlass_session::Request::SetLetterbox {
+            segment_id: "still".into(),
+            color: color.to_owned(),
+            canvas_id: "bars".into(),
+        };
+        let key = |offset: i64, rgb: [f64; 3]| cutlass_session::Request::KeyValues {
+            segment_id: "still".into(),
+            offset: Micros(offset),
+            values: [r, g, b]
+                .iter()
+                .map(|&name| name.to_owned())
+                .zip(rgb)
+                .collect(),
+        };
+        let drawn = cutlass_session::Request::SetLetterboxPattern {
+            segment_id: "still".into(),
+            pattern: Some(cutlass_model::CanvasPattern {
+                colors: vec!["#123456".to_owned()],
+                ..cutlass_model::CanvasPattern::default()
+            }),
+            canvas_id: "bars".into(),
+        };
+        let top = |draft: &Draft, time: i64| {
+            let mut device = SoftwareDevice::new();
+            let media = stills();
+            let mut clips = OpenClips::new();
+            let rgba = frame(
+                &Snapshot::new(draft),
+                Micros(time),
+                &mut device,
+                &media,
+                &mut clips,
+                0,
+            )
+            .expect("frame")
+            .rgba;
+            row(&rgba, 16, 0).to_vec()
+        };
+        let project = top(&draft, 500_000);
+        assert_eq!(project, [0x10, 0x20, 0x30, 255].repeat(16));
+
+        let mut session = cutlass_session::Session::open(draft);
+        session
+            .apply(
+                0,
+                &[
+                    letterbox("#FF0000"),
+                    key(0, [1.0, 0.0, 0.0]),
+                    key(1_000_000, [0.0, 0.0, 1.0]),
+                ],
+            )
+            .expect("keyed");
+        assert_eq!(top(session.draft(), 500_000), [128, 0, 128, 255].repeat(16));
+        session.apply(1, &[drawn]).expect("drawn");
+        let hidden = session.draft().clone();
+        assert_eq!(top(&hidden, 500_000), [0x12, 0x34, 0x56, 255].repeat(16));
+
+        session.apply(2, &[letterbox("#00FF00")]).expect("color");
+        for time in [0, 500_000, 999_000] {
+            assert_eq!(top(session.draft(), time), [0, 255, 0, 255].repeat(16));
+        }
+        session.undo().expect("undo");
+        assert_eq!(session.draft(), &hidden);
+        session
+            .apply(session.revision(), &[letterbox("")])
+            .expect("cleared");
+        for time in [0, 500_000, 999_000] {
+            assert_eq!(top(session.draft(), time), project);
+        }
+    }
+
     #[test]
     fn a_compound_over_an_image_canvas_stays_layers_for_the_gpu() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../engine/fixtures/pattern.png");

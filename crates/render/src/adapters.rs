@@ -28,6 +28,17 @@ pub fn hold_adapters(adapters: &[wgpu::Adapter]) {
     }
 }
 
+/// Hold every adapter `instance` lists on `backends`, as [`hold_adapters`]
+/// holds a list it is given, unless one is held already. For a device
+/// opened without a window: wgpu lists every adapter to choose one, and
+/// closes the others at once, while another thread's renderer may be
+/// compiling.
+pub(crate) fn hold_listed(instance: &wgpu::Instance, backends: wgpu::Backends) {
+    if cfg!(target_os = "windows") {
+        HELD.get_or_init(|| pollster::block_on(instance.enumerate_adapters(backends)));
+    }
+}
+
 /// Whether [`hold_adapters`] holds a list.
 #[must_use]
 pub fn adapters_held() -> bool {

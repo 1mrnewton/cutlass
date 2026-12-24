@@ -426,10 +426,12 @@ impl Renderer {
 
     /// A renderer on its own device, for export and tests.
     pub fn headless() -> Result<Self, RenderError> {
+        let backends = backends(wgpu::Backends::from_env());
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: backends(wgpu::Backends::from_env()),
+            backends,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
+        adapters::hold_listed(&instance, backends);
         let adapter =
             pollster::block_on(
                 instance.request_adapter(&wgpu::RequestAdapterOptions {

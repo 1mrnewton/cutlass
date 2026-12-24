@@ -1,5 +1,6 @@
 //! Shared controls. A panel uses these instead of picking a color or drawing an icon.
 
+use cutlass_i18n::t;
 use egui::{Align2, CornerRadius, FontId, Rect, RichText, Sense, TextEdit, Ui, Vec2};
 
 use crate::tokens;
@@ -35,9 +36,9 @@ pub fn toolbar_button(ui: &mut Ui, label: &str) -> egui::Response {
 
 pub fn export_button(ui: &mut Ui) -> egui::Response {
     ui.add(
-        ui::Button::primary("Export")
+        ui::Button::primary(t!("common-export"))
             .min_size(Vec2::new(72.0, 26.0))
-            .tip("Export"),
+            .tip(t!("common-export")),
     )
 }
 
@@ -47,10 +48,10 @@ pub fn field(ui: &mut Ui, text: &mut String) -> egui::Response {
 
 pub fn lane_header(ui: &mut Ui, flags: HeaderFlags) -> HeaderPress {
     ui.horizontal(|ui| HeaderPress {
-        mute: mark(ui, "Mute", flags.mute),
-        hide: mark(ui, "Hide", flags.hide),
-        lock: mark(ui, "Lock", flags.lock),
-        solo: mark(ui, "Solo", flags.solo),
+        mute: mark(ui, t!("common-mute"), flags.mute),
+        hide: mark(ui, t!("common-hide"), flags.hide),
+        lock: mark(ui, t!("common-lock"), flags.lock),
+        solo: mark(ui, t!("common-solo"), flags.solo),
     })
     .inner
 }
@@ -65,6 +66,7 @@ fn mark(ui: &mut Ui, label: &str, on: bool) -> bool {
 type Site = &'static std::panic::Location<'static>;
 
 /// Where the frame that last drew a dialog is kept.
+// i18n: not shown: the key the frame is kept under.
 const DIALOG_DRAWN: &str = "dialog drawn";
 
 /// Whether a dialog or sheet has been drawn so far in this frame. The scrim
@@ -76,6 +78,7 @@ pub fn dialog_drawn(ctx: &egui::Context) -> bool {
 }
 
 /// Where the top of the job strips, and the frame that drew them, is kept.
+// i18n: not shown: the key the place is kept under.
 const STRIP_TOP: &str = "job strip top";
 /// The space kept between a sheet's foot and the job strips under it.
 const STRIP_GAP: f32 = 8.0;
@@ -181,7 +184,7 @@ pub fn dialog_sized<R>(
                 ui.painter()
                     .circle_filled(close.center(), 6.0, tokens::CLOSE);
                 let close_response = ui.allocate_rect(close, Sense::click());
-                named(&close_response, "Close");
+                named(&close_response, t!("common-close"));
                 closed = close_response.clicked();
                 let body_height = if height.is_some() {
                     // The pages start close under the head, and stop the
@@ -333,8 +336,8 @@ pub fn sheet_with_foot<R>(
                 );
                 let close_response = ui
                     .allocate_rect(close, Sense::click())
-                    .on_hover_text("Close");
-                named(&close_response, "Close");
+                    .on_hover_text(t!("common-close"));
+                named(&close_response, t!("common-close"));
                 ui.painter()
                     .circle_filled(close.center(), 7.0, tokens::CLOSE);
                 if close_response.hovered() {
@@ -409,7 +412,7 @@ pub fn sheet_with_foot<R>(
                     save.left_top() - Vec2::new(88.0, 0.0),
                     Vec2::new(80.0, 34.0),
                 );
-                if quiet_button(ui, cancel, "Cancel").clicked() {
+                if quiet_button(ui, cancel, t!("common-cancel")).clicked() {
                     end = SheetEnd::Cancel;
                 }
                 let used = under.bottom() - rect.top();

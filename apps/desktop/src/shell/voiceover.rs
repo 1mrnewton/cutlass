@@ -495,7 +495,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
-    /// Half a second of silence as a sound file.
+    /// Half a second of silence as a sound file, for the Mac's test below.
+    #[cfg(target_os = "macos")]
     fn write_quiet(path: &std::path::Path) {
         let data = 8_000_u32;
         let mut bytes = Vec::new();

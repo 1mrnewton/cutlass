@@ -90,8 +90,9 @@ struct TemplatePage: View {
         .task { cover = await ProjectPictures.picture(of: template.path) }
         .onChange(of: ready) { _, ready in if ready { play() } }
         .onChange(of: model.isPlaying) { _, playing in
-            // It stopped by itself at the end.
-            if !playing, repeats, model.playheadUs >= model.durationUs { model.play() }
+            // It stopped by itself at the end. The screen stays on for the
+            // first time through only, so a phone put down still locks.
+            if !playing, repeats, model.playheadUs >= model.durationUs { model.play(awake: false) }
         }
         .onDisappear(perform: hold)
         .onChange(of: scenePhase) { _, phase in

@@ -534,11 +534,13 @@ final class EditorModel {
     ///
     /// The screen stays on meanwhile. iOS does that for its own video
     /// player only, and a project watched with no touch would dim and lock.
-    func play() {
+    /// Not with `awake` off: play that starts over by itself has no end, and
+    /// would keep a phone that was put down lit until its battery is empty.
+    func play(awake: Bool = true) {
         guard let editor, durationUs > 0 else { return }
         stopCoast()
         isPlaying = true
-        StayAwake.keep(job("play"), true)
+        if awake { StayAwake.keep(job("play"), true) }
         soundWatch = SoundWatch { [weak self] in self?.pause() }
         playback = Task.detached(priority: .userInitiated) { [weak self] in
             try? AVAudioSession.sharedInstance().setActive(true)

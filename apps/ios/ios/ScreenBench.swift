@@ -60,6 +60,8 @@ import UIKit
 ///   model go, and what is on screen is drawn again after.
 /// - `taps`: play tapped again right after a pause plays, and a pause right
 ///   after play leaves nothing playing.
+/// - `loops`: a template's page plays over and over, and keeps the screen on
+///   for the first time through only, and again after a tap on Play.
 /// - `words`: words typed into a template's text are in the project once the
 ///   app has left the screen, with the field still open, and once Export
 ///   is tapped; after Done the timeline's field never says older words. It prints `BENCH
@@ -266,6 +268,7 @@ enum ScreenBench {
             case "memory": await memory(model)
             case "missing": await missing(hands)
             case "taps": await taps(model)
+            case "loops": await loops(model)
             case "unsaved": await unsaved(hands, says: "Photos did not take the movie")
             case "noaccess": await unsaved(hands, says: "Photos access is off")
             case "refused": await refused(model)
@@ -338,6 +341,52 @@ enum ScreenBench {
             if (try? await model.answer { try $0.isPlaying() }) != false { on += 1 }
         }
         expect(on == 0, "a pause right after play: \(on) of 30 still playing")
+    }
+
+    /// The page of a template of the test project, left alone for more than
+    /// two times through.
+    private static func loops(_ model: EditorModel) async {
+        let saved = try? await model.answer { editor in
+            try editor.setAllReplaceable(on: true)
+            return try editor.saveTemplate(name: "Bench loops", coverUs: 0, sound: true, flexible: true)
+        }
+        defer { if let saved { try? deleteTemplate(root: Places.root, template: saved) } }
+        guard let template = listTemplates(root: Places.root).first(where: { $0.path == saved }),
+              var shown = top?.window.rootViewController
+        else { return expect(false, "a template") }
+        while let next = shown.presentedViewController { shown = next }
+        expect(!StayAwake.wanted, "nothing keeps the screen on before")
+        shown.present(
+            UIHostingController(rootView: NavigationStack {
+                TemplatePage(template: template, onOpen: { _, _ in }, delete: {})
+            }), animated: false)
+        let player = { find { ["Play", "Pause"].contains($0.accessibilityLabel) } }
+        let playing = { player()?.accessibilityLabel == "Pause" }
+        for _ in 0..<100 where !playing() { await nap(0.1) }
+        let once = Double(model.durationUs) / 1_000_000
+        say("one time through is \(once) s")
+        await nap(once / 2)
+        expect(playing() && StayAwake.wanted, "the first time through keeps the screen on")
+        await nap(once * 0.8)
+        var (looks, plays, held) = (0, 0, 0)
+        for _ in 0..<Int(once * 1.5 / 0.1) {
+            looks += 1
+            if playing() { plays += 1 }
+            if StayAwake.wanted { held += 1 }
+            await nap(0.1)
+        }
+        expect(plays * 10 > looks * 9, "it plays on after that: \(plays) of \(looks) looks")
+        expect(held == 0, "and the phone may lock: the screen was kept on in \(held) of \(looks) looks")
+        await picture("loops")
+        _ = player()?.accessibilityActivate()
+        await nap(0.5)
+        expect(!playing() && !StayAwake.wanted, "a tap pauses it")
+        _ = player()?.accessibilityActivate()
+        await nap(0.5)
+        expect(playing() && StayAwake.wanted, "played by hand, it keeps the screen on again")
+        shown.dismiss(animated: false)
+        await nap(1)
+        expect(!StayAwake.wanted, "and not once the page is left")
     }
 
     // MARK: The panels' values

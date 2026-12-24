@@ -11,14 +11,14 @@
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use cutlass_download::{
     Checksum, DownloadError, Downloader, Fetcher, Head, Http, Job, JobId, Priority, Progress,
-    Transport,
+    Transport, piece_map_path,
 };
 
 const SERVING: usize = 0;
@@ -200,17 +200,41 @@ fn answer(stream: TcpStream, line: &Line) {
     }
 }
 
-/// A file behind a line that is gone for `shut_for` once `shut_after` bytes
-/// are out: every request is then refused at once, in the words of a closed
-/// port.
+/// What a test hears of a [`Gone`] line, and tells it.
+#[derive(Clone, Default)]
+struct Told {
+    /// How many requests were refused.
+    refused: Arc<AtomicUsize>,
+    /// Set by the test: the line is there again.
+    back: Arc<AtomicBool>,
+}
+
+/// A file behind a line that goes once `shut_after` bytes are out, for
+/// `shut_for` or until the test says it is back: every request is then
+/// refused at once, in the words of a closed port.
 struct Gone {
     body: Vec<u8>,
     shut_after: u64,
-    shut_for: Duration,
+    shut_for: Option<Duration>,
     out: AtomicU64,
     /// When the line went, once it has.
     since: Mutex<Option<Instant>>,
-    refused: Arc<AtomicUsize>,
+    told: Told,
+}
+
+impl Gone {
+    fn new(body: &[u8], shut_after: u64, shut_for: Option<Duration>) -> (Self, Told) {
+        let told = Told::default();
+        let line = Self {
+            body: body.to_vec(),
+            shut_after,
+            shut_for,
+            out: AtomicU64::new(0),
+            since: Mutex::new(None),
+            told: told.clone(),
+        };
+        (line, told)
+    }
 }
 
 impl Transport for Gone {
@@ -232,10 +256,13 @@ impl Transport for Gone {
             if since.is_none() && self.out.load(Ordering::SeqCst) >= self.shut_after {
                 *since = Some(Instant::now());
             }
-            since.is_some_and(|since| since.elapsed() < self.shut_for)
+            since.is_some_and(|since| {
+                !self.told.back.load(Ordering::SeqCst)
+                    && self.shut_for.is_none_or(|long| since.elapsed() < long)
+            })
         };
         if gone {
-            self.refused.fetch_add(1, Ordering::SeqCst);
+            self.told.refused.fetch_add(1, Ordering::SeqCst);
             return Err(format!("{url}: io: Connection refused"));
         }
         let (start, end) = range.unwrap_or((0, self.body.len() as u64));
@@ -327,20 +354,12 @@ fn a_port_shut_for_a_second_in_the_middle_of_a_file_does_not_end_the_download() 
 #[test]
 fn a_line_that_refuses_at_once_for_a_second_does_not_end_the_download() {
     let bytes = body(1_000_000);
-    let refused = Arc::new(AtomicUsize::new(0));
-    let line = Gone {
-        body: bytes.clone(),
-        shut_after: 400_000,
-        shut_for: Duration::from_secs(1),
-        out: AtomicU64::new(0),
-        since: Mutex::new(None),
-        refused: Arc::clone(&refused),
-    };
+    let (line, told) = Gone::new(&bytes, 400_000, Some(Duration::from_secs(1)));
     let temp = Temp::new("refused");
     let (mut fetcher, id) = start(line, "http://host/file.bin", &temp, &bytes);
     let ended = left_alone(&mut fetcher, id);
     assert!(
-        refused.load(Ordering::SeqCst) > 0,
+        told.refused.load(Ordering::SeqCst) > 0,
         "the line was never gone"
     );
     assert_eq!(
@@ -350,4 +369,51 @@ fn a_line_that_refuses_at_once_for_a_second_does_not_end_the_download() {
         }
     );
     assert_eq!(std::fs::read(temp.0.join("file.bin")).expect("read"), bytes);
+}
+
+#[test]
+fn a_pause_is_not_held_up_by_the_wait_between_tries_and_keeps_the_partial() {
+    let bytes = body(1_000_000);
+    let (line, told) = Gone::new(&bytes, 400_000, None);
+    let temp = Temp::new("pause");
+    let destination = temp.0.join("file.bin");
+    let (mut fetcher, id) = start(line, "http://host/file.bin", &temp, &bytes);
+    // Three tries on each of the four connections: all four are now in the
+    // wait before the fourth, which is a second long.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while told.refused.load(Ordering::SeqCst) < 12 {
+        assert!(Instant::now() < deadline, "the line never went");
+        assert!(
+            matches!(fetcher.progress(id), Ok(Progress::Partial { .. })),
+            "the download gave up or ended"
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
+    let asked = Instant::now();
+    fetcher.pause(id).expect("pause");
+    let took = asked.elapsed();
+    assert!(took < Duration::from_millis(500), "the pause took {took:?}");
+    let Progress::Paused { bytes_written } = fetcher.progress(id).expect("progress") else {
+        panic!("not paused");
+    };
+    assert!(
+        (400_000..1_000_000).contains(&bytes_written),
+        "{bytes_written}"
+    );
+    assert!(destination.exists() && piece_map_path(&destination).exists());
+    assert_eq!(
+        told.refused.load(Ordering::SeqCst),
+        12,
+        "tried while paused"
+    );
+
+    told.back.store(true, Ordering::SeqCst);
+    fetcher.resume(id).expect("resume");
+    assert_eq!(
+        left_alone(&mut fetcher, id).expect("progress"),
+        Progress::Finished {
+            bytes_written: 1_000_000
+        }
+    );
+    assert_eq!(std::fs::read(&destination).expect("read"), bytes);
 }

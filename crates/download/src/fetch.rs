@@ -10,14 +10,27 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use crate::bounded::Bounded;
 use crate::{
     Checksum, DownloadError, Downloader, Job, JobId, Priority, Progress, Transport, hash_file,
 };
 
-/// How many times one piece is tried before the transfer fails.
-const TRIES: usize = 3;
+/// How long one piece waits before each try after its first, so it is tried
+/// five times before the transfer fails. A line that is back within 3.75
+/// seconds costs the wait and nothing else. With no wait every try failed
+/// in the moment the line went, and a connection refused for a tenth of a
+/// second ended a whole download.
+const WAITS: [Duration; 4] = [
+    Duration::from_millis(250),
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+];
+
+/// How often a wait between tries looks whether the transfer was stopped.
+const LOOK: Duration = Duration::from_millis(20);
 
 /// The piece map's first line, so an older or foreign file is not trusted.
 const MAP_MAGIC: &str = "cutlass pieces 1";
@@ -440,7 +453,25 @@ fn attempt<T: Transport>(
     }
 }
 
-/// One connection: take a missing piece, fetch it, write it, mark it.
+/// Wait `long`, or until the transfer is stopped: `false` when it was. The
+/// stop flag is looked at every [`LOOK`], so a wait holds up neither a
+/// pause nor a failure on another connection.
+fn rest(shared: &Shared, long: Duration) -> bool {
+    let until = Instant::now() + long;
+    loop {
+        if shared.stop.load(Ordering::SeqCst) {
+            return false;
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return true;
+        }
+        thread::sleep(left.min(LOOK));
+    }
+}
+
+/// One connection: take a missing piece, fetch it, write it, mark it. A
+/// piece that does not come is tried again after each of [`WAITS`].
 fn connection<T: Transport>(
     transport: &T,
     job: &Job,
@@ -463,7 +494,10 @@ fn connection<T: Transport>(
             .span(index);
         let mut last = String::new();
         let mut fetched = false;
-        for _ in 0..TRIES {
+        for wait in std::iter::once(Duration::ZERO).chain(WAITS) {
+            if !rest(shared, wait) {
+                return;
+            }
             let mut bytes = Vec::with_capacity(usize::try_from(end - start).unwrap_or(0));
             let result = transport.get(&job.url, Some((start, end)), &mut |chunk| {
                 bytes.extend_from_slice(chunk);

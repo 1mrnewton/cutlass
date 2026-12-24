@@ -457,7 +457,10 @@ mod tests {
         // the last still wanted, it and its room to spare are what is asked.
         let last = &files[7..];
         assert!(super::no_room_for(last, None, &models, Some(2_273_974_399)).is_some());
-        assert_eq!(super::no_room_for(last, None, &models, Some(2_273_974_400)), None);
+        assert_eq!(
+            super::no_room_for(last, None, &models, Some(2_273_974_400)),
+            None
+        );
     }
 
     /// A model let in with just enough room keeps coming in: each later

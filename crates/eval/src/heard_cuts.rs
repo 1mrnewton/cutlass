@@ -9,7 +9,9 @@
 use std::path::{Path, PathBuf};
 
 use cutlass_engine::ClipPcm;
-use cutlass_model::{Draft, Micros, SegmentId, TimeRange};
+use cutlass_model::{
+    Draft, MaterialAudioFade, MaterialId, Micros, Segment, SegmentId, TimeRange, Track, TrackType,
+};
 
 use super::tests::{ask_at, audio_draft, mixed_in_windows, temp, write_tone_at};
 
@@ -124,4 +126,318 @@ fn a_sound_at_another_rate_split_at_22_places_is_the_uncut_sound() {
         }
         let _ = std::fs::remove_file(&path);
     }
+}
+
+/// A player started in the middle of a piece, between two samples or on
+/// one, plays what it would have reached from the start.
+#[test]
+fn a_split_sound_played_from_the_middle_is_the_uncut_sound_from_there() {
+    let (path, uncut) = rich_sound("cut-seek", 44_100, LENGTH);
+    let split = split_at(&uncut, &CUTS);
+    let all = mixed_in_windows(&uncut, 0, LENGTH, 20_000);
+    for from in [700_011, 1_250_000, 1_600_500, 1_999_990] {
+        let whole = mixed_in_windows(&uncut, from, LENGTH, 20_000);
+        let pieces = mixed_in_windows(&split, from, LENGTH, 20_000);
+        assert_same(&whole, &pieces, &format!("from {from}"));
+    }
+    // 1.25 s is sample 60,000: the run from there is the rest of the run
+    // from the start.
+    let rest = mixed_in_windows(&split, 1_250_000, LENGTH, 33_367);
+    assert_same(&all[60_000..], &rest, "the rest of the whole run");
+    let _ = std::fs::remove_file(&path);
+}
+
+/// A reversed clip's pieces meet as well, and it plays what a file holding
+/// the frames last first plays forward.
+#[test]
+fn a_reversed_sound_at_another_rate_split_is_the_uncut_one_and_the_file_backward() {
+    let rate = 44_100;
+    let frames = frames_of(rate, LENGTH);
+    let path = temp("cut-reverse");
+    write_tone_at(&path, &frames, rate);
+    let mut uncut = playing(&path, LENGTH);
+    uncut.tracks[0].segments[0].reverse = true;
+    let split = split_at(&uncut, &CUTS);
+    let preview = mixed_in_windows(&uncut, 0, LENGTH, 20_000);
+    for edges in WINDOWS {
+        let whole = mixed_in_windows(&uncut, 0, LENGTH, edges);
+        let pieces = mixed_in_windows(&split, 0, LENGTH, edges);
+        assert_same(&whole, &pieces, &format!("backward in windows of {edges}"));
+        assert_same(
+            &preview,
+            &whole,
+            &format!("backward, {edges} against 20000"),
+        );
+    }
+    let from = mixed_in_windows(&split, 900_011, LENGTH, 20_000);
+    let from_uncut = mixed_in_windows(&uncut, 900_011, LENGTH, 20_000);
+    assert_same(&from_uncut, &from, "backward from the middle");
+
+    // The same frames last first, played forward: the clip's frames follow
+    // the tenth of a second that was past its end.
+    let turned: Vec<i16> = frames.iter().rev().copied().collect();
+    let turned_path = temp("cut-reverse-turned");
+    write_tone_at(&turned_path, &turned, rate);
+    let mut forward = playing(&turned_path, LENGTH);
+    forward.materials.audios[0].duration = Micros(LENGTH + 100_000);
+    forward.tracks[0].segments[0].source_range = Some(TimeRange::new(100_000, LENGTH));
+    let forward = mixed_in_windows(&forward, 0, LENGTH, 20_000);
+    let (sample, off) = furthest(&forward, &preview);
+    assert!(off < 2.0e-6, "sample {sample} is {off} off the turned file");
+
+    // A file that ends where the clip does has nothing past its last
+    // frame for the first samples heard: the pieces still meet.
+    let short: Vec<i16> = frames[..frames.len() - rate as usize / 10].to_vec();
+    let short_path = temp("cut-reverse-short");
+    write_tone_at(&short_path, &short, rate);
+    let mut uncut = playing(&short_path, LENGTH);
+    uncut.tracks[0].segments[0].reverse = true;
+    let split = split_at(&uncut, &CUTS);
+    let whole = mixed_in_windows(&uncut, 0, LENGTH, 33_367);
+    let pieces = mixed_in_windows(&split, 0, LENGTH, 33_367);
+    assert_same(&whole, &pieces, "backward to the file's end");
+    assert!(whole.iter().all(|sample| sample.is_finite()));
+    // Away from the first samples it is the longer file's sound.
+    assert_same(&preview[200..], &whole[200..], "the shorter file");
+    for path in [path, turned_path, short_path] {
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+/// A speed the pitch follows is one resample too, and its pieces meet.
+/// Not bit for bit: where a sample reads on a whole frame, a rounding in
+/// the sum of steps decides whether the filter's last tap is in, which
+/// moves the sample by up to 0.00001. The uncut clip differs as much from
+/// one length of window to another, and did before.
+///
+/// At 0.75x and 1.3x a piece's place in the file is not a whole
+/// microsecond, and a split rounds it: the piece goes on from where the
+/// one before stopped, not from its own rounded place. Before, the pieces
+/// were 0.28 off the uncut sound and more at every one of these speeds.
+#[test]
+fn a_split_sound_at_a_speed_its_pitch_follows_is_the_uncut_sound() {
+    for (speed, target) in [(2.0, 1_100_000_i64), (0.75, 2_200_000), (1.3, 1_600_000)] {
+        let source = (target as f64 * speed) as i64;
+        let (path, mut uncut) = rich_sound("cut-speed", 44_100, source);
+        uncut.duration = Micros(target);
+        {
+            let segment = &mut uncut.tracks[0].segments[0];
+            segment.target = TimeRange::new(0, target);
+            segment.speed = speed;
+            segment.is_tone_modify = true;
+        }
+        let cuts: Vec<i64> = CUTS.iter().copied().filter(|cut| *cut < target).collect();
+        for reverse in [false, true] {
+            uncut.tracks[0].segments[0].reverse = reverse;
+            let split = split_at(&uncut, &cuts);
+            for edges in WINDOWS {
+                let whole = mixed_in_windows(&uncut, 0, target, edges);
+                let pieces = mixed_in_windows(&split, 0, target, edges);
+                let (sample, off) = furthest(&whole, &pieces);
+                assert!(
+                    off < 2.0e-5,
+                    "{speed}x, backward {reverse}, windows of {edges}: sample {sample} is {off} off",
+                );
+            }
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+/// Fades are laid over the resampled sound: each piece's fade is the gain
+/// it gives a steady level, on the samples the unfaded pieces have.
+#[test]
+fn a_fade_on_each_piece_is_its_gain_on_the_uncut_sound() {
+    let (path, uncut) = rich_sound("cut-fade", 44_100, LENGTH);
+    let level_path = temp("cut-fade-level");
+    write_tone_at(&level_path, &vec![16_000; 48_000 * 23 / 10], 48_000);
+    let faded = |draft: &Draft| {
+        let mut draft = split_at(draft, &CUTS);
+        for segment in &mut draft.tracks[0].segments {
+            segment.extra_material_refs.push(MaterialId::new("fade"));
+        }
+        draft.materials.audio_fades.push(MaterialAudioFade {
+            id: MaterialId::new("fade"),
+            fade_type: 2,
+            fade_in_duration: Micros(30_000),
+            fade_out_duration: Micros(50_000),
+            ..MaterialAudioFade::default()
+        });
+        draft
+    };
+    for edges in WINDOWS {
+        let plain = mixed_in_windows(&uncut, 0, LENGTH, edges);
+        let heard = mixed_in_windows(&faded(&uncut), 0, LENGTH, edges);
+        let level = mixed_in_windows(&faded(&playing(&level_path, LENGTH)), 0, LENGTH, edges);
+        assert!(level.contains(&0.0));
+        let full = 16_000.0 / 32_767.0;
+        let mut worst = 0.0_f32;
+        for ((heard, plain), level) in heard.iter().zip(&plain).zip(&level) {
+            worst = worst.max((heard - plain * (level / full)).abs());
+        }
+        assert!(
+            worst < 1.0e-6,
+            "windows of {edges}: {worst} off the faded sound"
+        );
+    }
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&level_path);
+}
+
+/// The file's own first and last frames have nothing before or after
+/// them, and a clip that asks for more than the file holds is silent
+/// once the filter has left the file's last frames, 40 samples on.
+#[test]
+fn a_split_sound_that_fills_its_file_and_one_that_runs_past_it() {
+    let rate = 44_100_u32;
+    let all = frames_of(rate, 1_000_000);
+    let path = temp("cut-ends");
+    write_tone_at(&path, &all[..rate as usize], rate);
+    let uncut = playing(&path, 1_000_000);
+    let split = split_at(&uncut, &[1_000, 333_334, 999_000]);
+    for edges in WINDOWS {
+        let whole = mixed_in_windows(&uncut, 0, 1_000_000, edges);
+        let pieces = mixed_in_windows(&split, 0, 1_000_000, edges);
+        assert_same(&whole, &pieces, &format!("the whole file, {edges}"));
+        assert!(whole.iter().all(|sample| sample.is_finite()));
+        // The file's first frame is its first sample, as it is.
+        assert_eq!(whole[0], f32::from(all[0]) / 32_767.0);
+        assert!(whole[47_990..].iter().any(|sample| sample.abs() > 0.01));
+    }
+    // A clip of two seconds on that one second of sound plays the sound,
+    // and where the file has ended it is silent or not there to mix.
+    let long = playing(&path, 2_000_000);
+    let whole = mixed_in_windows(&uncut, 0, 1_000_000, 20_000);
+    let pieces = split_at(&long, &[500_000, 1_500_000]);
+    let mixed = mixed_in_windows(&pieces, 0, 1_100_000, 20_000);
+    assert_same(&whole[..47_960], &mixed[..47_960], "up to the file's end");
+    assert!(mixed[48_040..].iter().all(|sample| *sample == 0.0));
+    let ClipPcm::Timed(across) = ask_at(&long, 990_000, 960) else {
+        panic!("the window across the file's end is not resampled");
+    };
+    let across = across.as_f32().expect("f32");
+    assert_eq!(across.len(), 960);
+    // A player started here plays what the run from the start does.
+    assert_eq!(across[..], mixed[47_520..48_480]);
+    for time in [1_000_000, 1_500_000, 1_999_000] {
+        match ask_at(&long, time, 480) {
+            ClipPcm::Timed(pcm) | ClipPcm::Ready(pcm) => {
+                let samples = pcm.as_f32().expect("f32");
+                assert!(samples[40..].iter().all(|sample| *sample == 0.0));
+            }
+            ClipPcm::Missing => {}
+        }
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
+fn write_stereo(path: &Path, frames: &[[i16; 2]], rate: u32) {
+    let payload: Vec<u8> = frames
+        .iter()
+        .flatten()
+        .flat_map(|sample| sample.to_le_bytes())
+        .collect();
+    let data_bytes = u32::try_from(payload.len()).expect("size");
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16_u32.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes());
+    bytes.extend_from_slice(&2_u16.to_le_bytes());
+    bytes.extend_from_slice(&rate.to_le_bytes());
+    bytes.extend_from_slice(&(rate * 4).to_le_bytes());
+    bytes.extend_from_slice(&4_u16.to_le_bytes());
+    bytes.extend_from_slice(&16_u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_bytes.to_le_bytes());
+    bytes.extend_from_slice(&payload);
+    std::fs::write(path, bytes).expect("wav");
+}
+
+/// Both sides of a stereo sound meet at each cut, each side its own.
+#[test]
+fn a_split_stereo_sound_at_another_rate_is_the_uncut_sound() {
+    let rate = 44_100;
+    let path = temp("cut-stereo");
+    let frames: Vec<[i16; 2]> = frames_of(rate, LENGTH)
+        .iter()
+        .enumerate()
+        .map(|(n, left)| [*left, sound(n as i64 * 3, rate) / 2])
+        .collect();
+    write_stereo(&path, &frames, rate);
+    let uncut = playing(&path, LENGTH);
+    let split = split_at(&uncut, &CUTS);
+    for edges in [33_367, 20_000] {
+        let whole = mixed_in_windows(&uncut, 0, LENGTH, edges);
+        assert_eq!(whole.len(), 2 * 105_600);
+        assert!(whole.chunks(2).any(|pair| (pair[0] - pair[1]).abs() > 0.2));
+        let pieces = mixed_in_windows(&split, 0, LENGTH, edges);
+        assert_same(&whole, &pieces, &format!("stereo in windows of {edges}"));
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
+/// A second clip of the same file, laid under the first and lined up with
+/// it, starts on the last sample of a preview window: each plays its own
+/// samples, and neither takes the other's place in the file.
+#[test]
+fn two_clips_of_one_file_that_overlap_each_play_their_own_samples() {
+    let (path, mut draft) = rich_sound("cut-layered", 44_100, LENGTH);
+    let whole = mixed_in_windows(&draft, 0, LENGTH, 20_000);
+    // Sample 59,519 is the last of the window from 1.22 s, at 1,239,979.17 us.
+    let start = 1_239_979;
+    let mut under = Segment::new("under", "tone", TimeRange::new(start, LENGTH - start));
+    under.source_range = Some(TimeRange::new(start, LENGTH - start));
+    let mut lane = Track::main("under");
+    lane.kind = TrackType::Audio;
+    lane.segments.push(under);
+    draft.tracks.push(lane);
+    for edges in [20_000, 10_000] {
+        let both = mixed_in_windows(&draft, 0, LENGTH, edges);
+        let expected: Vec<f32> = whole
+            .iter()
+            .enumerate()
+            .map(|(n, sample)| {
+                if n >= 59_519 {
+                    sample + sample
+                } else {
+                    *sample
+                }
+            })
+            .collect();
+        assert_same(
+            &expected,
+            &both,
+            &format!("two clips in windows of {edges}"),
+        );
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
+/// Pieces that only touch on the timeline, from other places in the file,
+/// are not joined: each plays its own stretch. The moved piece counts its
+/// samples from another place in the file, so its sums round their own
+/// way. It starts a run of its own, from its window's time, which is good
+/// to a sample: between the frames of a 29.97 fps export it is laid one
+/// sample along, as a piece of a 48 kHz file is.
+#[test]
+fn pieces_from_other_places_in_the_file_each_play_their_own_stretch() {
+    let (path, uncut) = rich_sound("cut-moved", 44_100, LENGTH);
+    let whole = mixed_in_windows(&uncut, 0, LENGTH, 20_000);
+    let mut moved = split_at(&uncut, &[1_000_000]);
+    // The second piece plays from 0.5 s of the file instead of 1 s.
+    moved.tracks[0].segments[1].source_range = Some(TimeRange::new(500_000, 1_200_000));
+    for edges in WINDOWS {
+        let mixed = mixed_in_windows(&moved, 0, LENGTH, edges);
+        assert_same(&whole[..48_000], &mixed[..48_000], "the first piece");
+        let along = usize::from(edges == 33_367);
+        let heard = &mixed[48_010..105_000];
+        let (sample, off) = furthest(&whole[24_010 + along..81_000 + along], heard);
+        assert!(
+            off < 1.0e-6,
+            "the moved piece: sample {sample} is {off} off"
+        );
+    }
+    let _ = std::fs::remove_file(&path);
 }

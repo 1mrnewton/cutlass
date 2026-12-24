@@ -15,10 +15,14 @@
 //! editor thread's, and play waited behind it: eighty lines to a console
 //! took 540 ms, and a play tapped then stood still that long. A thread of
 //! its own writes the lines instead: see [`Reports`].
+//!
+//! So a record no longer means its report is in the log when it comes
+//! back. A reader of the lines, as a benchmark that sums them from the log
+//! file, asks [`written`] first, on a thread that may wait.
 
 use std::collections::BTreeMap;
 use std::sync::mpsc::{self, SyncSender, TrySendError};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Time between two reports.
@@ -151,6 +155,30 @@ impl Default for Table {
 /// without end or waited for: the numbers are a help, not a record.
 pub struct Reports {
     send: SyncSender<Vec<Line>>,
+    state: Arc<State>,
+}
+
+/// How far the writer is, for a reader that waits for it.
+#[derive(Default)]
+struct State {
+    counts: Mutex<Counts>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Counts {
+    /// Reports the writer took.
+    handed: u64,
+    /// Reports it has written, every line.
+    written: u64,
+    /// A report was dropped since the last [`Reports::wait`].
+    dropped: bool,
+}
+
+impl State {
+    fn counts(&self) -> std::sync::MutexGuard<'_, Counts> {
+        self.counts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl Reports {
@@ -158,25 +186,57 @@ impl Reports {
     /// order handed. `None` when the system gives no thread.
     pub fn start(mut write: impl FnMut(&Line) + Send + 'static) -> Option<Self> {
         let (send, reports) = mpsc::sync_channel::<Vec<Line>>(WAITING);
+        let state = Arc::new(State::default());
+        let wrote = Arc::clone(&state);
         std::thread::Builder::new()
             .name("cutlass-timing".to_owned())
             .spawn(move || {
                 // Ends when the last `Reports` is dropped.
                 while let Ok(lines) = reports.recv() {
                     lines.iter().for_each(&mut write);
+                    wrote.counts().written += 1;
+                    wrote.changed.notify_all();
                 }
             })
             .ok()?;
-        Some(Self { send })
+        Some(Self { send, state })
     }
 
     /// Give `lines` to the thread without waiting for it. False when they
     /// were dropped: [`WAITING`] reports wait already, or the thread ended.
     pub fn hand(&self, lines: Vec<Line>) -> bool {
+        // Counted under the lock, so a wait that starts after this call
+        // waits for these lines. Nothing here waits for the writer.
+        let mut counts = self.state.counts();
         match self.send.try_send(lines) {
-            Ok(()) => true,
-            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
+            Ok(()) => {
+                counts.handed += 1;
+                true
+            }
+            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
+                counts.dropped = true;
+                false
+            }
         }
+    }
+
+    /// Wait until every report handed before this call is written, every
+    /// line, `at_most` at most. False when the time ran out first, or when
+    /// a report was dropped since the last wait: the lines a reader then
+    /// finds are not all there were.
+    ///
+    /// Not for the editor thread or the main thread: a log that is held
+    /// holds this call for all of `at_most`.
+    pub fn wait(&self, at_most: Duration) -> bool {
+        let mut counts = self.state.counts();
+        let whole = !std::mem::take(&mut counts.dropped);
+        let handed = counts.handed;
+        let (_counts, timed) = self
+            .state
+            .changed
+            .wait_timeout_while(counts, at_most, |counts| counts.written < handed)
+            .unwrap_or_else(PoisonError::into_inner);
+        whole && !timed.timed_out()
     }
 }
 
@@ -196,6 +256,18 @@ pub fn record(stage: Stage, took: Duration) {
     if let Some(lines) = record_in(&TABLE, stage, took, Instant::now(), reports) {
         // No thread to write them: this once the caller does.
         lines.iter().for_each(log);
+    }
+}
+
+/// Wait until the reports that records have handed to the log so far are
+/// written, `at_most` at most: see [`Reports::wait`]. A record that found
+/// a report due and came back has handed it, so after a true answer its
+/// lines are in the log. True with no writer, as the caller wrote them.
+#[must_use]
+pub fn written(at_most: Duration) -> bool {
+    match REPORTS.get() {
+        Some(Some(reports)) => reports.wait(at_most),
+        _ => true,
     }
 }
 
@@ -401,6 +473,49 @@ mod tests {
         assert_eq!(got, (0..=WAITING as u64).collect::<Vec<_>>());
         // With room again a report is taken.
         assert!(log.reports.hand(vec![line(7)]));
+    }
+
+    #[test]
+    fn a_wait_comes_back_once_the_handed_report_is_written() {
+        let log = held_writer();
+        let table = Mutex::new(Table::new());
+        let start = Instant::now();
+        let reports = || Some(&log.reports);
+        // Nothing handed: nothing to wait for.
+        assert!(log.reports.wait(Duration::ZERO));
+        assert!(record_in(&table, DRAW, ms(3), start, reports).is_none());
+        assert!(record_in(&table, ("call", "a"), ms(5), start + EVERY, reports).is_none());
+        // The record is back and its two lines are not in the log.
+        assert!(!log.reports.wait(ms(50)), "said written while held");
+        assert!(log.written.try_recv().is_err());
+        log.release.send(()).unwrap();
+        // One line of two is not the report.
+        assert!(!log.reports.wait(ms(50)), "said written at one line");
+        log.release.send(()).unwrap();
+        assert!(log.reports.wait(Duration::from_secs(10)));
+        // Both were written before the wait came back, not after.
+        assert!(log.written.try_recv().is_ok());
+        assert!(log.written.try_recv().is_ok());
+        assert!(log.reports.wait(Duration::ZERO));
+    }
+
+    #[test]
+    fn a_wait_says_when_a_report_was_dropped() {
+        let log = held_writer();
+        assert!(log.reports.hand(vec![line(0)]));
+        log.holding.recv_timeout(Duration::from_secs(10)).unwrap();
+        for count in 1..=WAITING as u64 {
+            assert!(log.reports.hand(vec![line(count)]));
+        }
+        assert!(!log.reports.hand(vec![line(99)]));
+        for _ in 0..=WAITING {
+            log.release.send(()).unwrap();
+        }
+        // All that was taken gets written, and one report is still missing.
+        assert!(!log.reports.wait(Duration::from_secs(10)));
+        assert_eq!(log.written.try_iter().count(), WAITING + 1);
+        // Said once: the next wait is about the reports since.
+        assert!(log.reports.wait(Duration::ZERO));
     }
 
     #[test]

@@ -521,6 +521,20 @@ pub trait ExportProgress: Send + Sync {
     fn progress(&self, done: u64, total: u64) -> bool;
 }
 
+/// Wait until the timing lines Rust has handed to the log so far are in
+/// it, `at_most_ms` milliseconds at most. A thread of its own writes them,
+/// so a call that found a report due comes back before its lines: a
+/// benchmark that sums them from the log file asks this after the call and
+/// before it reads. False when the time ran out or a report was dropped,
+/// and the lines in the file are then not all there were.
+///
+/// Waits, so never from the main thread.
+#[uniffi::export]
+#[must_use]
+pub fn timing_written(at_most_ms: u32) -> bool {
+    cutlass_ffi::timing::written(std::time::Duration::from_millis(u64::from(at_most_ms)))
+}
+
 /// The short sides, in pixels, an export may be, smallest first.
 #[uniffi::export]
 #[must_use]
@@ -4140,6 +4154,14 @@ mod tests {
         Editor, LaneKind, create_project, delete_project, delete_template, duplicate_project,
         list_projects, list_templates, rename_project, save_as_template, start, use_template,
     };
+
+    #[test]
+    fn a_reader_of_the_timing_lines_can_wait_for_them() {
+        // The waiting itself is tested in cutlass-ffi, against a held log.
+        // Here: the call is there for a phone's benchmark, and with a log
+        // nobody holds it comes back saying the lines are written.
+        assert!(super::timing_written(10_000));
+    }
 
     #[test]
     fn what_can_be_made_again_is_named_for_a_phone_to_keep_out_of_backups() {

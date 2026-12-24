@@ -24361,6 +24361,24 @@ nonisolated public func timelineRows(lanes: [Lane], focus: RowGroup?) -> [Timeli
 })
 }
 /**
+ * Wait until the timing lines Rust has handed to the log so far are in
+ * it, `at_most_ms` milliseconds at most. A thread of its own writes them,
+ * so a call that found a report due comes back before its lines: a
+ * benchmark that sums them from the log file asks this after the call and
+ * before it reads. False when the time ran out or a report was dropped,
+ * and the lines in the file are then not all there were.
+ *
+ * Waits, so never from the main thread.
+ */
+nonisolated public func timingWritten(atMostMs: UInt32) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_timing_written(
+        FfiConverterUInt32.lower(atMostMs),uniffiCallStatus
+    )
+})
+}
+/**
  * The tools on `bar`, in order.
  */
 nonisolated public func toolBar(bar: ToolBar) -> [ToolItem]  {
@@ -25471,6 +25489,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_timeline_rows() != 35858) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_timing_written() != 50890) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_tool_bar() != 18374) {

@@ -35,6 +35,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -46,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -118,7 +120,12 @@ fun TemplatePanel(model: EditorModel, clip: String, close: () -> Unit) = key(cli
     val context = LocalContext.current
     val focus = LocalFocusManager.current
     var filling by remember { mutableStateOf<String?>(null) }
+    // The words typed and not yet sent, by text. They are sent when their
+    // field is left, by the keyboard's Done, a tap elsewhere or the next
+    // field, and when the panel goes, by its check, Back or another clip.
     val words = remember { mutableStateMapOf<String, String>() }
+    val send = { text: String -> words.remove(text)?.let { model.setTemplateText(clip, text, it) } }
+    DisposableEffect(Unit) { onDispose { words.keys.toList().forEach { send(it) } } }
     var volume by remember { mutableDoubleStateOf(view?.musicVolume ?: 1.0) }
 
     // A picked file goes on being copied when the panel closes, and counts
@@ -153,16 +160,21 @@ fun TemplatePanel(model: EditorModel, clip: String, close: () -> Unit) = key(cli
                 }
             }
             for (text in view.texts) {
-                val typed = words[text.textId] ?: text.words
+                // Sent words show until the project is read again with them.
+                var shown by remember(text.textId, text.words) { mutableStateOf(text.words) }
+                val typed = words[text.textId] ?: shown
                 OutlinedTextField(
                     value = typed,
-                    onValueChange = { words[text.textId] = it },
+                    onValueChange = {
+                        words[text.textId] = it
+                        shown = it
+                    },
                     singleLine = true,
                     placeholder = { Text("Words") },
                     textStyle = LocalTextStyle.current.copy(textDirection = typedDirection()),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = {
-                        words[text.textId]?.let { model.setTemplateText(clip, text.textId, it) }
+                        send(text.textId)
                         focus.clearFocus()
                     }),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -173,6 +185,7 @@ fun TemplatePanel(model: EditorModel, clip: String, close: () -> Unit) = key(cli
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .onFocusChanged { if (!it.isFocused) send(text.textId) }
                         .semantics { contentDescription = "Template words" },
                 )
             }

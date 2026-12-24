@@ -5,9 +5,14 @@
 //! project: export and other machines read the same file, and no cache
 //! eviction takes it away. A path is named by what was measured: the
 //! source file as it was on disk (its size and when it last changed), the
-//! source range, and the frames per second. A file that no longer matches
-//! (the source changed, or two keys share a name) reads as missing, so the
-//! clip is measured again. So does a file that is not one this build wrote.
+//! source range, and the frames per second. A source inside the project is
+//! named by its path from the project's folder, as copies are
+//! (`enhance.rs`), so the project keeps its paths when it is duplicated or
+//! its folder moves: an iPhone moves an app's folder when the app is
+//! updated. Files named by the whole path, as they were before, are still
+//! read. A file that no longer matches (the source changed, or two keys
+//! share a name) reads as missing, so the clip is measured again. So does
+//! a file that is not one this build wrote.
 
 use std::fs::{self, File};
 use std::io::Read;
@@ -19,6 +24,7 @@ use cutlass_motion::{Move, Path as CameraPath};
 use serde::{Deserialize, Serialize};
 
 use crate::StoreError;
+use crate::enhance::source_stems;
 use crate::folder::{RESOURCES_DIR, io_error, stay_inside, write_bytes};
 
 const STABLE_DIR: &str = "video_stable";
@@ -47,6 +53,9 @@ pub struct StableKey {
 /// The source's identity on disk, and what was measured of it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Identity {
+    /// Where the source was, in a file kept before its name said where the
+    /// source is in the project. Not written since: the name says it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     source: String,
     size: u64,
     /// Milliseconds since 1970 when the file last changed, where the disk
@@ -68,6 +77,7 @@ struct Stored {
 }
 
 impl StableKey {
+    /// The source as it is on disk now, and what this key measures of it.
     fn identity(&self) -> Result<Identity, StoreError> {
         let meta = fs::metadata(&self.source).map_err(|error| io_error(&self.source, error))?;
         let modified = meta
@@ -76,7 +86,7 @@ impl StableKey {
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
             .and_then(|since| i64::try_from(since.as_millis()).ok());
         Ok(Identity {
-            source: self.source.to_string_lossy().into_owned(),
+            source: String::new(),
             size: meta.len(),
             modified,
             start: self.start.0,
@@ -84,31 +94,34 @@ impl StableKey {
             rate: self.rate,
         })
     }
-}
 
-/// The file `identity` is kept in, under `project`.
-fn file_for(project: &Path, identity: &Identity) -> PathBuf {
-    let name = format!("{:016x}.json", fnv(&identity_bytes(identity)));
-    project.join(RESOURCES_DIR).join(STABLE_DIR).join(name)
-}
+    /// The files this key's path may be kept in under `project`, the one a
+    /// new path is written to first (see `source_stems`). The range and
+    /// the rate follow the source in the name with nothing before them, so
+    /// the name by the whole path is the one every path had before.
+    fn files(&self, project: &Path) -> Result<Vec<PathBuf>, StoreError> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&self.start.0.to_le_bytes());
+        bytes.extend_from_slice(&self.duration.0.to_le_bytes());
+        bytes.extend_from_slice(&self.rate.to_bits().to_le_bytes());
+        let folder = project.join(RESOURCES_DIR).join(STABLE_DIR);
+        Ok(source_stems(project, &self.source, &bytes)?
+            .into_iter()
+            .map(|stem| folder.join(format!("{stem}.json")))
+            .collect())
+    }
 
-fn identity_bytes(identity: &Identity) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(identity.source.as_bytes());
-    bytes.push(0);
-    bytes.extend_from_slice(&identity.size.to_le_bytes());
-    bytes.extend_from_slice(&identity.modified.unwrap_or(i64::MIN).to_le_bytes());
-    bytes.extend_from_slice(&identity.start.to_le_bytes());
-    bytes.extend_from_slice(&identity.duration.to_le_bytes());
-    bytes.extend_from_slice(&identity.rate.to_bits().to_le_bytes());
-    bytes
-}
-
-/// FNV-1a, 64 bits: a file name, not a lock.
-fn fnv(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
-    })
+    /// Whether a file that says it holds `kept` holds what this key
+    /// measures of its source, which is `now` on disk. A file kept before
+    /// also says where its source was, which must be where this key's is.
+    fn fits(&self, now: &Identity, kept: &Identity) -> bool {
+        let place = kept.source.is_empty() || kept.source == self.source.to_string_lossy();
+        let rest = Identity {
+            source: String::new(),
+            ..kept.clone()
+        };
+        place && rest == *now
+    }
 }
 
 /// Keep `path`, measured as `key` says, in the project at `project`. A
@@ -122,7 +135,11 @@ pub fn save_camera_path(
     let project = project
         .canonicalize()
         .map_err(|error| io_error(project, error))?;
-    let file = file_for(&project, &identity);
+    let file = key
+        .files(&project)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| io_error(&project, std::io::ErrorKind::NotFound.into()))?;
     let moves = path
         .moves
         .iter()
@@ -156,8 +173,8 @@ pub fn has_camera_path(project: &Path, key: &StableKey) -> bool {
     project
         .canonicalize()
         .ok()
-        .zip(key.identity().ok())
-        .is_some_and(|(project, identity)| file_for(&project, &identity).is_file())
+        .and_then(|project| key.files(&project).ok())
+        .is_some_and(|files| files.iter().any(|file| file.is_file()))
 }
 
 /// The path kept for `key` in the project at `project`, or `None` when
@@ -167,10 +184,23 @@ pub fn has_camera_path(project: &Path, key: &StableKey) -> bool {
 pub fn load_camera_path(project: &Path, key: &StableKey) -> Option<CameraPath> {
     let identity = key.identity().ok()?;
     let project = project.canonicalize().ok()?;
-    let file = file_for(&project, &identity);
-    stay_inside(&project, &file).ok()?;
+    key.files(&project)
+        .ok()?
+        .iter()
+        .find_map(|file| load_from(&project, file, key, &identity))
+}
+
+/// The path kept in `file` for `key`, whose source is `identity` on disk,
+/// as [`load_camera_path`] reads it.
+fn load_from(
+    project: &Path,
+    file: &Path,
+    key: &StableKey,
+    identity: &Identity,
+) -> Option<CameraPath> {
+    stay_inside(project, file).ok()?;
     let mut bytes = Vec::new();
-    File::open(&file)
+    File::open(file)
         .ok()?
         .take(MAX_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -180,7 +210,7 @@ pub fn load_camera_path(project: &Path, key: &StableKey) -> Option<CameraPath> {
     }
     let stored: Stored = serde_json::from_slice(&bytes).ok()?;
     if stored.version != VERSION
-        || stored.identity != identity
+        || !key.fits(identity, &stored.identity)
         || stored.width == 0
         || stored.height == 0
         || stored.moves.len() > MAX_MOVES
@@ -266,6 +296,14 @@ mod tests {
         }
     }
 
+    /// The files kept in the project at `project`.
+    fn kept_files(project: &Path) -> Vec<PathBuf> {
+        fs::read_dir(project.join(RESOURCES_DIR).join(STABLE_DIR))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect()
+    }
+
     #[test]
     fn a_kept_path_reads_back_the_same() {
         let (_temp, project, key) = setup();
@@ -315,7 +353,7 @@ mod tests {
     fn a_damaged_or_foreign_file_reads_as_missing() {
         let (_temp, project, key) = setup();
         save_camera_path(&project, &key, &camera_path()).unwrap();
-        let file = file_for(&project.canonicalize().unwrap(), &key.identity().unwrap());
+        let file = kept_files(&project).remove(0);
         let good = fs::read(&file).unwrap();
         for bad in [
             b"{".to_vec(),
@@ -461,6 +499,31 @@ mod tests {
             assert!(has_camera_path(&project, &key));
             assert_eq!(load_camera_path(&project, &key), Some(camera_path()));
         }
+    }
+
+    #[test]
+    fn a_path_measured_again_is_named_by_its_sources_place_in_the_project() {
+        let (_temp, project) = project_with_a_movie();
+        let key = key_in(&project);
+        let old = keep_as_before(&project, &key, &camera_path());
+        let mut again = camera_path();
+        again.moves.truncate(60);
+        save_camera_path(&project, &key, &again).unwrap();
+        let files = kept_files(&project);
+        assert_eq!(files.len(), 2, "{files:?}");
+        assert_eq!(load_camera_path(&project, &key), Some(again.clone()));
+        // The new file does not say where the project is.
+        let new = files.into_iter().find(|file| *file != old).unwrap();
+        let words = fs::read_to_string(new).unwrap();
+        assert!(!words.contains("source"), "{words}");
+        assert!(fs::read_to_string(&old).unwrap().contains("source"));
+
+        // A source beside the project keeps the one name it had.
+        let (_temp, project, key) = setup();
+        let old = keep_as_before(&project, &key, &camera_path());
+        save_camera_path(&project, &key, &again).unwrap();
+        assert_eq!(kept_files(&project), [old]);
+        assert_eq!(load_camera_path(&project, &key), Some(again));
     }
 
     #[cfg(unix)]

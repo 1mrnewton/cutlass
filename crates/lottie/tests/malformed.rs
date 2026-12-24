@@ -460,3 +460,17 @@ fn a_dashed_round_stroke_that_is_seen_is_within_the_frame_work_limit() {
     let scene = animation.scene(0.0, 512, 512).unwrap();
     assert!(!scene.items.is_empty());
 }
+
+#[test]
+fn trims_over_paths_a_trim_left_empty_stop_at_the_frame_segment_limit() {
+    // The first trim leaves a hundred thousand paths with nothing in
+    // them; each trim after it still visits every one.
+    let trims = vec![r#"{"ty":"tm","s":{"k":10},"e":{"k":20}}"#; 2_000].join(",");
+    let text = shape_layer(&format!(
+        r#"{{"ty":"rc","p":{{"k":[8,8]}},"s":{{"k":[6,6]}}}},
+           {{"ty":"rp","c":{{"k":1000}}}},
+           {{"ty":"rp","c":{{"k":100}}}},
+           {{"ty":"tm","s":{{"k":0}},"e":{{"k":0}}}},{trims}"#
+    ));
+    assert_eq!(refusal(&text), Some(SEGMENTS));
+}

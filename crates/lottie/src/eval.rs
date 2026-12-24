@@ -477,8 +477,11 @@ fn shape_items<'a>(
                 offset,
                 one_run,
             } => {
-                // A trim measures every segment above it, used or not.
-                context.budget.segments(segments(paths, &above))?;
+                // A trim measures every segment above it, used or not, and
+                // visits every path, also one an earlier trim left empty.
+                context
+                    .budget
+                    .segments(above.len().saturating_add(segments(paths, &above)))?;
                 trim(
                     paths,
                     &above,

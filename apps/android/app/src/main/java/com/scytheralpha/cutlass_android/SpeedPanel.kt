@@ -108,7 +108,8 @@ private enum class SpeedTab(val label: String) { NORMAL("Normal"), CURVE("Curve"
 fun SpeedPanel(model: EditorModel, clip: Clip, done: () -> Unit) {
     // Read again after every edit, undo included.
     val speed = model.clipSpeed(clip.id)
-    var tab by remember(clip.id) {
+    // Chosen when the speed comes in: the first read of a clip starts at null.
+    var tab by remember(clip.id, speed == null) {
         mutableStateOf(if (speed?.curve?.isNotEmpty() == true) SpeedTab.CURVE else SpeedTab.NORMAL)
     }
     PanelFrame(title = "Speed", close = done) {

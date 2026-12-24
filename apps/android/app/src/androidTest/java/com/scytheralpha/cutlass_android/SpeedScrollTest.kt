@@ -14,6 +14,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -57,6 +58,8 @@ import uniffi.cutlass_ffi_bindings.speedCurvePresets
  * press, so on a phone held sideways the graph, as wide as the panel and
  * taller than the room, left nowhere to scroll from, and each try dragged a
  * point or set a speed.
+ *
+ * And the page Speed opens on: Curve for a clip that has one.
  */
 @RunWith(AndroidJUnit4::class)
 class SpeedScrollTest {
@@ -264,6 +267,38 @@ class SpeedScrollTest {
             up()
         }
         assertEquals("a tap off the points adds one", shaped.size + 1, speed().curve.size)
+    }
+
+    /** The page of `label` shows. The curves to pick are on Curve only, the scale on Normal only. */
+    private fun assertPage(label: String) {
+        settle()
+        compose.onNodeWithText(label).assertIsSelected()
+        (if (label == "Curve") compose.onNodeWithText("None") else scale).assertExists()
+    }
+
+    @Test
+    fun a_clip_on_a_curve_opens_on_the_curve_the_first_time() {
+        // Not read here first: the panel's own read must be the clip's first.
+        compose.runOnUiThread { model.setSpeedPreset(clip, speedCurvePresets().first().id) }
+        settle()
+        speedPanel()
+        assertPage("Curve")
+        assertTrue("the clip has a curve", speed().curve.isNotEmpty())
+
+        // Later reads leave the page the user is on.
+        compose.runOnUiThread { model.setSpeedCurve(clip, emptyList()) }
+        assertPage("Curve")
+        compose.runOnUiThread { model.undo() }
+        compose.onNodeWithText("Normal").performClick()
+        for (on in listOf(true, false)) compose.runOnUiThread { model.setChangePitch(clip, on) }
+        assertPage("Normal")
+        assertTrue("the clip kept its curve", speed().curve.isNotEmpty())
+    }
+
+    @Test
+    fun a_clip_at_one_speed_opens_on_normal() {
+        speedPanel()
+        assertPage("Normal")
     }
 
     @Test

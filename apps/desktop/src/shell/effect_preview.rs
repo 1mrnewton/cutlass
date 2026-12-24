@@ -16,16 +16,18 @@ fn card_effect(card_id: &str) -> Option<(&'static cutlass_effects::Recipe, &'sta
 
 impl Shell {
     /// The still on an effect card, as straight RGBA, and its size. Without
-    /// a GPU it is the scene alone.
+    /// a GPU it is the scene alone. `None` while its shaders are built.
     #[must_use]
     pub fn effect_still(&mut self, card_id: &str) -> Option<(Vec<u8>, [u32; 2])> {
         let (recipe, scene) = card_effect(card_id)?;
         let size = [scene.width, scene.height];
-        let drawn = self
-            .gpu
-            .as_mut()
-            .and_then(|gpu| gpu.effect_still(recipe, scene).ok());
-        Some((drawn.unwrap_or_else(|| scene.rgba.clone()), size))
+        let drawn = self.gpu.as_mut().map(|gpu| gpu.effect_still(recipe, scene));
+        let still = match drawn {
+            Some(Ok(Some(still))) => still,
+            Some(Ok(None)) => return None,
+            Some(Err(_)) | None => scene.rgba.clone(),
+        };
+        Some((still, size))
     }
 
     /// The effect card playing for `elapsed`, drawn on the GPU and shown in
@@ -37,7 +39,11 @@ impl Shell {
     ) -> Option<(egui::TextureId, [u32; 2])> {
         let (recipe, scene) = card_effect(card_id)?;
         let time = cutlass_effects::preview_time(elapsed);
-        self.gpu.as_mut()?.effect_frame(recipe, scene, time).ok()
+        self.gpu
+            .as_mut()?
+            .effect_frame(recipe, scene, time)
+            .ok()
+            .flatten()
     }
 }
 
@@ -57,6 +63,7 @@ fn card_transition(
 impl Shell {
     /// The still on a transition card, halfway between its scenes, as
     /// straight RGBA, and its size. Without a GPU it is the first scene.
+    /// `None` while its shaders are built.
     #[must_use]
     pub fn transition_still(&mut self, card_id: &str) -> Option<(Vec<u8>, [u32; 2])> {
         let (kind, from, to) = card_transition(card_id)?;
@@ -64,8 +71,13 @@ impl Shell {
         let drawn = self
             .gpu
             .as_mut()
-            .and_then(|gpu| gpu.transition_still(kind, from, to).ok());
-        Some((drawn.unwrap_or_else(|| from.rgba.clone()), size))
+            .map(|gpu| gpu.transition_still(kind, from, to));
+        let still = match drawn {
+            Some(Ok(Some(still))) => still,
+            Some(Ok(None)) => return None,
+            Some(Err(_)) | None => from.rgba.clone(),
+        };
+        Some((still, size))
     }
 
     /// The transition card playing for `elapsed`, a loop of the first scene
@@ -77,7 +89,11 @@ impl Shell {
     ) -> Option<(egui::TextureId, [u32; 2])> {
         let (kind, from, to) = card_transition(card_id)?;
         let t = cutlass_effects::transition_preview_t(elapsed);
-        self.gpu.as_mut()?.transition_frame(kind, from, to, t).ok()
+        self.gpu
+            .as_mut()?
+            .transition_frame(kind, from, to, t)
+            .ok()
+            .flatten()
     }
 }
 
@@ -204,5 +220,47 @@ mod tests {
         assert_eq!(at(1, 1), was(1, 1));
         let (_, frame) = desktop.transition_frame(&card, Micros(800_000)).unwrap();
         assert_eq!(frame, [288, 192]);
+    }
+
+    /// In the window a card has no picture until its shaders are built, and
+    /// then the one a job that waits for them draws.
+    #[test]
+    fn a_window_that_does_not_wait_gets_the_same_cards_a_little_later() {
+        let instance = eframe::wgpu::Instance::new(
+            eframe::wgpu::InstanceDescriptor::new_without_display_handle(),
+        );
+        let Ok(state) = pollster::block_on(eframe::egui_wgpu::RenderState::create(
+            &eframe::egui_wgpu::WgpuConfiguration::default(),
+            &instance,
+            None,
+            eframe::egui_wgpu::RendererOptions::default(),
+        )) else {
+            eprintln!("skipped: no GPU");
+            return;
+        };
+        let (mut waits, mut window) = (shell(), shell());
+        waits.attach_gpu(&state);
+        window.attach_gpu(&state);
+        window.draw_without_waiting(&state, || {});
+        let cards: Vec<String> = super::super::transition_offers()
+            .iter()
+            .filter(|offer| offer.id == "circle-open" || offer.id == "dissolve")
+            .map(|offer| offer.card_id())
+            .collect();
+        assert_eq!(cards.len(), 2);
+        let mut waited = 0;
+        for card in cards {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            let still = loop {
+                if let Some(still) = window.transition_still(&card) {
+                    break still;
+                }
+                waited += 1;
+                assert!(std::time::Instant::now() < until, "{card} is never drawn");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            };
+            assert_eq!(Some(still), waits.transition_still(&card), "{card}");
+        }
+        assert!(waited > 0, "nothing was left out");
     }
 }

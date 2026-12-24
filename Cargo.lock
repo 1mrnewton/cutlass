@@ -1509,6 +1509,7 @@ dependencies = [
  "cutlass-encode",
  "cutlass-eval",
  "cutlass-gpu",
+ "cutlass-logger",
  "cutlass-lottie",
  "cutlass-model",
  "cutlass-picture",

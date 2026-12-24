@@ -3,7 +3,9 @@
 //! Preview draws on the device eframe opened and shows the canvas as an
 //! egui native texture, so a frame never comes back to the CPU.
 
+use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use cutlass_effects::{PreviewScene, TransitionKind};
 use cutlass_eval::FrameLayers;
@@ -36,7 +38,12 @@ pub(crate) struct Drawn {
 
 /// The preview canvas on eframe's device, shown in egui as a native texture.
 pub(crate) struct Preview {
-    renderer: Renderer,
+    renderer: Arc<Renderer>,
+    /// Whether the last frame drawn went without an effect whose shader is
+    /// still being built.
+    incomplete: bool,
+    /// The transitions whose shaders were asked for ahead of play.
+    asked: HashSet<TransitionKind>,
     egui: Arc<RwLock<egui_wgpu::Renderer>>,
     canvas: Option<(Canvas, egui::TextureId)>,
     drawn: Option<Drawn>,
@@ -52,7 +59,9 @@ pub(crate) struct Preview {
 impl Preview {
     pub(crate) fn new(state: &egui_wgpu::RenderState) -> Self {
         Self {
-            renderer: platform_renderer(state.device.clone(), state.queue.clone()),
+            renderer: Arc::new(platform_renderer(state.device.clone(), state.queue.clone())),
+            incomplete: false,
+            asked: HashSet::new(),
             egui: Arc::clone(&state.renderer),
             canvas: None,
             drawn: None,
@@ -62,64 +71,141 @@ impl Preview {
         }
     }
 
+    /// From now on build shaders on a thread of their own, and draw the
+    /// preview and the cards without an effect until its shader is built:
+    /// Direct3D's compiler takes up to seconds for one, and the window
+    /// stood still meanwhile.
+    pub(crate) fn build_ahead(&mut self) {
+        self.renderer.build_ahead();
+    }
+
+    pub(crate) fn builds_ahead(&self) -> bool {
+        self.renderer.builds_ahead()
+    }
+
+    /// A new frame is about to be drawn, nothing left out of it so far.
+    pub(crate) fn start_frame(&mut self) {
+        self.incomplete = false;
+    }
+
+    /// Whether the last frame drawn is to be drawn again once a shader it
+    /// went without is built.
+    pub(crate) fn incomplete(&self) -> bool {
+        self.incomplete
+    }
+
+    /// Ask for the shaders of `kind` before play reaches it. Asked again at
+    /// each call until they are built: the first ask can come before the
+    /// parts every effect shares are.
+    pub(crate) fn ask_for_transition(&mut self, kind: TransitionKind) {
+        if self.asked.contains(&kind) {
+            return;
+        }
+        let (from, to) = cutlass_effects::transition_scenes(kind);
+        let scene = cutlass_effects::preview_scene;
+        let (Some(from), Some(to)) = (scene(from), scene(to)) else {
+            return;
+        };
+        let size = (from.width, from.height);
+        let Ok(canvas) = still_card(&self.renderer, &mut self.effect_still, size) else {
+            return;
+        };
+        let (drawn, missing) = self.renderer.draw_now(|| {
+            // Some steps are drawn on one side of the middle only.
+            [0.25, 0.5, 0.75]
+                .into_iter()
+                .try_for_each(|t| draw_transition(&self.renderer, canvas, kind, from, to, t))
+        });
+        if let Err(error) = drawn {
+            cutlass_logger::warn!("transition {} ahead of play: {error}", kind.key());
+        }
+        if missing {
+            self.incomplete = true;
+        } else {
+            self.asked.insert(kind);
+        }
+    }
+
     /// Draw `recipe` at `time` over `scene` on the card canvas egui shows.
+    /// `None` until its shaders are built.
     pub(crate) fn effect_frame(
         &mut self,
         recipe: &Recipe,
         scene: &PreviewScene,
         time: Micros,
-    ) -> Result<(egui::TextureId, [u32; 2]), RenderError> {
+    ) -> Result<Option<(egui::TextureId, [u32; 2])>, RenderError> {
         let size = (scene.width, scene.height);
         let (canvas, id) = live_card(&self.renderer, &self.egui, &mut self.effect_live, size)?;
-        draw_effect(&self.renderer, canvas, recipe, scene, time)?;
-        Ok((id, [size.0, size.1]))
+        let (drawn, missing) = self
+            .renderer
+            .draw_now(|| draw_effect(&self.renderer, canvas, recipe, scene, time));
+        drawn?;
+        Ok((!missing).then_some((id, [size.0, size.1])))
     }
 
     /// Draw `kind` at `t` from `from` to `to` on the card canvas egui shows.
+    /// `None` until its shaders are built.
     pub(crate) fn transition_frame(
         &mut self,
         kind: TransitionKind,
         from: &PreviewScene,
         to: &PreviewScene,
         t: f32,
-    ) -> Result<(egui::TextureId, [u32; 2]), RenderError> {
+    ) -> Result<Option<(egui::TextureId, [u32; 2])>, RenderError> {
         let size = (from.width, from.height);
         let (canvas, id) = live_card(&self.renderer, &self.egui, &mut self.effect_live, size)?;
-        draw_transition(&self.renderer, canvas, kind, from, to, t)?;
-        Ok((id, [size.0, size.1]))
+        let (drawn, missing) = self
+            .renderer
+            .draw_now(|| draw_transition(&self.renderer, canvas, kind, from, to, t));
+        drawn?;
+        Ok((!missing).then_some((id, [size.0, size.1])))
     }
 
-    /// `kind` halfway from `from` to `to`, as straight RGBA.
+    /// `kind` halfway from `from` to `to`, as straight RGBA. `None` until
+    /// its shaders are built.
     pub(crate) fn transition_still(
         &mut self,
         kind: TransitionKind,
         from: &PreviewScene,
         to: &PreviewScene,
-    ) -> Result<Vec<u8>, RenderError> {
+    ) -> Result<Option<Vec<u8>>, RenderError> {
         let canvas = still_card(
             &self.renderer,
             &mut self.effect_still,
             (from.width, from.height),
         )?;
-        draw_transition(&self.renderer, canvas, kind, from, to, 0.5)?;
+        let (drawn, missing) = self
+            .renderer
+            .draw_now(|| draw_transition(&self.renderer, canvas, kind, from, to, 0.5));
+        drawn?;
+        if missing {
+            return Ok(None);
+        }
         // Both scenes are opaque, so what shows is opaque too.
-        self.renderer.read(canvas)
+        self.renderer.read(canvas).map(Some)
     }
 
-    /// `recipe` at its poster moment over `scene`, as straight RGBA.
+    /// `recipe` at its poster moment over `scene`, as straight RGBA. `None`
+    /// until its shaders are built.
     pub(crate) fn effect_still(
         &mut self,
         recipe: &Recipe,
         scene: &PreviewScene,
-    ) -> Result<Vec<u8>, RenderError> {
+    ) -> Result<Option<Vec<u8>>, RenderError> {
         let canvas = still_card(
             &self.renderer,
             &mut self.effect_still,
             (scene.width, scene.height),
         )?;
-        draw_effect(&self.renderer, canvas, recipe, scene, recipe.poster_time())?;
+        let (drawn, missing) = self
+            .renderer
+            .draw_now(|| draw_effect(&self.renderer, canvas, recipe, scene, recipe.poster_time()));
+        drawn?;
+        if missing {
+            return Ok(None);
+        }
         // The scene is opaque, so premultiplied is the same as straight.
-        self.renderer.read(canvas)
+        self.renderer.read(canvas).map(Some)
     }
 
     /// The compositor on eframe's device, which export draws through too.
@@ -208,8 +294,14 @@ impl Preview {
         };
         if self.frame.as_ref() != Some(&frame) {
             self.frame = None;
-            self.renderer.draw_frame_scaled(canvas, &frame)?;
-            self.frame = Some(frame);
+            let (drawn, missing) = self
+                .renderer
+                .draw_now(|| self.renderer.draw_frame_scaled(canvas, &frame));
+            drawn?;
+            self.incomplete |= missing;
+            if !missing {
+                self.frame = Some(frame);
+            }
         }
         self.drawn = Some(key);
         Ok((*id, [size.0, size.1]))
@@ -313,4 +405,36 @@ fn scene_pixels(scene: &PreviewScene) -> Pixels<'_> {
         height: scene.height,
         bytes: &scene.rgba,
     })
+}
+
+/// Graphics errors logged at most, as a broken frame can bring one at every
+/// repaint.
+const MOST_ERRORS: u32 = 20;
+
+/// Log what goes wrong on `device` instead of ending the program: wgpu
+/// panics on any error nobody catches, such as one picture too many for a
+/// laptop's graphics memory, and the frame it was in is the only loss. The
+/// flag given back turns on once the device itself is gone, as after a
+/// driver reset, when nothing can be drawn again; `wake` runs then.
+pub(crate) fn survive_errors(
+    device: &wgpu::Device,
+    wake: impl Fn() + Send + 'static,
+) -> Arc<AtomicBool> {
+    let seen = AtomicU32::new(0);
+    device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+        if seen.fetch_add(1, Ordering::Relaxed) < MOST_ERRORS {
+            cutlass_logger::error!("graphics: {error}");
+        }
+    }));
+    let lost = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&lost);
+    device.set_device_lost_callback(move |reason, message| {
+        // Also called when the window closes and lets the device go.
+        if reason != wgpu::DeviceLostReason::Destroyed {
+            cutlass_logger::error!("the graphics device was lost: {message}");
+            flag.store(true, Ordering::Relaxed);
+            wake();
+        }
+    });
+    lost
 }

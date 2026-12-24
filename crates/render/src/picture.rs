@@ -100,17 +100,19 @@ impl Renderer {
         draw: impl FnOnce(&mut Batch<'_>) -> Result<T, RenderError>,
     ) -> Result<T, RenderError> {
         let _frame = self.frame();
-        let mut batch = Batch {
-            renderer: self,
-            encoder: self
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("cutlass-render batch"),
-                }),
-        };
-        let drawn = draw(&mut batch);
-        self.submit(batch.encoder.finish());
-        self.pool.recycle();
-        drawn
+        self.watched(|| {
+            let mut batch = Batch {
+                renderer: self,
+                encoder: self
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("cutlass-render batch"),
+                    }),
+            };
+            let drawn = draw(&mut batch);
+            self.submit(batch.encoder.finish());
+            self.pool.recycle();
+            drawn
+        })
     }
 }

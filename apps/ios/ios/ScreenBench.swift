@@ -27,6 +27,8 @@ import UIKit
 ///   and the picture is as large again once the panel is closed.
 /// - `access`: what VoiceOver is given for the strip: every clip, selected
 ///   by its action, moved, and trimmed by its grips, and the playhead.
+/// - `slip`: VoiceOver slips a clip in the Slip panel, a tenth of a second of
+///   footage a swipe, at another speed and backward too.
 /// - `notice`: what the editor says is handed to VoiceOver too.
 /// - `cover`: the Cover sheet shows that a cover is saved, why one is not and
 ///   that a picture is coming in, and says it is saved only once it is.
@@ -261,6 +263,7 @@ enum ScreenBench {
             case "panels": await panels(model, hands)
             case "enlarged": await enlarged(model, hands)
             case "access": await access(model)
+            case "slip": await slip(model, hands)
             case "notice": await notice(model)
             case "cover": await cover(model)
             case "importing": await importing(model, hands)
@@ -1814,6 +1817,45 @@ enum ScreenBench {
         await nap(1)
         let title = model.lanes.first { $0.kind == .text }?.clips.first
         expect(title?.startUs == 2_500_000, "Move to playhead moves the title: \(title?.startUs ?? -1)")
+    }
+
+    private static func slip(_ model: EditorModel, _ hands: Hands) async {
+        // Half of a sound of two seconds.
+        guard let sound = try? quiet() else { return expect(false, "a sound") }
+        model.importFile(at: sound)
+        await nap(1.5)
+        let clip = { model.lanes.first { $0.kind == .audio }?.clips.first }
+        guard let id = clip()?.id, let start = clip()?.startUs else { return expect(false, "a sound clip") }
+        model.trim(id, startEdge: false, timeUs: start + 1_000_000, snapUs: 0)
+        await nap(1)
+        model.selectedClip = id
+        await nap(0.5)
+        hands.panel(.slip)
+        await nap(1)
+        dump()
+        let footage = { find { $0.accessibilityLabel == "Footage" } }
+        expect(footage()?.accessibilityTraits.contains(.adjustable) == true, "the footage is adjustable")
+        func swipe(up: Bool, _ says: String, _ what: String) async {
+            if up { footage()?.accessibilityIncrement() } else { footage()?.accessibilityDecrement() }
+            await nap(0.7)
+            let now = footage()?.accessibilityValue ?? "nothing"
+            expect(now == says, "\(what): \(now)")
+        }
+        let place = (clip()?.startUs, clip()?.durationUs)
+        await swipe(up: false, "0:00.0 – 0:01.0 of 0:02.0", "a swipe down at the beginning stays there")
+        await swipe(up: true, "0:00.1 – 0:01.1 of 0:02.0", "a swipe up plays later footage")
+        await swipe(up: true, "0:00.2 – 0:01.2 of 0:02.0", "and again")
+        await swipe(up: false, "0:00.1 – 0:01.1 of 0:02.0", "a swipe down plays earlier")
+        expect(clip().map { ($0.startUs, $0.durationUs) == (place.0, place.1) } == true, "the clip keeps its place and length")
+        await picture("slip")
+        model.setSpeed(id, 2)
+        await nap(1)
+        expect(clip()?.durationUs == 500_000, "twice as fast it is half as long")
+        await swipe(up: true, "0:00.2 – 0:01.2 of 0:02.0", "a swipe is still 0.1 s of footage")
+        model.toggleReverse()
+        await nap(1)
+        await swipe(up: true, "0:00.3 – 0:01.3 of 0:02.0", "backward, a swipe up still goes later")
+        await swipe(up: false, "0:00.2 – 0:01.2 of 0:02.0", "and down earlier")
     }
 
     /// Take the custom action `name` of the element whose label has `label`.

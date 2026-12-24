@@ -18552,6 +18552,87 @@ mod tests {
         assert_eq!(opacity(&desktop), 0.5);
     }
 
+    /// Split one frame after a key, and the right half holds that key a
+    /// frame before its start with the playhead left on its first frame.
+    /// A change there is keyed on that first frame, not on the key outside,
+    /// which the session refuses and the whole edit with it.
+    #[test]
+    fn a_setting_changed_at_a_cut_one_frame_after_its_last_key_takes_the_change() {
+        use super::KeyedSetting;
+        let temp = Temp::new();
+        Folder::new(Draft::empty("draft")).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.add_shape("shape:Rectangle").unwrap();
+        desktop.set_shape_fill("#ff0000", 1.0).unwrap();
+        let whole = desktop.selected().unwrap().clone();
+        let start = desktop.selected_segment().unwrap().target.start.0;
+        let length = desktop.selected_segment().unwrap().target.duration.0;
+        assert!(length >= 2_000_000, "the shape is long enough to split");
+        // The cut, and the last key one frame before it.
+        desktop.seek(Micros(start + 1_033_333));
+        let cut = desktop.playhead.0;
+        let last = cut - start - 33_333;
+        assert!(last > 0);
+        for (at, rgb, alpha) in [(0, [1.0, 0.0, 0.0], 1.0), (last, [0.0, 1.0, 0.0], 0.5)] {
+            let mut values: Vec<(String, f64)> = cutlass_model::SHAPE_FILL_COLOR_KEYS
+                .iter()
+                .zip(rgb)
+                .map(|(name, value)| ((*name).to_owned(), value))
+                .collect();
+            values.push((cutlass_model::ALPHA_KEY.to_owned(), alpha));
+            desktop
+                .apply(cutlass_session::Request::KeyValues {
+                    segment_id: whole.clone(),
+                    offset: Micros(at),
+                    values,
+                })
+                .unwrap();
+        }
+        desktop.split_selected().unwrap();
+        let right = desktop
+            .draft()
+            .unwrap()
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.target.start.0 == cut)
+            .unwrap()
+            .id
+            .clone();
+        desktop.select(Some(right));
+        assert_eq!(desktop.playhead.0, cut, "the playhead stays at the cut");
+        let color = |desktop: &Shell| desktop.shape().unwrap().color;
+        let opacity = |desktop: &Shell| desktop.inspection().unwrap().opacity;
+        for setting in [KeyedSetting::ShapeFillColor, KeyedSetting::Opacity] {
+            let keys = desktop.setting_keys(setting).unwrap();
+            assert!(keys.times.is_empty() && keys.here.is_none() && keys.is_keyed());
+        }
+        assert_eq!(
+            (color(&desktop).as_str(), opacity(&desktop)),
+            ("#00ff00", 0.5)
+        );
+
+        desktop.set_shape_fill("#0000ff", 1.0).unwrap();
+        assert_eq!(color(&desktop), "#0000ff");
+        assert_eq!(
+            desktop
+                .setting_keys(KeyedSetting::ShapeFillColor)
+                .unwrap()
+                .times,
+            [Micros(cut)]
+        );
+        desktop.undo().unwrap();
+        assert_eq!(color(&desktop), "#00ff00", "one undo step");
+
+        desktop.toggle_shape_glass().unwrap();
+        assert_eq!(color(&desktop), super::shape::GLASS_TINT.0);
+        desktop.undo().unwrap();
+
+        desktop.set_opacity(0.25).unwrap();
+        assert_eq!(opacity(&desktop), 0.25);
+    }
+
     #[test]
     fn a_curve_on_one_pose_part_leaves_the_others_straight() {
         let temp = Temp::new();

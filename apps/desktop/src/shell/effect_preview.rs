@@ -236,10 +236,12 @@ mod tests {
         window.draw_without_waiting(&state, || {});
         let cards: Vec<String> = super::super::transition_offers()
             .iter()
-            .filter(|offer| offer.id == "circle-open" || offer.id == "dissolve")
+            // The first two are built ahead, maybe before they are looked at.
+            // The last is built only once a draw has gone without it.
+            .filter(|offer| ["circle-open", "dissolve", "wipe-blur"].contains(&offer.id))
             .map(|offer| offer.card_id())
             .collect();
-        assert_eq!(cards.len(), 2);
+        assert_eq!(cards.len(), 3);
         let mut waited = 0;
         for card in cards {
             let until = std::time::Instant::now() + std::time::Duration::from_secs(60);

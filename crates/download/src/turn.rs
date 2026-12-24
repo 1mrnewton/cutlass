@@ -43,6 +43,16 @@ impl Drop for Turn {
     }
 }
 
+/// Whether a call in this process is at work in a model's `folder` now:
+/// fetching it or unpacking it, having asked for its room itself.
+#[must_use]
+pub fn at_work_in(folder: &Path) -> bool {
+    BUSY.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .any(|(held, _)| held == folder)
+}
+
 /// Do `work` in a model's `folder` once no other call in this process does,
 /// so `work` should first look whether the model is there by now.
 ///
@@ -136,7 +146,10 @@ mod tests {
     #[test]
     fn a_wait_can_be_stopped_and_another_folder_does_not_wait() {
         let folder = Path::new("/turn/stopped");
+        assert!(!super::at_work_in(folder));
         one_at_a_time(folder, &|| false, &|_| {}, |_| {
+            assert!(super::at_work_in(folder));
+            assert!(!super::at_work_in(Path::new("/turn/other")));
             let error = one_at_a_time(folder, &|| true, &|_| {}, |_| Ok(())).unwrap_err();
             assert!(error.contains("stopped"), "{error}");
             one_at_a_time(Path::new("/turn/other"), &|| true, &|_| {}, |_| Ok(()))

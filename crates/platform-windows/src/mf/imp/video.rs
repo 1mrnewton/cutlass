@@ -4,10 +4,11 @@
 //! Direct3D 11 device, so DXVA decodes on the GPU and the picture is copied
 //! back once. An encoder is a hardware encoder transform, such as Intel
 //! Quick Sync, NVENC, or AMF, found by `MFTEnumEx`. When the hardware path
-//! will not open, or refuses its first unit, the same codec runs as the
-//! software transform: `CMSH264DecoderMFT` and `CMSH264EncoderMFT` for
-//! H.264, and whatever HEVC transform is registered, which on most machines
-//! is the HEVC Video Extensions package.
+//! will not open, has no decoder for the picture's size, or refuses its
+//! first unit, the same codec runs as the software transform:
+//! `CMSH264DecoderMFT` and `CMSH264EncoderMFT` for H.264, and whatever HEVC
+//! transform is registered, which on most machines is the HEVC Video
+//! Extensions package.
 //!
 //! Pictures cross as NV12. A decoded picture is CPU RGBA, or planar 4:2:0
 //! when the caller asks for [`PixelFormat::Yuv420p`]. The encoder takes
@@ -158,6 +159,23 @@ impl Kind {
         }
     }
 
+    /// A Direct3D device to decode pictures of this size on, when its driver
+    /// has a decoder for them. A transform handed a device whose driver has
+    /// none takes every unit and gives no picture, and no error. A picture is
+    /// coded in whole blocks, and a driver answers for the coded size.
+    fn device(self, width: u32, height: u32) -> Option<DeviceManager> {
+        let (profile, block) = match self {
+            Self::H264 => (com::D3D11_DECODER_PROFILE_H264_VLD_NOFGT, 16),
+            Self::Hevc => (com::D3D11_DECODER_PROFILE_HEVC_VLD_MAIN, 8),
+        };
+        let device = DeviceManager::create().ok()?;
+        let (width, height) = (
+            width.next_multiple_of(block),
+            height.next_multiple_of(block),
+        );
+        device.decodes(&profile, width, height).then_some(device)
+    }
+
     /// The decoder transforms to try, best first. `hardware` asks for DXVA.
     fn decoders(self, hardware: bool) -> Vec<Candidate> {
         let mut found = Vec::new();
@@ -233,15 +251,17 @@ enum Candidate {
 }
 
 impl Candidate {
-    fn make(&self) -> Result<(Transform, bool), Hresult> {
+    /// Make the transform. One that asks for a Direct3D device takes
+    /// `device` when it is there, and makes its own when it is not.
+    fn make(&self, device: &mut Option<DeviceManager>) -> Result<(Transform, bool), Hresult> {
         match self {
             Self::Class(clsid, dxva) => {
                 let mft = com::transform(clsid)?;
-                Self::with_device(mft, *dxva)
+                Self::with_device(mft, *dxva, device)
             }
             Self::Activate(activate, dxva) => {
                 let (mft, activated) = com::activate(activate)?;
-                let (transform, hardware) = Self::with_device(mft, *dxva)?;
+                let (transform, hardware) = Self::with_device(mft, *dxva, device)?;
                 Ok((transform.activated_by(activated), hardware))
             }
             Self::Hardware(activate) => {
@@ -252,14 +272,21 @@ impl Candidate {
         }
     }
 
-    fn with_device(mft: Com, dxva: bool) -> Result<(Transform, bool), Hresult> {
+    fn with_device(
+        mft: Com,
+        dxva: bool,
+        device: &mut Option<DeviceManager>,
+    ) -> Result<(Transform, bool), Hresult> {
         if !dxva {
             return Ok((Transform::new(mft, false, None)?, false));
         }
         if !com::d3d11_aware(&mft) {
             return Err(com::MF_E_NOTACCEPTING);
         }
-        let device = DeviceManager::create()?;
+        let device = match device.take() {
+            Some(device) => device,
+            None => DeviceManager::create()?,
+        };
         device.attach(&mft)?;
         Ok((Transform::new(mft, true, Some(device))?, true))
     }
@@ -338,10 +365,12 @@ pub fn open_decoder_on(params: &CodecParams, hardware: bool) -> Result<VideoDeco
         height,
         ..PictureSlot::default()
     };
+    // One device answers for every transform that would be handed one.
+    let mut device = hardware.then(|| kind.device(width, height)).flatten();
     let transform = kind
-        .decoders(hardware)
+        .decoders(device.is_some())
         .iter()
-        .find_map(|candidate| build_decoder(kind, candidate, &mut picture).ok())
+        .find_map(|candidate| build_decoder(kind, candidate, &mut picture, &mut device).ok())
         .ok_or_else(decline)?;
     Ok(VideoDecoder {
         kind,
@@ -512,7 +541,7 @@ impl VideoDecoder {
             .kind
             .decoders(false)
             .iter()
-            .find_map(|candidate| build_decoder(self.kind, candidate, &mut picture).ok())
+            .find_map(|candidate| build_decoder(self.kind, candidate, &mut picture, &mut None).ok())
             .ok_or_else(malformed)?;
         self.picture = picture;
         self.send_sets = !self.sets.is_empty();
@@ -630,8 +659,9 @@ fn build_decoder(
     kind: Kind,
     candidate: &Candidate,
     picture: &mut PictureSlot,
+    device: &mut Option<DeviceManager>,
 ) -> Result<Transform, Hresult> {
-    let (mut transform, _) = candidate.make()?;
+    let (mut transform, _) = candidate.make(device)?;
     // A transform without the attribute decodes the same, only later.
     let _ = com::set_low_latency(transform.mft());
     let input = com::media_type()?;
@@ -972,7 +1002,7 @@ fn build_encoder(
     (numerator, denominator): (u32, u32),
 ) -> Result<Transform, Hresult> {
     let _turn = matches!(candidate, Candidate::Hardware(_)).then(Turn::take);
-    let (mut transform, _) = candidate.make()?;
+    let (mut transform, _) = candidate.make(&mut None)?;
     let mft = transform.mft();
     let _ = com::set_codec_u32(mft, &com::CODECAPI_B_PICTURE_COUNT, b_pictures());
     let _ = com::set_codec_u32(mft, &com::CODECAPI_GOP_SIZE, KEYFRAME_INTERVAL);

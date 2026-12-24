@@ -249,6 +249,26 @@ const IID_ID3D10_MULTITHREAD: Guid = guid(
     0x4106,
     [0xA1, 0x9F, 0x4F, 0x27, 0x04, 0xF6, 0x89, 0xF0],
 );
+const IID_ID3D11_VIDEO_DEVICE: Guid = guid(
+    0x10EC_4D5B,
+    0x975A,
+    0x4689,
+    [0xB9, 0xE4, 0xD0, 0xAA, 0xC3, 0x0F, 0xE3, 0x33],
+);
+/// The Direct3D 11 decoder profile of 8-bit 4:2:0 H.264.
+pub const D3D11_DECODER_PROFILE_H264_VLD_NOFGT: Guid = guid(
+    0x1B81_BE68,
+    0xA0C7,
+    0x11D3,
+    [0xB9, 0x84, 0x00, 0xC0, 0x4F, 0x2E, 0x73, 0xC5],
+);
+/// The Direct3D 11 decoder profile of 8-bit 4:2:0 HEVC.
+pub const D3D11_DECODER_PROFILE_HEVC_VLD_MAIN: Guid = guid(
+    0x5B11_D51B,
+    0x2F4C,
+    0x4452,
+    [0xBC, 0xC3, 0x09, 0xF2, 0xA1, 0x16, 0x0C, 0xC0],
+);
 
 pub const MF_MEDIA_TYPE_VIDEO: Guid = fourcc(b"vids");
 pub const MF_MEDIA_TYPE_AUDIO: Guid = fourcc(b"auds");
@@ -1061,7 +1081,16 @@ pub fn set_codec_u32(transform: &Com, key: &Guid, value: u32) -> Result<(), Hres
 /// for a decoder to write its pictures on the GPU.
 pub struct DeviceManager {
     manager: Com,
-    _device: Com,
+    device: Com,
+}
+
+/// `D3D11_VIDEO_DECODER_DESC`: the pictures a device is asked about.
+#[repr(C)]
+struct VideoDecoderDesc {
+    profile: Guid,
+    width: u32,
+    height: u32,
+    format: u32,
 }
 
 impl DeviceManager {
@@ -1106,10 +1135,34 @@ impl DeviceManager {
             device.raw(),
             token
         ))?;
-        Ok(Self {
-            manager,
-            _device: device,
-        })
+        Ok(Self { manager, device })
+    }
+
+    /// Whether the device's driver decodes `profile` pictures of this coded
+    /// size to NV12: whether it lists a configuration for them
+    /// (<https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11videodevice-getvideodecoderconfigcount>).
+    /// A driver lists none for a picture too small or too large for its
+    /// decoder: NVIDIA's has none for H.264 under 64 rows or HEVC under 144.
+    pub fn decodes(&self, profile: &Guid, width: u32, height: u32) -> bool {
+        const DXGI_FORMAT_NV12: u32 = 103;
+        let Ok(video) = self.device.query(&IID_ID3D11_VIDEO_DEVICE) else {
+            return false;
+        };
+        let desc = VideoDecoderDesc {
+            profile: *profile,
+            width,
+            height,
+            format: DXGI_FORMAT_NV12,
+        };
+        let mut count = 0_u32;
+        let code = com!(
+            video.raw(),
+            14,
+            fn(*const VideoDecoderDesc, *mut u32),
+            &desc,
+            &mut count
+        );
+        code >= 0 && count > 0
     }
 
     /// Hand the device to a transform with `MFT_MESSAGE_SET_D3D_MANAGER`.

@@ -257,6 +257,34 @@ fn a_decoder_whose_gpu_failed_goes_on_in_software_after_a_reset() {
     assert_eq!(decode_all(&mut decoder, &packets).len(), 3);
 }
 
+/// A driver with no decoder for a size is not handed the stream: the
+/// transform would take every unit and give no picture, and no error.
+#[test]
+fn a_size_the_gpu_has_no_decoder_for_is_decoded_in_software() {
+    com::enter().expect("com");
+    let Ok(device) = com::DeviceManager::create() else {
+        eprintln!("skipped: no Direct3D 11 device");
+        return;
+    };
+    let h264 = &com::D3D11_DECODER_PROFILE_H264_VLD_NOFGT;
+    assert!(
+        !device.decodes(h264, 1 << 20, 1 << 20),
+        "a picture too large"
+    );
+    assert!(
+        !device.decodes(&com::MF_VIDEO_FORMAT_NV12, 1920, 1088),
+        "not a decoder profile"
+    );
+    for (width, height) in [(48, 48), (64, 48), (64, 64), (320, 240), (1920, 1088)] {
+        let decodes = device.decodes(h264, width, height);
+        let on_gpu = open_decoder_on(&video_params(width, height), true)
+            .expect("decode open")
+            .hardware();
+        eprintln!("h264 {width}x{height}: the driver decodes it {decodes}, opened on gpu {on_gpu}");
+        assert!(decodes || !on_gpu, "{width}x{height}");
+    }
+}
+
 #[test]
 fn a_platform_frame_is_declined() {
     let mut encoder = open_encoder(&video_params(64, 48)).expect("encode open");

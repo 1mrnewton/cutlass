@@ -49,6 +49,7 @@ pub(super) fn later_section(
     about: Option<&str>,
     controls: Option<&mut dyn FnMut(&mut Ui)>,
 ) {
+    // i18n: not shown: a key in the inspector's state.
     let shut = format!("{key} shut");
     let open = !state.open.contains(&shut);
     ui.horizontal(|ui| {

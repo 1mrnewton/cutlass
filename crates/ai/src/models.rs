@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cutlass_download::{ModelFile, fetch_model};
+use cutlass_download::{ModelFile, fetch_model, one_at_a_time};
 
 use crate::tools::{Device, listed};
 use cutlass_audio::clean::{
@@ -205,22 +205,24 @@ impl AiModel {
         cancelled: &dyn Fn() -> bool,
         fraction: &dyn Fn(f32),
     ) -> Result<(), String> {
-        if self.ready(models) {
-            return Ok(());
-        }
-        let file = fetch_model(&self.download(), models, cancelled, fraction)?;
-        if self == Self::Interpolate {
-            cutlass_vision::prepare_interpolate(&file, &self.dir(models))
-                .map_err(|error| error.to_string())?;
-        }
-        if self == Self::Voice {
-            prepare_voice(&file, &self.dir(models))?;
-        }
-        if self.ready(models) {
-            Ok(())
-        } else {
-            Err(format!("the {} model did not land", self.tools()))
-        }
+        one_at_a_time(&self.dir(models), cancelled, fraction, |fraction| {
+            if self.ready(models) {
+                return Ok(());
+            }
+            let file = fetch_model(&self.download(), models, cancelled, fraction)?;
+            if self == Self::Interpolate {
+                cutlass_vision::prepare_interpolate(&file, &self.dir(models))
+                    .map_err(|error| error.to_string())?;
+            }
+            if self == Self::Voice {
+                prepare_voice(&file, &self.dir(models))?;
+            }
+            if self.ready(models) {
+                Ok(())
+            } else {
+                Err(format!("the {} model did not land", self.tools()))
+            }
+        })
     }
 }
 
@@ -252,6 +254,38 @@ pub fn prepare_voice(zip: &Path, folder: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Another project is fetching the model: this one waits for it and
+    /// asks no server for anything.
+    #[test]
+    fn a_model_on_its_way_for_another_project_is_waited_for() {
+        let models = std::env::temp_dir().join(format!("cutlass-ai-turn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&models);
+        let model = AiModel::Enhance;
+        std::fs::create_dir_all(model.dir(&models)).unwrap();
+        let (waiting, seen) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let second = one_at_a_time(&model.dir(&models), &|| false, &|_| {}, |fraction| {
+                fraction(0.25);
+                let models = &models;
+                let second = scope.spawn(move || {
+                    let from = std::time::Instant::now();
+                    let late = || from.elapsed() > std::time::Duration::from_secs(20);
+                    model.fetch(models, &late, &|part| {
+                        let _ = waiting.send(part);
+                    })
+                });
+                assert_eq!(seen.recv().unwrap(), 0.25);
+                std::fs::write(model.dir(models).join(model.weights()), b"in").unwrap();
+                Ok(second)
+            })
+            .unwrap();
+            second.join().unwrap().unwrap();
+        });
+        let kept = std::fs::read(model.dir(&models).join(model.weights())).unwrap();
+        assert_eq!(kept, b"in");
+        let _ = std::fs::remove_dir_all(&models);
+    }
 
     #[test]
     fn each_model_has_its_own_folder_and_a_pinned_https_download() {

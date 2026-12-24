@@ -15,6 +15,7 @@ mod http;
 mod job;
 #[cfg(feature = "http")]
 mod model;
+mod turn;
 #[cfg(feature = "http")]
 mod ureq_http;
 
@@ -25,5 +26,6 @@ pub use http::{Head, Transport};
 pub use job::{Job, JobId, Priority};
 #[cfg(feature = "http")]
 pub use model::{ModelFile, fetch_model};
+pub use turn::one_at_a_time;
 #[cfg(feature = "http")]
 pub use ureq_http::{Http, Posted};

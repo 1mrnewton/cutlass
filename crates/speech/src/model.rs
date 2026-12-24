@@ -21,7 +21,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cutlass_download::{ModelFile, fetch_model};
+use cutlass_download::{ModelFile, fetch_model, one_at_a_time};
 use cutlass_transcription::{
     ModelError, ParakeetUnified, Pcm, Precision, RecognizeError, Recognizer, Utterance, Whisper,
 };
@@ -390,6 +390,24 @@ impl SpeechModel {
         fraction: &dyn Fn(f32),
         packing: &dyn Fn(),
     ) -> Result<(), String> {
+        let dir = self.folder(models);
+        one_at_a_time(&dir, cancelled, fraction, |fraction| {
+            self.download_rest(models, cancelled, fraction, packing)
+        })
+    }
+
+    /// [`Self::download`], once no other project is at it.
+    fn download_rest(
+        &self,
+        models: &Path,
+        cancelled: &dyn Fn() -> bool,
+        fraction: &dyn Fn(f32),
+        packing: &dyn Fn(),
+    ) -> Result<(), String> {
+        // Packed by the one waited for, which then cleared its download.
+        if self.kind == Kind::Parakeet && ParakeetUnified::packed(&self.folder(models)) {
+            return Ok(());
+        }
         // A file already in place came in whole and checked: only the rest
         // download, so a device that has Whisper fetches just its encoder.
         let wanted: Vec<&ModelFile> = self
@@ -784,6 +802,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Another project is fetching Parakeet: this one waits, and does not
+    /// fetch it again once it is packed and its download cleared.
+    #[test]
+    fn a_model_on_its_way_for_another_project_is_waited_for() {
+        let models = scratch("turn");
+        let model = &super::PARAKEET;
+        let dir = model.folder(&models);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (waiting, seen) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let second = super::one_at_a_time(&dir, &|| false, &|_| {}, |fraction| {
+                fraction(0.25);
+                let models = &models;
+                let second = scope.spawn(move || {
+                    let from = std::time::Instant::now();
+                    let late = || from.elapsed() > std::time::Duration::from_secs(20);
+                    let heard = |part| {
+                        let _ = waiting.send(part);
+                    };
+                    model.download(models, &late, &heard, &|| {})
+                });
+                assert_eq!(seen.recv().unwrap(), 0.25);
+                std::fs::write(dir.join(super::ParakeetUnified::PACKED), b"in").unwrap();
+                Ok(second)
+            })
+            .unwrap();
+            second.join().unwrap().unwrap();
+        });
+        assert!(!dir.join(super::SPEECH.file).exists());
+        let _ = std::fs::remove_dir_all(&models);
     }
 
     #[test]

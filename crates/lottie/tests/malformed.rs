@@ -355,3 +355,108 @@ fn a_parent_loop_draws_without_hanging() {
     assert_eq!(at(9, 8), 255);
     assert_eq!(at(6, 8), 0);
 }
+
+/// A level line dashed: a rectangle with no height under two repeaters,
+/// stroked with a pen and a dash pattern far finer than a pixel. Every
+/// edge is level, so nothing reaches the edge limit.
+fn dashed_level_lines(copies: u32) -> String {
+    shape_layer(&format!(
+        r#"{{"ty":"rc","p":{{"k":[8,8]}},"s":{{"k":[60,0]}}}},
+           {{"ty":"rp","c":{{"k":1000}}}},
+           {{"ty":"rp","c":{{"k":{copies}}}}},
+           {{"ty":"st","w":{{"k":1e-30}},"c":{{"k":[1,0,0,1]}},
+             "d":[{{"n":"d","v":{{"k":0.002}}}},{{"n":"g","v":{{"k":0.002}}}}]}}"#
+    ))
+}
+
+const GEOMETRY: LottieError = LottieError::Limit("geometry in a frame");
+
+/// Why the first frame of the file `text` is refused, if it is read and
+/// then refused.
+fn refusal(text: &str) -> Option<LottieError> {
+    let animation = Animation::parse(text.as_bytes()).ok()?;
+    animation.scene(0.0, 64, 64).err()
+}
+
+#[test]
+fn dashes_cut_from_level_lines_stop_at_the_frame_work_limit() {
+    for copies in [2, 50, 100] {
+        let text = dashed_level_lines(copies);
+        assert!(text.len() < 700, "{} bytes", text.len());
+        assert_eq!(refusal(&text), Some(GEOMETRY));
+    }
+}
+
+#[test]
+fn a_round_dotted_stroke_squashed_flat_stops_at_the_frame_work_limit() {
+    // A layer with no height: every dot's edges are level. The pen is
+    // wide, so each dot's round cap is cut into the most points.
+    let text = header(
+        r#"[{"ty":4,"ip":0,"op":30,"ks":{"s":{"k":[100,0]}},"shapes":[
+            {"ty":"el","p":{"k":[32,32]},"s":{"k":[60,60]}},
+            {"ty":"st","w":{"k":100000},"lc":2,"c":{"k":[1,0,0,1]},
+             "d":[{"n":"d","v":{"k":0}},{"n":"g","v":{"k":0.004}}]}]}]"#,
+    );
+    assert_eq!(refusal(&text), Some(GEOMETRY));
+}
+
+#[test]
+fn level_masks_under_many_precompositions_stop_at_the_frame_work_limit() {
+    // Each cubic of the mask bends far enough to be cut into the most
+    // lines, and every point has the same height.
+    let points = 2_000;
+    let list = |item: &str| vec![item; points].join(",");
+    let mask = format!(
+        r#"{{"mode":"a","pt":{{"a":0,"k":{{"c":true,"v":[{}],"i":[{}],"o":[{}]}}}}}}"#,
+        list("[0,0]"),
+        list("[0,0]"),
+        list("[99999,0]"),
+    );
+    let many =
+        |id: &str| vec![format!(r#"{{"ty":0,"ip":0,"op":30,"refId":"{id}"}}"#); 99].join(",");
+    let text = format!(
+        r#"{{"w":512,"h":512,"fr":30,"ip":0,"op":30,
+            "assets":[
+              {{"id":"A","layers":[{{"ty":4,"ip":0,"op":30,"shapes":[],"masksProperties":[{mask}]}}]}},
+              {{"id":"B","layers":[{}]}}],
+            "layers":[{}]}}"#,
+        many("A"),
+        many("B"),
+    );
+    assert_eq!(refusal(&text), Some(GEOMETRY));
+}
+
+#[test]
+fn many_instances_of_a_precomposition_of_unseen_layers_stop_at_the_frame_work_limit() {
+    // Four thousand layers, none in range, each following the one before.
+    let inside: Vec<String> = (0..4_000)
+        .map(|at| {
+            format!(
+                r#"{{"ty":3,"ind":{},"parent":{at},"ip":100,"op":200}}"#,
+                at + 1
+            )
+        })
+        .collect();
+    let instances = vec![r#"{"ty":0,"ip":0,"op":30,"refId":"A"}"#; 90].join(",");
+    let text = format!(
+        r#"{{"w":64,"h":64,"fr":30,"ip":0,"op":30,
+            "assets":[{{"id":"A","layers":[{}]}}],"layers":[{instances}]}}"#,
+        inside.join(","),
+    );
+    assert_eq!(refusal(&text), Some(GEOMETRY));
+}
+
+#[test]
+fn a_dashed_round_stroke_that_is_seen_is_within_the_frame_work_limit() {
+    // A hundred dashed rings with round caps and joins, as a busy sticker
+    // may hold: drawn, not refused.
+    let text = shape_layer(
+        r#"{"ty":"el","p":{"k":[32,32]},"s":{"k":[56,56]}},
+           {"ty":"rp","c":{"k":100},"tr":{"s":{"k":[98,98]},"a":{"k":[32,32]}}},
+           {"ty":"st","w":{"k":2},"lc":2,"lj":2,"c":{"k":[1,0,0,1]},
+            "d":[{"n":"d","v":{"k":2}},{"n":"g","v":{"k":2}}]}"#,
+    );
+    let animation = Animation::parse(text.as_bytes()).unwrap();
+    let scene = animation.scene(0.0, 512, 512).unwrap();
+    assert!(!scene.items.is_empty());
+}

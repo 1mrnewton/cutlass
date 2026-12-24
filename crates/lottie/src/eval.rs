@@ -76,36 +76,49 @@ fn visible(layer: &Layer, time: f64) -> bool {
     time >= layer.in_point && time < layer.out_point
 }
 
-/// Each layer's transform to its composition, parents included.
-fn worlds(list: &[Layer], time: f64) -> Vec<Affine> {
+/// Each layer's transform to its composition, parents included, and
+/// where the layer of each index is. Every layer and every parent followed
+/// is charged to `budget`: a composition is walked whole each time it is
+/// shown, the layers hidden or out of range too.
+fn worlds(
+    list: &[Layer],
+    time: f64,
+    budget: &mut Budget,
+) -> Result<(Vec<Affine>, HashMap<i64, usize>), LottieError> {
+    budget.work(list.len())?;
     let by_index: HashMap<i64, usize> = list
         .iter()
         .enumerate()
         .rev()
         .filter_map(|(at, layer)| layer.index.map(|index| (index, at)))
         .collect();
-    let local = |at: usize| list[at].transform.matrix(time - list[at].start);
-    (0..list.len())
-        .map(|at| {
-            let mut world = local(at);
-            let mut chain = vec![at];
-            while chain.len() <= MAX_PARENTS {
-                let Some(parent) = list[chain[chain.len() - 1]]
-                    .parent
-                    .and_then(|parent| by_index.get(&parent).copied())
-                else {
-                    break;
-                };
-                // A parent loop stops where it comes round again.
-                if chain.contains(&parent) {
-                    break;
-                }
-                world = local(parent).then(world);
-                chain.push(parent);
+    // A layer's own transform is worked out once, however many follow it.
+    let mut locals: Vec<Option<Affine>> = vec![None; list.len()];
+    let mut local = |at: usize| {
+        *locals[at].get_or_insert_with(|| list[at].transform.matrix(time - list[at].start))
+    };
+    let mut out = Vec::with_capacity(list.len());
+    for at in 0..list.len() {
+        let mut world = local(at);
+        let mut chain = vec![at];
+        while chain.len() <= MAX_PARENTS {
+            let Some(parent) = list[chain[chain.len() - 1]]
+                .parent
+                .and_then(|parent| by_index.get(&parent).copied())
+            else {
+                break;
+            };
+            // A parent loop stops where it comes round again.
+            if chain.contains(&parent) {
+                break;
             }
-            world
-        })
-        .collect()
+            world = local(parent).then(world);
+            chain.push(parent);
+        }
+        budget.work(chain.len())?;
+        out.push(world);
+    }
+    Ok((out, by_index))
 }
 
 fn layers(
@@ -116,7 +129,7 @@ fn layers(
     depth: usize,
 ) -> Result<Vec<Item>, LottieError> {
     Limits::depth(depth)?;
-    let worlds = worlds(list, time);
+    let (worlds, by_index) = worlds(list, time, &mut context.budget)?;
     let mut out = Vec::new();
     for at in (0..list.len()).rev() {
         let layer = &list[at];
@@ -129,7 +142,7 @@ fn layers(
         };
         if let Some(kind) = layer.matte {
             let source = match layer.matte_parent {
-                Some(index) => list.iter().position(|other| other.index == Some(index)),
+                Some(index) => by_index.get(&index).copied(),
                 None => at.checked_sub(1),
             };
             if let Some(source) = source.filter(|source| *source != at) {
@@ -740,10 +753,10 @@ fn contour_edges(
     contours: &[Contour],
     to_out: Affine,
 ) -> Result<Vec<Edge>, LottieError> {
-    let polygons = contours
-        .iter()
-        .map(|contour| flatten(contour, to_out, TOLERANCE).points);
-    let polygons: Vec<Vec<Point>> = polygons.collect();
+    let mut polygons = Vec::with_capacity(contours.len());
+    for contour in contours {
+        polygons.push(flatten(contour, to_out, TOLERANCE, &mut context.budget)?.points);
+    }
     polygon_edges(context, polygons.into_iter(), Affine::IDENTITY)
 }
 
@@ -762,16 +775,16 @@ fn stroke_edges(
         return Ok(Vec::new());
     }
     let tolerance = TOLERANCE / stretch;
-    let mut lines: Vec<Polyline> = contours
-        .iter()
-        .map(|contour| flatten(contour, to_paint, tolerance))
-        .collect();
+    let mut lines: Vec<Polyline> = Vec::with_capacity(contours.len());
+    for contour in contours {
+        lines.push(flatten(contour, to_paint, tolerance, &mut context.budget)?);
+    }
     if let Some((pattern, offset)) = dashes {
-        lines = dash(lines, pattern, offset);
+        lines = dash(lines, pattern, offset, &mut context.budget)?;
     }
     let mut polygons = Vec::new();
     for line in &lines {
-        stroke(line, pen, tolerance, &mut polygons);
+        stroke(line, pen, tolerance, &mut polygons, &mut context.budget)?;
     }
     polygon_edges(context, polygons.into_iter(), paint_to_out)
 }

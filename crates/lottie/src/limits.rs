@@ -41,6 +41,15 @@ pub const MAX_FRAME_ITEMS: usize = 250_000;
 /// draw nor the edge limit, and a star of a thousand points is one item.
 pub const MAX_FRAME_SEGMENTS: usize = 1 << 20;
 
+/// Steps of geometry worked out in one frame: every line point a curve is
+/// cut into, every cut a dash pattern makes, every point of the pieces a
+/// stroke is built from, and every layer and parent a composition is
+/// walked through. They are counted as they are made, drawn or not: a
+/// level edge is left out of the picture and of the edge limit, and a
+/// mask, a dash or a pen over nothing seen costs as much as one that
+/// shows.
+pub const MAX_FRAME_WORK: usize = 1 << 22;
+
 /// What a file has used so far.
 #[derive(Debug, Default)]
 pub(crate) struct Limits {
@@ -87,6 +96,9 @@ pub(crate) struct Budget {
     edges: usize,
     items: usize,
     segments: usize,
+    work: usize,
+    /// Nothing is counted: the caller is the app's own drawing, not a file.
+    unmetered: bool,
 }
 
 impl Budget {
@@ -111,6 +123,22 @@ impl Budget {
             self.segments <= MAX_FRAME_SEGMENTS,
             "path segments in a frame",
         )
+    }
+
+    /// A budget that counts nothing, for outlines the app makes itself.
+    pub(crate) fn unmetered() -> Self {
+        Self {
+            unmetered: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn work(&mut self, count: usize) -> Result<(), LottieError> {
+        if self.unmetered {
+            return Ok(());
+        }
+        self.work = self.work.saturating_add(count);
+        check(self.work <= MAX_FRAME_WORK, "geometry in a frame")
     }
 
     pub(crate) fn edges(&mut self, count: usize) -> Result<(), LottieError> {

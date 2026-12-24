@@ -7,6 +7,7 @@
 //! [`Scene`]: crate::Scene
 
 use crate::geom::{Affine, Contour, Point, trim_ranges, trim_run};
+use crate::limits::Budget;
 use crate::scene::Edge;
 use crate::shape::{Cap, Join};
 use crate::stroke::{Pen as StrokePen, Polyline, dash, flatten, stroke};
@@ -114,9 +115,14 @@ pub fn outline_point(outline: &Outline, fraction: f64) -> Option<([f64; 2], [f64
 /// the outlines wind the same way.
 #[must_use]
 pub fn fill_edges(outlines: &[Outline]) -> Vec<Edge> {
-    let polygons = outlines
-        .iter()
-        .map(|outline| flatten(&outline.contour(), Affine::IDENTITY, TOLERANCE).points);
+    // The app's own outlines are not a file's: nothing is counted, so
+    // nothing is refused.
+    let mut free = Budget::unmetered();
+    let polygons = outlines.iter().map(|outline| {
+        flatten(&outline.contour(), Affine::IDENTITY, TOLERANCE, &mut free)
+            .map(|line| line.points)
+            .unwrap_or_default()
+    });
     polygon_edges(polygons)
 }
 
@@ -125,12 +131,15 @@ pub fn fill_edges(outlines: &[Outline]) -> Vec<Edge> {
 /// along the line it starts.
 #[must_use]
 pub fn stroke_edges(outlines: &[Outline], pen: &Pen, dashes: Option<(&[f64], f64)>) -> Vec<Edge> {
+    let mut free = Budget::unmetered();
     let mut lines: Vec<Polyline> = outlines
         .iter()
-        .map(|outline| flatten(&outline.contour(), Affine::IDENTITY, TOLERANCE))
+        .map(|outline| {
+            flatten(&outline.contour(), Affine::IDENTITY, TOLERANCE, &mut free).unwrap_or_default()
+        })
         .collect();
     if let Some((pattern, offset)) = dashes {
-        lines = dash(lines, pattern, offset);
+        lines = dash(lines, pattern, offset, &mut free).unwrap_or_default();
     }
     let inner = StrokePen {
         half: pen.width / 2.0,
@@ -148,7 +157,8 @@ pub fn stroke_edges(outlines: &[Outline], pen: &Pen, dashes: Option<(&[f64], f64
     };
     let mut polygons = Vec::new();
     for line in &lines {
-        stroke(line, &inner, TOLERANCE, &mut polygons);
+        // An unmetered budget refuses nothing.
+        let _ = stroke(line, &inner, TOLERANCE, &mut polygons, &mut free);
     }
     polygon_edges(polygons.into_iter())
 }

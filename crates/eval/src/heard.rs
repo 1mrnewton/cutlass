@@ -454,17 +454,13 @@ fn timed(
         let mut low = wanted.first;
         let mut high = wanted.first.saturating_add(i64::from(wanted.frames));
         let total = micros_to_frames(at.end.0.saturating_sub(at.first.0), rate);
-        match count {
-            Count::Clip => {
-                low = low.max(0);
-                if total > 0 {
-                    high = high.min(total);
-                }
+        // A tape of the file's frames goes past the clip's ends, and past
+        // the file's, where it is silence.
+        if count == Count::Clip {
+            low = low.max(0);
+            if total > 0 {
+                high = high.min(total);
             }
-            // Past the clip's ends, as far as the file goes: no frame is
-            // before its first, and a read past its last comes back short.
-            Count::File => low = low.max(0),
-            Count::FileBackward => high = high.min(1),
         }
         if high.saturating_sub(low) > i64::from(MAX_SOURCE_FRAMES) {
             return None;
@@ -504,40 +500,51 @@ fn timed(
             let asked = u32::try_from(high - from).ok()?;
             // A turned tape's frames are the clip's as heard, last first.
             let heard_from = flip.map_or(from, |flip| flip.heard(from, high).0);
-            let read_at = match count {
-                Count::Clip => at.at_frame(heard_from, rate),
-                Count::File => at.at_file_frame(from, rate),
+            // The file's first frame to read.
+            let file_from = match count {
+                Count::Clip => None,
+                Count::File => Some(from),
                 // Frames `from` up to `high` are the file's `1 - high` up
                 // to `1 - from`, last first.
-                Count::FileBackward => at.at_file_frame(1 - high, rate),
+                Count::FileBackward => Some(1 - high),
             };
-            let read = heard_frames(media, voices, take.key, segment, &read_at, asked, rate);
-            let read = read.as_ref().and_then(stereo_at_most);
-            let read = read.as_ref().and_then(floats);
+            // The frames asked that are before the file's first: silence.
+            let before = file_from.map_or(0, |frame| (-frame).clamp(0, i64::from(asked)));
+            let read_at = match file_from {
+                Some(frame) => at.at_file_frame(frame.saturating_add(before), rate),
+                None => at.at_frame(heard_from, rate),
+            };
+            let before = u32::try_from(before).unwrap_or(0);
+            let read = if before < asked {
+                let count = asked - before;
+                let read = heard_frames(media, voices, take.key, segment, &read_at, count, rate);
+                let read = read.as_ref().and_then(stereo_at_most);
+                read.as_ref().and_then(floats)
+            } else {
+                // All of it is before the file: silence joined to a tape.
+                let held = tapes.get(take.key);
+                held.map(|tape| (rate, tape.layout.clone(), Vec::new()))
+            };
+            let last_first = count == Count::FileBackward || flip.is_some();
             let read = match read {
-                Some((pcm_rate, layout, samples))
-                    if count == Count::FileBackward && pcm_rate == rate =>
+                Some((pcm_rate, layout, mut samples))
+                    if (last_first || before > 0) && pcm_rate == rate =>
                 {
-                    let turned = samples
-                        .chunks_exact(layout.len().max(1))
-                        .rev()
-                        .flatten()
-                        .copied()
-                        .collect();
-                    Some((pcm_rate, layout, turned))
-                }
-                Some((pcm_rate, layout, mut samples)) if flip.is_some() && pcm_rate == rate => {
-                    // Sound the file does not hold past its end is the
-                    // first of the turned frames, and silence.
                     let channels = layout.len().max(1);
-                    samples.resize(asked as usize * channels, 0.0);
-                    let turned = samples
-                        .chunks_exact(channels)
-                        .rev()
-                        .flatten()
-                        .copied()
-                        .collect();
-                    Some((pcm_rate, layout, turned))
+                    let silence = std::iter::repeat_n(0.0, before as usize * channels);
+                    samples.splice(0..0, silence);
+                    if last_first {
+                        // Sound the file does not hold past its end is the
+                        // first of the turned frames, and silence.
+                        samples.resize(asked as usize * channels, 0.0);
+                        samples = samples
+                            .chunks_exact(channels)
+                            .rev()
+                            .flatten()
+                            .copied()
+                            .collect();
+                    }
+                    Some((pcm_rate, layout, samples))
                 }
                 read => read,
             };
@@ -546,18 +553,7 @@ fn timed(
                 Some((_, layout, samples)) => {
                     let got = samples.len() / layout.len().max(1);
                     let short = got < high.saturating_sub(from) as usize;
-                    // A file read last first that comes back short has no
-                    // sound for the first of the frames asked: they are
-                    // past its end, and the rest are still to come.
-                    let turned_short = short && count == Count::FileBackward;
-                    let first = if turned_short {
-                        high.saturating_sub(i64::try_from(got).unwrap_or(0))
-                    } else {
-                        from
-                    };
                     match tapes.get_mut(take.key) {
-                        // Short of the frames held: nothing joins them.
-                        Some(tape) if tape.layout == layout && turned_short => tape.ended = true,
                         Some(tape) if tape.layout == layout => {
                             tape.samples.extend_from_slice(&samples);
                             tape.ended = short;
@@ -576,9 +572,9 @@ fn timed(
                                     trail: take.trail.to_owned(),
                                     until,
                                     leaves,
-                                    first,
+                                    first: from,
                                     samples,
-                                    ended: short && !turned_short,
+                                    ended: short,
                                     flipped: take.backward,
                                     stream: Stream::new(),
                                 },
@@ -587,8 +583,19 @@ fn timed(
                     }
                 }
                 None => {
-                    tapes.remove(take.key);
-                    return None;
+                    // Nothing to read where a tape has run up to: the read
+                    // before took the file's last frame, and this window
+                    // has the silence after it. The next one asks again.
+                    match tapes.get_mut(take.key) {
+                        Some(tape) if at.read == Read::Forward && !last_first => {
+                            let len = tape.samples.len() + asked as usize * tape.layout.len();
+                            tape.samples.resize(len, 0.0);
+                        }
+                        _ => {
+                            tapes.remove(take.key);
+                            return None;
+                        }
+                    }
                 }
             }
         }
@@ -598,6 +605,17 @@ fn timed(
             continue;
         }
         let tape = tapes.get_mut(take.key)?;
+        // A file that has ended is followed by silence. Without it the
+        // filter makes up for the frames it has not got from those it
+        // has: a guess at sound that is not there, which held the file's
+        // last level, and more than it, for 34 samples. A clip read back
+        // from its own last frame comes back short at its first instead,
+        // where the file goes on.
+        if tape.ended && at.read == Read::Forward {
+            let missing = usize::try_from(high.saturating_sub(tape.past())).unwrap_or(0);
+            let len = tape.samples.len() + missing * tape.layout.len().max(1);
+            tape.samples.resize(len, 0.0);
+        }
         // The frames before this window's reach are done with.
         let channels = tape.layout.len().max(1);
         let drop = usize::try_from(low.saturating_sub(tape.first)).unwrap_or(0);

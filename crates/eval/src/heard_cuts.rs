@@ -374,6 +374,73 @@ fn a_split_sound_that_fills_its_file_and_one_that_runs_past_it() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// A clip that asks for more than its file holds plays the file and then
+/// silence: what it plays from a file with that silence written in it.
+///
+/// Past the file's last frame the filter had no frames to read, and made
+/// up for them from the frames before: the last level held for 34 samples
+/// and then dropped. A window whose read began on the file's end found
+/// nothing, and the clip was not there to mix from then on.
+#[test]
+fn a_clip_that_runs_past_its_file_plays_silence_after_it() {
+    // The rate, the speed, played backward, and the pitch follows.
+    for (rate, speed, reverse, follows) in [
+        (44_100_u32, 1.0, false, true),
+        (44_100, 1.0, true, true),
+        (44_100, 2.0, false, true),
+        (48_000, 2.0, false, true),
+        (48_000, 0.75, true, true),
+        (44_100, 1.5, false, false),
+        (48_000, 0.8, false, false),
+    ] {
+        // One second of sound, which stops in the middle of a wave, and
+        // the same with 0.3 s of silence after it.
+        let sound = frames_of(rate, 900_000);
+        let mut with_silence = sound.clone();
+        with_silence.resize(sound.len() + rate as usize * 3 / 10, 0);
+        let (short, long) = (temp("cut-past-short"), temp("cut-past-long"));
+        write_tone_at(&short, &sound, rate);
+        write_tone_at(&long, &with_silence, rate);
+        let target = (1_200_000.0 / speed) as i64;
+        let clip = |path: &Path| {
+            let mut draft = playing(path, 1_200_000);
+            draft.duration = Micros(target);
+            let segment = &mut draft.tracks[0].segments[0];
+            segment.target = TimeRange::new(0, target);
+            segment.speed = speed;
+            segment.is_tone_modify = follows;
+            segment.reverse = reverse;
+            draft
+        };
+        let what = format!("{rate} Hz at {speed}x, backward {reverse}, follows {follows}");
+        // Backward the clip starts past the file's end, where it is not
+        // there to mix, as a player started past the end finds it: these
+        // runs start in the window that comes to the file's last frame.
+        let from = if reverse {
+            (200_000.0 / speed) as i64 - 10_000
+        } else {
+            0
+        };
+        for edges in WINDOWS {
+            let expected = mixed_in_windows(&clip(&long), from, target, edges);
+            let heard = mixed_in_windows(&clip(&short), from, target, edges);
+            assert_same(&expected, &heard, &format!("{what}, windows of {edges}"));
+            assert!(expected.iter().any(|sample| sample.abs() > 0.5));
+            // A kept pitch is stretched a piece at a time.
+            if !follows {
+                continue;
+            }
+            // Split on either side of the file's end, it is the same.
+            let cuts = [target / 4, target * 4 / 5];
+            let pieces = mixed_in_windows(&split_at(&clip(&short), &cuts), from, target, edges);
+            let (sample, off) = furthest(&expected, &pieces);
+            assert!(off < 2.0e-5, "{what}, split: sample {sample} is {off} off");
+        }
+        let _ = std::fs::remove_file(&short);
+        let _ = std::fs::remove_file(&long);
+    }
+}
+
 fn write_stereo(path: &Path, frames: &[[i16; 2]], rate: u32) {
     let payload: Vec<u8> = frames
         .iter()

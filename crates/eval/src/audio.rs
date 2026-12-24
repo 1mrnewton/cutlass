@@ -109,7 +109,11 @@ where
     if window.rate == 0 {
         return Err(AudioError::NoClock);
     }
-    let kept = Some(Kept { nests, trail: "" });
+    let kept = Some(Kept {
+        nests,
+        trail: "",
+        backward: false,
+    });
     mix_at(snapshot, time, window, clock, &mut fill, &[], kept)
 }
 
@@ -119,6 +123,9 @@ where
 struct Kept<'a> {
     nests: &'a mut Nests,
     trail: &'a str,
+    /// The windows of the draft being mixed are asked last first: it is
+    /// inside a reversed compound clip, and not inside a second one.
+    backward: bool,
 }
 
 fn mix_at<F>(
@@ -165,6 +172,7 @@ where
         let followed = kept.as_mut().map(|kept| Kept {
             nests: &mut *kept.nests,
             trail: kept.trail,
+            backward: kept.backward,
         });
         match compound_pcm(draft, segment, nest, clock, fill, ancestors, followed)? {
             Compound::Timed(pcm) => {
@@ -172,7 +180,14 @@ where
                 keep.push(true);
             }
             Compound::Media => {
-                clip.pcm = fill(&segment.id, from, part.frames, part.rate)?;
+                clip.pcm = match kept.as_ref() {
+                    // Which use of the clip this is, for a reader that
+                    // follows it from window to window.
+                    Some(kept) => nest_sound::asking(kept.trail, kept.backward, || {
+                        fill(&segment.id, from, part.frames, part.rate)
+                    })?,
+                    None => fill(&segment.id, from, part.frames, part.rate)?,
+                };
                 keep.push(true);
             }
             Compound::Slice(mixed) => {
@@ -271,7 +286,8 @@ where
             frames: nest.window.frames,
             rate,
         };
-        let timed = nest_sound::timed(&mut tape, draft, segment, &take, &mut |time, frames| {
+        let backward = kept.backward;
+        let mut mix_child = |time: Micros, frames: u32| {
             let child_window = MixWindow {
                 frames,
                 ..nest.window
@@ -279,6 +295,8 @@ where
             let inside = Some(Kept {
                 nests: &mut *kept.nests,
                 trail: &key,
+                // A reversed clip asks its child the other way round.
+                backward: backward != map.reverse,
             });
             mix_at(
                 &Snapshot::new(child),
@@ -290,7 +308,8 @@ where
                 inside,
             )
             .map(|mixed| mixed.pcm)
-        })?;
+        };
+        let timed = nest_sound::timed(&mut tape, draft, segment, &take, backward, &mut mix_child)?;
         if let Some(tape) = tape {
             kept.nests.keep(key, tape);
         }
@@ -335,6 +354,7 @@ where
         (Some(kept), Some(key)) => Some(Kept {
             nests: kept.nests,
             trail: key,
+            backward: kept.backward != map.reverse,
         }),
         _ => None,
     };

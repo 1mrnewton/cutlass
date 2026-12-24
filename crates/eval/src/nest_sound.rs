@@ -8,7 +8,16 @@
 //! hands it to [`crate::audio_slice_kept`]. Each compound clip at another
 //! speed then has a tape of its child's mix around the window and a
 //! [`Stream`] that runs on from the window before.
+//!
+//! One compound clip may be on the timeline twice, and a reversed one asks
+//! for its child last window first. So the mix also tells the reader of a
+//! file clip which use of the clip it is asking for, and which way that
+//! use's windows run ([`asking`], read back with [`asked`]): the reader
+//! keeps one run of windows for each use, and a use asked last window
+//! first is stretched in the order it is heard, on a tape of the clip's
+//! sound turned round ([`Flip`]), so its windows join as well.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use cutlass_audio::{Stream, StreamWindow, reach};
@@ -17,6 +26,87 @@ use cutlass_model::{Draft, Micros, Segment};
 
 use crate::AudioError;
 use crate::heard::{Read, micros_to_frames, source_at};
+
+thread_local! {
+    /// The use of a clip the mix on this thread is asking its reader for:
+    /// the clips gone into to reach it, and whether its windows are asked
+    /// last first.
+    static USE: RefCell<(String, bool)> = const { RefCell::new((String::new(), false)) };
+}
+
+/// Run `ask`, which asks a reader for one clip, as the use of that clip
+/// reached through the compound clips of `trail`, whose windows come last
+/// first when `backward`. The reader is called on this thread, inside
+/// `ask`, and reads both with [`asked`].
+pub(crate) fn asking<T>(trail: &str, backward: bool, ask: impl FnOnce() -> T) -> T {
+    /// Puts back what was asked before, also when `ask` unwinds.
+    struct Back(Option<(String, bool)>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            if let Some(before) = self.0.take() {
+                let _ = USE.try_with(|used| *used.borrow_mut() = before);
+            }
+        }
+    }
+    let before = USE
+        .try_with(|used| std::mem::replace(&mut *used.borrow_mut(), (trail.to_owned(), backward)));
+    let _back = Back(before.ok());
+    ask()
+}
+
+/// Which use of a clip the mix is asking for now: see [`asking`]. A
+/// reader asked by anything else is asked for the clip itself, windows
+/// first to last.
+pub(crate) fn asked() -> (String, bool) {
+    USE.try_with(|used| used.borrow().clone())
+        .unwrap_or_default()
+}
+
+/// A clip's sound turned round, for windows that are asked last first.
+///
+/// A reversed compound clip plays its child from the end, so each clip
+/// inside is asked for the window before the one it was last asked for.
+/// A stretch runs on only in the order it is heard, so such a clip is
+/// stretched over its sound last frame first, and each window is turned
+/// back to the order the mix asked for. Frame `n` of the turned sound is
+/// frame `total - 1 - n` of the clip as it is heard.
+#[derive(Clone, Copy)]
+pub(crate) struct Flip {
+    /// The clip's frames as heard, at its own rate.
+    pub(crate) total: i64,
+}
+
+impl Flip {
+    /// The flip of a clip that is heard for `micros` of its sound at
+    /// `rate`. `None` when the clip's length is not known.
+    pub(crate) fn of(micros: i64, rate: u32) -> Option<Self> {
+        let total = micros_to_frames(micros, rate);
+        (total > 0).then_some(Self { total })
+    }
+
+    /// Where a window reads in the turned sound, when in the clip as heard
+    /// it reads `frames` samples from `start`, each `step` frames on.
+    pub(crate) fn start(self, start: f64, frames: u32, step: f64) -> f64 {
+        (self.total as f64 - (start + f64::from(frames) * step)).max(0.0)
+    }
+
+    /// The first sample of a window counted from the clip's last, when it
+    /// is `frames` samples from `index` of a clip `length` samples long.
+    pub(crate) fn index(length: i64, index: i64, frames: u32) -> i64 {
+        length
+            .saturating_sub(index.saturating_add(i64::from(frames)))
+            .max(0)
+    }
+
+    /// The frames of the clip as heard that hold the turned sound's frames
+    /// `from` up to `high`.
+    pub(crate) fn heard(self, from: i64, high: i64) -> (i64, i64) {
+        (
+            self.total.saturating_sub(high).max(0),
+            self.total.saturating_sub(from).max(0),
+        )
+    }
+}
 
 /// Compound clips followed at once. One more starts them all again, which
 /// costs a seam and no more.
@@ -69,6 +159,8 @@ pub(crate) struct Tape {
     /// The frame `samples` starts at.
     first: i64,
     samples: Vec<f32>,
+    /// The tape holds the clip's sound turned round: see [`Flip`].
+    flipped: bool,
     stream: Stream,
 }
 
@@ -94,6 +186,10 @@ pub(crate) struct Take {
 /// to the window before when `tape` held it. `mix_child` mixes the child
 /// from a child time for a count of frames; an empty mix is silence.
 ///
+/// `backward` says the clip's own windows are asked last first, as inside
+/// a reversed compound clip: it is then stretched over its sound turned
+/// round.
+///
 /// `None` when the clip plays at its child's own speed, holds still, or
 /// cannot be followed: it is then mixed the plain way, window by window.
 pub(crate) fn timed(
@@ -101,6 +197,7 @@ pub(crate) fn timed(
     draft: &Draft,
     segment: &Segment,
     take: &Take,
+    backward: bool,
     mix_child: &mut dyn FnMut(Micros, u32) -> Result<Pcm, AudioError>,
 ) -> Result<Option<Pcm>, AudioError> {
     let rate = take.rate;
@@ -113,7 +210,20 @@ pub(crate) fn timed(
         return Ok(None);
     };
     let keep_pitch = !segment.is_tone_modify;
-    let start = at.heard_micros() as f64 * f64::from(rate) / 1_000_000.0;
+    let mut start = at.heard_micros() as f64 * f64::from(rate) / 1_000_000.0;
+    let mut index = micros_to_frames(take.time.0.saturating_sub(segment.target.start.0), rate);
+    let flip = if backward {
+        let Some(flip) = Flip::of(at.end.0.saturating_sub(at.first.0), rate) else {
+            *tape = None;
+            return Ok(None);
+        };
+        start = flip.start(start, take.frames, at.speed);
+        let length = micros_to_frames(segment.target.duration.0, rate);
+        index = Flip::index(length, index, take.frames);
+        Some(flip)
+    } else {
+        None
+    };
     let Ok(wanted) = reach(start, take.frames, rate, rate, at.speed, keep_pitch) else {
         *tape = None;
         return Ok(None);
@@ -133,7 +243,7 @@ pub(crate) fn timed(
     for _ in 0..2 {
         if !tape
             .as_ref()
-            .is_some_and(|tape| tape.first <= low && low <= tape.past())
+            .is_some_and(|tape| tape.flipped == backward && tape.first <= low && low <= tape.past())
         {
             *tape = None;
         }
@@ -143,11 +253,15 @@ pub(crate) fn timed(
                 *tape = None;
                 return Ok(None);
             };
+            // A turned tape's frames are the clip's as heard, last first.
+            let (heard_from, heard_high) = flip.map_or((from, high), |flip| flip.heard(from, high));
             // Going backward the frames heard from `from` to `high` are
             // the child's last `high` to its last `from`, mixed forward.
             let child_time = match at.read {
-                Read::Backward(first) => Micros(at.at_frame(high, rate).source.0.max(first.0)),
-                Read::Forward | Read::Silent => at.at_frame(from, rate).source,
+                Read::Backward(first) => {
+                    Micros(at.at_frame(heard_high, rate).source.0.max(first.0))
+                }
+                Read::Forward | Read::Silent => at.at_frame(heard_from, rate).source,
             };
             let mixed = mix_child(child_time, count)?;
             let held = tape.as_ref().map(|tape| tape.layout.clone());
@@ -155,7 +269,9 @@ pub(crate) fn timed(
                 *tape = None;
                 return Ok(None);
             };
-            if matches!(at.read, Read::Backward(_)) {
+            // The child is mixed forward: turned once for a clip that
+            // plays backward, once for a tape that is turned round.
+            if matches!(at.read, Read::Backward(_)) != backward {
                 samples = reversed(&samples, layout.len());
             }
             match tape {
@@ -169,6 +285,7 @@ pub(crate) fn timed(
                         layout,
                         first: from,
                         samples,
+                        flipped: backward,
                         stream: Stream::new(),
                     });
                 }
@@ -187,7 +304,6 @@ pub(crate) fn timed(
             *tape = None;
             return Ok(None);
         };
-        let index = micros_to_frames(take.time.0.saturating_sub(segment.target.start.0), rate);
         let window = held.stream.window(&StreamWindow {
             source: &source,
             first: held.first,
@@ -199,6 +315,9 @@ pub(crate) fn timed(
             keep_pitch,
         });
         return match window {
+            // The stream made the window as it is heard; the mix asked
+            // for it the other way round.
+            Ok(window) if backward => Ok(turned(&window)),
             Ok(window) => Ok(Some(window)),
             Err(_) => {
                 *tape = None;
@@ -208,6 +327,12 @@ pub(crate) fn timed(
     }
     *tape = None;
     Ok(None)
+}
+
+/// `pcm` with its frames in the other order.
+pub(crate) fn turned(pcm: &Pcm) -> Option<Pcm> {
+    let samples = reversed(pcm.as_f32()?, pcm.layout.len());
+    Pcm::from_f32(pcm.rate, pcm.layout.clone(), samples).ok()
 }
 
 /// `count` frames of `mixed` as floats, in the layout a tape holding

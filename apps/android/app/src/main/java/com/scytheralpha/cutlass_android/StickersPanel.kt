@@ -44,7 +44,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,8 +68,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.cutlass_ffi_bindings.OwnStickerChoice
@@ -156,50 +155,45 @@ fun EditorModel.importOwnStickers(
 }
 
 /** Shelf tiles, each drawn once off the main thread and kept for the app's life. */
-private object StickerPosters {
+internal object StickerPosters {
     val images = mutableStateMapOf<String, ImageBitmap>()
-    val drawing = mutableSetOf<String>()
+    private val drawing = mutableSetOf<String>()
+
+    /** Not the panel's: a tile being drawn when the panel closes is still kept. */
+    private val scope = MainScope()
+
+    /** The tile kept for `key`, or null while `draw` makes it. One that did not draw is tried again when next asked for. */
+    fun tile(key: String, draw: () -> ImageBitmap?): ImageBitmap? {
+        images[key]?.let { return it }
+        if (drawing.add(key)) {
+            scope.launch {
+                val image = withContext(Dispatchers.Default) { runCatching(draw).getOrNull() }
+                if (image != null) images[key] = image
+                drawing.remove(key)
+            }
+        }
+        return null
+    }
 }
 
 /** A sticker's shelf tile, or null until it has been drawn. */
-private fun EditorModel.stickerPoster(scope: CoroutineScope, id: String): ImageBitmap? {
-    val key = "sticker:$id"
-    StickerPosters.images[key]?.let { return it }
-    if (StickerPosters.drawing.add(key)) {
-        scope.launch {
-            val image = withContext(Dispatchers.Default) {
-                runCatching { drawStickerPoster(id, 128u)?.bitmap() }.getOrNull()
-            }
-            if (image != null) StickerPosters.images[key] = image
-        }
-    }
-    return null
-}
+private fun stickerPoster(id: String): ImageBitmap? =
+    StickerPosters.tile("sticker:$id") { drawStickerPoster(id, 128u)?.bitmap() }
 
 /**
  * The tile of one of your own stickers: a picture's first frame as the
  * system reads it, a Lottie one's pose drawn by Rust.
  */
-private fun EditorModel.ownStickerPoster(scope: CoroutineScope, sticker: OwnStickerChoice): ImageBitmap? {
-    val key = "own-sticker:" + sticker.path
-    StickerPosters.images[key]?.let { return it }
+private fun EditorModel.ownStickerPoster(sticker: OwnStickerChoice): ImageBitmap? {
     // Drawn on a thread of its own, as on iOS: a tile is slow and never edits.
-    val editor = offMain ?: return null
-    if (StickerPosters.drawing.add(key)) {
-        scope.launch {
-            val image = withContext(Dispatchers.Default) {
-                runCatching {
-                    if (sticker.lottie) {
-                        editor.ownStickerPoster(sticker.fileName, 128u)?.bitmap()
-                    } else {
-                        thumbnail(sticker.path, 128)
-                    }
-                }.getOrNull()
-            }
-            if (image != null) StickerPosters.images[key] = image
+    val editor = offMain
+    return StickerPosters.tile("own-sticker:" + sticker.path) {
+        if (sticker.lottie) {
+            editor?.ownStickerPoster(sticker.fileName, 128u)?.bitmap()
+        } else {
+            thumbnail(sticker.path, 128)
         }
     }
-    return null
 }
 
 /** The picture at `path`, its first frame, shrunk until its long side is near `side`. */
@@ -229,7 +223,6 @@ fun StickersPanel(model: EditorModel, close: () -> Unit) {
     var query by remember { mutableStateOf("") }
     var set by remember { mutableStateOf("") }
     var mine by remember { mutableStateOf(emptyList<OwnStickerChoice>()) }
-    val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         model.importOwnStickers(context, uris)
@@ -300,7 +293,7 @@ fun StickersPanel(model: EditorModel, close: () -> Unit) {
                     Shelf.STICKERS -> {
                         items(stickers, key = { it.id }) { sticker ->
                             StickerTile(
-                                model.stickerPoster(scope, sticker.id),
+                                stickerPoster(sticker.id),
                                 animated = sticker.animated,
                                 label = sticker.name,
                             ) { model.addSticker(sticker.id) }
@@ -335,7 +328,7 @@ fun StickersPanel(model: EditorModel, close: () -> Unit) {
                             var menu by remember { mutableStateOf(false) }
                             Box {
                                 StickerTile(
-                                    model.ownStickerPoster(scope, sticker),
+                                    model.ownStickerPoster(sticker),
                                     animated = false,
                                     label = sticker.name,
                                     hold = { menu = true },

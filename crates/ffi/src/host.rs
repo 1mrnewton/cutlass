@@ -149,6 +149,13 @@ impl Commands {
         Ok(self.session.clear_history()?)
     }
 
+    /// Make `draft`, this one tidied, the open draft with nothing to undo.
+    /// The revision advances.
+    pub fn start_over(&mut self, draft: Draft) -> Result<u64, FfiError> {
+        self.session.restore(self.session.revision(), draft)?;
+        self.clear_history()
+    }
+
     /// Whether there is a step to undo, and one to redo.
     #[must_use]
     pub fn can_undo_redo(&self) -> (bool, bool) {

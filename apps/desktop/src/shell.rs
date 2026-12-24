@@ -1218,7 +1218,7 @@ pub struct Shell {
     pub(crate) notes_read: std::cell::Cell<usize>,
     /// Timeline thumbnails, once the window starts them.
     thumbnails: Option<Thumbnails>,
-    /// Thumbnails this frame's clips asked for, nearest the view first.
+    /// Every thumbnail this frame shows, made already or not.
     film_asks: Vec<ThumbKey>,
     /// Timeline waveforms, once the window starts them.
     waveforms: Option<Waveforms>,
@@ -1487,12 +1487,8 @@ impl Shell {
             visible,
             self.pixel_size,
         );
-        self.film_asks.extend(
-            cells
-                .iter()
-                .filter(|cell| cell.waiting)
-                .map(|cell| cell.key.clone()),
-        );
+        self.film_asks
+            .extend(cells.iter().map(|cell| cell.key.clone()));
         cells
     }
 
@@ -1562,9 +1558,7 @@ impl Shell {
             time: Micros(0),
         };
         let thumb = thumbnails.get(&key);
-        if thumb.is_none() {
-            self.film_asks.push(key.clone());
-        }
+        self.film_asks.push(key.clone());
         Some((key, thumb))
     }
 
@@ -1588,9 +1582,7 @@ impl Shell {
             time,
         };
         let thumb = thumbnails.get(&key);
-        if thumb.is_none() {
-            self.film_asks.push(key.clone());
-        }
+        self.film_asks.push(key.clone());
         Some((key, thumb))
     }
 
@@ -1607,13 +1599,9 @@ impl Shell {
         let duration = audio.duration.0;
         let known = self.media_paths.of(self.path.as_deref());
         let path = known.find(Some(&audio.path))?;
-        let Some(peaks) = waveforms.get(&path) else {
-            self.wave_asks.push(path);
-            return None;
-        };
-        if !peaks.complete {
-            self.wave_asks.push(path);
-        }
+        let peaks = waveforms.get(&path);
+        self.wave_asks.push(path);
+        let peaks = peaks?;
         if let Some(kept) = self.card_waves.get(id)
             && Arc::ptr_eq(&kept.peaks, &peaks)
             && kept.duration == duration

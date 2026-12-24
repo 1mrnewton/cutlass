@@ -11,6 +11,8 @@ public-release = ["cutlass-logger/public-release"]
 # A call that stands in for a computer setting levels a phone does not
 # (`PhoneHost::denoising_as_a_computer`), for the phones' test builds only.
 ai-test-levels = []
+# `hold_saves`, for the tests of a save that takes long.
+test-support = []
 
 [dependencies]
 cutlass-files = { path = "../files", version = "0.9.1" }
@@ -80,6 +82,7 @@ cutlass-opus = { path = "../codecs/opus", version = "0.9.1" }
 cutlass-vorbis = { path = "../codecs/vorbis", version = "0.9.1" }
 cutlass-prores = { path = "../codecs/prores", version = "0.9.1" }
 cutlass-mjpeg = { path = "../codecs/mjpeg", version = "0.9.1" }
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 cutlass-platform-apple = { path = "../platform-apple", version = "0.9.1" }

@@ -76,6 +76,13 @@ fun EditorModel.openCompound() {
 /** Go back out of the open compound clip, keeping what changed inside, and select it again. */
 fun EditorModel.leaveCompound() {
     pause()
+    // Words typed for a clip in here are sent while it can still be found.
+    sendTyped()
+    // So is the taking off of a cut that taps put on a clip in here. The
+    // open panel does it too when it goes, but only once the screen is
+    // drawn again, after the way out is already sent: the clip was then
+    // not found, and stayed cut inside the compound clip.
+    leavePicking()
     selectedClip = null
     edit(then = { left: Pair<String, Long?> ->
         left.second?.let(::seek)

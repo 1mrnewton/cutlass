@@ -1030,6 +1030,103 @@ mod tests {
         assert_eq!(session.draft(), &before);
     }
 
+    /// Every cue placed by a look through the whole project, as one new
+    /// caption is.
+    fn placed_one_by_one(draft: &mut Draft, cues: &[SubtitleCue]) -> Result<(), EditError> {
+        let lane = TrackId::new("subs");
+        super::super::track::insert_track(draft, &lane, &TrackType::Text)?;
+        for track in draft.tracks.iter_mut().filter(|track| track.id == lane) {
+            track.flag = TrackFlag::TextSubtitle;
+        }
+        for cue in cues {
+            if draft.materials.get(cue.material_id.as_str()).is_some() {
+                return Err(EditError::duplicate_material(cue.material_id.as_str()));
+            }
+            let mut text = MaterialText::new(cue.material_id.clone());
+            text.kind = CAPTION_KIND.to_owned();
+            text.font_size = super::super::text::NEW_TEXT_SIZE;
+            text.font_path = "sample.ttf".to_owned();
+            draft.materials.texts.push(text);
+            let mut segment = Segment::new(
+                cue.segment_id.clone(),
+                cue.material_id.clone(),
+                cue.target.clone(),
+            );
+            segment.render_index = TrackType::Text.render_floor().unwrap_or(0);
+            segment.clip.transform.y = CAPTION_Y;
+            super::super::place::place(draft, &lane, segment)?;
+            set_words(draft, &cue.material_id, cue.words.clone())?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn subtitles_land_and_are_refused_as_if_placed_one_by_one() {
+        let mut held = Draft::empty("D");
+        held.materials.texts.push(MaterialText::new("held"));
+        held.tracks[0]
+            .segments
+            .push(Segment::new("clip", "held", TimeRange::new(0, 1_000_000)));
+        let good: Vec<SubtitleCue> = [3, 1, 4, 0, 2]
+            .into_iter()
+            .map(|at| cue(&format!("c{at}"), at * 1_000_000, 1_000_000, "a word"))
+            .collect();
+        let mut files = vec![good.clone()];
+        let mut bad = |change: &dyn Fn(&mut SubtitleCue)| {
+            for index in 0..good.len() {
+                let mut cues = good.clone();
+                change(&mut cues[index]);
+                files.push(cues);
+            }
+        };
+        bad(&|cue| cue.material_id = MaterialId::new("held"));
+        bad(&|cue| cue.material_id = MaterialId::new("c3"));
+        bad(&|cue| cue.segment_id = SegmentId::new("clip"));
+        bad(&|cue| cue.segment_id = SegmentId::new("c1"));
+        bad(&|cue| cue.target.duration.0 = 0);
+        bad(&|cue| cue.target.duration.0 = 1_000_001);
+        bad(&|cue| cue.target.duration.0 = 5_000_000);
+        bad(&|cue| cue.target.start.0 -= 1);
+        bad(&|cue| cue.target.start.0 = 2_500_000);
+        bad(&|cue| cue.target.start.0 = 90_000_000);
+        bad(&|cue| cue.words.end_time[0] = -1);
+        bad(&|cue| cue.words.text.push("more".to_owned()));
+        let (mut landed, mut refused) = (0, 0);
+        for cues in files {
+            let (mut draft, mut expected) = (held.clone(), held.clone());
+            let result = add_subtitles(&mut draft, &TrackId::new("subs"), &cues, "sample.ttf");
+            assert_eq!(result, placed_one_by_one(&mut expected, &cues), "{cues:?}");
+            if result.is_ok() {
+                assert_eq!(draft, expected);
+                landed += 1;
+            } else {
+                refused += 1;
+            }
+        }
+        assert!(landed > 5 && refused > 30, "{landed} {refused}");
+    }
+
+    /// The most cues a subtitle file may bring. With a look through the
+    /// project for each, this takes many times the bound in a debug build.
+    #[test]
+    fn the_longest_subtitle_file_lands_at_once() {
+        let cues: Vec<SubtitleCue> = (0..20_000)
+            .map(|at| cue(&format!("c{at}"), at * 1_000_000, 900_000, "word"))
+            .collect();
+        let quickest = (0..3)
+            .map(|_| {
+                let mut draft = Draft::empty("D");
+                let started = std::time::Instant::now();
+                add_subtitles(&mut draft, &TrackId::new("subs"), &cues, "sample.ttf").unwrap();
+                let took = started.elapsed();
+                assert_eq!(draft.materials.texts.len(), 20_000);
+                took
+            })
+            .min()
+            .unwrap();
+        assert!(quickest < std::time::Duration::from_secs(2), "{quickest:?}");
+    }
+
     #[test]
     fn an_inserted_caption_looks_like_its_neighbour_and_takes_its_words() {
         use crate::request::Request;

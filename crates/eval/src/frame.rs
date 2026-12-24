@@ -906,8 +906,16 @@ fn with_layers<D: Device, T>(
     } else {
         Vec::new()
     };
+    let partners: Vec<(usize, usize)> = prepared
+        .cuts()
+        .iter()
+        .map(|cut| {
+            let (track, segment, _) = cut.partner();
+            (track, segment)
+        })
+        .collect();
     let mut layers = ordered(
-        solid_layers(draft, extent.width, extent.height, pass.time),
+        solid_layers(draft, extent.width, extent.height, pass.time, &partners),
         texts,
         video_layers(
             draft,

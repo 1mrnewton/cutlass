@@ -17,6 +17,7 @@ struct SpeechModelSheet: View {
                 Section {
                     ForEach(models, id: \.id) { model in
                         Button { pick(model.id, language: "") } label: { row(model) }
+                            .accessibilityAddTraits(model.id == choice.model ? .isSelected : [])
                     }
                 } footer: {
                     Text("Downloaded the first time captions need it.")
@@ -79,8 +80,10 @@ struct SpeechModelSheet: View {
         do {
             try setSpeechChoice(root: Places.root, choice: wanted)
             failed = nil
+        } catch let EditorError.Failed(message) {
+            failed = message
         } catch {
-            failed = "\(error)"
+            failed = error.localizedDescription
         }
         load()
     }

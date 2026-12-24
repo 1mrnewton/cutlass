@@ -1279,8 +1279,9 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     
     /**
      * Import the library item the phone wrote at `path`, a path from
-     * `library_destination`, without copying it, keeping `library_id`.
-     * A refused file there is removed. Returns the material id.
+     * `library_destination` or `library_file`, without copying it, keeping
+     * `library_id`. A refused new file there is removed. Returns the
+     * material id.
      */
     func importInPlace(path: String, libraryId: String) throws  -> String
     
@@ -1294,6 +1295,13 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
      * library, without its picture. Returns the material id, for `append`.
      */
     func importSoundOf(path: String) throws  -> String
+    
+    /**
+     * [`Self::import_subtitles`] with the picked file at `path`: Rust
+     * reads it, in UTF-8, UTF-16 or Windows-1252, and refuses one over
+     * 8 MB.
+     */
+    func importSubtitleFile(path: String) throws 
     
     /**
      * Bring in a subtitle file (SRT or LRC, by the extension of
@@ -1323,6 +1331,15 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
      * the project, for `import_in_place`; nothing is written.
      */
     func libraryDestination(name: String) throws  -> String
+    
+    /**
+     * The project's file of the photo library item `library_id`, last
+     * changed there at `modified_ms`, for `import_in_place` to bring in
+     * again with no second copy. `None` when it has none that is still
+     * what the item looks like: then write the item as a new one. Ask
+     * before writing, as the date asked with is kept with what is written.
+     */
+    func libraryFile(libraryId: String, modifiedMs: Int64) throws  -> String?
     
     /**
      * The phone library ids of the photos and videos the project's clips
@@ -1436,6 +1453,14 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func redo() throws 
     
     /**
+     * Give back the memory the project does without while the app is out of
+     * sight: the preview's open clips and pictures, and the filmstrips'.
+     * What is asked for next is read again. Does not wait for the editor,
+     * and does nothing while playing.
+     */
+    func releaseMemory() throws 
+    
+    /**
      * [`Self::detach_preview`], returning once the view is let go and
      * nothing draws into it: for a view that goes as soon as the caller
      * returns, as Android's `Surface` does after `surfaceDestroyed`. Waits
@@ -1499,7 +1524,8 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     /**
      * Write the draft into the project folder, on a thread of its own:
      * the call does not wait for the disk. A write that failed is answered
-     * by the next save. Closing the project waits for the last write.
+     * by the next save, or by [`Self::settle`]. Closing the project waits
+     * for the last write.
      */
     func save() throws 
     
@@ -1651,6 +1677,14 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
      * Set a clip's linear gain, as one undo step. Below zero is refused.
      */
     func setVolume(clipId: String, volume: Double) throws 
+    
+    /**
+     * Wait until every save is on the disk, and answer the last one that
+     * failed, if none has been told of it. For a screen that lets go of
+     * the project: after its last save there is no other to answer. Call
+     * it off the main thread.
+     */
+    func settle() throws 
     
     /**
      * How a shape clip looks, or `None` when it is not a shape.
@@ -2199,6 +2233,16 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func makePicked(clipId: String, progress: JobProgress) throws 
     
     /**
+     * How many mattes and AI remove photos an export has to make before
+     * its frames, and the features whose models to download first: above
+     * all for clips inside a template or a compound clip, which have no
+     * panel to make them from. Before an export ask with `for_export`
+     * true, which closes a compound open for editing, as the export does;
+     * after a template's places are filled, with it false.
+     */
+    func mattesDue(forExport: Bool) throws  -> MattesDue
+    
+    /**
      * The clip's Remove BG; nil when it is not a video or a photo.
      */
     func removeBgState(clipId: String) throws  -> RemoveBgState?
@@ -2239,6 +2283,14 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
      * Stop the item following its track, one undo step.
      */
     func stopFollowing(itemId: String) throws 
+    
+    /**
+     * Make what [`Self::mattes_due`] counts, one after another; none due
+     * does nothing. Slow, and it needs their models: call it off the main
+     * thread. Nothing in the draft changes: each clip is cut or filled
+     * once its file is made. Stopped or failed, it keeps those it made.
+     */
+    func sweepMattes(forExport: Bool, progress: JobProgress) throws 
     
     /**
      * The box around the object tapped at canvas `x`, `y` in the video
@@ -3355,8 +3407,9 @@ nonisolated open func importFromLibrary(path: String, libraryId: String)throws  
     
     /**
      * Import the library item the phone wrote at `path`, a path from
-     * `library_destination`, without copying it, keeping `library_id`.
-     * A refused file there is removed. Returns the material id.
+     * `library_destination` or `library_file`, without copying it, keeping
+     * `library_id`. A refused new file there is removed. Returns the
+     * material id.
      */
 nonisolated open func importInPlace(path: String, libraryId: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
@@ -3394,6 +3447,20 @@ nonisolated open func importSoundOf(path: String)throws  -> String  {
         FfiConverterString.lower(path),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * [`Self::import_subtitles`] with the picked file at `path`: Rust
+     * reads it, in UTF-8, UTF-16 or Windows-1252, and refuses one over
+     * 8 MB.
+     */
+nonisolated open func importSubtitleFile(path: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_import_subtitle_file(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -3460,6 +3527,24 @@ nonisolated open func libraryDestination(name: String)throws  -> String  {
     uniffi_cutlass_ffi_bindings_fn_method_editor_library_destination(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(name),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The project's file of the photo library item `library_id`, last
+     * changed there at `modified_ms`, for `import_in_place` to bring in
+     * again with no second copy. `None` when it has none that is still
+     * what the item looks like: then write the item as a new one. Ask
+     * before writing, as the date asked with is kept with what is written.
+     */
+nonisolated open func libraryFile(libraryId: String, modifiedMs: Int64)throws  -> String?  {
+    return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_library_file(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(libraryId),
+        FfiConverterInt64.lower(modifiedMs),uniffiCallStatus
     )
 })
 }
@@ -3747,6 +3832,20 @@ nonisolated open func redo()throws   {try rustCallWithError(FfiConverterTypeEdit
 }
     
     /**
+     * Give back the memory the project does without while the app is out of
+     * sight: the preview's open clips and pictures, and the filmstrips'.
+     * What is asked for next is read again. Does not wait for the editor,
+     * and does nothing while playing.
+     */
+nonisolated open func releaseMemory()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_release_memory(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * [`Self::detach_preview`], returning once the view is let go and
      * nothing draws into it: for a view that goes as soon as the caller
      * returns, as Android's `Surface` does after `surfaceDestroyed`. Waits
@@ -3896,7 +3995,8 @@ nonisolated open func ruler(pixelSize: Double, fromUs: Int64, toUs: Int64)throws
     /**
      * Write the draft into the project folder, on a thread of its own:
      * the call does not wait for the disk. A write that failed is answered
-     * by the next save. Closing the project waits for the last write.
+     * by the next save, or by [`Self::settle`]. Closing the project waits
+     * for the last write.
      */
 nonisolated open func save()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
@@ -4260,6 +4360,20 @@ nonisolated open func setVolume(clipId: String, volume: Double)throws   {try rus
             self.uniffiCloneHandle(),
         FfiConverterString.lower(clipId),
         FfiConverterDouble.lower(volume),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Wait until every save is on the disk, and answer the last one that
+     * failed, if none has been told of it. For a screen that lets go of
+     * the project: after its last save there is no other to answer. Call
+     * it off the main thread.
+     */
+nonisolated open func settle()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_settle(
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 }
 }
@@ -5592,6 +5706,24 @@ nonisolated open func makePicked(clipId: String, progress: JobProgress)throws   
 }
     
     /**
+     * How many mattes and AI remove photos an export has to make before
+     * its frames, and the features whose models to download first: above
+     * all for clips inside a template or a compound clip, which have no
+     * panel to make them from. Before an export ask with `for_export`
+     * true, which closes a compound open for editing, as the export does;
+     * after a template's places are filled, with it false.
+     */
+nonisolated open func mattesDue(forExport: Bool)throws  -> MattesDue  {
+    return try  FfiConverterTypeMattesDue_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_mattes_due(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(forExport),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The clip's Remove BG; nil when it is not a video or a photo.
      */
 nonisolated open func removeBgState(clipId: String)throws  -> RemoveBgState?  {
@@ -5691,6 +5823,22 @@ nonisolated open func stopFollowing(itemId: String)throws   {try rustCallWithErr
     uniffi_cutlass_ffi_bindings_fn_method_editor_stop_following(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(itemId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Make what [`Self::mattes_due`] counts, one after another; none due
+     * does nothing. Slow, and it needs their models: call it off the main
+     * thread. Nothing in the draft changes: each clip is cut or filled
+     * once its file is made. Stopped or failed, it keeps those it made.
+     */
+nonisolated open func sweepMattes(forExport: Bool, progress: JobProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_sweep_mattes(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(forExport),
+        FfiConverterTypeJobProgress_lower(progress),uniffiCallStatus
     )
 }
 }
@@ -8167,9 +8315,20 @@ nonisolated public protocol TemplatePickProtocol: AnyObject, Sendable {
     func places()  -> [PickPlace]
     
     /**
+     * `tap` for an item picked where the places are not shown: it goes in
+     * the first empty place that takes it.
+     */
+    func putWhereItFits(id: String, video: Bool, lengthUs: Int64?)  -> PlaceTap
+    
+    /**
      * Give the places linked to the last one filled its item too.
      */
     func replaceLinked() 
+    
+    /**
+     * How many items fill every place, linked places sharing one.
+     */
+    func separate()  -> UInt32
     
     /**
      * Empty place `at` and choose it.
@@ -8313,6 +8472,22 @@ nonisolated open func places() -> [PickPlace]  {
 }
     
     /**
+     * `tap` for an item picked where the places are not shown: it goes in
+     * the first empty place that takes it.
+     */
+nonisolated open func putWhereItFits(id: String, video: Bool, lengthUs: Int64?) -> PlaceTap  {
+    return try!  FfiConverterTypePlaceTap_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_templatepick_put_where_it_fits(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),
+        FfiConverterBool.lower(video),
+        FfiConverterOptionInt64.lower(lengthUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Give the places linked to the last one filled its item too.
      */
 nonisolated open func replaceLinked()  {try! rustCall() {
@@ -8321,6 +8496,18 @@ nonisolated open func replaceLinked()  {try! rustCall() {
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * How many items fill every place, linked places sharing one.
+     */
+nonisolated open func separate() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_templatepick_separate(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -13262,6 +13449,77 @@ nonisolated public func FfiConverterTypeMastering_lift(_ buf: RustBuffer) throws
 #endif
 nonisolated public func FfiConverterTypeMastering_lower(_ value: Mastering) -> RustBuffer {
     return FfiConverterTypeMastering.lower(value)
+}
+
+
+/**
+ * What an export has to cut out and fill before its frames.
+ */
+nonisolated public struct MattesDue: Equatable, Hashable {
+    /**
+     * The mattes and AI remove photos the movie draws with that the
+     * project lacks.
+     */
+    public var count: UInt32
+    /**
+     * The features whose models are not on this phone yet.
+     */
+    public var needs: [PickFeature]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The mattes and AI remove photos the movie draws with that the
+         * project lacks.
+         */count: UInt32, 
+        /**
+         * The features whose models are not on this phone yet.
+         */needs: [PickFeature]) {
+        self.count = count
+        self.needs = needs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension MattesDue: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeMattesDue: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MattesDue {
+        return
+            try MattesDue(
+                count: FfiConverterUInt32.read(from: &buf), 
+                needs: FfiConverterSequenceTypePickFeature.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MattesDue, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.count, into: &buf)
+        FfiConverterSequenceTypePickFeature.write(value.needs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeMattesDue_lift(_ buf: RustBuffer) throws -> MattesDue {
+    return try FfiConverterTypeMattesDue.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeMattesDue_lower(_ value: MattesDue) -> RustBuffer {
+    return FfiConverterTypeMattesDue.lower(value)
 }
 
 
@@ -24836,6 +25094,31 @@ nonisolated fileprivate struct FfiConverterSequenceTypeWave: FfiConverterRustBuf
         return seq
     }
 }
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterSequenceTypePickFeature: FfiConverterRustBuffer {
+    typealias SwiftType = [PickFeature]
+
+    public static func write(_ value: [PickFeature], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePickFeature.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PickFeature] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PickFeature]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePickFeature.read(from: &buf))
+        }
+        return seq
+    }
+}
 /**
  * What `side` offers a clip, in order after None; a `title` also takes
  * the animations that move its letters, and alone takes a loop.
@@ -25116,6 +25399,21 @@ nonisolated public func flingStep(velocity: Double, elapsed: Double) -> Fling  {
     uniffi_cutlass_ffi_bindings_fn_func_fling_step(
         FfiConverterDouble.lower(velocity),
         FfiConverterDouble.lower(elapsed),uniffiCallStatus
+    )
+})
+}
+/**
+ * The folders in the Cutlass folder at `root` whose files can be
+ * downloaded or made again: the cache, the models, the proxies, the logs
+ * and the downloaded content. A phone keeps them out of the person's
+ * backups, which are for the projects, templates, presets, stickers and
+ * settings: the models alone are gigabytes.
+ */
+nonisolated public func foldersMadeAgain(root: String) -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_folders_made_again(
+        FfiConverterString.lower(root),uniffiCallStatus
     )
 })
 }
@@ -25413,6 +25711,24 @@ nonisolated public func tileSide() -> UInt32  {
 })
 }
 /**
+ * Wait until the timing lines Rust has handed to the log so far are in
+ * it, `at_most_ms` milliseconds at most. A thread of its own writes them,
+ * so a call that found a report due comes back before its lines: a
+ * benchmark that sums them from the log file asks this after the call and
+ * before it reads. False when the time ran out or a report was dropped,
+ * and the lines in the file are then not all there were.
+ *
+ * Waits, so never from the main thread.
+ */
+nonisolated public func timingWritten(atMostMs: UInt32) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_timing_written(
+        FfiConverterUInt32.lower(atMostMs),uniffiCallStatus
+    )
+})
+}
+/**
  * The tools on `bar`, in order.
  */
 nonisolated public func toolBar(bar: ToolBar) -> [ToolItem]  {
@@ -25511,7 +25827,8 @@ nonisolated public func aiModelQuestion(model: AiModelKind) -> String  {
 })
 }
 /**
- * The model `model` is in the Cutlass folder at `root`.
+ * The model `model` is in the Cutlass folder at `root`. It looks at the
+ * model's files only and waits for nothing, so the main thread may ask.
  */
 nonisolated public func aiModelReady(root: String, model: AiModelKind) -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
@@ -25914,6 +26231,17 @@ nonisolated public func pickProfileAuto(root: String, side: UInt32)throws  -> St
         FfiConverterUInt32.lower(side),uniffiCallStatus
     )
 })
+}
+/**
+ * Let the selection model and the frame it read go, giving their memory
+ * back, when the system asks for it. The next tap loads them again. A tap
+ * being worked on keeps them.
+ */
+nonisolated public func releaseSelectModel()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_release_select_model(uniffiCallStatus
+    )
+}
 }
 /**
  * Hold the picking models to the CPU, or let them run where this phone
@@ -26478,6 +26806,9 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_fling_step() != 37021) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_folders_made_again() != 8698) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_func_graph_curves() != 9398) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -26553,6 +26884,9 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_tile_side() != 59523) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_timing_written() != 50890) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_func_tool_bar() != 18374) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -26577,7 +26911,7 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_ai_model_question() != 28249) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_func_ai_model_ready() != 26011) {
+    if (uniffi_cutlass_ffi_bindings_checksum_func_ai_model_ready() != 6662) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_ai_processor() != 36602) {
@@ -26674,6 +27008,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_pick_profile_auto() != 54701) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_release_select_model() != 40155) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_set_picks_on_cpu() != 28395) {
@@ -26913,13 +27250,16 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_from_library() != 11513) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_in_place() != 39136) {
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_in_place() != 50322) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_own_sticker() != 47172) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_sound_of() != 5995) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_subtitle_file() != 63738) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_subtitles() != 5378) {
@@ -26935,6 +27275,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_library_destination() != 28588) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_library_file() != 50900) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_library_ids_in_use() != 35833) {
@@ -26997,6 +27340,9 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_redo() != 49063) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_release_memory() != 54277) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_release_preview() != 30291) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -27030,7 +27376,7 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_ruler() != 61631) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_save() != 64031) {
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_save() != 40044) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_seek() != 47374) {
@@ -27106,6 +27452,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_volume() != 9150) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_settle() != 27241) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_shape_style() != 58512) {
@@ -27390,6 +27739,9 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_make_picked() != 16434) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_mattes_due() != 50176) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_remove_bg_state() != 65386) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -27409,6 +27761,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_stop_following() != 19851) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_sweep_mattes() != 10804) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_tap_track_box() != 41214) {
@@ -27717,7 +28072,13 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_templatepick_places() != 56637) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_templatepick_put_where_it_fits() != 1545) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_templatepick_replace_linked() != 17751) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_templatepick_separate() != 41447) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_templatepick_take_out() != 40589) {

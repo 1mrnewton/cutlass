@@ -97,6 +97,14 @@ unsafe impl Send for Decompress {}
 struct Queue {
     packets: Vec<Packet>,
     attached: bool,
+    /// The parameter sets the first keyframe carried: what the file's
+    /// track says every later frame is coded with.
+    config: Option<Vec<u8>>,
+    /// The callback heard that the session can encode nothing more.
+    lost: bool,
+    /// A session opened again codes with other parameter sets than the
+    /// file's track holds, so its frames would not decode there.
+    changed: bool,
 }
 
 struct FrameMeta {
@@ -293,6 +301,10 @@ fn video_decoder(params: &CodecParams, surface: bool) -> Result<VideoDecoder, Co
 }
 
 pub fn open_encoder(params: &CodecParams) -> Result<Box<dyn Encoder>, CodecError> {
+    Ok(video_encoder(params)?)
+}
+
+fn video_encoder(params: &CodecParams) -> Result<Box<VideoEncoder>, CodecError> {
     let kind = encoder_type(params)?;
     let (width, height) = video_size(params.width, params.height)?;
     if params.pixel == PixelFormat::Yuv420p {
@@ -316,6 +328,9 @@ pub fn open_encoder(params: &CodecParams) -> Result<Box<dyn Encoder>, CodecError
             queue: Mutex::new(Queue {
                 packets: Vec::new(),
                 attached: false,
+                config: None,
+                lost: false,
+                changed: false,
             }),
         }),
         drained: false,
@@ -652,18 +667,50 @@ impl VideoEncoder {
         image: *mut std::ffi::c_void,
         time: FrameTime,
     ) -> Result<Vec<Packet>, CodecError> {
+        let force = {
+            let queue = lock_queue(&self.output.queue);
+            !queue.attached && queue.packets.is_empty()
+        };
+        let mut status = self.submit(image, time, force)?;
+        if session_lost(status) {
+            // iOS invalidates a hardware session when the app leaves the
+            // foreground. The frame goes to a new one, which starts on a
+            // keyframe, so the movie carries on from here.
+            self.reopen()?;
+            status = self.submit(image, time, true)?;
+        }
+        if status != 0 {
+            clear_queue(&self.output.queue);
+            return unit_status(status, "videotoolbox").map(|()| Vec::new());
+        }
+        let mut queue = lock_queue(&self.output.queue);
+        if queue.changed {
+            queue.packets.clear();
+            return Err(CodecError::Unsupported {
+                what: "videotoolbox parameter sets",
+            });
+        }
+        Ok(std::mem::take(&mut queue.packets))
+    }
+
+    /// Hand `image` to the session and wait for its packet. The status is
+    /// the session's own, from the call or from its callback, so a lost
+    /// session can be told apart from a bad frame.
+    fn submit(
+        &mut self,
+        image: *mut std::ffi::c_void,
+        time: FrameTime,
+        force: bool,
+    ) -> Result<sys::OSStatus, CodecError> {
         let mut meta = FrameMeta {
             pts: time.pts(),
             duration: time.duration(),
             timescale: time.timescale(),
         };
-        let force = {
-            let queue = lock_queue(&self.output.queue);
-            !queue.attached && queue.packets.is_empty()
-        };
         let properties = if force { Some(force_keyframe()?) } else { None };
-        // SAFETY: `session` is live (checked by the caller) and `image` is a
-        // live BGRA `CVPixelBuffer` the caller holds; the session retains it.
+        // SAFETY: `session` is live (checked by the caller, and `reopen`
+        // fails rather than leave a null one) and `image` is a live
+        // `CVPixelBuffer` the caller holds; the session retains it.
         // `properties` is a live dictionary or null. The source refcon points
         // at `meta` on this stack, which `encode_output` reads; the
         // `CompleteFrames` below runs every callback before `meta` goes away.
@@ -679,18 +726,40 @@ impl VideoEncoder {
             )
         };
         if status != 0 {
-            clear_queue(&self.output.queue);
-            return unit_status(status, "videotoolbox").map(|()| Vec::new());
+            return Ok(status);
         }
         // SAFETY: `session` is live. An invalid time completes every pending
         // frame, so the callback for `meta` has run when this returns.
         let flushed =
             unsafe { sys::VTCompressionSessionCompleteFrames(self.session, cf::time_invalid()) };
         if flushed != 0 {
-            clear_queue(&self.output.queue);
-            return unit_status(flushed, "videotoolbox").map(|()| Vec::new());
+            return Ok(flushed);
         }
-        Ok(take_packets(&self.output.queue))
+        if std::mem::take(&mut lock_queue(&self.output.queue).lost) {
+            return Ok(crate::status::INVALID_SESSION);
+        }
+        Ok(0)
+    }
+
+    /// Replace a session the system invalidated with a new one of the same
+    /// settings. What the old one left half done goes with it.
+    fn reopen(&mut self) -> Result<(), CodecError> {
+        self.release_session();
+        {
+            let mut queue = lock_queue(&self.output.queue);
+            queue.packets.clear();
+            queue.lost = false;
+        }
+        self.session = create_compress(
+            self.codec,
+            self.kind,
+            (self.width, self.height),
+            self.bitrate,
+            self.constant,
+            self.tags,
+            self.refcon(),
+        )?;
+        Ok(())
     }
 
     /// The session's refcon: the [`EncodeOutput`] its callback writes into.
@@ -1987,10 +2056,16 @@ unsafe extern "C" fn encode_output(
     // until its `CompleteFrames` returns. `sample` is a live sample buffer
     // for the call.
     unsafe {
-        if refcon.is_null() || status != 0 || sample.is_null() {
+        if refcon.is_null() {
             return;
         }
         let output = &*refcon.cast::<EncodeOutput>();
+        if session_lost(status) {
+            lock_queue(&output.queue).lost = true;
+        }
+        if status != 0 || sample.is_null() {
+            return;
+        }
         let meta = if source.is_null() {
             FrameMeta {
                 pts: 0,
@@ -2014,12 +2089,14 @@ unsafe extern "C" fn encode_output(
             side: Vec::new(),
         };
         let mut queue = lock_queue(&output.queue);
-        if keyframe
-            && !queue.attached
-            && let Some(config) = sample_config(output.codec, sample)
-        {
-            packet.side.push(cutlass_decode::SideData::Config(config));
-            queue.attached = true;
+        if keyframe && let Some(config) = sample_config(output.codec, sample) {
+            if !queue.attached {
+                queue.config = Some(config.clone());
+                packet.side.push(cutlass_decode::SideData::Config(config));
+                queue.attached = true;
+            } else if queue.config.as_ref() != Some(&config) {
+                queue.changed = true;
+            }
         }
         queue.packets.push(packet);
     }
@@ -2907,6 +2984,57 @@ mod tests {
         decoder.reset();
         let again = decode_all(&mut decoder, &packets).expect("decode after invalidate");
         assert_eq!(again.len(), 6);
+    }
+
+    #[test]
+    fn an_encoder_session_the_system_invalidates_is_opened_again() {
+        let mut encoder = video_encoder(&video_params(CodecId::H264, 64, 48)).expect("encode open");
+        let frame = |pts: i64| {
+            let shade = u8::try_from(pts * 20 % 200).unwrap_or(0);
+            solid(64, 48, [shade, 40, 200, 255], pts)
+        };
+        let mut packets = Vec::new();
+        for pts in 0..3 {
+            packets.extend(encoder.push_frame(&frame(pts)).expect("encode"));
+        }
+        assert_eq!(packets.len(), 3);
+        // What iOS does to a hardware session when the app leaves the
+        // foreground in the middle of an export.
+        // SAFETY: `session` is the encoder's live session. Invalidating does
+        // not release it, and later calls on it fail with an error code,
+        // which is what this test checks.
+        unsafe { sys::VTCompressionSessionInvalidate(encoder.session) };
+        for pts in 3..6 {
+            packets.extend(
+                encoder
+                    .push_frame(&frame(pts))
+                    .expect("encode after invalidate"),
+            );
+        }
+        packets.extend(encoder.drain().expect("drain"));
+        // No frame is lost or written twice, and the new session starts on
+        // a picture that needs none of the old one's.
+        assert_eq!(
+            packets.iter().map(|packet| packet.pts).collect::<Vec<_>>(),
+            [0, 1, 2, 3, 4, 5]
+        );
+        assert!(packets[3].keyframe);
+        // The file's track holds the first session's parameter sets: every
+        // packet decodes with them, and only the first carries them.
+        let configs: Vec<&Vec<u8>> = packets
+            .iter()
+            .flat_map(|packet| &packet.side)
+            .filter_map(|side| match side {
+                SideData::Config(bytes) => Some(bytes),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(configs.len(), 1);
+        let mut params = CodecParams::with_format(CodecId::H264, 64, 48, PixelFormat::Yuv420p);
+        params.extra = configs[0].clone();
+        let mut decoder = open_decoder(&params).expect("decode open");
+        let pictures = decode_all(decoder.as_mut(), &packets).expect("decode");
+        assert_eq!(pictures.len(), 6);
     }
 
     #[test]

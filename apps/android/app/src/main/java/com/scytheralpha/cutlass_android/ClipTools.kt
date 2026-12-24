@@ -1,5 +1,6 @@
 package com.scytheralpha.cutlass_android
 
+import java.io.File
 import uniffi.cutlass_ffi_bindings.ClipBlend
 import uniffi.cutlass_ffi_bindings.EditorInterface
 import uniffi.cutlass_ffi_bindings.ToolItem
@@ -104,16 +105,14 @@ fun EditorModel.extractOrRecoverAudio() {
     }) { recovered -> if (recovered) say("The clip has its sound again") }
 }
 
-/** Bring in the sound of a picked video at the end of the sound row, and select it. */
-fun EditorModel.extractSound(path: String) {
-    editThen({ it.append(it.importSoundOf(path)) }) { selectedClip = it }
+/** Bring in the sound of `scratch`, a picked video's own copy, at the end of the sound row, and select it. */
+fun EditorModel.extractSound(scratch: File) {
+    editThen({ it.append(it.movedIn(scratch, it::importSoundOf)) }) { selectedClip = it }
 }
 
-/** Play the picked file in the selected clip in place of its media. */
-fun EditorModel.replaceSelected(path: String) {
-    val clip = selectedClip ?: return
-    edit { it.replaceFile(clip, path) }
-}
+/** Play `scratch`, the picked file's own copy, in [clip] in place of its media. */
+fun EditorModel.replaceMedia(clip: String, scratch: File) =
+    edit { it.movedIn(scratch) { path -> it.replaceFile(clip, path) } }
 
 /** The picture's blend mode and switch; null for a clip that takes none. */
 fun EditorModel.blend(clip: String): ClipBlend? = reading("blend:$clip", fallback = null) { it.blend(clip) }

@@ -857,6 +857,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_fling_step(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_folders_made_again(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_graph_curves(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_list_projects(
@@ -906,6 +908,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_func_text_style_ranges(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_tile_side(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_timing_written(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_tool_bar(
     ): Int
@@ -988,6 +992,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_func_pick_models_ready(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_pick_profile_auto(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_release_select_model(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_set_picks_on_cpu(
     ): Int
@@ -1153,6 +1159,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_import_sound_of(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_import_subtitle_file(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_import_subtitles(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_is_playing(
@@ -1162,6 +1170,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_lanes(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_library_destination(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_library_file(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_library_ids_in_use(
     ): Int
@@ -1202,6 +1212,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_recover_audio(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_redo(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_release_memory(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_release_preview(
     ): Int
@@ -1276,6 +1288,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_transition_length(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_volume(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_settle(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_shape_style(
     ): Int
@@ -1465,6 +1479,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_make_picked(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_mattes_due(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_remove_bg_state(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_remove_pick(
@@ -1478,6 +1494,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_remove_bg_edge(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_stop_following(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_sweep_mattes(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_tap_track_box(
     ): Int
@@ -1683,7 +1701,11 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_templatepick_places(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_templatepick_put_where_it_fits(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_templatepick_replace_linked(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_templatepick_separate(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_templatepick_take_out(
     ): Int
@@ -1826,6 +1848,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_import_sound_of(`ptr`: Long,`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_import_subtitle_file(`ptr`: Long,`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_import_subtitles(`ptr`: Long,`fileName`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_is_playing(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1835,6 +1859,8 @@ internal object UniffiLib {
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_lanes(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_library_destination(`ptr`: Long,`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_library_file(`ptr`: Long,`libraryId`: RustBuffer.ByValue,`modifiedMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_library_ids_in_use(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1875,6 +1901,8 @@ internal object UniffiLib {
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_recover_audio(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_redo(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_release_memory(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_release_preview(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
@@ -1949,6 +1977,8 @@ internal object UniffiLib {
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_transition_length(`ptr`: Long,`outgoingId`: RustBuffer.ByValue,`durationUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_volume(`ptr`: Long,`clipId`: RustBuffer.ByValue,`volume`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_settle(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_shape_style(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2138,6 +2168,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_make_picked(`ptr`: Long,`clipId`: RustBuffer.ByValue,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_mattes_due(`ptr`: Long,`forExport`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_remove_bg_state(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_remove_pick(`ptr`: Long,`clipId`: RustBuffer.ByValue,`target`: RustBuffer.ByValue,`frameUs`: Long,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -2151,6 +2183,8 @@ internal object UniffiLib {
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_remove_bg_edge(`ptr`: Long,`clipId`: RustBuffer.ByValue,`feather`: Double,`cleanUp`: Double,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_stop_following(`ptr`: Long,`itemId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_sweep_mattes(`ptr`: Long,`forExport`: Byte,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_tap_track_box(`ptr`: Long,`itemId`: RustBuffer.ByValue,`timeUs`: Long,`x`: Double,`y`: Double,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2402,8 +2436,12 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_templatepick_places(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_templatepick_put_where_it_fits(`ptr`: Long,`id`: RustBuffer.ByValue,`video`: Byte,`lengthUs`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_templatepick_replace_linked(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_templatepick_separate(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_fn_method_templatepick_take_out(`ptr`: Long,`at`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_templatepick_takes(`ptr`: Long,`video`: Byte,`lengthUs`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2472,6 +2510,8 @@ internal object UniffiLib {
     ): Double
     external fun uniffi_cutlass_ffi_bindings_fn_func_fling_step(`velocity`: Double,`elapsed`: Double,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_folders_made_again(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_graph_curves(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_list_projects(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2522,6 +2562,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_tile_side(uniffi_out_err: UniffiRustCallStatus, 
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_fn_func_timing_written(`atMostMs`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
     external fun uniffi_cutlass_ffi_bindings_fn_func_tool_bar(`bar`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_transition_categories(uniffi_out_err: UniffiRustCallStatus, 
@@ -2604,6 +2646,8 @@ internal object UniffiLib {
     ): Byte
     external fun uniffi_cutlass_ffi_bindings_fn_func_pick_profile_auto(`root`: RustBuffer.ByValue,`side`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_release_select_model(uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_func_set_picks_on_cpu(`cpu`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_func_place_scale_range(uniffi_out_err: UniffiRustCallStatus, 
@@ -2875,6 +2919,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_fling_step() and 0xFFFF) != 37021) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_folders_made_again() and 0xFFFF) != 8698) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_graph_curves() and 0xFFFF) != 9398) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2950,6 +2997,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_tile_side() and 0xFFFF) != 59523) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_timing_written() and 0xFFFF) != 50890) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_tool_bar() and 0xFFFF) != 18374) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2974,7 +3024,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_ai_model_question() and 0xFFFF) != 28249) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_ai_model_ready() and 0xFFFF) != 26011) {
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_ai_model_ready() and 0xFFFF) != 6662) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_ai_processor() and 0xFFFF) != 36602) {
@@ -3071,6 +3121,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_pick_profile_auto() and 0xFFFF) != 54701) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_release_select_model() and 0xFFFF) != 40155) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_set_picks_on_cpu() and 0xFFFF) != 28395) {
@@ -3310,13 +3363,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_import_from_library() and 0xFFFF) != 11513) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_import_in_place() and 0xFFFF) != 39136) {
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_import_in_place() and 0xFFFF) != 50322) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_import_own_sticker() and 0xFFFF) != 47172) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_import_sound_of() and 0xFFFF) != 5995) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_import_subtitle_file() and 0xFFFF) != 63738) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_import_subtitles() and 0xFFFF) != 5378) {
@@ -3332,6 +3388,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_library_destination() and 0xFFFF) != 28588) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_library_file() and 0xFFFF) != 50900) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_library_ids_in_use() and 0xFFFF) != 35833) {
@@ -3394,6 +3453,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_redo() and 0xFFFF) != 49063) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_release_memory() and 0xFFFF) != 54277) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_release_preview() and 0xFFFF) != 30291) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3427,7 +3489,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_ruler() and 0xFFFF) != 61631) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_save() and 0xFFFF) != 64031) {
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_save() and 0xFFFF) != 40044) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_seek() and 0xFFFF) != 47374) {
@@ -3503,6 +3565,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_volume() and 0xFFFF) != 9150) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_settle() and 0xFFFF) != 27241) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_shape_style() and 0xFFFF) != 58512) {
@@ -3787,6 +3852,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_make_picked() and 0xFFFF) != 16434) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_mattes_due() and 0xFFFF) != 50176) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_remove_bg_state() and 0xFFFF) != 65386) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3806,6 +3874,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_stop_following() and 0xFFFF) != 19851) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_sweep_mattes() and 0xFFFF) != 10804) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_tap_track_box() and 0xFFFF) != 41214) {
@@ -4114,7 +4185,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_templatepick_places() and 0xFFFF) != 56637) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_templatepick_put_where_it_fits() and 0xFFFF) != 1545) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_templatepick_replace_linked() and 0xFFFF) != 17751) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_templatepick_separate() and 0xFFFF) != 41447) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_templatepick_take_out() and 0xFFFF) != 40589) {
@@ -5549,8 +5626,9 @@ public interface EditorInterface {
     
     /**
      * Import the library item the phone wrote at `path`, a path from
-     * `library_destination`, without copying it, keeping `library_id`.
-     * A refused file there is removed. Returns the material id.
+     * `library_destination` or `library_file`, without copying it, keeping
+     * `library_id`. A refused new file there is removed. Returns the
+     * material id.
      */
     fun `importInPlace`(`path`: kotlin.String, `libraryId`: kotlin.String): kotlin.String
     
@@ -5564,6 +5642,13 @@ public interface EditorInterface {
      * library, without its picture. Returns the material id, for `append`.
      */
     fun `importSoundOf`(`path`: kotlin.String): kotlin.String
+    
+    /**
+     * [`Self::import_subtitles`] with the picked file at `path`: Rust
+     * reads it, in UTF-8, UTF-16 or Windows-1252, and refuses one over
+     * 8 MB.
+     */
+    fun `importSubtitleFile`(`path`: kotlin.String)
     
     /**
      * Bring in a subtitle file (SRT or LRC, by the extension of
@@ -5593,6 +5678,15 @@ public interface EditorInterface {
      * the project, for `import_in_place`; nothing is written.
      */
     fun `libraryDestination`(`name`: kotlin.String): kotlin.String
+    
+    /**
+     * The project's file of the photo library item `library_id`, last
+     * changed there at `modified_ms`, for `import_in_place` to bring in
+     * again with no second copy. `None` when it has none that is still
+     * what the item looks like: then write the item as a new one. Ask
+     * before writing, as the date asked with is kept with what is written.
+     */
+    fun `libraryFile`(`libraryId`: kotlin.String, `modifiedMs`: kotlin.Long): kotlin.String?
     
     /**
      * The phone library ids of the photos and videos the project's clips
@@ -5706,6 +5800,14 @@ public interface EditorInterface {
     fun `redo`()
     
     /**
+     * Give back the memory the project does without while the app is out of
+     * sight: the preview's open clips and pictures, and the filmstrips'.
+     * What is asked for next is read again. Does not wait for the editor,
+     * and does nothing while playing.
+     */
+    fun `releaseMemory`()
+    
+    /**
      * [`Self::detach_preview`], returning once the view is let go and
      * nothing draws into it: for a view that goes as soon as the caller
      * returns, as Android's `Surface` does after `surfaceDestroyed`. Waits
@@ -5769,7 +5871,8 @@ public interface EditorInterface {
     /**
      * Write the draft into the project folder, on a thread of its own:
      * the call does not wait for the disk. A write that failed is answered
-     * by the next save. Closing the project waits for the last write.
+     * by the next save, or by [`Self::settle`]. Closing the project waits
+     * for the last write.
      */
     fun `save`()
     
@@ -5921,6 +6024,14 @@ public interface EditorInterface {
      * Set a clip's linear gain, as one undo step. Below zero is refused.
      */
     fun `setVolume`(`clipId`: kotlin.String, `volume`: kotlin.Double)
+    
+    /**
+     * Wait until every save is on the disk, and answer the last one that
+     * failed, if none has been told of it. For a screen that lets go of
+     * the project: after its last save there is no other to answer. Call
+     * it off the main thread.
+     */
+    fun `settle`()
     
     /**
      * How a shape clip looks, or `None` when it is not a shape.
@@ -6469,6 +6580,16 @@ public interface EditorInterface {
     fun `makePicked`(`clipId`: kotlin.String, `progress`: JobProgress)
     
     /**
+     * How many mattes and AI remove photos an export has to make before
+     * its frames, and the features whose models to download first: above
+     * all for clips inside a template or a compound clip, which have no
+     * panel to make them from. Before an export ask with `for_export`
+     * true, which closes a compound open for editing, as the export does;
+     * after a template's places are filled, with it false.
+     */
+    fun `mattesDue`(`forExport`: kotlin.Boolean): MattesDue
+    
+    /**
      * The clip's Remove BG; nil when it is not a video or a photo.
      */
     fun `removeBgState`(`clipId`: kotlin.String): RemoveBgState?
@@ -6509,6 +6630,14 @@ public interface EditorInterface {
      * Stop the item following its track, one undo step.
      */
     fun `stopFollowing`(`itemId`: kotlin.String)
+    
+    /**
+     * Make what [`Self::mattes_due`] counts, one after another; none due
+     * does nothing. Slow, and it needs their models: call it off the main
+     * thread. Nothing in the draft changes: each clip is cut or filled
+     * once its file is made. Stopped or failed, it keeps those it made.
+     */
+    fun `sweepMattes`(`forExport`: kotlin.Boolean, `progress`: JobProgress)
     
     /**
      * The box around the object tapped at canvas `x`, `y` in the video
@@ -7840,8 +7969,9 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
     
     /**
      * Import the library item the phone wrote at `path`, a path from
-     * `library_destination`, without copying it, keeping `library_id`.
-     * A refused file there is removed. Returns the material id.
+     * `library_destination` or `library_file`, without copying it, keeping
+     * `library_id`. A refused new file there is removed. Returns the
+     * material id.
      */
     @Throws(EditorException::class)override fun `importInPlace`(`path`: kotlin.String, `libraryId`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
@@ -7893,6 +8023,25 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
     }
     )
     }
+    
+
+    
+    /**
+     * [`Self::import_subtitles`] with the picked file at `path`: Rust
+     * reads it, in UTF-8, UTF-16 or Windows-1252, and refuses one over
+     * 8 MB.
+     */
+    @Throws(EditorException::class)override fun `importSubtitleFile`(`path`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_import_subtitle_file(
+        it,
+        
+        FfiConverterString.lower(`path`),_status)
+}
+    }
+    
     
 
     
@@ -7982,6 +8131,29 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
         it,
         
         FfiConverterString.lower(`name`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The project's file of the photo library item `library_id`, last
+     * changed there at `modified_ms`, for `import_in_place` to bring in
+     * again with no second copy. `None` when it has none that is still
+     * what the item looks like: then write the item as a new one. Ask
+     * before writing, as the date asked with is kept with what is written.
+     */
+    @Throws(EditorException::class)override fun `libraryFile`(`libraryId`: kotlin.String, `modifiedMs`: kotlin.Long): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_library_file(
+        it,
+        
+        FfiConverterString.lower(`libraryId`),
+        FfiConverterLong.lower(`modifiedMs`),_status)
 }
     }
     )
@@ -8370,6 +8542,25 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 
     
     /**
+     * Give back the memory the project does without while the app is out of
+     * sight: the preview's open clips and pictures, and the filmstrips'.
+     * What is asked for next is read again. Does not wait for the editor,
+     * and does nothing while playing.
+     */
+    @Throws(EditorException::class)override fun `releaseMemory`()
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_release_memory(
+        it,
+        _status)
+}
+    }
+    
+    
+
+    
+    /**
      * [`Self::detach_preview`], returning once the view is let go and
      * nothing draws into it: for a view that goes as soon as the caller
      * returns, as Android's `Surface` does after `surfaceDestroyed`. Waits
@@ -8574,7 +8765,8 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
     /**
      * Write the draft into the project folder, on a thread of its own:
      * the call does not wait for the disk. A write that failed is answered
-     * by the next save. Closing the project waits for the last write.
+     * by the next save, or by [`Self::settle`]. Closing the project waits
+     * for the last write.
      */
     @Throws(EditorException::class)override fun `save`()
         = 
@@ -9066,6 +9258,25 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
         
         FfiConverterString.lower(`clipId`),
         FfiConverterDouble.lower(`volume`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Wait until every save is on the disk, and answer the last one that
+     * failed, if none has been told of it. For a screen that lets go of
+     * the project: after its last save there is no other to answer. Call
+     * it off the main thread.
+     */
+    @Throws(EditorException::class)override fun `settle`()
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_settle(
+        it,
+        _status)
 }
     }
     
@@ -10870,6 +11081,29 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 
     
     /**
+     * How many mattes and AI remove photos an export has to make before
+     * its frames, and the features whose models to download first: above
+     * all for clips inside a template or a compound clip, which have no
+     * panel to make them from. Before an export ask with `for_export`
+     * true, which closes a compound open for editing, as the export does;
+     * after a template's places are filled, with it false.
+     */
+    @Throws(EditorException::class)override fun `mattesDue`(`forExport`: kotlin.Boolean): MattesDue {
+            return FfiConverterTypeMattesDue.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_mattes_due(
+        it,
+        
+        FfiConverterBoolean.lower(`forExport`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * The clip's Remove BG; nil when it is not a video or a photo.
      */
     @Throws(EditorException::class)override fun `removeBgState`(`clipId`: kotlin.String): RemoveBgState? {
@@ -11002,6 +11236,27 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
         it,
         
         FfiConverterString.lower(`itemId`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Make what [`Self::mattes_due`] counts, one after another; none due
+     * does nothing. Slow, and it needs their models: call it off the main
+     * thread. Nothing in the draft changes: each clip is cut or filled
+     * once its file is made. Stopped or failed, it keeps those it made.
+     */
+    @Throws(EditorException::class)override fun `sweepMattes`(`forExport`: kotlin.Boolean, `progress`: JobProgress)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_sweep_mattes(
+        it,
+        
+        FfiConverterBoolean.lower(`forExport`),
+        FfiConverterTypeJobProgress.lower(`progress`),_status)
 }
     }
     
@@ -14639,9 +14894,20 @@ public interface TemplatePickInterface {
     fun `places`(): List<PickPlace>
     
     /**
+     * `tap` for an item picked where the places are not shown: it goes in
+     * the first empty place that takes it.
+     */
+    fun `putWhereItFits`(`id`: kotlin.String, `video`: kotlin.Boolean, `lengthUs`: kotlin.Long?): PlaceTap
+    
+    /**
      * Give the places linked to the last one filled its item too.
      */
     fun `replaceLinked`()
+    
+    /**
+     * How many items fill every place, linked places sharing one.
+     */
+    fun `separate`(): kotlin.UInt
     
     /**
      * Empty place `at` and choose it.
@@ -14852,6 +15118,26 @@ open class TemplatePick: Disposable, AutoCloseable, TemplatePickInterface
 
     
     /**
+     * `tap` for an item picked where the places are not shown: it goes in
+     * the first empty place that takes it.
+     */override fun `putWhereItFits`(`id`: kotlin.String, `video`: kotlin.Boolean, `lengthUs`: kotlin.Long?): PlaceTap {
+            return FfiConverterTypePlaceTap.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_templatepick_put_where_it_fits(
+        it,
+        
+        FfiConverterString.lower(`id`),
+        FfiConverterBoolean.lower(`video`),
+        FfiConverterOptionalLong.lower(`lengthUs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Give the places linked to the last one filled its item too.
      */override fun `replaceLinked`()
         = 
@@ -14863,6 +15149,22 @@ open class TemplatePick: Disposable, AutoCloseable, TemplatePickInterface
 }
     }
     
+    
+
+    
+    /**
+     * How many items fill every place, linked places sharing one.
+     */override fun `separate`(): kotlin.UInt {
+            return FfiConverterUInt.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_templatepick_separate(
+        it,
+        _status)
+}
+    }
+    )
+    }
     
 
     
@@ -18808,6 +19110,54 @@ public object FfiConverterTypeMastering: FfiConverterRustBuffer<Mastering> {
     override fun write(value: Mastering, buf: ByteBuffer) {
             FfiConverterOptionalFloat.write(value.`ceiling`, buf)
             FfiConverterOptionalFloat.write(value.`loudness`, buf)
+    }
+}
+
+
+
+/**
+ * What an export has to cut out and fill before its frames.
+ */
+data class MattesDue (
+    /**
+     * The mattes and AI remove photos the movie draws with that the
+     * project lacks.
+     */
+    var `count`: kotlin.UInt
+    , 
+    /**
+     * The features whose models are not on this phone yet.
+     */
+    var `needs`: List<PickFeature>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMattesDue: FfiConverterRustBuffer<MattesDue> {
+    override fun read(buf: ByteBuffer): MattesDue {
+        return MattesDue(
+            FfiConverterUInt.read(buf),
+            FfiConverterSequenceTypePickFeature.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MattesDue) = (
+            FfiConverterUInt.allocationSize(value.`count`) +
+            FfiConverterSequenceTypePickFeature.allocationSize(value.`needs`)
+    )
+
+    override fun write(value: MattesDue, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`count`, buf)
+            FfiConverterSequenceTypePickFeature.write(value.`needs`, buf)
     }
 }
 
@@ -28898,6 +29248,34 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
         }
     }
 }
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypePickFeature: FfiConverterRustBuffer<List<PickFeature>> {
+    override fun read(buf: ByteBuffer): List<PickFeature> {
+        val len = buf.getInt()
+        return List<PickFeature>(len) {
+            FfiConverterTypePickFeature.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<PickFeature>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypePickFeature.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<PickFeature>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypePickFeature.write(it, buf)
+        }
+    }
+}
         /**
          * What `side` offers a clip, in order after None; a `title` also takes
          * the animations that move its letters, and alone takes a loop.
@@ -29254,6 +29632,24 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
         
         FfiConverterDouble.lower(`velocity`),
         FfiConverterDouble.lower(`elapsed`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The folders in the Cutlass folder at `root` whose files can be
+         * downloaded or made again: the cache, the models, the proxies, the logs
+         * and the downloaded content. A phone keeps them out of the person's
+         * backups, which are for the projects, templates, presets, stickers and
+         * settings: the models alone are gigabytes.
+         */ fun `foldersMadeAgain`(`root`: kotlin.String): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_folders_made_again(
+    
+        
+        FfiConverterString.lower(`root`),_status)
 }
     )
     }
@@ -29631,6 +30027,27 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     
 
         /**
+         * Wait until the timing lines Rust has handed to the log so far are in
+         * it, `at_most_ms` milliseconds at most. A thread of its own writes them,
+         * so a call that found a report due comes back before its lines: a
+         * benchmark that sums them from the log file asks this after the call and
+         * before it reads. False when the time ran out or a report was dropped,
+         * and the lines in the file are then not all there were.
+         *
+         * Waits, so never from the main thread.
+         */ fun `timingWritten`(`atMostMs`: kotlin.UInt): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_timing_written(
+    
+        
+        FfiConverterUInt.lower(`atMostMs`),_status)
+}
+    )
+    }
+    
+
+        /**
          * The tools on `bar`, in order.
          */ fun `toolBar`(`bar`: ToolBar): List<ToolItem> {
             return FfiConverterSequenceTypeToolItem.lift(
@@ -29755,7 +30172,8 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     
 
         /**
-         * The model `model` is in the Cutlass folder at `root`.
+         * The model `model` is in the Cutlass folder at `root`. It looks at the
+         * model's files only and waits for nothing, so the main thread may ask.
          */ fun `aiModelReady`(`root`: kotlin.String, `model`: AiModelKind): kotlin.Boolean {
             return FfiConverterBoolean.lift(
     uniffiRustCall() { _status ->
@@ -30262,6 +30680,20 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
 }
     )
     }
+    
+
+        /**
+         * Let the selection model and the frame it read go, giving their memory
+         * back, when the system asks for it. The next tap loads them again. A tap
+         * being worked on keeps them.
+         */ fun `releaseSelectModel`()
+        = 
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_release_select_model(
+    
+        _status)
+}
+    
     
 
         /**

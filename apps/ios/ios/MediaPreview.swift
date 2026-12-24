@@ -575,11 +575,11 @@ private struct TrimStrip: View {
                     handleArea
                         .offset(x: x(start) - handle - 10)
                         .gesture(trimStart(inner: inner))
-                        .accessibilityLabel("Start of the kept part")
+                        .modifier(HandleAccess(name: "Start of the kept part", time: start, step: step, move: moveStart))
                     handleArea
                         .offset(x: x(end) - 10)
                         .gesture(trimEnd(inner: inner))
-                        .accessibilityLabel("End of the kept part")
+                        .modifier(HandleAccess(name: "End of the kept part", time: end, step: step, move: moveEnd))
                 }
             }
         }
@@ -604,6 +604,8 @@ private struct TrimStrip: View {
         }
         .frame(width: width, height: 44, alignment: .leading)
         .background(Palette.lane)
+        // Ten pictures with nothing to say, between the two handles.
+        .accessibilityHidden(true)
     }
 
     private func selection(from left: CGFloat, to right: CGFloat) -> some View {
@@ -649,6 +651,22 @@ private struct TrimStrip: View {
             }
     }
 
+    /// What a VoiceOver swipe moves a handle by, in seconds: a twentieth of
+    /// the video, in tenths, so that a long one is crossed in few swipes.
+    private var step: Double { max((length / 2).rounded() / 10, shortest) }
+
+    private func moveStart(_ seconds: Double) {
+        player.pause()
+        start = min(max(start + seconds, 0), end - shortest)
+        done()
+    }
+
+    private func moveEnd(_ seconds: Double) {
+        player.pause()
+        end = max(min(end + seconds, length), start + shortest)
+        done()
+    }
+
     private func trimStart(inner: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
@@ -681,6 +699,28 @@ private struct TrimStrip: View {
                 endBase = nil
                 done()
             }
+    }
+}
+
+/// A handle of the kept part for VoiceOver, which cannot drag it: it says
+/// its time, a swipe up or down moves it later or earlier by `step`, and
+/// its actions by a tenth of a second.
+private struct HandleAccess: ViewModifier {
+    let name: String
+    let time: Double
+    let step: Double
+    /// Move the handle by so many seconds.
+    let move: (Double) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .accessibilityElement()
+            .accessibilityLabel(name)
+            .accessibilityValue(StripAccess.seconds(Int64((time * 1_000_000).rounded())))
+            .accessibilityHint("Swipe up for later, down for earlier")
+            .accessibilityAdjustableAction { move($0 == .increment ? step : -step) }
+            .accessibilityAction(named: "0.1 seconds later") { move(0.1) }
+            .accessibilityAction(named: "0.1 seconds earlier") { move(-0.1) }
     }
 }
 

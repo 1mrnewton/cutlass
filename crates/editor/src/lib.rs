@@ -49,6 +49,7 @@ mod pen;
 mod preset_file;
 mod project_choices;
 mod reorder;
+mod replaced;
 mod ripple;
 mod roll_drag;
 mod row_group;
@@ -66,6 +67,7 @@ mod stable_level;
 mod stage;
 mod stage_space;
 mod sticker_place;
+mod subtitle_text;
 mod subtitles;
 mod sync;
 mod template_fill;
@@ -191,6 +193,7 @@ pub use project_choices::{
     project_requests, project_settings, rate_fps, rate_label,
 };
 pub use reorder::{place_of, reorder_start};
+pub use replaced::replaced_media_requests;
 pub use ripple::{close_gap, delete_clips, gap_at, ripple_delete};
 pub use roll_drag::{RollGesture, RollPlan, one_multicam, roll_gesture, touching};
 pub use row_group::{
@@ -227,6 +230,7 @@ pub use stage::{
 pub use sticker_place::{
     STICKER_LENGTH, STICKER_SCALE, StickerFile, StickerPlace, sticker_length, sticker_requests,
 };
+pub use subtitle_text::subtitle_text;
 pub use subtitles::{SubtitleFormat, SubtitleMiss, subtitle_request};
 pub use sync::{
     SyncMiss, SyncMoves, SyncPlan, camera_sounds, has_recorder, mute_camera_requests, staying_clip,
@@ -258,7 +262,7 @@ pub use title::{
 };
 pub use tools::{Bar, Tool, ToolId, clip_bar, tools};
 pub use transition_shelf::{
-    BarEdge, MainCut, TRANSITION_CARD_PREFIX, TRANSITION_LONGEST, TRANSITION_SHORTEST,
+    BarEdge, LaneBlends, MainCut, TRANSITION_CARD_PREFIX, TRANSITION_LONGEST, TRANSITION_SHORTEST,
     TransitionBar, TransitionMiss, TransitionOffer, bar_length, blend_of, drop_cut, fit_transition,
     found_transitions, main_cut, offer_of, transition_bars, transition_categories,
     transition_everywhere, transition_length_request, transition_limits, transition_of_card,

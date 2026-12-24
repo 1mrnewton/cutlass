@@ -134,7 +134,7 @@ fun TextCatalogPage(model: EditorModel, clip: String, catalog: TextCatalog) {
             modifier = Modifier
                 .fillMaxWidth()
                 .semantics { contentDescription = placeholder },
-            textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
+            textStyle = TextStyle(color = Color.White, fontSize = 13.sp, textDirection = typedDirection()),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
             singleLine = true,

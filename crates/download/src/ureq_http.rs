@@ -146,10 +146,18 @@ fn start_from_content_range(value: &str) -> Option<u64> {
     span.split_once('-')?.0.trim().parse().ok()
 }
 
-impl Transport for Http {
-    fn head(&self, url: &str) -> Result<Head, String> {
-        // A one-byte range rather than HEAD: some hosts answer HEAD
-        // differently from GET, and the range answer shows both things.
+/// What one probe told, and whether the server says it serves ranges though
+/// it answered this one with the whole file.
+struct Probe {
+    head: Head,
+    claims_ranges: bool,
+}
+
+impl Http {
+    /// Ask for the first byte of `url`. A one-byte range rather than HEAD:
+    /// some hosts answer HEAD differently from GET, and the range answer
+    /// shows both things.
+    fn probe(&self, url: &str) -> Result<Probe, String> {
         let response = self
             .agent
             .get(url)
@@ -165,18 +173,40 @@ impl Transport for Http {
                 .map(str::to_owned)
         };
         match status {
-            206 => Ok(Head {
-                length: header("content-range")
-                    .as_deref()
-                    .and_then(total_from_content_range),
-                ranges: true,
+            206 => Ok(Probe {
+                head: Head {
+                    length: header("content-range")
+                        .as_deref()
+                        .and_then(total_from_content_range),
+                    ranges: true,
+                },
+                claims_ranges: true,
             }),
-            200 => Ok(Head {
-                length: header("content-length").and_then(|value| value.trim().parse().ok()),
-                ranges: false,
+            200 => Ok(Probe {
+                head: Head {
+                    length: header("content-length").and_then(|value| value.trim().parse().ok()),
+                    ranges: false,
+                },
+                claims_ranges: header("accept-ranges")
+                    .is_some_and(|value| value.trim().eq_ignore_ascii_case("bytes")),
             }),
             _ => Err(format!("{url}: the server answered {status}")),
         }
+    }
+}
+
+impl Transport for Http {
+    /// A cache in front of a server may answer the first range asked of a
+    /// file it has not seen with the whole file, and the next ones as asked
+    /// (Cutlass's own does, seen 24 Dec 2026). A server that says it serves
+    /// ranges is so asked once more, as without them nothing is kept of a
+    /// download that stops.
+    fn head(&self, url: &str) -> Result<Head, String> {
+        let first = self.probe(url)?;
+        if first.head.ranges || !first.claims_ranges {
+            return Ok(first.head);
+        }
+        Ok(self.probe(url)?.head)
     }
 
     fn get(

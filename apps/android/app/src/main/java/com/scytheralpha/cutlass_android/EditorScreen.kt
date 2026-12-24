@@ -33,11 +33,13 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -72,10 +74,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -84,13 +88,20 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.cutlass_ffi_bindings.Clip
 import uniffi.cutlass_ffi_bindings.ProjectSummary
 import uniffi.cutlass_ffi_bindings.SpeechStage
 import uniffi.cutlass_ffi_bindings.ToolBar
@@ -158,12 +169,46 @@ val Panel?.picks: Boolean get() = this == Panel.RemoveBg || this == Panel.AiRemo
 /** What a tool asks the system to pick. */
 enum class Pick { OVERLAY, SOUND, REPLACE, REPLACE_SOUND, EXTRACT_SOUND }
 
-/** The editor: preview on top, the transport, the timeline, then the tools. */
+/**
+ * The editor: preview on top, the transport, the timeline, then the tools.
+ * All of it is laid out left to right under every language: the timeline,
+ * the preview's handles and the panels' sliders and curves place things by
+ * time and by the canvas ([LeftToRight]).
+ */
+@Composable
+fun EditorScreen(project: ProjectSummary, home: () -> Unit) =
+    EditorScreen(project, { EditorModel(project.path, it) }, home)
+
+/** [EditorScreen] over the editor `open` makes, for a test to hold. */
+@Composable
+internal fun EditorScreen(project: ProjectSummary, open: (CoroutineScope) -> EditorModel, home: () -> Unit) {
+    LeftToRight { EditorScreenLaidOut(project, open, home) }
+}
+
+/**
+ * What a tool panel sets up only while it is open ends with it, whatever
+ * closed it: its check, system Back, another clip tapped or the editor
+ * left. Kept with the screen, not in the panel: the panel's page stays for
+ * the length of its fade, when the next one may be open already, and is
+ * made anew when the phone is turned.
+ */
+@Composable
+private fun PanelEnds(model: EditorModel, panel: Panel?) {
+    if (panel.picks || panel == Panel.Mask) {
+        DisposableEffect(panel, model.selectedClip) {
+            onDispose { if (panel == Panel.Mask) model.leaveMask() else model.leavePicking() }
+        }
+    }
+    if (panel == Panel.TextToSpeech) {
+        DisposableEffect(model) { onDispose { model.closeVoice() } }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
+private fun EditorScreenLaidOut(project: ProjectSummary, open: (CoroutineScope) -> EditorModel, home: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val model = remember(project.path) { EditorModel(project.path, scope) }
+    val model = remember(project.path) { open(scope) }
     // Where the playhead was, kept across Android ending the process in the
     // background. The project reopens there with nothing selected.
     var keptPlayhead by rememberSaveable(project.path) { mutableLongStateOf(0L) }
@@ -191,14 +236,15 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
 
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(),
-    ) { uris -> importPicked(context, model, scope, uris) }
+    ) { uris -> importPicked(context, model, uris) }
     val overlayPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(),
-    ) { uris -> importPicked(context, model, scope, uris, overlay = true) }
+    ) { uris -> importPicked(context, model, uris, overlay = true) }
     val soundPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
-    ) { uri -> importPicked(context, model, scope, listOfNotNull(uri)) }
+    ) { uri -> importPicked(context, model, listOfNotNull(uri)) }
     val clipPick = rememberClipPickers(model)
+    val panelPickers = rememberPanelPickers(model)
     val pick = { what: Pick ->
         when (what) {
             Pick.OVERLAY -> overlayPicker.launch(
@@ -210,6 +256,21 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     }
 
     DisposableEffect(model) { onDispose { model.close() } }
+    // After the line above, so that it ends first, with the project still open.
+    PanelEnds(model, panel)
+    // Home, another app or a call over the editor stops play: the playhead
+    // would go on moving unseen and the sound play over whatever is in
+    // front. An export is not play, and goes on.
+    // Out of sight, the editor also gives back what it holds. The stop is
+    // the cue for that, not Android's word that the app is hidden: on most
+    // presses of Home that word comes a moment before the stop, with the
+    // editor still counted as in sight, and is not said again after it.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { model.rest() }
+    val screen = LocalLifecycleOwner.current
+    // What Android asks for later, still out of sight, is given too. Asked
+    // late, the editor may be in sight again already.
+    OnMemoryAsked { if (!screen.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) model.rest() }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { model.wake() }
     if (PicksBench.on) {
         LaunchedEffect(model) { PicksBench.run(model) }
     }
@@ -223,6 +284,10 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     if (GapsBench.on) {
         LaunchedEffect(model) { GapsBench.run(model) }
     }
+    // Leaving stops a long job, so back asks first. Declared before the
+    // layers' handler, which goes first while a layer is open.
+    var leaving by remember { mutableStateOf(false) }
+    BackHandler(enabled = model.jobRunning != null) { leaving = true }
     // System back steps out one layer at a time: the open panel, then the
     // selection, then a sub bar. Only then does it leave for the projects.
     BackHandler(
@@ -271,7 +336,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
                             .size(44.dp)
                             .clickable {
                                 model.pause()
-                                home()
+                                if (model.jobRunning != null) leaving = true else home()
                             }
                             .semantics { contentDescription = "Home" },
                         contentAlignment = Alignment.Center,
@@ -284,13 +349,20 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
                         color = Palette.buttonInk,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 15.sp,
+                        lineHeight = 1.2.em,
+                        maxLines = 1,
                         modifier = Modifier
                             .alpha(if (model.hasClips) 1f else 0.4f)
                             .padding(end = 6.dp)
-                            .height(30.dp)
+                            .heightIn(min = 30.dp)
                             .background(Palette.button, CircleShape)
                             .clickable(role = Role.Button, enabled = enabled) {
                                 model.pause()
+                                // Words typed and not sent yet are for the movie: this tap
+                                // does not take the cursor from their field.
+                                model.sendTyped()
+                                // A clip cut only to show what was tapped is not for the movie.
+                                if (model.picks.cut != null) panel = null
                                 exporting = true
                             }
                             .wrapContentHeight()
@@ -311,7 +383,10 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
                 Transport(
                     model,
                     openGraphs = { panel = Panel.Graphs },
-                    openFullScreen = { fullScreen = true },
+                    openFullScreen = {
+                        model.sendTyped()
+                        fullScreen = true
+                    },
                 )
                 CompoundStrip(model)
                 if (!sideways && !keyboardUp) TimelineGrip(sizer)
@@ -329,6 +404,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
                         .background(Palette.strip),
                     openCover = {
                         model.pause()
+                        model.sendTyped()
                         covering = true
                     },
                     addAudio = {
@@ -340,16 +416,21 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
                         panel = Panel.Text(null)
                     },
                 )
-                Bottom(
-                    model = model,
-                    panel = panel,
-                    setPanel = { panel = it },
-                    openBar = openBar,
-                    setOpenBar = { openBar = it },
-                    clipBar = clipBar,
-                    setClipBar = { clipBar = it },
-                    pick = pick,
-                )
+                CompositionLocalProvider(
+                    LocalPanelsCovered provides (exporting || fullScreen || covering),
+                    LocalPanelPickers provides panelPickers,
+                ) {
+                    Bottom(
+                        model = model,
+                        panel = panel,
+                        setPanel = { panel = it },
+                        openBar = openBar,
+                        setOpenBar = { openBar = it },
+                        clipBar = clipBar,
+                        setClipBar = { clipBar = it },
+                        pick = pick,
+                    )
+                }
             }
             if (sideways) {
                 Row(Modifier.weight(1f).fillMaxWidth()) {
@@ -378,6 +459,16 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     // Always here, so its file picker still hears the file after the question closes.
     CaptionsChooser(model, open = panel == Panel.CaptionsChoice) { panel = null }
     PicksModelQuestion(model)
+    if (leaving) {
+        LeaveQuestion(
+            job = model.jobRunning,
+            stay = { leaving = false },
+            leave = {
+                leaving = false
+                home()
+            },
+        )
+    }
     if (model.askSpeechModel) {
         SpeechModelQuestion(model)
     }
@@ -483,7 +574,12 @@ private fun Transport(model: EditorModel, openGraphs: () -> Unit, openFullScreen
                 .benchDraw("transport")
                 .padding(horizontal = 16.dp, vertical = 10.dp),
         ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            // Kept left of play, 14 dp each side of the middle: the clock takes
+            // a second line where large text would run it under the button.
+            Row(
+                Modifier.align(Alignment.CenterStart).fillMaxWidth(0.5f).padding(end = 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Box(Modifier.alpha(if (model.hasClips) 1f else 0.4f)) {
                     IconButton("fullScreen", "Full screen", size = 20, enabled = model.hasClips, onClick = openFullScreen)
                 }
@@ -494,11 +590,13 @@ private fun Transport(model: EditorModel, openGraphs: () -> Unit, openFullScreen
                     clock(second * 1_000_000) + " / " + clock(model.durationUs),
                     color = Color.White.copy(alpha = 0.7f),
                     fontSize = 13.sp,
+                    lineHeight = 1.2.em,
                     style = androidx.compose.ui.text.TextStyle(
                         fontFeatureSettings = "tnum",
                     ),
                 )
-                Spacer(Modifier.weight(1f))
+            }
+            Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
                 val keys = model.keys
                 if (keys != null && keys.inSpan) {
                     IconButton("graphs", "Graphs", onClick = openGraphs)
@@ -575,11 +673,26 @@ fun IconButton(
 }
 
 /**
+ * What the bottom shows at one moment. A change of [key] slides the new
+ * content in over the old; anything else that changes is drawn in place.
+ */
+private data class BottomShown(
+    val key: Any,
+    val panel: Panel?,
+    val openBar: ToolBar,
+    val clipBar: ToolBar?,
+    val selectionBar: ToolBar?,
+    val selection: Clip?,
+    val picked: Boolean,
+    val cut: Boolean,
+)
+
+/**
  * A panel when one is open, the selected clip's bar, else the bar the root
  * tools opened. Rust lists every bar.
  */
 @Composable
-private fun Bottom(
+internal fun Bottom(
     model: EditorModel,
     panel: Panel?,
     setPanel: (Panel?) -> Unit,
@@ -602,15 +715,38 @@ private fun Bottom(
         selectionBar != null -> selectionBar
         else -> "open:$openBar"
     }
+    // During a change the old content and the new are both on screen. Each
+    // draws from what it was shown for, never from the newest values: drawn
+    // from those, the leaving copy became a second copy of the new panel,
+    // and its leaving undid what the real one had set up (Slip's drag).
+    // Slip's drag goes with what was asked for, not with the page: the page
+    // that leaves stays for the length of its fade, and a drag begun then
+    // moves the clip again and no longer slides its footage.
+    val slipping = selection?.id?.takeIf { panel == Panel.Slip }
+    DisposableEffect(slipping) {
+        model.slipClip = slipping
+        onDispose {}
+    }
+    val now = BottomShown(
+        key, panel, openBar, clipBar, selectionBar, selection,
+        picked = model.picked != null,
+        cut = model.selectedCut != null,
+    )
     AnimatedContent(
-        targetState = key,
+        targetState = now,
         modifier = Modifier.benchDraw("bottom"),
         transitionSpec = {
             (slideInVertically(tween(200)) { it / 3 } + fadeIn(tween(200))) togetherWith
                 fadeOut(tween(120))
         },
+        contentKey = { it.key },
         label = "bottom",
-    ) { _ ->
+    ) { shown ->
+        val panel = shown.panel
+        val openBar = shown.openBar
+        val clipBar = shown.clipBar
+        val selectionBar = shown.selectionBar
+        val selection = shown.selection
         val use: (ToolItem) -> Unit = { tool ->
             // A clip's bar opens a bar of its own, and goes back to it.
             val open: (ToolBar) -> Unit = if (selectionBar != null) setClipBar else setOpenBar
@@ -666,8 +802,8 @@ private fun Bottom(
             panel == Panel.EffectTarget && selection != null -> key(selection.id) {
                 EffectTargetPanel(model, selection.id, done)
             }
-            panel == Panel.Transitions && model.selectedCut != null -> TransitionsPanel(model, done)
-            model.picked != null -> ToolBarView(
+            panel == Panel.Transitions && shown.cut -> TransitionsPanel(model, done)
+            shown.picked -> ToolBarView(
                 tools = toolBar(ToolBar.PICKED).map { tool ->
                     if (tool.kind == ToolKind.DESELECT_ALL) tool.copy(label = "${tool.label} (${model.picked?.size ?: 0})") else tool
                 },
@@ -853,10 +989,13 @@ fun ToolBarView(tools: List<ToolItem>, back: (() -> Unit)?, tap: (ToolItem) -> U
                     .padding(horizontal = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                // Larger text gets a taller bar, and a long name a wider place.
+                val room = 68.dp * textGrowth()
                 for (tool in tools) {
                     Column(
                         Modifier
-                            .size(width = 68.dp, height = 52.dp)
+                            .widthIn(min = 68.dp, max = room)
+                            .heightIn(min = 52.dp)
                             .alpha(if (tool.ready) 1f else 0.4f)
                             .clickable(role = Role.Button) { tap(tool) }
                             .semantics { if (!tool.ready) stateDescription = "Not available yet" },
@@ -865,7 +1004,7 @@ fun ToolBarView(tools: List<ToolItem>, back: (() -> Unit)?, tap: (ToolItem) -> U
                     ) {
                         // Link shows a whole link; Unlink, on a linked clip, a broken one.
                         HugeIcon(if (tool.kind == ToolKind.UNLINK && tool.label == "Link") "linkage" else tool.kind.icon)
-                        ToolLabel(tool.label, room = 68.dp)
+                        ToolLabel(tool.label, room = room)
                     }
                 }
             }
@@ -901,6 +1040,8 @@ private fun ToolLabel(label: String, room: Dp) {
     Text(
         label,
         fontSize = size.sp,
+        // The usual line at the usual size, and no more than larger text needs.
+        lineHeight = with(density) { maxOf(24.dp, (size * 1.3f).sp.toDp()).toSp() },
         maxLines = 1,
         softWrap = false,
         textAlign = TextAlign.Center,
@@ -985,74 +1126,163 @@ val ToolKind.icon: String
         ToolKind.ISOLATE_VOICE -> "isolateVoice"
     }
 
+/**
+ * What Rust or a tool answered, in a white capsule at the top, read out by
+ * a screen reader. It stays as long as its text takes to read, and longer
+ * where the phone's "Time to read" setting asks for more.
+ */
 @Composable
-private fun NoticeBanner(model: EditorModel, modifier: Modifier) {
+internal fun NoticeBanner(model: EditorModel, modifier: Modifier) {
     val notice = model.notice
-    AnimatedVisibility(
-        visible = notice != null,
-        modifier = modifier,
-        enter = slideInVertically { -it } + fadeIn(),
-        exit = slideOutVertically { -it } + fadeOut(),
-    ) {
-        val shown = notice ?: return@AnimatedVisibility
-        Text(
-            shown.text,
-            color = Color.Black,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 2,
-            modifier = Modifier
-                .padding(top = 8.dp)
-                .background(Color.White, CircleShape)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-        )
+    val reader = LocalAccessibilityManager.current
+    // By its id: the same refusal twice is read out both times.
+    Spoken(notice?.text, modifier, which = notice?.id) {
+        AnimatedVisibility(
+            visible = notice != null,
+            enter = slideInVertically { -it } + fadeIn(),
+            exit = slideOutVertically { -it } + fadeOut(),
+        ) {
+            val shown = notice ?: return@AnimatedVisibility
+            Text(
+                shown.text,
+                color = Color.Black,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                modifier = Modifier
+                    .padding(top = 8.dp)
+                    .background(Color.White, CircleShape)
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .clearAndSetSemantics {},
+            )
+        }
     }
     LaunchedEffect(notice?.id) {
         if (notice == null) return@LaunchedEffect
-        delay(2_500)
+        val stay = noticeMillis(notice.text)
+        delay(reader?.calculateRecommendedTimeoutMillis(stay, containsText = true) ?: stay)
         if (model.notice == notice) model.clearNotice()
     }
 }
 
 /**
- * Copy each picked item out of the photo picker into a fresh scratch folder
- * that keeps its own name, hand it to Rust, then remove the copy. Rust reads
- * the file: what it is, its upright size, and its length.
+ * Write each picked item out of the photo picker into a fresh scratch folder
+ * that keeps its own name, and hand it to Rust, which reads the file (what
+ * it is, its upright size, and its length) and takes it into the project
+ * by a move, so the item is written to the phone once.
  */
-private fun importPicked(
+internal fun importPicked(
     context: Context,
     model: EditorModel,
-    scope: kotlinx.coroutines.CoroutineScope,
     uris: List<Uri>,
     overlay: Boolean = false,
 ) {
     if (uris.isEmpty()) return
-    model.beginImport()
-    scope.launch {
+    model.importing {
         for (uri in uris) {
-            val copy = withContext(Dispatchers.IO) { runCatching { copyOut(context, uri) } }
+            val copy = copyPicked(context, uri)
             copy.onSuccess { file ->
-                if (overlay) model.importOverlay(file.path) else model.importFile(file.path)
-                // The import runs on the Rust queue: the copy goes once it was read.
+                model.importScratch(file, overlay)
+                // The import runs on the Rust queue and moves the copy into
+                // the project: its folder, and the copy where it could not
+                // be moved, go once that has run.
                 model.afterSent { file.parentFile?.deleteRecursively() }
             }.onFailure { model.show(it) }
         }
-        model.afterSent { model.endImport() }
+        model.sent()
     }
 }
 
-internal fun copyOut(context: Context, uri: Uri): File {
-    val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+/**
+ * Copy the picked item into a new folder in the cache, off the main thread.
+ * The caller removes the folder once the file is used. When the item could
+ * not be read whole, or the screen left meanwhile, nobody has the folder, so
+ * it goes here.
+ */
+internal suspend fun copyPicked(
+    context: Context,
+    uri: Uri,
+    ownName: Boolean = false,
+    most: Long = Long.MAX_VALUE,
+): Result<File> {
+    val folder = File(context.cacheDir, UUID.randomUUID().toString())
+    var handed = false
+    try {
+        val copy = withContext(Dispatchers.IO) { runCatching { copyOut(context, uri, folder, ownName, most) } }
+        handed = copy.isSuccess
+        return copy
+    } finally {
+        if (!handed) withContext(NonCancellable + Dispatchers.IO) { folder.deleteRecursively() }
+    }
+}
+
+/**
+ * `ownName` keeps the name the provider gives whatever it ends in, for a
+ * file Rust tells by an ending Android has no type for (.lrc). No more
+ * than `most` bytes are written.
+ */
+private fun copyOut(context: Context, uri: Uri, folder: File, ownName: Boolean, most: Long): File {
+    val called = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
         ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-        ?.replace('/', '_')
-        // No name: keep the kind's extension, so Rust knows what it reads.
-        ?: ("picked" + (context.contentResolver.getType(uri)
-            ?.let { android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
-            ?.let { ".$it" } ?: ""))
-    val folder = File(context.cacheDir, UUID.randomUUID().toString()).apply { mkdirs() }
-    val file = File(folder, name)
+    val types = android.webkit.MimeTypeMap.getSingleton()
+    val name = pickedName(called, { ownName || types.hasExtension(it) }) {
+        context.contentResolver.getType(uri)?.let { types.getExtensionFromMimeType(it) }
+    }
+    val file = File(folder.apply { mkdirs() }, name)
     val input = context.contentResolver.openInputStream(uri)
         ?: throw IllegalStateException("The item could not be read")
-    input.use { source -> file.outputStream().use { source.copyTo(it) } }
+    input.use { source -> file.outputStream().use { pour(source, it, most) } }
     return file
+}
+
+/**
+ * The file name for a picked item its provider calls `name`. With no name,
+ * or one that ends in no extension Android has a type for, as a file in the
+ * cloud may have, it gets the `extension` of the item's type: Rust tells a
+ * sticker's kind by it. What follows a dot is not always an extension:
+ * "logo v1.2" and "Screenshot 2026.12.23" end in none, which `known` tells.
+ * A name of dots alone is no name, and one that is only an extension
+ * (".png") gets a stem, as Rust reads such a name as having none.
+ */
+internal fun pickedName(name: String?, known: (String) -> Boolean, extension: () -> String?): String {
+    val given = name?.replace('/', '_')?.trim()?.trimEnd('.')?.ifBlank { null } ?: "picked"
+    val own = if (given.startsWith('.')) "picked$given" else given
+    val ending = own.substringAfterLast('.', "")
+    if (ending.isNotEmpty() && known(ending.lowercase())) return own
+    return extension()?.let { "$own.$it" } ?: own
+}
+
+/** The [EditorModel.jobRunning] of picked files still being copied in. */
+internal const val IMPORTING = "Import"
+
+/**
+ * Asked before leaving the editor while a long job runs: leaving stops the
+ * job, and what it has done so far is lost. Files being copied in stop too,
+ * but the ones already in stay. A job that ended meanwhile leaves nothing to
+ * ask.
+ */
+@Composable
+private fun LeaveQuestion(job: String?, stay: () -> Unit, leave: () -> Unit) {
+    if (job == null) {
+        LaunchedEffect(Unit) { stay() }
+        return
+    }
+    AlertDialog(
+        onDismissRequest = stay,
+        containerColor = Palette.panel,
+        titleContentColor = Palette.text,
+        textContentColor = Palette.muted,
+        title = { Text(if (job == IMPORTING) "Leave before every file is in?" else "Stop $job?") },
+        text = {
+            Text(
+                if (job == IMPORTING) {
+                    "The files you picked are still being copied in. Leaving the project now leaves out the ones not in yet."
+                } else {
+                    "$job is still working. Leaving the project stops it, and what it has done so far is lost."
+                },
+            )
+        },
+        confirmButton = { TextButton(onClick = leave) { Text("Leave", color = Color(0xFFFF453A)) } },
+        dismissButton = { TextButton(onClick = stay) { Text("Stay", color = Palette.text) } },
+    )
 }

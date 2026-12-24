@@ -366,7 +366,7 @@ internal fun StyleSwatchTile(color: String, chosen: Boolean, tap: () -> Unit) {
             .background(shapeColor(color))
             .border(1.dp, Color.White.copy(alpha = 0.15f), shape)
             .selectable(selected = chosen, onClick = tap)
-            .semantics { contentDescription = color },
+            .semantics { contentDescription = colorName(color) },
     )
 }
 

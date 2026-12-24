@@ -7,8 +7,16 @@ import Foundation
 /// froze. The screens send every call here instead. One serial queue runs
 /// them in the order they were sent, so a read sent after an edit sees it,
 /// and hands each answer back on the main queue in that same order.
+///
+/// The last hold on an `Editor` waits for its thread to end and its last
+/// save to be on the disk, and a screen lets go of its queue on the main
+/// thread. So the queue's own hold is let go of on `OffPool.closing`, once
+/// that save is answered: a failure is told by the next one, and after the
+/// last there is none, so `LostSave` hears it.
 nonisolated final class RustQueue: @unchecked Sendable {
-    let editor: Editor
+    /// Held by hand: a property would be let go of where the queue is.
+    private let held: Unmanaged<Editor>
+    var editor: Editor { held.takeUnretainedValue() }
     private let queue = DispatchQueue(label: "cutlass.rust", qos: .userInitiated)
 
     /// Whether Rust took the preview move begun last, so the drags after it
@@ -17,8 +25,25 @@ nonisolated final class RustQueue: @unchecked Sendable {
     /// Whether Rust took the mask handle grabbed last. Queue only.
     var maskHeld = false
 
-    init(_ editor: Editor) {
-        self.editor = editor
+    /// The project's folder, which a failure's words leave out.
+    private let project: String
+
+    init(_ editor: Editor, project: String) {
+        held = .passRetained(editor)
+        self.project = project
+    }
+
+    deinit {
+        let held = Handed(held)
+        let project = project
+        OffPool.closing.async {
+            do {
+                try held.value.takeUnretainedValue().settle()
+            } catch {
+                LostSave.tell(error, project: project)
+            }
+            held.value.release()
+        }
     }
 
     /// Run `work` after every call sent before it, then give its answer to
@@ -74,6 +99,8 @@ nonisolated enum OffPool {
     static let reads = DispatchQueue(label: "cutlass.reads", qos: .userInitiated)
     /// Tile pictures and stored thumbnails.
     static let pictures = DispatchQueue(label: "cutlass.pictures", qos: .utility)
+    /// Letting go of editors, which waits for their threads.
+    static let closing = DispatchQueue(label: "cutlass.closing", qos: .userInitiated)
 
     /// Run `work` on `queue`, then hand its answer to `then` on the main
     /// actor.
@@ -91,8 +118,8 @@ nonisolated enum OffPool {
     }
 }
 
-/// A value handed from a queue to the main queue, read only there after
-/// the queue is done with it.
+/// A value handed from one queue to another, read only there after the
+/// first is done with it.
 nonisolated private struct Handed<T>: @unchecked Sendable {
     let value: T
     init(_ value: T) { self.value = value }

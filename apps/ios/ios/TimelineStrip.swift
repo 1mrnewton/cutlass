@@ -40,6 +40,9 @@ struct TimelineStrip: View {
     @State private var slipping: (id: String, dx: CGFloat)?
     /// Where the rows were scrolled to when a mostly upright drag began.
     @State private var scrollStart: CGFloat?
+    /// These step from clip to clip, also to one out of sight.
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
 
     private let rulerHeight: CGFloat = 26
     /// Room between the ruler and main, where the lines of the kinds not
@@ -51,6 +54,7 @@ struct TimelineStrip: View {
 
     var body: some View {
         GeometryReader { geometry in
+            let _ = Built.strip()
             let middle = geometry.size.width / 2
             let shown = geometry.size.height - rulerHeight - mainTop
             let scrollY = model.scrollY
@@ -126,6 +130,9 @@ struct TimelineStrip: View {
                     .frame(width: 2)
                     .offset(x: middle - 1)
                     .allowsHitTesting(false)
+                PlayheadAccess(model: model)
+                    .frame(width: 60, height: rulerHeight)
+                    .offset(x: middle - 30)
                 if let snapLine = model.held?.look.lineUs {
                     Rectangle()
                         .fill(Palette.accent)
@@ -211,9 +218,12 @@ struct TimelineStrip: View {
         let push = { (time: Int64) -> CGFloat in
             mainTrim.flatMap { time >= $0.endUs ? $0.trim.push : nil } ?? 0
         }
+        let near = nearby(push)
+        let clips = lane.clips.filter { near($0.startUs, $0.endUs) || held($0.id) }
+        let _ = Built.row(lane.id, clips: clips.count)
         return ZStack(alignment: .topLeading) {
             Color.clear.frame(height: height)
-            ForEach(lane.clips, id: \.id) { clip in
+            ForEach(clips, id: \.id) { clip in
                 clipView(
                     clip, lane: lane, height: height,
                     push: push(clip.startUs), summary: shown.summary,
@@ -225,13 +235,19 @@ struct TimelineStrip: View {
                 .zIndex(movingClip == clip.id ? 2 : model.selectedClip == clip.id ? 1 : 0)
             }
             if lane.main {
-                ForEach(shownCuts(model.cuts, on: lane.clips, selected: model.selectedClip), id: \.outgoingId) { cut in
+                ForEach(
+                    shownCuts(model.cuts, on: lane.clips, selected: model.selectedClip)
+                        .filter { near($0.atUs, $0.atUs) },
+                    id: \.outgoingId
+                ) { cut in
                     junction(cut)
                         .offset(x: x(cut.atUs) - 11 + push(cut.atUs), y: (height - 22) / 2)
                 }
             }
             if lane.main {
-                kindLines(height: height)
+                KindLines(
+                    lines: model.lines, window: Built.everyClip ? nil : model.clipWindow,
+                    pixelSize: model.pixelSize, height: height)
             }
             if lane.main && !lane.clips.isEmpty {
                 let lead = mainTrim?.trim.lead ?? 0
@@ -255,31 +271,24 @@ struct TimelineStrip: View {
         .frame(height: height)
     }
 
-    /// The kinds not open while one is, each a thin line by main where its
-    /// clips are, as Rust lays them out: the picture kinds above main, the
-    /// last nearest it, audio below.
-    private func kindLines(height: CGFloat) -> some View {
-        let above = model.lines.filter(\.above)
-        let below = model.lines.filter { !$0.above }
-        return ZStack(alignment: .topLeading) {
-            ForEach(Array(above.enumerated()), id: \.offset) { place, line in
-                let fromMain = CGFloat(above.count - 1 - place)
-                spans(line, y: -KindLine.aboveGap - KindLine.thickness - fromMain * KindLine.step)
-            }
-            ForEach(Array(below.enumerated()), id: \.offset) { place, line in
-                spans(line, y: height + KindLine.belowGap + CGFloat(place) * KindLine.step)
-            }
+    /// Tells whether what plays from one time to another on a row is in
+    /// sight or within a screen or so of it. Only that is built: SwiftUI
+    /// slides every view of a row on each step of the playhead, and a long
+    /// project has hundreds. `push` is how far what plays from a time is
+    /// drawn from its place, as an end before it is dragged.
+    private func nearby(_ push: @escaping (Int64) -> CGFloat) -> (Int64, Int64) -> Bool {
+        guard !voiceOver, !switchControl, !Built.everyClip, let window = model.clipWindow
+        else { return { _, _ in true } }
+        return { from, to in
+            let shift = micros(push(from))
+            return from + shift <= window.upperBound && to + shift >= window.lowerBound
         }
-        .allowsHitTesting(false)
     }
 
-    private func spans(_ line: TimelineLine, y: CGFloat) -> some View {
-        ForEach(Array(line.spans.enumerated()), id: \.offset) { _, span in
-            Capsule()
-                .fill(KindLine.color(line.group))
-                .frame(width: max(x(span.endUs - span.startUs), KindLine.thickness), height: KindLine.thickness)
-                .offset(x: x(span.startUs), y: y)
-        }
+    /// Whether clip `id` is selected or under a finger, and is built
+    /// wherever it is: a gesture ends when its view goes.
+    private func held(_ id: String) -> Bool {
+        id == model.selectedClip || id == model.held?.clip || id == slipping?.id
     }
 
     private func clipView(
@@ -318,6 +327,7 @@ struct TimelineStrip: View {
             waveLeft: cutLeft
         )
         .frame(width: max(width - 2, 2), height: height)
+        .modifier(ClipAccess(model: model, clip: clip, lane: lane, selected: selected || picked) { tap(clip) })
         // On a row of several lanes a thin ring of the strip's colour sets
         // each clip apart from one it starts over, as the reference does.
         .overlay {
@@ -348,6 +358,8 @@ struct TimelineStrip: View {
                     .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 3))
                     .padding(.leading, lane.locked ? 4 : 16)
                     .padding(.vertical, 4)
+                    // The clip says its length itself.
+                    .accessibilityHidden(true)
             }
         }
         .overlay(alignment: .top) {
@@ -408,16 +420,19 @@ struct TimelineStrip: View {
         .scaleEffect(x: 1, y: lifted ? 1.04 : 1)
         .shadow(radius: lifted ? 6 : 0)
         .offset(x: left + 1 + moved.width + push, y: moved.height)
-        .onTapGesture {
-            model.stopCoast()
-            if model.picked != nil {
-                model.togglePicked(clip.id)
-            } else {
-                model.selectedClip = clip.id
-            }
-        }
+        .onTapGesture { tap(clip) }
         .highPriorityGesture(slipMode ? slipDrag(clip) : nil)
         .gesture(lane.locked ? nil : hold(clip, lane.main ? .reorder : .move))
+    }
+
+    /// Select `clip`, or pick it while several are being picked.
+    private func tap(_ clip: Clip) {
+        model.stopCoast()
+        if model.picked != nil {
+            model.togglePicked(clip.id)
+        } else {
+            model.selectedClip = clip.id
+        }
     }
 
     /// The button on a cut between two main clips: white, marked when the
@@ -567,7 +582,7 @@ struct TimelineStrip: View {
                     if letGo(trim) { model.dropHeld(by: drag.translation) }
                 }
         )
-        .accessibilityLabel(startEdge ? "Trim start" : "Trim end")
+        .modifier(GripAccess(model: model, clip: clip, startEdge: startEdge))
     }
 
     /// The pinned add button over the main row.
@@ -895,26 +910,6 @@ struct StrikeThrough: View {
             }
         }
         .allowsHitTesting(false)
-    }
-}
-
-/// How the line of a kind not open is drawn by main.
-enum KindLine {
-    static let thickness: CGFloat = 1
-    /// From one line to the next.
-    static let step: CGFloat = 2.75
-    /// Between main and the line above it nearest it, and the one below.
-    static let aboveGap: CGFloat = 3
-    static let belowGap: CGFloat = 3
-
-    /// Each kind's colour, brighter than its clips' so a thin line shows.
-    static func color(_ group: RowGroup) -> Color {
-        switch group {
-        case .overlays: Color(red: 70 / 255, green: 170 / 255, blue: 180 / 255)
-        case .audio: Color(red: 80 / 255, green: 140 / 255, blue: 230 / 255)
-        case .textAndStickers: Color(red: 215 / 255, green: 140 / 255, blue: 55 / 255)
-        case .effects: Color(white: 0.6)
-        }
     }
 }
 

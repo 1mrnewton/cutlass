@@ -101,7 +101,11 @@ struct SlipPanel: View {
                     Text(range(look))
                         .font(.footnote.monospacedDigit().weight(.semibold))
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityLabel("Plays \(range(look))")
+                        .accessibilityElement()
+                        .accessibilityLabel("Footage")
+                        .accessibilityValue(range(look))
+                        .accessibilityHint("Swipe up for later footage, down for earlier")
+                        .accessibilityAdjustableAction { step($0 == .increment, look) }
                 }
             }
         }
@@ -114,6 +118,22 @@ struct SlipPanel: View {
         .onDisappear {
             if model.slipClip == clip.id { model.slipClip = nil }
             model.endSlipPreview()
+        }
+    }
+
+    /// One swipe with VoiceOver, which cannot drag the clip: a tenth of a
+    /// second of footage, the step the page shows. Media slid right shows
+    /// earlier footage, or later in a clip that plays backward.
+    private func step(_ later: Bool, _ look: SlipLook) {
+        guard look.lengthUs > 0 else { return }
+        // Slip is told in time on the timeline, which speed stretches.
+        let speed = Double(look.lengthUs) / Double(max(clip.durationUs, 1))
+        let moved = Int64((Double(StripAccess.trimStepUs) / speed).rounded(.up))
+        model.pause()
+        let left = later != (model.clipState?.reversed ?? false)
+        model.slip(clip.id, movedUs: left ? -moved : moved) {
+            // The page reads the stretch the clip plays now.
+            if model.slipClip == clip.id { model.slipPreview(clip.id, movedUs: 0) }
         }
     }
 

@@ -7,7 +7,7 @@ name: check
 # Two sizes of run. The full run, every job below, is for main: a push to
 # it, a pull request into it, or a run by hand. A push to development and a
 # pull request into development run only lint and test, which make the
-# `rust` check; the desktop, Android and bench jobs wait for the pull
+# `rust` check; the desktop, Android, iPhone and bench jobs wait for the pull
 # request into main. A push to development saves the lint and test caches
 # its pull requests then restore.
 #
@@ -370,9 +370,11 @@ jobs:
         run: |
           apps/android/build-rust.sh
           git diff --exit-code -- apps/android/app/src/main/java/uniffi
-      - name: Build and unit test
+      # Lint is what sees a call to an Android API the oldest phones lack:
+      # the device tests below run on new ones only.
+      - name: Build, unit test and lint
         working-directory: apps/android
-        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest
+        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest lintDebug
       - name: KVM for the emulator
         if: github.event_name != 'pull_request' || github.base_ref == 'main'
         run: |
@@ -395,7 +397,11 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-boot-anim -camera-back none
           disable-animations: true
           working-directory: apps/android
-          script: ./gradlew --no-daemon connectedDebugAndroidTest
+          # Then the calls, callbacks, edits, playback and exports once more
+          # on code R8 has shrunk by the release's rules.
+          script: |
+            ./gradlew --no-daemon connectedDebugAndroidTest
+            ./gradlew --no-daemon -Pshrunk connectedBenchmarkAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.scytheralpha.cutlass_android.RustBridgeTest,com.scytheralpha.cutlass_android.EditorFlowTest,com.scytheralpha.cutlass_android.ClipEditsTest,com.scytheralpha.cutlass_android.PlaybackTest,com.scytheralpha.cutlass_android.GesturesTest
       - name: The export service on Android 14
         # Up to Android 14 it asks for another type than from Android 15 on.
         if: github.event_name != 'pull_request' || github.base_ref == 'main'
@@ -408,6 +414,49 @@ jobs:
           disable-animations: true
           working-directory: apps/android
           script: ./gradlew --no-daemon connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.scytheralpha.cutlass_android.ExportServiceTest
+
+  ios:
+    # The iPhone app: the Rust library and its Swift bindings are built as
+    # apps/ios/build-rust.sh builds them (the committed bindings must match),
+    # and Xcode builds the app for the simulator, unsigned: Release, which
+    # must hold no test code and must name in its privacy manifest what it
+    # uses, and Debug, whose own checks are Swift too. Nothing is run in a
+    # simulator. The project needs Xcode 27, so this runs on GitHub's
+    # `xcode-27` machine, as the `ios` job of release.yml does.
+    # Full runs only.
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.base_ref == 'main') }}
+    timeout-minutes: 90
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - name: Xcode version
+        run: xcodebuild -version
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Rust library and bindings
+        run: |
+          apps/ios/build-rust.sh
+          git diff --exit-code -- apps/ios/ios/Generated apps/ios/Rust/include
+      - name: Build for the simulator
+        # Arm only, as the Rust library is.
+        run: |
+          for configuration in Release Debug; do
+            xcodebuild build -quiet -project apps/ios/ios.xcodeproj -scheme ios \
+              -configuration "$configuration" -destination 'generic/platform=iOS Simulator' \
+              -derivedDataPath "$RUNNER_TEMP/ios" CODE_SIGNING_ALLOWED=NO ARCHS=arm64
+          done
+      - name: What the Release build holds
+        run: |
+          app="$RUNNER_TEMP/ios/Build/Products/Release-iphonesimulator/ios.app"
+          apps/ios/check-bench.sh "$app"
+          apps/ios/check-privacy.sh "$app"
 
   changes:
     # What a pull request changes decides what runs: `code` is false when it

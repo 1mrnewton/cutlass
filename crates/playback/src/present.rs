@@ -159,6 +159,12 @@ impl FrameCache {
         self.clips.clear();
     }
 
+    /// How many clips are open now, those inside compounds too.
+    #[must_use]
+    pub fn open_clips(&self) -> usize {
+        self.clips.open_count()
+    }
+
     /// Drops every stored picture and the faces read for retouched clips,
     /// keeping the open files: a face search landed, which changes no
     /// revision.
@@ -239,6 +245,12 @@ impl FrameCache {
     /// The caller does not show that frame, and draws again.
     pub fn take_missing(&mut self) -> bool {
         self.clips.take_missing()
+    }
+
+    /// Close the clips asked for longest ago past `keep`: see
+    /// [`OpenClips::close_all_but`].
+    pub fn close_all_but(&mut self, keep: usize) {
+        self.clips.close_all_but(keep);
     }
 
     /// Open clips that start within `horizon` after `time` and start

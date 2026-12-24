@@ -265,7 +265,7 @@ internal fun LookField(
         value = value,
         onValueChange = change,
         singleLine = true,
-        textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
+        textStyle = TextStyle(color = Color.White, fontSize = 13.sp, textDirection = typedDirection()),
         cursorBrush = SolidColor(Palette.accent),
         keyboardOptions = KeyboardOptions(imeAction = action),
         keyboardActions = KeyboardActions(onAny = { submit() }),

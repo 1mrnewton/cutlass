@@ -368,4 +368,36 @@ mod tests {
         }
         assert_eq!(all.len(), 3);
     }
+
+    /// Every save and open lays the draft out this way. With a look through
+    /// the materials for each clip, this takes many times the bound in a
+    /// debug build.
+    #[test]
+    fn a_very_long_captioned_project_is_laid_out_and_read_at_once() {
+        let mut draft = with_compound();
+        let mut captions = crate::track::Track::main("captions");
+        captions.kind = crate::TrackType::Text;
+        for at in 0..50_000 {
+            let id = format!("text{at}");
+            let text = crate::materials::MaterialText::new(id.as_str());
+            draft.materials.texts.push(text);
+            let span = TimeRange::new(at * 1_000_000, 900_000);
+            captions
+                .segments
+                .push(Segment::new(format!("caption{at}"), id, span));
+        }
+        draft.tracks.push(captions);
+        let quickest = (0..3)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                let mut file = compounds_to_file(&draft);
+                compounds_from_file(&mut file);
+                let took = started.elapsed();
+                assert_eq!(file, draft);
+                took
+            })
+            .min()
+            .unwrap();
+        assert!(quickest < std::time::Duration::from_secs(2), "{quickest:?}");
+    }
 }

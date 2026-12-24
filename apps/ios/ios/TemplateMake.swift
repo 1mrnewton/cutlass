@@ -19,11 +19,12 @@ struct TemplateMakeCover: View {
         name = project.name
         self.close = close
         self.saved = saved
-        _model = State(initialValue: EditorModel(project: project.path))
+        _model = State(initialValue: EditorModel.of(project: project.path))
     }
 
     var body: some View {
         TemplateMakeScreen(model: model, name: name, close: close, saved: saved)
+            .onDisappear { model.pause() }
             .onChange(of: scenePhase) { _, phase in
                 // iOS refuses GPU work in the background: let the layer go.
                 if phase == .background {

@@ -124,6 +124,8 @@ pub struct AudioEncoder {
     leading: u32,
     /// Sample ticks coded so far: the next packet's presentation time.
     next_pts: i64,
+    /// Frames taken in since the open or the last reset.
+    accepted: i64,
     produced: bool,
     drained: bool,
     cancel: Arc<AtomicBool>,
@@ -384,6 +386,7 @@ pub fn open_encoder(params: &CodecParams) -> Result<Box<dyn Encoder>, CodecError
         cookie,
         leading,
         next_pts: 0,
+        accepted: 0,
         produced: false,
         drained: false,
         cancel: Arc::new(AtomicBool::new(false)),
@@ -880,6 +883,7 @@ impl Encoder for AudioEncoder {
         if bytes.is_empty() {
             return Ok(Vec::new());
         }
+        self.accepted = self.accepted.saturating_add(i64::from(input.pcm.samples));
         self.pending.extend_from_slice(&bytes);
         self.pull()
     }
@@ -904,32 +908,13 @@ impl Encoder for AudioEncoder {
             SampleFormat::I16 => 2 * channels,
         };
         let frame_bytes = sample.saturating_mul(usize::try_from(self.frame).unwrap_or(1));
-        // What the encoder is given comes out `leading` frames later, so
-        // that much silence follows the last of it, up to a whole packet.
-        // How much of that is more than was asked is the padding.
-        let mut padding = 0;
-        if frame_bytes != 0 && (self.produced || !self.pending.is_empty()) {
-            let late = usize::try_from(self.leading).unwrap_or(0);
-            let held = self
-                .pending
-                .len()
-                .saturating_add(late.saturating_mul(sample));
-            let whole = held.next_multiple_of(frame_bytes);
+        // The last packet is made whole with silence.
+        if frame_bytes != 0 && !self.pending.is_empty() {
+            let whole = self.pending.len().next_multiple_of(frame_bytes);
             self.pending.resize(whole, 0);
-            padding = u32::try_from((whole - held) / sample).unwrap_or(0);
         }
         let mut packets = self.pull()?;
-        if self.leading != 0
-            && let Some(last) = packets.last_mut()
-        {
-            last.side
-                .retain(|side| !matches!(side, SideData::Gapless { .. }));
-            last.side.push(SideData::Gapless {
-                encoder_delay: self.leading,
-                trailing_padding: padding,
-                sample_rate: self.rate,
-            });
-        }
+        self.flush(&mut packets)?;
         self.drained = true;
         self.pending.clear();
         Ok(packets)
@@ -944,6 +929,7 @@ impl Encoder for AudioEncoder {
         self.pending.clear();
         self.produced = false;
         self.next_pts = 0;
+        self.accepted = 0;
         self.drained = false;
     }
 
@@ -980,35 +966,70 @@ impl AudioEncoder {
             if encoded.is_empty() {
                 break;
             }
-            // Each packet sits where its frames begin; a muxer that takes
-            // these as presentation times otherwise stacks them all at zero.
-            let pts = self.next_pts;
-            self.next_pts = self.next_pts.saturating_add(i64::from(frames));
-            let mut packet = Encoded {
-                stream: 0,
-                data: encoded,
-                pts,
-                duration: i64::from(frames),
-                timescale: self.rate,
-                keyframe: true,
-                side: Vec::new(),
-            };
-            if !self.produced {
-                if !self.cookie.is_empty() {
-                    packet.side.push(SideData::Config(self.cookie.clone()));
-                }
-                if self.leading != 0 {
-                    packet.side.push(SideData::Gapless {
-                        encoder_delay: self.leading,
-                        trailing_padding: 0,
-                        sample_rate: self.rate,
-                    });
-                }
-                self.produced = true;
-            }
-            packets.push(packet);
+            packets.push(self.stamped(encoded, frames));
         }
         Ok(packets)
+    }
+
+    /// Take out the sound the converter still holds. It runs `leading`
+    /// frames behind its input, so without this the end of the sound is
+    /// missing from the file. The last packet says how much of it is padding.
+    fn flush(&mut self, packets: &mut Vec<Encoded>) -> Result<(), CodecError> {
+        if self.leading == 0 || self.accepted == 0 {
+            return Ok(());
+        }
+        let channels = u32::try_from(self.layout.len()).unwrap_or(1);
+        let whole = self.accepted.saturating_add(i64::from(self.leading));
+        while self.next_pts < whole {
+            // No input tells the converter that the sound has ended.
+            let mut feed = Feed::new(Vec::new(), channels, 0, 0, false)?;
+            let encoded = convert(&mut self.converter, &mut feed, 1, 16 * 1024, true)?;
+            if encoded.is_empty() {
+                break;
+            }
+            packets.push(self.stamped(encoded, self.frame));
+        }
+        let padding = u32::try_from(self.next_pts.saturating_sub(whole)).unwrap_or(0);
+        if let Some(last) = packets.last_mut() {
+            last.side
+                .retain(|side| !matches!(side, SideData::Gapless { .. }));
+            last.side.push(SideData::Gapless {
+                encoder_delay: self.leading,
+                trailing_padding: padding,
+                sample_rate: self.rate,
+            });
+        }
+        Ok(())
+    }
+
+    /// `data` as the next packet, `frames` long. Each packet sits where its
+    /// frames begin; a muxer that takes these as presentation times
+    /// otherwise stacks them all at zero.
+    fn stamped(&mut self, data: Vec<u8>, frames: u32) -> Encoded {
+        let mut packet = Encoded {
+            stream: 0,
+            data,
+            pts: self.next_pts,
+            duration: i64::from(frames),
+            timescale: self.rate,
+            keyframe: true,
+            side: Vec::new(),
+        };
+        self.next_pts = self.next_pts.saturating_add(i64::from(frames));
+        if !self.produced {
+            if !self.cookie.is_empty() {
+                packet.side.push(SideData::Config(self.cookie.clone()));
+            }
+            if self.leading != 0 {
+                packet.side.push(SideData::Gapless {
+                    encoder_delay: self.leading,
+                    trailing_padding: 0,
+                    sample_rate: self.rate,
+                });
+            }
+            self.produced = true;
+        }
+        packet
     }
 }
 
@@ -1329,6 +1350,58 @@ mod tests {
         );
         let pcm = Pcm::from_f32(48_000, ChannelLayout::mono(), vec![0.25]).expect("pcm");
         assert!(encoder.push(&AudioInput { pcm }).is_ok());
+    }
+
+    /// Every frame that went in comes out again between the delay and the
+    /// padding the packets name, whether or not the sound ends on a packet.
+    #[test]
+    fn aac_keeps_the_sound_to_its_last_frame() {
+        let rate = 48_000;
+        for frames in [100, 1024, 4096, 48_000, 96_256, 144_001] {
+            let samples = tone(rate, frames);
+            let mut encoder = open_encoder(&audio_params(CodecId::Aac, rate)).expect("open");
+            let mut packets = Vec::new();
+            for part in samples.chunks(1600) {
+                let pcm = Pcm::from_f32(rate, ChannelLayout::mono(), part.to_vec()).expect("pcm");
+                packets.extend(encoder.push(&AudioInput { pcm }).expect("push"));
+            }
+            packets.extend(encoder.drain().expect("drain"));
+            let trim = packets.iter().rev().find_map(|packet| {
+                packet.side.iter().find_map(|side| match side {
+                    SideData::Gapless {
+                        encoder_delay,
+                        trailing_padding,
+                        ..
+                    } => Some((*encoder_delay as usize, *trailing_padding as usize)),
+                    _ => None,
+                })
+            });
+            let (delay, padding) = trim.expect("a delay");
+            assert_eq!(packets.len() * 1024, delay + frames + padding, "{frames}");
+            assert!(padding < 1024, "{frames}: {padding}");
+
+            let mut decoder = open_decoder(&audio_params(CodecId::Aac, rate)).expect("decoder");
+            let mut got = vec![0.0; packets.len() * 1024];
+            for packet in &packets {
+                for output in decoder.push(packet).expect("decode") {
+                    let Output::Audio(audio) = output else {
+                        panic!("audio");
+                    };
+                    let at = usize::try_from(audio.pts).expect("pts");
+                    let pcm = audio.pcm.as_f32().expect("f32");
+                    got[at..at + pcm.len()].copy_from_slice(pcm);
+                }
+            }
+            let end = frames.saturating_sub(2048);
+            let heard = &got[delay + end..delay + frames];
+            let (mut signal, mut noise) = (0.0f64, 0.0f64);
+            for (want, got) in samples[end..].iter().zip(heard) {
+                signal += f64::from(*want).powi(2);
+                noise += f64::from(want - got).powi(2);
+            }
+            let snr = 10.0 * (signal / noise.max(1e-12)).log10();
+            assert!(snr > 15.0, "{frames}: the end is {snr:.1} dB");
+        }
     }
 
     /// Packets are stamped in order from zero, each where the one before

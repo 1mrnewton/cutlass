@@ -28,14 +28,23 @@ pub struct ClipWave {
     pub muted: bool,
 }
 
+/// The file a clip's waveform is read from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WaveFile {
+    pub path: PathBuf,
+    /// The waveform was drawn from the file read to its end.
+    pub whole: bool,
+}
+
 /// The waveform of clip `id`, `clip_width` columns wide at `pixel_size`
 /// columns per microsecond: one level, 0 to 1, per column of `visible`,
 /// columns from the clip's left edge, at the clip's volume.
 ///
-/// A file not read yet is pushed onto `asks`, as is one still being read:
-/// an audio clip has no waveform until its peaks arrive, a video clip an
-/// empty one, so its band holds open. A video file with no sound, a photo,
-/// a held frame, or an unknown id has none.
+/// The clip's file is pushed onto `asks`, read already or not, as
+/// [`Waveforms::want`] takes every file in view. An audio clip has no
+/// waveform until its peaks arrive, a video clip an empty one, so its band
+/// holds open. A video file with no sound, a photo, a held frame, or an
+/// unknown id has none.
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn clip_wave(
@@ -47,6 +56,28 @@ pub fn clip_wave(
     clip_width: f64,
     visible: Range<f64>,
     asks: &mut Vec<PathBuf>,
+) -> Option<ClipWave> {
+    let mut file = None;
+    let wave = clip_wave_from(
+        draft, media, waveforms, id, pixel_size, clip_width, visible, &mut file,
+    );
+    asks.extend(file.map(|file| file.path));
+    wave
+}
+
+/// [`clip_wave`], saying in `file` which file it is read from and whether
+/// it was read whole, for a shell that asks again only while it was not.
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn clip_wave_from(
+    draft: &Draft,
+    media: impl FindMedia,
+    waveforms: &Waveforms,
+    id: &SegmentId,
+    pixel_size: f64,
+    clip_width: f64,
+    visible: Range<f64>,
+    file: &mut Option<WaveFile>,
 ) -> Option<ClipWave> {
     let (track, segment) = draft.tracks.iter().find_map(|track| {
         track
@@ -68,8 +99,10 @@ pub fn clip_wave(
     };
     let path = media.find(cutlass_engine::media_path(draft, segment))?;
     let map = cutlass_engine::placement_of(draft, segment).ok()?;
-    let Some(peaks) = waveforms.get(&path) else {
-        asks.push(path);
+    let peaks = waveforms.get(&path);
+    let whole = peaks.as_ref().is_some_and(|peaks| peaks.complete);
+    *file = Some(WaveFile { path, whole });
+    let Some(peaks) = peaks else {
         return under_picture.then(|| ClipWave {
             first: 0,
             levels: Vec::new(),
@@ -78,9 +111,7 @@ pub fn clip_wave(
             muted,
         });
     };
-    if !peaks.complete {
-        asks.push(path);
-    } else if peaks.levels.is_empty() {
+    if peaks.complete && peaks.levels.is_empty() {
         return None;
     }
     let usable = |value: f64| value.is_finite() && value > 0.0;

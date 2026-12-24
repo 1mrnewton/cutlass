@@ -1,6 +1,8 @@
 package com.scytheralpha.cutlass_android
 
 import android.media.AudioManager
+import androidx.activity.ComponentActivity
+import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -13,6 +15,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.cutlass_ffi_bindings.ExportProgress
@@ -24,6 +27,10 @@ import uniffi.cutlass_ffi_bindings.createProject
  */
 @RunWith(AndroidJUnit4::class)
 class PlaybackTest {
+    // Android 15 gives the sound only to the app in front.
+    @get:Rule
+    val screen = ActivityScenarioRule(ComponentActivity::class.java)
+
     private val target = InstrumentationRegistry.getInstrumentation().targetContext
     private val tests = InstrumentationRegistry.getInstrumentation().context
 

@@ -44,8 +44,10 @@ struct ShapeStylePanel: View {
                     } else {
                         swatches(style)
                     }
+                    // With large text two sliders take more than 84.
                     VStack(spacing: 6) { sliders(style) }
-                        .frame(height: 84, alignment: .top)
+                        .frame(minHeight: 84, alignment: .top)
+                        .sliderRoom(2)
                 }
             }
         }

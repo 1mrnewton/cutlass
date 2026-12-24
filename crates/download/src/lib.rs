@@ -15,6 +15,8 @@ mod http;
 mod job;
 #[cfg(feature = "http")]
 mod model;
+mod room;
+mod turn;
 #[cfg(feature = "http")]
 mod ureq_http;
 
@@ -24,6 +26,8 @@ pub use fetch::{Fetcher, piece_map_path};
 pub use http::{Head, Transport};
 pub use job::{Job, JobId, Priority};
 #[cfg(feature = "http")]
-pub use model::{ModelFile, fetch_model};
+pub use model::{ModelFile, fetch_model, room_for};
+pub use room::{measure_room_with, room_to_work};
+pub use turn::{at_work_in, one_at_a_time};
 #[cfg(feature = "http")]
 pub use ureq_http::{Http, Posted};

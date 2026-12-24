@@ -57,7 +57,7 @@ pub use playhead::{Player, PlayheadError, Readback, Tick};
 pub use present::{FrameCache, PresentError, Presentation};
 pub use preview::{PLAY_FRAMES, PreviewMix, preview_frames, queue_mix};
 pub use transport::{Program, Ticked, Transport};
-pub use wave::{ClipWave, clip_wave};
+pub use wave::{ClipWave, WaveFile, clip_wave, clip_wave_from};
 
 /// The longest edge, in pixels, preview makes a photo's picture at.
 ///

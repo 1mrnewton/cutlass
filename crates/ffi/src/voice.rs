@@ -111,6 +111,7 @@ pub fn download_voice_model(
     fraction: &dyn Fn(f32),
 ) -> Result<(), FfiError> {
     fits(memory)?;
+    crate::home::measure_free_room();
     catalog::download(&home.models(), cancelled, fraction).map_err(refused)
 }
 
@@ -216,7 +217,7 @@ pub fn set_voice_choice(home: &Home, voice: &str, speed: f32) -> Result<(), FfiE
         Err(cutlass_settings::SettingsError::Missing { .. }) => {
             (0, cutlass_settings::Settings::default())
         }
-        Err(error) => return Err(refused(format!("the settings do not read: {error:?}"))),
+        Err(error) => return Err(refused(format!("the settings do not read: {error}"))),
     };
     voice.clone_into(&mut settings.voice.voice);
     settings.voice.speed = speed.clamp(SPEECH_SLOWEST, SPEECH_FASTEST);
@@ -226,7 +227,7 @@ pub fn set_voice_choice(home: &Home, voice: &str, speed: f32) -> Result<(), FfiE
     }
     cutlass_settings::save(&path, generation, &settings)
         .map(drop)
-        .map_err(|error| refused(format!("the settings were not saved: {error:?}")))
+        .map_err(|error| refused(format!("the settings were not saved: {error}")))
 }
 
 /// Where made speech is kept between uses, as on the desktop.
@@ -278,7 +279,7 @@ impl PhoneHost {
         let mut spoken = Vec::with_capacity(files.len());
         for file in files {
             let duration = sound_length(file)?;
-            let (stored, copy) = media::copy_in(self.root(), file)?;
+            let (stored, copy) = self.bring_in(file)?;
             copies.push(copy);
             spoken.push(SpokenFile {
                 stored,
@@ -287,7 +288,10 @@ impl PhoneHost {
         }
         let starts: Vec<Micros> = lines.iter().map(|line| line.start).collect();
         let mut fresh = media::fresh_ids(self.draft());
-        let requests = speech_requests(self.draft(), &starts, spoken, &mut fresh);
+        let stored: Vec<String> = spoken.iter().map(|file| file.stored.clone()).collect();
+        let stored: Vec<&str> = stored.iter().map(String::as_str).collect();
+        let mut requests = speech_requests(self.draft(), &starts, spoken, &mut fresh);
+        media::mark_copies(&mut requests, &stored);
         self.apply(self.revision(), &requests)?;
         Ok(files.len())
     }

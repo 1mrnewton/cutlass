@@ -27,7 +27,7 @@
 //! [`preroll`]. A file that is there and will not open is named by
 //! [`OpenClips::take_failed`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -316,6 +316,11 @@ pub struct OpenClips {
     /// The clips an earlier part of this look ahead has settled, which a
     /// later cut must not send elsewhere, and which look ahead that was.
     claimed: (u64, HashSet<SegmentId>),
+    /// How many clips may be open besides those on screen.
+    limits: preroll::Limits,
+    /// The frame each time of a run that only goes forward starts at, for
+    /// the last second of it. See [`Self::forward_to`].
+    forward: VecDeque<(u64, Micros)>,
     /// The looks ahead made so far.
     looks: u64,
     /// A camera that has just come on and has no picture is left out and
@@ -364,6 +369,8 @@ impl OpenClips {
             drawn: 0,
             wanted: HashMap::new(),
             claimed: (0, HashSet::new()),
+            limits: preroll::Limits::default(),
+            forward: VecDeque::new(),
             looks: 0,
             holding: false,
             failed: HashMap::new(),
@@ -568,6 +575,7 @@ impl OpenClips {
         self.worked.clear();
         self.models.clear();
         self.failed.clear();
+        self.forward.clear();
         self.draft = None;
         self.revision = 0;
         self.bound = false;
@@ -799,6 +807,7 @@ impl OpenClips {
         let compounds_left = Arc::clone(&self.compounds_left);
         let models = Arc::clone(&self.models);
         let (cameras, holding, drawn) = (self.cameras, self.holding, self.drawn);
+        let limits = self.limits;
         if !self.nests.contains_key(id)
             && let Some(kept) = self.kept_nests.remove(id)
         {
@@ -817,6 +826,7 @@ impl OpenClips {
         child.cameras = cameras || matches!(id, NestKey::Cameras { .. });
         child.holding = holding;
         child.drawn = drawn;
+        child.limits = limits;
         child.worked = worked;
         child.compounds_left = compounds_left;
         child.models = models;
@@ -6524,6 +6534,419 @@ mod tests {
             assert!(!clips.ensure_clip(&media, &draft, &id));
             assert!(clips.ensure_clip(&counted_media(), &draft, &id));
             assert!(clips.take_failed().is_empty());
+            opens();
+        }
+
+        /// A movie of `count` photos, one second each, on one row.
+        fn slideshow(count: i64) -> Draft {
+            let path =
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../engine/fixtures/pattern.png");
+            let mut draft = Draft::empty("slides");
+            let mut video = MaterialVideo::new("still");
+            video.path = path.display().to_string();
+            draft.materials.videos.push(video);
+            for place in 0..count {
+                let mut segment = Segment::new(
+                    format!("photo-{place}"),
+                    "still",
+                    TimeRange::new(place * 1_000_000, 1_000_000),
+                );
+                segment.source_range = Some(TimeRange::new(0, 1_000_000));
+                draft.tracks[0].segments.push(segment);
+            }
+            draft
+        }
+
+        #[test]
+        fn a_run_that_only_goes_forward_closes_the_clips_it_has_passed() {
+            use cutlass_model::Micros;
+
+            use super::super::video_layers;
+
+            let mut media = ReaderFactory::new();
+            media.register_container(probe_still, open_counted);
+            media.decoders_mut().register(CodecId::Png, open_png);
+            let draft = slideshow(12);
+            // Four frames a second through the whole movie.
+            let times = || (0..48).map(|frame| Micros(frame * 250_000));
+
+            // As it was: every photo is still open at the last frame.
+            let mut all = OpenClips::new();
+            for time in times() {
+                begin(&mut all, &draft);
+                video_layers(&draft, &media, 16, 16, time, &mut all);
+            }
+            assert_eq!(all.open_count(), 12);
+            opens();
+
+            // Going forward, only the photo on screen and those of the last
+            // second stay open, and none is opened twice.
+            let mut forward = OpenClips::new();
+            let mut most = 0;
+            for time in times() {
+                forward.forward_to(time);
+                begin(&mut forward, &draft);
+                let drawn = video_layers(&draft, &media, 16, 16, time, &mut forward).len();
+                assert_eq!(drawn, 1, "the photo at {time:?} is drawn");
+                most = most.max(forward.open_count());
+            }
+            assert!(most <= 3, "{most} photos open at once");
+            assert_eq!(forward.wanted.len(), forward.open_count());
+            let once = opens();
+
+            // A photo drawn again after it was closed opens again.
+            forward.forward_to(Micros(12_000_000));
+            begin(&mut forward, &draft);
+            assert!(forward.ensure_clip(&media, &draft, &SegmentId::new("photo-0")));
+            assert!(opens() > 0, "a closed clip opens again");
+
+            // The same walk without closing opens each file as often.
+            let mut kept = OpenClips::new();
+            for time in times() {
+                begin(&mut kept, &draft);
+                video_layers(&draft, &media, 16, 16, time, &mut kept);
+            }
+            assert_eq!(opens(), once);
+        }
+
+        #[test]
+        fn a_clip_drawn_on_and_off_within_a_second_stays_open() {
+            use cutlass_model::Micros;
+
+            let mut media = ReaderFactory::new();
+            media.register_container(probe_still, open_counted);
+            media.decoders_mut().register(CodecId::Png, open_png);
+            let draft = slideshow(1);
+            let id = SegmentId::new("photo-0");
+            let mut clips = OpenClips::new();
+            clips.forward_to(Micros(0));
+            begin(&mut clips, &draft);
+            assert!(draw(&mut clips, &media, &draft, &id));
+            opens();
+            // Left out of frames for exactly a second, then drawn.
+            clips.forward_to(Micros(500_000));
+            begin(&mut clips, &draft);
+            clips.forward_to(Micros(1_000_000));
+            begin(&mut clips, &draft);
+            assert!(draw(&mut clips, &media, &draft, &id));
+            assert_eq!(opens(), 0);
+            // Left out for longer: closed, with nothing kept about it.
+            clips.forward_to(Micros(2_000_001));
+            assert_eq!(clips.open_count(), 0);
+            assert!(clips.wanted.is_empty());
+            opens();
+        }
+
+        #[test]
+        fn a_compound_and_its_clips_close_by_the_time_of_the_movie() {
+            use cutlass_model::Micros;
+
+            let mut media = ReaderFactory::new();
+            media.register_container(probe_still, open_counted);
+            media.decoders_mut().register(CodecId::Png, open_png);
+            let inner = slideshow(3);
+            let outer = Draft::empty("outer");
+            let nest = NestKey::Clip(SegmentId::new("nest"));
+            let mut clips = OpenClips::new();
+            clips.forward_to(Micros(0));
+            for (place, at) in [(0, 0), (1, 1_000_000), (2, 2_000_000)] {
+                clips.forward_to(Micros(at));
+                begin(&mut clips, &outer);
+                let child = clips.child(&nest);
+                child.prepare(&inner, 1);
+                let id = SegmentId::new(format!("photo-{place}"));
+                assert!(draw(child, &media, &inner, &id));
+            }
+            // At 2 s the first photo was last drawn two seconds ago.
+            clips.forward_to(Micros(2_000_000));
+            assert_eq!(clips.open_count(), 2);
+            // The compound itself goes once the movie is a second past it.
+            clips.forward_to(Micros(3_000_001));
+            assert_eq!(clips.open_count(), 0);
+            assert!(clips.nests.is_empty());
+            opens();
+        }
+
+        #[test]
+        fn a_long_run_of_cuts_is_opened_ahead_to_its_end() {
+            use cutlass_model::Micros;
+
+            use super::super::video_layers;
+
+            let media = counted_media();
+            let count = i64::try_from(IDLE_OPEN).expect("count") * 2;
+            let draft = slideshow(count);
+            let mut clips = OpenClips::new();
+            for place in 0..count - 1 {
+                let time = Micros(place * 1_000_000 + 500_000);
+                begin(&mut clips, &draft);
+                video_layers(&draft, &media, 16, 16, time, &mut clips);
+                clips.preroll(&media, &draft, 1, time, Micros(1_000_000));
+                for id in [place, place + 1] {
+                    let id = SegmentId::new(format!("photo-{id}"));
+                    assert!(clips.sources.contains_key(&id), "{id:?} at {time:?}");
+                }
+                assert!(clips.open_count() <= IDLE_OPEN + 2);
+            }
+            opens();
+        }
+
+        /// A movie of photos in rows: each row is `count` clips of
+        /// `length` microseconds, one after another from the start.
+        fn montage(rows: &[(i64, i64)]) -> Draft {
+            let path =
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../engine/fixtures/pattern.png");
+            let mut draft = Draft::empty("montage");
+            let mut video = MaterialVideo::new("still");
+            video.path = path.display().to_string();
+            draft.materials.videos.push(video);
+            for (row, (length, count)) in rows.iter().enumerate() {
+                if row > 0 {
+                    draft
+                        .tracks
+                        .push(cutlass_model::Track::main(format!("row{row}")));
+                }
+                for place in 0..*count {
+                    let mut segment = Segment::new(
+                        format!("r{row}c{place}"),
+                        "still",
+                        TimeRange::new(place * length, *length),
+                    );
+                    segment.source_range = Some(TimeRange::new(0, *length));
+                    draft.tracks[row].segments.push(segment);
+                }
+            }
+            draft
+        }
+
+        /// Play `draft` to `end` at 30 frames a second with `most` clips
+        /// kept open, as the preview does: each frame is drawn, then the
+        /// clips of the next second are opened ahead. Returns the files
+        /// that frames after the first had to open themselves, and the
+        /// most clips open at once.
+        fn played(draft: &Draft, end: i64, most: usize) -> (u32, usize) {
+            use cutlass_model::Micros;
+
+            use super::super::video_layers;
+
+            let media = counted_media();
+            let mut clips = OpenClips::new();
+            clips.keep_open(most);
+            opens();
+            let (mut late, mut held) = (0, 0);
+            for frame in 0.. {
+                let time = Micros(frame * 1_000_000 / 30);
+                if time.0 >= end {
+                    break;
+                }
+                begin(&mut clips, draft);
+                video_layers(draft, &media, 16, 16, time, &mut clips);
+                let opened = opens();
+                if frame > 0 {
+                    late += opened;
+                }
+                clips.preroll(&media, draft, 1, time, Micros(1_000_000));
+                opens();
+                held = held.max(clips.open_count());
+            }
+            (late, held)
+        }
+
+        #[test]
+        fn rows_of_quick_cuts_are_opened_ahead_at_a_phones_count() {
+            // Rows as (clip length, clips), and the clips kept open.
+            let cases: [(&[(i64, i64)], usize); 10] = [
+                (&[(500_000, 18), (500_000, 18)], 8),
+                (&[(300_000, 38), (300_000, 38)], 8),
+                (&[(500_000, 12), (500_000, 12), (500_000, 12)], 8),
+                (
+                    &[
+                        (1_000_000, 6),
+                        (1_000_000, 6),
+                        (1_000_000, 6),
+                        (1_000_000, 6),
+                    ],
+                    8,
+                ),
+                (&[(100_000, 60)], 8),
+                (&[(133_333, 44)], 8),
+                (&[(250_000, 24), (500_000, 12)], 8),
+                (&[(1_000_000, 40)], 8),
+                (&[(200_000, 30), (200_000, 30)], 16),
+                (
+                    &[(500_000, 12), (500_000, 12), (500_000, 12), (500_000, 12)],
+                    16,
+                ),
+            ];
+            for (rows, most) in cases {
+                let draft = montage(rows);
+                let end = rows[0].0 * rows[0].1;
+                let (late, held) = played(&draft, end, most);
+                assert_eq!(late, 0, "{rows:?} with {most}: opened on their own frame");
+                // No more than the count besides what is on screen, this
+                // frame's and the one before's.
+                assert!(held <= most + rows.len() * 2, "{rows:?}: {held} open");
+            }
+        }
+
+        #[test]
+        fn layers_that_fill_the_count_stay_open_across_a_cut() {
+            for layers in [7_i64, 8, 10] {
+                // A main row of two-second photos under layers that stay.
+                let mut rows = vec![(2_000_000, 10)];
+                rows.extend((0..layers).map(|_| (20_000_000, 1)));
+                let draft = montage(&rows);
+                let (late, held) = played(&draft, 20_000_000, 8);
+                assert_eq!(late, 0, "{layers} layers: opened on their own frame");
+                let layers = usize::try_from(layers).expect("layers");
+                assert!(held <= 8 + layers + 2, "{layers} layers: {held} open");
+            }
+        }
+
+        #[test]
+        fn a_clip_on_screen_is_not_closed_for_one_drawn_before_it() {
+            use cutlass_model::Micros;
+
+            use super::super::video_layers;
+
+            // Nine rows show a photo each, and the frame draws the first
+            // row's new clip before it has asked for the others again.
+            let mut rows = vec![(1_000_000, 2)];
+            rows.extend((0..8).map(|_| (2_000_000, 1)));
+            let draft = montage(&rows);
+            let media = counted_media();
+            let mut clips = OpenClips::new();
+            clips.keep_open(8);
+            begin(&mut clips, &draft);
+            video_layers(&draft, &media, 16, 16, Micros(0), &mut clips);
+            assert_eq!(clips.open_count(), 9);
+            opens();
+            begin(&mut clips, &draft);
+            video_layers(&draft, &media, 16, 16, Micros(1_000_000), &mut clips);
+            let opened = opens();
+            // The new clip alone opens; a still opens its file twice.
+            let mut one = OpenClips::new();
+            one.prepare(&draft, 1);
+            assert!(one.ensure_clip(&media, &draft, &SegmentId::new("r0c1")));
+            assert_eq!(opened, opens(), "only the new clip opens");
+            for row in 1..9 {
+                let id = SegmentId::new(format!("r{row}c0"));
+                assert!(clips.sources.contains_key(&id), "{id:?}");
+            }
+        }
+
+        #[test]
+        fn a_preview_keeps_only_the_clips_near_the_time_it_shows() {
+            let media = counted_media();
+            let draft = cuts(40);
+            let mut clips = OpenClips::new();
+            // A frame asks for clips it draws; opening ahead is no frame.
+            let ahead = |clips: &mut OpenClips, places: std::ops::Range<usize>| {
+                for place in places {
+                    let id = SegmentId::new(format!("cut{place}"));
+                    assert!(clips.ensure_clip(&media, &draft, &id), "clip {place}");
+                }
+            };
+            let ask = |clips: &mut OpenClips, places: std::ops::Range<usize>| {
+                begin(clips, &draft);
+                for place in places {
+                    let id = SegmentId::new(format!("cut{place}"));
+                    assert!(draw(clips, &media, &draft, &id), "clip {place}");
+                }
+            };
+            for place in 0..40 {
+                ask(&mut clips, place..place + 1);
+                clips.close_all_but(4);
+                assert!(clips.open_count() <= 4, "{} open", clips.open_count());
+            }
+            opens();
+            // Back over the last cuts finds them open.
+            ask(&mut clips, 36..40);
+            assert_eq!(opens(), 0);
+
+            // Play draws a frame, then opens ahead for the next: a second of
+            // quick cuts is more than are kept, and none is closed only to
+            // be opened again on the next frame.
+            for _ in 0..3 {
+                ask(&mut clips, 10..11);
+                clips.close_all_but(4);
+                ahead(&mut clips, 10..20);
+            }
+            assert_eq!(clips.open_count(), 10);
+            let once = opens();
+            for _ in 0..3 {
+                ask(&mut clips, 10..11);
+                clips.close_all_but(4);
+                ahead(&mut clips, 10..20);
+            }
+            assert_eq!(opens(), 0, "{once} opens the first time");
+            // Once play has stopped they go.
+            for _ in 0..3 {
+                ask(&mut clips, 10..11);
+                clips.close_all_but(4);
+            }
+            assert_eq!(clips.open_count(), 4);
+        }
+
+        #[test]
+        fn compounds_on_screen_stay_open_when_a_new_one_comes_in() {
+            let media = counted_media();
+            let (outer, inner) = (cuts(1), cuts(1));
+            let mut clips = OpenClips::new();
+            clips.keep_open(8);
+            let draw = |clips: &mut OpenClips, nests: &[usize]| {
+                begin(clips, &outer);
+                for nest in nests {
+                    let id = SegmentId::new(format!("nest{nest}"));
+                    let child = clips.child(&NestKey::Clip(id));
+                    child.prepare(&inner, 1);
+                    assert!(draw(child, &media, &inner, &SegmentId::new("cut0")));
+                }
+            };
+            draw(&mut clips, &[0]);
+            let one = opens();
+            draw(&mut clips, &[0, 1, 2, 3, 4, 5, 6, 7, 8]);
+            opens();
+            // The new one is asked for before those still on screen.
+            draw(&mut clips, &[9, 1, 2, 3, 4, 5, 6, 7, 8]);
+            assert_eq!(opens(), one, "only the new compound opens");
+            // Compounds shown one after another do not pile up.
+            for nest in 10..40 {
+                draw(&mut clips, &[nest]);
+            }
+            // The last two frames' own are open past the count.
+            assert!(clips.nests.len() <= 10, "{} open", clips.nests.len());
+            opens();
+        }
+
+        #[test]
+        fn a_compound_out_of_view_closes_with_its_clips() {
+            let media = counted_media();
+            let inner = cuts(8);
+            let mut clips = OpenClips::new();
+            let outer = cuts(1);
+            let show = |clips: &mut OpenClips, nest: usize, places: usize| {
+                begin(clips, &outer);
+                let id = SegmentId::new(format!("nest{nest}"));
+                let child = clips.child(&NestKey::Clip(id));
+                child.prepare(&inner, 1);
+                for place in 0..places {
+                    let id = SegmentId::new(format!("cut{place}"));
+                    assert!(draw(child, &media, &inner, &id));
+                }
+                clips.close_all_but(2);
+            };
+            for nest in 0..6 {
+                show(&mut clips, nest, 8);
+                // Only what the last two frames drew is past the count.
+                assert!(clips.nests.len() <= 2);
+                assert!(clips.open_count() <= 16);
+            }
+            // The last compound stays on with one of its clips.
+            for _ in 0..2 {
+                show(&mut clips, 5, 1);
+            }
+            assert_eq!(clips.open_count(), 2);
             opens();
         }
 

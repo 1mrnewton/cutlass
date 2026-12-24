@@ -14,6 +14,7 @@ use cutlass_model::{Draft, Micros};
 
 use crate::card::read_card;
 use crate::folder::DRAFT_FILE;
+use crate::hold::{Hold, LOCK_FILE, hold};
 use crate::{Folder, StoreError};
 
 /// One saved project in the launch list.
@@ -97,6 +98,11 @@ pub fn list_projects_again(root: &Path, kept: &[ListedProject]) -> Vec<ListedPro
         }
     }
     projects.extend(read_all(&unread));
+    newest_first(&mut projects);
+    projects
+}
+
+pub(crate) fn newest_first(projects: &mut [ListedProject]) {
     projects.sort_by(|left, right| {
         right
             .modified
@@ -104,7 +110,6 @@ pub fn list_projects_again(root: &Path, kept: &[ListedProject]) -> Vec<ListedPro
             .then_with(|| left.name.cmp(&right.name))
             .then_with(|| left.path.cmp(&right.path))
     });
-    projects
 }
 
 /// The most projects read side by side. Each holds its draft file while it
@@ -227,6 +232,10 @@ pub fn rename_project(path: &Path, name: &str) -> Result<(), StoreError> {
 /// too: a project keeps its files inside its folder. A name no folder can
 /// have, such as one with a date's slashes, stays the copy's name; its
 /// folder gets [`folder_stem`].
+///
+/// The copy is made aside and takes its place among the projects only once
+/// it is whole, so one cut short by the app being ended is never listed as
+/// a project; [`clear_stopped_copies`] removes what it left.
 pub fn duplicate_project(path: &Path) -> Result<PathBuf, StoreError> {
     // Taken before the copy, whose files may not keep their times.
     let (folder, _) = Folder::read_loaded(path)?;
@@ -236,31 +245,129 @@ pub fn duplicate_project(path: &Path) -> Result<PathBuf, StoreError> {
     })?;
     let name = format!("{} copy", folder.draft.name);
     let stem = folder_stem(&name, "Project copy");
-    let (index, copy) = claim_folder(root, |index| numbered(&stem, index))?;
-    let name = numbered(&name, index);
-    if let Err(error) = copy_tree(path, &copy) {
-        let _ = fs::remove_dir_all(&copy);
-        return Err(error);
-    }
-    let mut copied = match Folder::read(&copy) {
-        Ok(copied) => copied,
-        Err(error) => {
-            let _ = fs::remove_dir_all(&copy);
-            return Err(error);
-        }
-    };
+    clear_stopped_copies(root);
+    let aside = Aside::new(root)?;
+    let whole = aside.path.join(COPY);
+    fs::create_dir(&whole).map_err(|error| io_error(&whole, &error))?;
+    copy_tree(path, &whole)?;
+    let mut copied = Folder::read(&whole)?;
     // The project copied from still holds what was left of a damaged file.
     copied.forget_damage();
     copied.draft = folder.draft;
-    copied.draft.name = name;
     let now = unix_millis();
     copied.draft.create_time = now;
     copied.draft.update_time = now;
-    if let Err(error) = copied.save(&copy) {
-        let _ = fs::remove_dir_all(&copy);
-        return Err(error);
+    for index in 1..100_000 {
+        let copy = root.join(numbered(&stem, index));
+        if copy.symlink_metadata().is_ok() {
+            continue;
+        }
+        copied.draft.name = numbered(&name, index);
+        copied.save(&whole)?;
+        // Making the folder claims the name, as in `claim_folder`.
+        match fs::create_dir(&copy) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(io_error(&copy, &error)),
+        }
+        // Windows does not move a folder over one that is there.
+        #[cfg(windows)]
+        let _ = fs::remove_dir(&copy);
+        if let Err(error) = fs::rename(&whole, &copy) {
+            let _ = fs::remove_dir(&copy);
+            return Err(io_error(&copy, &error));
+        }
+        return Ok(copy);
     }
-    Ok(copy)
+    Err(no_free_name(root))
+}
+
+/// The folder in the projects folder that copies are made in. It holds no
+/// draft of its own, so no list takes it for a project.
+const COPYING: &str = ".copying";
+
+/// The copy inside its [`Aside`], beside the lock file.
+const COPY: &str = "project";
+
+/// A folder of its own under [`COPYING`] for one copy being made, held
+/// until it is dropped, which removes it with whatever is still in it. The
+/// system lets go of the hold when the process ends, however it ends.
+struct Aside {
+    path: PathBuf,
+    _hold: Hold,
+}
+
+impl Aside {
+    fn new(root: &Path) -> Result<Self, StoreError> {
+        let all = root.join(COPYING);
+        fs::create_dir_all(&all).map_err(|error| io_error(&all, &error))?;
+        loop {
+            let (_, path) = claim_folder(&all, |index| index.to_string())?;
+            match hold(&path) {
+                Ok(hold) => return Ok(Self { path, _hold: hold }),
+                // Another copy starting now took it for a stopped one, in
+                // the moment before it was held.
+                Err(_) if !path.exists() => {}
+                Err(StoreError::Held { .. }) => {}
+                Err(error) => {
+                    let _ = fs::remove_dir_all(&path);
+                    return Err(error);
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Aside {
+    fn drop(&mut self) {
+        remove_aside(&self.path);
+    }
+}
+
+/// Remove an [`Aside`]'s folder, the copy first: ended part way, the lock
+/// file is still there to know the rest by.
+fn remove_aside(path: &Path) {
+    let _ = fs::remove_dir_all(path.join(COPY));
+    let _ = fs::remove_dir_all(path);
+}
+
+/// Remove the copies under `root`, a projects folder, that
+/// [`duplicate_project`] did not finish: the app was ended, or the device
+/// went off, while they were made. One still being made, here or in
+/// another process, is held and stays.
+pub fn clear_stopped_copies(root: &Path) {
+    let all = root.join(COPYING);
+    // Never through a link, which could lead anywhere.
+    if !all.symlink_metadata().is_ok_and(|kind| kind.is_dir()) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(&all) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|kind| kind.is_dir())
+            // One without the file is only now being made, or is empty.
+            && path.join(LOCK_FILE).is_file()
+            && let Ok(_hold) = hold(&path)
+        {
+            remove_aside(&path);
+        }
+    }
+}
+
+fn io_error(path: &Path, error: &std::io::Error) -> StoreError {
+    StoreError::Io {
+        path: path.to_path_buf(),
+        message: error.to_string(),
+    }
+}
+
+fn no_free_name(root: &Path) -> StoreError {
+    StoreError::Io {
+        path: root.to_path_buf(),
+        message: "no free name for the folder".to_owned(),
+    }
 }
 
 /// `stem` for the first of a name, then "… 2", "… 3", ….
@@ -313,10 +420,7 @@ pub(crate) fn claim_folder(
             }
         }
     }
-    Err(StoreError::Io {
-        path: root.to_path_buf(),
-        message: "no free name for the folder".to_owned(),
-    })
+    Err(no_free_name(root))
 }
 
 /// Every file and folder under `from` into `to`, a folder already claimed
@@ -337,7 +441,7 @@ pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<(), StoreError> {
         let kind = entry
             .file_type()
             .map_err(|error| io(&entry.path(), error))?;
-        if entry.file_name() == crate::hold::LOCK_FILE
+        if entry.file_name() == LOCK_FILE
             || entry.file_name() == crate::history::HISTORY_FILE
             || entry
                 .file_name()
@@ -386,8 +490,8 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use super::{
-        create_project, delete_project, duplicate_project, list_projects, list_projects_again,
-        listed_project, rename_project, saved_at,
+        clear_stopped_copies, create_project, delete_project, duplicate_project, list_projects,
+        list_projects_again, listed_project, rename_project, saved_at,
     };
     use crate::{Folder, open};
 
@@ -683,6 +787,109 @@ mod tests {
         }
         assert_eq!(list_projects(&root).len(), 9);
         assert_eq!(fs::read_dir(&temp.path).unwrap().count(), 1);
+    }
+
+    /// Every folder in the projects folder `root` that is not hidden.
+    fn shown(root: &std::path::Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| !name.starts_with('.'))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The bodies of the copies being made, or left, in `root`.
+    fn aside(root: &std::path::Path) -> usize {
+        fs::read_dir(root.join(super::COPYING)).map_or(0, Iterator::count)
+    }
+
+    const ENDED_COPY: &str = "CUTLASS_TEST_ENDED_COPY";
+
+    /// Not a test of its own: the process the next test ends.
+    #[test]
+    #[ignore = "run by a_copy_cut_short_by_the_app_being_ended_leaves_no_project"]
+    fn copies_until_it_is_ended() {
+        if let Some(project) = std::env::var_os(ENDED_COPY) {
+            duplicate_project(&PathBuf::from(project)).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_copy_cut_short_by_the_app_being_ended_leaves_no_project() {
+        let temp = Temp::new();
+        let first = create_project(&temp.path).unwrap();
+        // Enough files that the copy is still going when it is ended.
+        let media = first.join("Resources");
+        fs::create_dir_all(&media).unwrap();
+        for file in 0..2_000 {
+            fs::write(media.join(format!("{file}.mp4")), b"movie").unwrap();
+        }
+        let mut copying = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact"])
+            .arg("projects::tests::copies_until_it_is_ended")
+            .env(ENDED_COPY, &first)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let begun = std::time::Instant::now();
+        let making = temp.path.join(".copying/1/project/Resources");
+        while shown(&temp.path).len() < 2 && !making.exists() {
+            assert!(begun.elapsed() < Duration::from_secs(30), "no copy began");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(copying.try_wait().unwrap().is_none(), "the copy was over");
+        copying.kill().unwrap();
+        copying.wait().unwrap();
+
+        assert_eq!(shown(&temp.path), ["Project"], "half a copy is shown");
+        assert_eq!(list_projects(&temp.path).len(), 1);
+        assert_eq!(aside(&temp.path), 1, "what it left waits to be cleared");
+        clear_stopped_copies(&temp.path);
+        assert_eq!(aside(&temp.path), 0);
+        // The next copy is whole and has the first name.
+        let copy = duplicate_project(&first).unwrap();
+        assert!(copy.ends_with("Project copy"));
+        let files = fs::read_dir(copy.join("Resources")).unwrap().count();
+        assert_eq!(files, 2_000);
+        assert_eq!(aside(&temp.path), 0);
+    }
+
+    #[test]
+    fn only_a_copy_no_one_is_making_is_cleared() {
+        let temp = Temp::new();
+        let first = create_project(&temp.path).unwrap();
+        let going = super::Aside::new(&temp.path).unwrap();
+        fs::create_dir(going.path.join(super::COPY)).unwrap();
+        // As an ended process leaves it: the lock file, held by no one.
+        let left = temp.path.join(".copying/9");
+        fs::create_dir_all(left.join("project/Resources")).unwrap();
+        fs::write(left.join(".locked"), b"{\"open\":true}").unwrap();
+        clear_stopped_copies(&temp.path);
+        assert!(!left.exists());
+        assert!(going.path.join(super::COPY).is_dir());
+        // A copy clears too, and one that is refused leaves nothing.
+        fs::create_dir_all(&left).unwrap();
+        fs::write(left.join(".locked"), b"{}").unwrap();
+        duplicate_project(&first).unwrap();
+        assert!(!left.exists());
+        drop(going);
+        assert_eq!(aside(&temp.path), 0);
+        assert_eq!(shown(&temp.path), ["Project", "Project copy"]);
+        clear_stopped_copies(&temp.path.join("missing"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_place_of_the_copies_is_not_cleared_through() {
+        let temp = Temp::new();
+        let outside = Temp::new();
+        fs::create_dir(outside.path.join("1")).unwrap();
+        fs::write(outside.path.join("1/.locked"), b"{}").unwrap();
+        std::os::unix::fs::symlink(&outside.path, temp.path.join(".copying")).unwrap();
+        clear_stopped_copies(&temp.path);
+        assert!(outside.path.join("1/.locked").is_file());
     }
 
     #[test]

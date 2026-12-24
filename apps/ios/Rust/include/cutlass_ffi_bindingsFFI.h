@@ -585,6 +585,11 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_import_own_sticker(uint6
 RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_import_sound_of(uint64_t ptr, RustBuffer path, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_IMPORT_SUBTITLE_FILE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_IMPORT_SUBTITLE_FILE
+void uniffi_cutlass_ffi_bindings_fn_method_editor_import_subtitle_file(uint64_t ptr, RustBuffer path, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_IMPORT_SUBTITLES
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_IMPORT_SUBTITLES
 void uniffi_cutlass_ffi_bindings_fn_method_editor_import_subtitles(uint64_t ptr, RustBuffer file_name, RustBuffer text, RustCallStatus *_Nonnull out_status
@@ -608,6 +613,11 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_lanes(uint64_t ptr, Rust
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_LIBRARY_DESTINATION
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_LIBRARY_DESTINATION
 RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_library_destination(uint64_t ptr, RustBuffer name, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_LIBRARY_FILE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_LIBRARY_FILE
+RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_library_file(uint64_t ptr, RustBuffer library_id, int64_t modified_ms, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_LIBRARY_IDS_IN_USE
@@ -708,6 +718,11 @@ void uniffi_cutlass_ffi_bindings_fn_method_editor_recover_audio(uint64_t ptr, Ru
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_REDO
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_REDO
 void uniffi_cutlass_ffi_bindings_fn_method_editor_redo(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_RELEASE_MEMORY
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_RELEASE_MEMORY
+void uniffi_cutlass_ffi_bindings_fn_method_editor_release_memory(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_RELEASE_PREVIEW
@@ -893,6 +908,11 @@ void uniffi_cutlass_ffi_bindings_fn_method_editor_set_transition_length(uint64_t
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_VOLUME
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_VOLUME
 void uniffi_cutlass_ffi_bindings_fn_method_editor_set_volume(uint64_t ptr, RustBuffer clip_id, double volume, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SETTLE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SETTLE
+void uniffi_cutlass_ffi_bindings_fn_method_editor_settle(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SHAPE_STYLE
@@ -1365,6 +1385,11 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_following(uint64_t ptr, 
 void uniffi_cutlass_ffi_bindings_fn_method_editor_make_picked(uint64_t ptr, RustBuffer clip_id, uint64_t progress, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_MATTES_DUE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_MATTES_DUE
+RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_mattes_due(uint64_t ptr, int8_t for_export, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_REMOVE_BG_STATE
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_REMOVE_BG_STATE
 RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_remove_bg_state(uint64_t ptr, RustBuffer clip_id, RustCallStatus *_Nonnull out_status
@@ -1398,6 +1423,11 @@ void uniffi_cutlass_ffi_bindings_fn_method_editor_set_remove_bg_edge(uint64_t pt
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_STOP_FOLLOWING
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_STOP_FOLLOWING
 void uniffi_cutlass_ffi_bindings_fn_method_editor_stop_following(uint64_t ptr, RustBuffer item_id, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SWEEP_MATTES
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SWEEP_MATTES
+void uniffi_cutlass_ffi_bindings_fn_method_editor_sweep_mattes(uint64_t ptr, int8_t for_export, uint64_t progress, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_TAP_TRACK_BOX
@@ -2026,9 +2056,19 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_method_templatepick_current(uint64_t p
 RustBuffer uniffi_cutlass_ffi_bindings_fn_method_templatepick_places(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_TEMPLATEPICK_PUT_WHERE_IT_FITS
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_TEMPLATEPICK_PUT_WHERE_IT_FITS
+RustBuffer uniffi_cutlass_ffi_bindings_fn_method_templatepick_put_where_it_fits(uint64_t ptr, RustBuffer id, int8_t video, RustBuffer length_us, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_TEMPLATEPICK_REPLACE_LINKED
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_TEMPLATEPICK_REPLACE_LINKED
 void uniffi_cutlass_ffi_bindings_fn_method_templatepick_replace_linked(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_TEMPLATEPICK_SEPARATE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_TEMPLATEPICK_SEPARATE
+uint32_t uniffi_cutlass_ffi_bindings_fn_method_templatepick_separate(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_TEMPLATEPICK_TAKE_OUT
@@ -2212,6 +2252,11 @@ double uniffi_cutlass_ffi_bindings_fn_func_fling_start(double velocity, RustCall
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_fling_step(double velocity, double elapsed, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_FOLDERS_MADE_AGAIN
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_FOLDERS_MADE_AGAIN
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_folders_made_again(RustBuffer root, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_GRAPH_CURVES
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_GRAPH_CURVES
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_graph_curves(RustCallStatus *_Nonnull out_status
@@ -2347,6 +2392,11 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_func_text_style_ranges(RustCallStatus 
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_TILE_SIDE
 uint32_t uniffi_cutlass_ffi_bindings_fn_func_tile_side(RustCallStatus *_Nonnull out_status
     
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_TIMING_WRITTEN
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_TIMING_WRITTEN
+int8_t uniffi_cutlass_ffi_bindings_fn_func_timing_written(uint32_t at_most_ms, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_TOOL_BAR
@@ -2563,6 +2613,12 @@ int8_t uniffi_cutlass_ffi_bindings_fn_func_pick_models_ready(RustBuffer root, Ru
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_PICK_PROFILE_AUTO
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_PICK_PROFILE_AUTO
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_pick_profile_auto(RustBuffer root, uint32_t side, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_RELEASE_SELECT_MODEL
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_RELEASE_SELECT_MODEL
+void uniffi_cutlass_ffi_bindings_fn_func_release_select_model(RustCallStatus *_Nonnull out_status
+    
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_SET_PICKS_ON_CPU
@@ -3184,6 +3240,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_fling_step(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_FOLDERS_MADE_AGAIN
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_FOLDERS_MADE_AGAIN
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_folders_made_again(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_GRAPH_CURVES
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_GRAPH_CURVES
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_graph_curves(void
@@ -3331,6 +3393,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_text_style_ranges(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_TILE_SIDE
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_TILE_SIDE
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_tile_side(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_TIMING_WRITTEN
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_TIMING_WRITTEN
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_timing_written(void
     
 );
 #endif
@@ -3577,6 +3645,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_pick_models_ready(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_PICK_PROFILE_AUTO
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_PICK_PROFILE_AUTO
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_pick_profile_auto(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_RELEASE_SELECT_MODEL
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_RELEASE_SELECT_MODEL
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_release_select_model(void
     
 );
 #endif
@@ -4072,6 +4146,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_import_sound_of(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_IMPORT_SUBTITLE_FILE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_IMPORT_SUBTITLE_FILE
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_import_subtitle_file(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_IMPORT_SUBTITLES
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_IMPORT_SUBTITLES
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_import_subtitles(void
@@ -4099,6 +4179,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_lanes(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_LIBRARY_DESTINATION
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_LIBRARY_DESTINATION
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_library_destination(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_LIBRARY_FILE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_LIBRARY_FILE
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_library_file(void
     
 );
 #endif
@@ -4219,6 +4305,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_recover_audio(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_REDO
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_REDO
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_redo(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_RELEASE_MEMORY
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_RELEASE_MEMORY
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_release_memory(void
     
 );
 #endif
@@ -4441,6 +4533,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_transition_lengt
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_VOLUME
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_VOLUME
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_volume(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SETTLE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SETTLE
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_settle(void
     
 );
 #endif
@@ -5008,6 +5106,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_make_picked(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_MATTES_DUE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_MATTES_DUE
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_mattes_due(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_REMOVE_BG_STATE
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_REMOVE_BG_STATE
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_remove_bg_state(void
@@ -5047,6 +5151,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_remove_bg_edge(v
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_STOP_FOLLOWING
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_STOP_FOLLOWING
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_stop_following(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SWEEP_MATTES
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SWEEP_MATTES
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_sweep_mattes(void
     
 );
 #endif
@@ -5662,9 +5772,21 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_templatepick_places(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_TEMPLATEPICK_PUT_WHERE_IT_FITS
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_TEMPLATEPICK_PUT_WHERE_IT_FITS
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_templatepick_put_where_it_fits(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_TEMPLATEPICK_REPLACE_LINKED
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_TEMPLATEPICK_REPLACE_LINKED
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_templatepick_replace_linked(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_TEMPLATEPICK_SEPARATE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_TEMPLATEPICK_SEPARATE
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_templatepick_separate(void
     
 );
 #endif

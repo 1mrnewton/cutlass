@@ -1,6 +1,7 @@
 package com.scytheralpha.cutlass_android
 
 import android.graphics.Bitmap
+import android.media.AudioManager
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -18,14 +19,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import java.io.File
 import java.nio.ByteBuffer
 import java.util.UUID
+import kotlin.coroutines.resume
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import uniffi.cutlass_ffi_bindings.AnimationPreset
 import uniffi.cutlass_ffi_bindings.Background
@@ -99,6 +104,9 @@ import uniffi.cutlass_ffi_bindings.Font as FaceInfo
  * logs any Rust call still made on the main thread ([RustGuard]).
  */
 class EditorModel(project: String, private val scope: CoroutineScope) {
+    /** The project's folder. */
+    private val path = project
+
     var lanes by mutableStateOf(emptyList<Lane>())
         private set
 
@@ -174,6 +182,8 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         private set
     var isPlaying by mutableStateOf(false)
         private set
+
+    /** Until the project is open and its clips and length are read. */
     var isOpening by mutableStateOf(true)
         private set
     var isImporting by mutableStateOf(false)
@@ -282,6 +292,80 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     /** The editor without the debug watch, handed to an export. */
     private var raw: Editor? = null
 
+    /** Why the project did not open, said again with what was then not done, so the reason is not lost under it. */
+    private var openFailed: String? = null
+
+    /** Done once the project has opened, or has failed to: [isOpening] for those who wait. */
+    private val openEnded = CompletableDeferred<Unit>()
+
+    /** The editor from the moment it opens until [close] takes it to close it. */
+    private val keeper = Held<Editor>()
+
+    /** Whether the editor screen has left: [close] was called, and Rust is no longer reached. */
+    val closed: Boolean get() = keeper.hasLeft
+
+    /** Shut by [close]: a long job that ends after the screen left saves nothing. */
+    private val saves = SaveGate()
+
+    /**
+     * Save the project at the end of a long job (an AI tool, captions,
+     * speech), on the job's thread. Refused once the screen has left: the
+     * project may be open again and changed since, and this editor still
+     * holds it as it was, so its save would write the old project over the
+     * new edits. A save the disk refuses is said on its own, as in [edit].
+     */
+    internal fun saveJob(editor: EditorInterface) {
+        val failed = saves.save { runCatching { editor.save() }.exceptionOrNull() }
+        scope.launch { saved(failed) }
+    }
+
+    /** The look at the disk after the last save, once the edits pause. */
+    private var saveCheck: Job? = null
+
+    /** Who waits for a save to be written, off the road the edits take. */
+    private val saveWatch = SaveWatch()
+
+    /**
+     * After a save was asked for: say `failed`, which may be the one before
+     * it, and ask how this one went once it has had time to be written.
+     * Rust writes on a thread of its own, so the save cannot say it itself.
+     */
+    private fun saved(failed: Throwable?) {
+        failed?.let(::sayNotSaved)
+        saveCheck?.cancel()
+        saveCheck = scope.launch {
+            delay(SAVE_CHECK_MS)
+            checkSave()
+        }
+    }
+
+    /**
+     * Ask how the saves so far went. The answer waits for a slow disk on
+     * [saveWatch]'s thread, so no seek, edit or frame waits with it.
+     */
+    internal fun checkSave() {
+        rust?.let { saveWatch.look(it.editor, ::sayNotSaved) }
+    }
+
+    /**
+     * Say a save that failed where it will be read: in the editor, or on
+     * the project list when the answer comes after the screen has left.
+     */
+    private fun sayNotSaved(error: Throwable) {
+        if (closed) return LostSave.tell(error.rustError)
+        Log.w("cutlass", "save: ${error.rustError.message}")
+        say("Your last changes are not saved. Check that this phone has free space.")
+    }
+
+    /**
+     * What the picking tools, Text to speech and the AI tools keep for this
+     * project (Picks.kt, TextToSpeech.kt, AITools.kt). They live here, not
+     * in maps keyed by the model, so they go when the model does.
+     */
+    val picks = PicksState()
+    internal val voicePick by lazy { VoicePick() }
+    internal var aiTook: AITook? = null
+
     /** The ordered road to [editor], once open; null while an export holds it. */
     internal val rust: RustQueue? get() = if (exporting) null else queue
     private var queue: RustQueue? = null
@@ -290,6 +374,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     private var drawing = false
     private var waiting: Long? = null
     private var playback: Player? = null
+
+    /** Held while play runs; another app taking it, or the headphones pulled out, pauses play. */
+    private val sound = PlaySound(Places.app, AudioManager.AUDIOFOCUS_GAIN) { pause() }
 
     /** The inline preview's surface and the full screen's, with their size in pixels. Rust shows on the full screen's while it is open. */
     private var inlineView: PreviewView? = null
@@ -338,12 +425,29 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         val root = Places.root
         val bundle = Places.bundle
         scope.launch {
-            val result = withContext(Dispatchers.Default) {
+            // Through the door: after any project left before has closed.
+            val result = withContext(EditorDoor.shared.opens) {
                 runCatching {
-                    val editor = Editor.open(root, bundle, project)
+                    // Another editor still showing this project would save
+                    // its older copy over this one's edits.
+                    check(EditorDoor.shared.projects.take(project)) { ALREADY_OPEN }
+                    val editor = runCatching {
+                        Editor.open(root, bundle, project).also {
+                            if (!keeper.keep(it)) {
+                                // The screen left while the project opened, and
+                                // nothing is left to close it later.
+                                it.close()
+                                error("the project is closed")
+                            }
+                        }
+                    }.onFailure { EditorDoor.shared.projects.leave(project) }.getOrThrow()
                     editor.setFontFolders(Places.fontFolders)
                     editor to runCatching { editor.fonts() }.getOrDefault(emptyList())
                 }
+            }
+            if (closed) {
+                openEnded.complete(Unit)
+                return@launch
             }
             result.onSuccess { (editor, faces) ->
                 raw = editor
@@ -351,12 +455,22 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
                 opened = watched
                 queue = RustQueue(watched)
                 fonts = faces
-                reload()
+                // Open once the project is read: the screen then seeks to
+                // the playhead it kept, which needs the project's length.
+                queue?.send({ it.editor.snapshot() }) {
+                    applySnapshot(it)
+                    isOpening = false
+                    openEnded.complete(Unit)
+                }
                 // A surface laid out while the project opened is shown on now.
                 tellView()
                 findMissingFaces()
-            }.onFailure { show(it) }
-            isOpening = false
+            }.onFailure {
+                show(it)
+                openFailed = it.rustError.let { why -> why.message ?: why.toString() }
+                isOpening = false
+                openEnded.complete(Unit)
+            }
         }
     }
 
@@ -493,14 +607,23 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
      * AAudio; on each beat of the screen (a `Choreographer` frame, on a
      * thread of its own) it is asked where the playhead is and shows that
      * picture on the preview's surface, never read back.
+     *
+     * Play is sent on the same queue as [pause], so Rust hears the two in
+     * the order they were tapped.
      */
     fun play() {
-        val editor = offMain ?: return
+        val rust = rust ?: return
         if (durationUs <= 0) return
+        if (!sound.take()) {
+            say(PlaySound.REFUSED)
+            return
+        }
         stopCoast()
         isPlaying = true
         playback?.stop()
-        playback = Player(editor).also { it.start() }
+        val player = Player(rust.editor)
+        playback = player
+        rust.post { player.start() }
     }
 
     fun pause() {
@@ -514,6 +637,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         playback?.stop()
         playback = null
         isPlaying = false
+        sound.giveBack()
         // Read where play left the selection, which play read only now and then.
         if (selectedClip != null) refreshAtPlayhead()
     }
@@ -552,18 +676,19 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         @Volatile private var running = true
         private var last = 0L
 
+        /** Tell Rust to play, on the queue, then step on the player's own thread. Not at all once stopped. */
         fun start() {
-            handler.post {
-                val started = runCatching { editor.play() }
-                started.onFailure { error ->
-                    main.post {
-                        if (playback === this) {
-                            show(error)
-                            stopped()
-                        }
+            if (!running) return
+            runCatching { editor.play() }.onFailure { error ->
+                main.post {
+                    if (playback === this) {
+                        show(error)
+                        stopped()
                     }
-                    return@post
                 }
+                return
+            }
+            handler.post {
                 if (running) Choreographer.getInstance().postFrameCallback(this)
             }
         }
@@ -597,6 +722,13 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
             say("Add a photo or video first")
             return null
         }
+        // A picked file that ends its copy while the export holds the editor
+        // has nowhere to go: its edit is not taken and its copy is removed,
+        // without a word, and it is not in the movie either.
+        if (isImporting) {
+            say(EXPORT_WAITS)
+            return null
+        }
         stopCoast()
         pause()
         exporting = true
@@ -605,7 +737,34 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     fun endExport() {
         exporting = false
+        // The app left during the export: what [rest] could not ask for then is asked for now.
+        if (rested) release()
         reload()
+        // A look due while the export had the editor was not taken.
+        saved(null)
+        speechAfterExport?.let { clip ->
+            speechAfterExport = null
+            transcribe(clip)
+        }
+        val due = afterExport.toList()
+        afterExport.clear()
+        due.forEach { it() }
+    }
+
+    /** What waits for the export that has the editor to hand it back, in the order it was asked for. */
+    private val afterExport = mutableListOf<() -> Unit>()
+
+    /**
+     * Run `job`, which needs the editor: now, or once the export that has
+     * it ends. A tool's model can finish downloading during one, and its
+     * job then found no editor and was dropped without a word.
+     */
+    internal fun onceFree(job: () -> Unit) {
+        when {
+            closed -> {}
+            exporting -> afterExport += job
+            else -> job()
+        }
     }
 
     // Edits
@@ -614,12 +773,63 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         edit(then = { clip -> selectedClip = clip }) { it.append(it.import(path)) }
     }
 
+    /**
+     * Bring in `scratch`, a copy made only for this import (a picked item
+     * written to the cache folder), at the end of the main row, or over it
+     * at the playhead. The file is moved into the project, not copied a
+     * second time ([importMoved]); what is left of it is the caller's to
+     * remove once this edit has run.
+     */
+    fun importScratch(scratch: File, overlay: Boolean = false) {
+        val at = playheadUs
+        edit(then = { clip -> selectedClip = clip }) {
+            val material = it.importMoved(scratch)
+            if (overlay) it.addOverlay(material, at) else it.append(material)
+        }
+    }
+
+    /** Counts up when your own stickers were added to or taken from: the shelf reads them again. */
+    var ownStickersKept by mutableIntStateOf(0)
+        internal set
+
+    /** The picks being copied in: a sound can be picked while videos still come. */
+    private var importsOut = 0
+
     fun beginImport() {
+        importsOut += 1
         isImporting = true
     }
 
     fun endImport() {
-        isImporting = false
+        importsOut -= 1
+        isImporting = importsOut > 0
+    }
+
+    /**
+     * Copy picked files in as `work` says, counted as an import until it
+     * ends, however it ends. It runs for as long as the editor is open and
+     * not only the panel that asked: a panel closed while a file still
+     * copies would take the pick with it without a word, and leaving the
+     * editor asks first ([jobRunning]).
+     */
+    fun importing(work: suspend () -> Unit) {
+        beginImport()
+        scope.launch {
+            try {
+                // A pick can land while the project still opens: Android
+                // ended the app behind the picker and starts it again with
+                // the answer. Its edit would find no project to go into.
+                openEnded.await()
+                work()
+            } finally {
+                endImport()
+            }
+        }
+    }
+
+    /** Wait until every call sent to Rust so far has answered. */
+    suspend fun sent() = suspendCancellableCoroutine { waiting ->
+        afterSent { if (waiting.isActive) waiting.resume(Unit) }
     }
 
     /** Select the main clip under the playhead, for its tools. */
@@ -759,7 +969,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     /** Change how `clip` looks. Changes while `live` join one undo step and are saved when the last one, not live, arrives. */
     fun styleText(clip: String, change: TextStyleChange, live: Boolean) =
-        edit(save = !live) { it.styleText(clip, change, live) }
+        edit(save = !live, rows = !live) { it.styleText(clip, change, live) }
 
     /** Hand `then` the faces whose names have every word of `query`, as Rust matches them; all of them for no words. */
     fun fontsMatching(query: String, then: (List<FaceInfo>) -> Unit) {
@@ -802,7 +1012,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     /** Move the face of `clip` along one axis. Changes while `live` join one undo step and are saved when the last one, not live, arrives. */
     fun setTextFontAxis(clip: String, tag: String, value: Double, live: Boolean) =
-        edit(save = !live) { it.setTextFontAxis(clip, tag, value, live) }
+        edit(save = !live, rows = !live) { it.setTextFontAxis(clip, tag, value, live) }
 
     fun deleteClip() {
         val clip = deleteTarget
@@ -1289,7 +1499,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         val clip = selectedClip ?: return
         val index = maskIndex.toUInt()
         val at = playheadUs
-        edit(save = !live) { it.editMask(clip, false, index, at, mask, live) }
+        edit(save = !live, rows = !live) { it.editMask(clip, false, index, at, mask, live) }
     }
 
     fun removeMask() {
@@ -1403,9 +1613,44 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     fun reorder(clip: String, place: Int, landed: () -> Unit = {}) =
         edit(read = landed) { it.reorder(clip, place.coerceAtLeast(0).toUInt()) }
 
-    fun undo() = edit { it.undo() }
+    /**
+     * Undo the last step. Words typed in a panel and not sent yet are the
+     * last step: left waiting, an older one was undone, and the words then
+     * sent on top of it took the redo away.
+     */
+    fun undo() {
+        sendTyped()
+        edit(then = { _: Unit -> history += 1 }) { it.undo() }
+    }
 
-    fun redo() = edit { it.redo() }
+    fun redo() {
+        sendTyped()
+        edit(then = { _: Unit -> history += 1 }) { it.redo() }
+    }
+
+    /** Counts the steps undone and redone: a field showing what it sent last shows the project's words again. */
+    var history by mutableIntStateOf(0)
+        private set
+
+    /** The sends of what panels hold typed and not sent yet, such as a template's words. */
+    private val typed = mutableListOf<() -> Unit>()
+
+    /**
+     * Keep `send`, which sends what a panel holds typed and not sent yet,
+     * until the call returned is made. A field sends its words when it is
+     * left or its panel goes, but neither happens at a tap on Export, Undo
+     * or a compound clip's Back, which do not take the cursor: those call
+     * [sendTyped] first.
+     */
+    internal fun holdTyped(send: () -> Unit): () -> Unit {
+        typed += send
+        return { typed -= send }
+    }
+
+    /** Send what panels hold typed and not sent yet, before something reads the whole project or steps its history. */
+    fun sendTyped() {
+        typed.toList().forEach { it() }
+    }
 
     fun clearNotice() {
         notice = null
@@ -1426,39 +1671,72 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
      * (the playhead, the selection) into a value before the call. Its answer
      * comes back on the main thread through `then`, once the project is read
      * again, and only when the edit was taken. A refusal shows its reason
-     * and leaves the project as it was. `read` hears, in the same main-thread
+     * and leaves the project as it was. So does an edit asked for while the
+     * project is not open: it is not made, and that is said. `read` hears, in the same main-thread
      * step that redraws the rows, that the project was read again, refused or
      * not. Returns at once.
+     *
+     * A save that fails takes nothing from the edit, which is in the project
+     * all the same: it is said on its own, after the edit's answer.
+     *
+     * `rows` false is for a step of a slider still held, whose change shows
+     * on the preview and not on the timeline: the rows and cuts of the whole
+     * project are not read for it. The last step reads them.
      */
     internal fun <T> edit(
         save: Boolean = true,
+        rows: Boolean = true,
         then: (T) -> Unit = {},
         read: () -> Unit = {},
         change: (EditorInterface) -> T,
     ) {
-        val rust = rust ?: return
+        val rust = rust ?: return notMade()
         rust.send({ queue ->
             val editor = queue.editor
-            val done = runCatching {
-                val answer = change(editor)
-                if (save) editor.save()
-                answer
-            }.recoverCatching { throw it.rustError }
-            done to runCatching { editor.snapshot() }
+            val done = runCatching { change(editor) }.recoverCatching { throw it.rustError }
+            val saving = save && done.isSuccess
+            val failed = if (saving) runCatching { editor.save() }.exceptionOrNull() else null
+            val snapshot = if (rows) runCatching { editor.snapshot() } else null
+            Edited(done, snapshot, saving, failed)
         }) { sent ->
             try {
-                val (done, snapshot) = sent.getOrElse {
+                val (done, snapshot, saving, failed) = sent.getOrElse {
                     show(it)
                     return@send
                 }
                 done.onFailure { show(it) }
-                applySnapshot(snapshot)
+                if (snapshot != null) {
+                    applySnapshot(snapshot)
+                } else {
+                    edits += 1
+                    refreshStage(thenDraw = true)
+                }
                 done.onSuccess { then(it) }
+                if (saving) saved(failed)
             } finally {
                 read()
             }
         }
     }
+
+    /**
+     * An edit was asked for with no project to make it in. Said, as the
+     * screen still shows what was asked for as if it were done. Not once
+     * the screen has left, nor during an export, whose sheet covers the
+     * editor and which waits for the picks itself.
+     */
+    private fun notMade() {
+        if (closed || exporting) return
+        say(if (isOpening) NOT_OPEN_YET else openFailed?.let { "$NOT_OPEN $it" } ?: NOT_OPEN)
+    }
+
+    /** What an [edit] brings back: its answer, the project read again, and whether a save was asked for and what it said. */
+    private data class Edited<T>(
+        val done: Result<T>,
+        val snapshot: Result<Snapshot>?,
+        val saving: Boolean,
+        val failed: Throwable?,
+    )
 
     /**
      * Run `work` on the main thread once every call sent before it is done.
@@ -1486,9 +1764,13 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     /** The last answer of each reading, by key. */
     private val readings = mutableStateMapOf<String, Read>()
-    private val readStamps = HashMap<String, ReadStamp>()
+
+    /** The stamp of each of them, the one asked for longest ago first. */
+    private val readStamps = LinkedHashMap<String, ReadStamp>(16, 0.75f, true)
     private val readsOut = HashSet<String>()
-    private val readsAgain = HashSet<String>()
+
+    /** What to read next for a key whose read is out: the last one asked for, which has its own time in it. */
+    private val readsNext = HashMap<String, () -> Unit>()
 
     /**
      * A value a panel shows, for its composition: the last one read for
@@ -1514,7 +1796,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     private fun <T> fetch(key: String, stamp: ReadStamp, fallback: T, read: (EditorInterface) -> T) {
         if (key in readsOut) {
-            readsAgain += key
+            readsNext[key] = { if (readStamps[key] != stamp) fetch(key, stamp, fallback, read) }
             return
         }
         val rust = rust ?: return
@@ -1525,14 +1807,29 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
             val value = result.getOrElse { fallback }
             val held = readings[key]
             if (held == null || held.value != value) {
-                // Old reads of clips long gone are let go now and then.
-                if (readings.size > 400) readings.clear()
+                if (held == null) dropOldReadings()
                 readings[key] = Read(value)
             }
-            if (readsAgain.remove(key)) {
-                val now = ReadStamp(edits, if (stamp.playhead == null) null else playheadUs, stamp.also)
-                if (now != stamp) fetch(key, now, fallback, read)
-            }
+            // Moved on since: the panel asks once more when it next draws.
+            readsNext.remove(key)?.invoke()
+        }
+    }
+
+    /**
+     * Make room for one more reading: let go of those asked for longest
+     * ago, such as of clips long gone, each with its stamp, so it is read
+     * again if a panel wants it. One read since the last edit stays, as it
+     * may be on screen: let go, it would be read again and push out another.
+     */
+    private fun dropOldReadings() {
+        var over = readings.size + 1 - MOST_READINGS
+        if (over <= 0) return
+        val oldest = readStamps.entries.iterator()
+        while (over > 0 && oldest.hasNext()) {
+            val (key, stamp) = oldest.next()
+            if (stamp.edits == edits) continue
+            oldest.remove()
+            if (readings.remove(key) != null) over -= 1
         }
     }
 
@@ -1638,6 +1935,8 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         val rust = rust ?: return
         if (halfWidth <= 0) return
         lastHalfWidth = halfWidth
+        // At rest nothing is read: it would start again what was given back. [wake] reads.
+        if (rested) return
         if (stripReading) {
             stripAgain = true
             return
@@ -1715,12 +2014,47 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         }
     }
 
-    /** Drop the least recently shown pictures past [THUMB_BYTES], never one of `shown`. */
-    private fun trimThumbs(shown: Collection<String>) {
-        if (thumbLedger.bytes <= THUMB_BYTES) return
+    /** Whether the editor is at [rest]: until [wake] nothing is read for the strip again. */
+    private var rested = false
+
+    /**
+     * The app went out of sight: give back the preview's open clips and the
+     * filmstrip pictures not on screen. An export keeps its editor busy and
+     * is left alone.
+     */
+    fun rest() {
+        rested = true
+        // Play ends first: Rust gives nothing back while it plays, and the
+        // picture a pause asks for is not drawn at rest.
+        if (isPlaying) pause()
+        stripRetry?.cancel()
+        trimThumbs(readFilm.values.flatten().map { it.key }, limit = 0)
+        release()
+    }
+
+    /** Ask Rust for what it holds. Nothing is asked while an export has the editor: [endExport] asks then. */
+    private fun release() {
+        rust?.post { it.editor.releaseMemory() }
+    }
+
+    /**
+     * The app is back in sight: read the strip again, as Rust dropped the
+     * pictures it had ready, and draw the picture not drawn at rest.
+     */
+    fun wake() {
+        if (!rested) return
+        rested = false
+        stripWindow = null
+        refreshStrip(lastHalfWidth)
+        if (waiting != null) draw()
+    }
+
+    /** Drop the least recently shown pictures past `limit` bytes, never one of `shown`. */
+    private fun trimThumbs(shown: Collection<String>, limit: Long = THUMB_BYTES) {
+        if (thumbLedger.bytes <= limit) return
         val keep = shown.toHashSet()
         val entries = thumbLedger.use.entries.iterator()
-        while (thumbLedger.bytes > THUMB_BYTES && entries.hasNext()) {
+        while (thumbLedger.bytes > limit && entries.hasNext()) {
             val (key, bytes) = entries.next()
             if (key in keep) continue
             entries.remove()
@@ -1774,6 +2108,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         val shown = tiles.map { it.key }
         fetchThumbs(tiles, fetching, shown)
         stripRetry?.cancel()
+        if (rested) return
         if (tiles.any { !it.ready } || waves.values.any { !it.ready }) {
             stripRetry = scope.launch {
                 delay(250)
@@ -1877,6 +2212,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
      */
     private fun draw() {
         waiting = playheadUs
+        // Out of sight nothing is drawn: a picture would open its clips
+        // again behind what [rest] gave back. [wake] draws it.
+        if (rested) return
         val editor = offMain ?: return
         if (drawing) return
         val time = waiting ?: return
@@ -1922,22 +2260,87 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
             }?.onFailure { show(it) }
             if (box.first == selectedClip) stage = box.second
             drawing = false
-            if (waiting != null) draw()
+            // A picture already on its way when the app left opened its clips after they were given back.
+            if (rested) release() else if (waiting != null) draw()
         }
     }
 
-    /** The editor screen left: stop playing and let the queue go. */
+    /**
+     * The editor screen left: stop playing, let the queue go, and close the
+     * Rust editor, which gives back its thread, its sound stream, its
+     * decoders and its pictures. Left open it kept them until the app was
+     * killed, for every project opened.
+     *
+     * A long job still running is told to stop and can no longer save:
+     * it would write this editor's old copy of the project over whatever
+     * the project, opened again, has become. Its screen with its Stop
+     * button is gone too, so left running it would only use the battery.
+     *
+     * Nothing here waits, but for a job's save being written at this very
+     * moment: the calls already sent to Rust run first, their saves with
+     * them, then the editor closes, on the door's thread. After this the
+     * model reaches Rust no more.
+     */
     fun close() {
+        if (closed) return
         stopCoast()
         pause()
-        queue?.close()
+        saves.shut()
+        speechStop = true
+        afterExport.clear()
+        leaveJobs()
+        // Rust lets go of the preview's surface before it is destroyed, as
+        // [previewGone] does when the surface goes first.
+        if (toldView != null) runCatching { opened?.releasePreview() }
+        toldView = null
+        inlineView = null
+        fullView = null
+        val road = queue
+        queue = null
+        opened = null
+        raw = null
+        val editor = keeper.leave()
+        road?.close()
+        EditorDoor.shared.leave {
+            // A call still running then keeps the editor until it returns.
+            road?.drained(DRAIN_SECONDS)
+            // A look still waiting for a slow save answers first: its
+            // answer finds the screen gone and goes to the project list.
+            saveWatch.drained(DRAIN_SECONDS)
+            // No save comes after the last one to say that it failed.
+            editor?.let { runCatching { it.settle() } }?.onFailure(LostSave::tell)
+            editor?.close()
+            // Only an editor that opened took the project.
+            if (editor != null) EditorDoor.shared.projects.leave(path)
+        }
     }
+
+    /** Stop the long jobs of the panels' own files, and forget what they keep for this editor outside it. */
+    private fun leaveJobs() {
+        stopPicks()
+        picks.ask = null
+        leaveAI()
+        leaveVoice()
+        leaveSteady()
+    }
+
+    /**
+     * The long job running in this editor, in words, or null. Leaving the
+     * editor stops it, so the screen asks first.
+     */
+    val jobRunning: String?
+        get() = ai?.tool
+            ?: picks.work?.tool
+            ?: voiceWork?.let { "Text to speech" }
+            ?: steadying?.let { "Stabilize" }
+            ?: speech?.let { "Captions" }
+            ?: IMPORTING.takeIf { isImporting }
 
     // Captions
 
     /** What hearing speech is doing now, for its banner; null when nothing is. */
     var speech by mutableStateOf<SpeechWork?>(null)
-        private set
+        internal set
 
     /** The speech model is not on the phone: ask before its download. */
     var askSpeechModel by mutableStateOf(false)
@@ -1990,7 +2393,12 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     }
 
     /** Download the model, then hear the clip that waited for it. */
-    fun acceptSpeechModel() {
+    fun acceptSpeechModel() = acceptSpeechModel { root, wanted, progress ->
+        downloadSpeechModelOf(root, wanted, progress)
+    }
+
+    /** [acceptSpeechModel] with the download given, off the main thread, for a test. */
+    internal fun acceptSpeechModel(download: (String, String, SpeechProgress) -> Unit) {
         askSpeechModel = false
         val clip = speechClip ?: return
         speechClip = null
@@ -2001,7 +2409,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         val wanted = chosenSpeechModel().id
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { downloadSpeechModelOf(root, wanted, speechProgress) }
+                runCatching { download(root, wanted, speechProgress) }
             }
             result.onSuccess { transcribe(clip) }.onFailure {
                 speech = null
@@ -2013,16 +2421,28 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     /** Stop the download; what came in is kept. */
     fun stopSpeech() {
         speechStop = true
+        if (speechAfterExport != null) {
+            speechAfterExport = null
+            speech = null
+        }
     }
 
+    /** The clip to hear once the export that has the editor ends: its model came in meanwhile. */
+    private var speechAfterExport: String? = null
+
     private fun transcribe(clip: String) {
-        val editor = offMain ?: return
+        val editor = offMain
+        if (editor == null) {
+            // The banner stays: the captions still come, after the export.
+            if (exporting) speechAfterExport = clip else speech = null
+            return
+        }
         speech = SpeechWork(SpeechStage.LOADING)
         scope.launch {
             val result = withContext(Dispatchers.Default) {
                 runCatching {
                     editor.transcribe(clip, speechProgress)
-                    editor.save()
+                    saveJob(editor)
                 }
             }
             speech = null
@@ -2057,6 +2477,22 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     companion object {
         /** Tile height the filmstrip asks for, in dp. */
         const val FILM_HEIGHT = 52.0
+
+        /** How long after the last save the disk is asked how it went: longer than a save takes, so nothing waits for it. */
+        private const val SAVE_CHECK_MS = 1_000L
+
+        /** How many readings are kept, but for those read since the last edit. */
+        private const val MOST_READINGS = 400
+
+        /** Said for an edit asked for before the project has opened, and for one after it failed to. */
+        internal const val NOT_OPEN_YET = "The project is still opening, so that was not done. Try again."
+        internal const val NOT_OPEN = "The project did not open, so that was not done."
+
+        /** Said by an editor asked to open a project another editor still has open. */
+        internal const val ALREADY_OPEN = "This project is already open. Go back to it to keep editing."
+
+        /** The longest the calls already sent are waited for before a left editor closes. */
+        private const val DRAIN_SECONDS = 30L
 
         /** How often play reads the selection's box, keys and masks again: 5 times a second. */
         private const val PLAY_READ_NS = 200_000_000L

@@ -17,7 +17,7 @@ use cutlass_effects::{
     Matting, MattingMode, Pick, PickClick, Removal, Selection, segment_matting, segment_removal,
 };
 use cutlass_engine::ReaderFactory;
-use cutlass_eval::{MatteAsk, RemoveAsk};
+use cutlass_eval::{MatteAsk, Missing, RemoveAsk};
 use cutlass_model::{MaterialId, MaterialRef, Micros, TimeRange};
 use cutlass_picks::PickModel;
 use cutlass_picks::jobs::FollowAt;
@@ -43,6 +43,16 @@ fn from_picks(refused: cutlass_picks::Refused) -> FfiError {
 /// Said by an export while a clip's background is still to be removed.
 pub const UNCUT: &str = "a clip's background is still to be removed; finish it in the clip's \
      Remove BG, or turn Remove BG off (a clip in a compound clip is opened there first)";
+
+/// Said by an export while what AI remove takes out of a photo is still in
+/// it.
+pub const UNFILLED: &str = "a photo still shows what AI remove is to take out; finish it in the \
+     clip's AI remove, or turn AI remove off (a clip in a compound clip is opened there first)";
+
+/// Said by an export while what AI remove takes out of a video is still in
+/// it: a phone fills photos only, so there is no tool here to send to.
+pub const UNFILLED_VIDEO: &str = "a video still shows what AI remove is to take out, and a phone \
+     does that for photos only; finish it in Cutlass on a computer, or delete the clip";
 
 /// Which tool picks go to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -255,33 +265,73 @@ pub fn download_pick_models(
     cancelled: &dyn Fn() -> bool,
     fraction: &dyn Fn(f32),
 ) -> Result<(), FfiError> {
+    crate::home::measure_free_room();
     let models = home.models();
-    let files: Vec<_> = feature
+    let missing: Vec<_> = feature
         .models()
         .iter()
-        .filter(|model| !model.ready(&models))
-        .flat_map(|model| model.downloads())
+        .map(|model| (*model, model.bytes_to_fetch(&models)))
+        .filter(|(_, bytes)| *bytes > 0)
         .collect();
-    let total: u64 = files.iter().map(|file| file.bytes).sum::<u64>().max(1);
+    // Every model the tool lacks or none: asked model by model, the first
+    // came in before a later one was refused. But not one another project
+    // has in hand, which is waited for below: its room was asked for there,
+    // and a download that is in and being unpacked counted as all missing.
+    cutlass_download::room_for(
+        missing
+            .iter()
+            .filter(|(model, _)| !cutlass_download::at_work_in(&models.join(model.folder())))
+            .flat_map(|(model, _)| model.downloads()),
+        &models,
+    )
+    .map_err(refused)?;
+    let total: u64 = missing.iter().map(|(_, bytes)| bytes).sum::<u64>().max(1);
     let mut before = 0_u64;
-    for file in files {
-        let fetched = cutlass_download::fetch_model(file, &models, cancelled, &|share| {
+    for (model, bytes) in missing {
+        let share = |part: f32| {
             #[allow(clippy::cast_precision_loss)]
-            let done = (before as f32 + share * file.bytes as f32) / total as f32;
+            let done = (before as f32 + part * bytes as f32) / total as f32;
             fraction(done.min(1.0));
+        };
+        let folder = models.join(model.folder());
+        cutlass_download::one_at_a_time(&folder, cancelled, &share, |share| {
+            download_pick_model(model, &models, cancelled, share)
         })
         .map_err(|reason| {
             if cancelled() {
                 refused("stopped")
             } else {
-                refused(format!("the model did not download: {reason}"))
+                refused(reason)
             }
         })?;
-        cutlass_picks::models::install(file, &fetched, &models.join(file.folder))
-            .map_err(|reason| refused(format!("the model is not usable: {reason}")))?;
-        before += file.bytes;
+        before += bytes;
     }
     fraction(1.0);
+    Ok(())
+}
+
+/// Download and install `model`, unless another project just did.
+fn download_pick_model(
+    model: PickModel,
+    models: &Path,
+    cancelled: &dyn Fn() -> bool,
+    fraction: &dyn Fn(f32),
+) -> Result<(), String> {
+    let total = model.bytes_to_fetch(models);
+    if total == 0 {
+        return Ok(());
+    }
+    let mut before = 0_u64;
+    for file in model.downloads() {
+        let fetched = cutlass_download::fetch_model(file, models, cancelled, &|part| {
+            #[allow(clippy::cast_precision_loss)]
+            fraction((before as f32 + part * file.bytes as f32) / total as f32);
+        })
+        .map_err(|reason| format!("the model did not download: {reason}"))?;
+        cutlass_picks::models::install(file, &fetched, &models.join(file.folder))
+            .map_err(|reason| format!("the model is not usable: {reason}"))?;
+        before += file.bytes;
+    }
     Ok(())
 }
 
@@ -359,6 +409,39 @@ enum Making {
     Removed(RemoveAsk),
 }
 
+/// The models that make `ask`'s matte on a phone.
+fn matte_models(ask: &MatteAsk) -> &'static [PickModel] {
+    match ask.matting.mode {
+        MattingMode::Auto => phone_auto(ask.still),
+        MattingMode::Custom => &[PickModel::Follow],
+    }
+}
+
+/// The feature whose models make `ask`'s matte, to ask for their download.
+fn feature_of(ask: &MatteAsk) -> PhonePickFeature {
+    match (ask.matting.mode, ask.still) {
+        (MattingMode::Auto, true) => PhonePickFeature::AutoRemovalPhoto,
+        (MattingMode::Auto, false) => PhonePickFeature::AutoRemoval,
+        (MattingMode::Custom, _) => PhonePickFeature::CustomRemoval,
+    }
+}
+
+/// Whether AI remove can fill a photo from picks already made with the
+/// models in `folder`.
+fn fill_ready(folder: &Path) -> bool {
+    all_ready(&[PickModel::Follow, PickModel::Inpaint], folder)
+}
+
+/// What an export has to cut out and fill before its frames.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PhoneMattesDue {
+    /// The mattes and photo fills the movie draws with that the project
+    /// lacks.
+    pub count: usize,
+    /// The features whose models are not on this phone yet.
+    pub needs: Vec<PhonePickFeature>,
+}
+
 /// A clip's matte or filled video to make, off the editor's thread.
 pub struct PhonePickJob {
     making: Making,
@@ -374,6 +457,16 @@ impl PhonePickJob {
     #[must_use]
     pub fn removes(&self) -> bool {
         matches!(self.making, Making::Removed(_))
+    }
+
+    /// Whether its file is in the project already, as when a job before
+    /// it in a sweep made the same one.
+    #[must_use]
+    pub fn made(&self) -> bool {
+        match &self.making {
+            Making::Matte(ask) => cutlass_eval::made_matte(&self.root, ask).is_some(),
+            Making::Removed(ask) => find_removed(&self.root, &ask.key(), &ask.range).is_some(),
+        }
     }
 
     /// Make the file, on `compute`. Slow: run it off the editor's thread.
@@ -454,6 +547,7 @@ impl PhonePickJob {
             ),
         };
         release_gpu_memory();
+        let made = kept_if_allowed(made, progress);
         made.map(|_| ()).map_err(|stopped| match stopped {
             None => refused("stopped"),
             Some(reason) if self.removes() => {
@@ -466,6 +560,28 @@ impl PhonePickJob {
             }
         })
     }
+}
+
+/// Ask `progress` once more whether the file a job made is kept. The jobs
+/// ask after their last frame and before the file has its name, so a phone
+/// that went to the background in the middle of a frame, where the GPU's
+/// work is refused without an error, has said so by now and no file is
+/// there. This is the same question once more for a shell that learns
+/// late: refused here, the file is removed and the job counts as stopped.
+/// A shell may be closed while it thinks about this one, with the file
+/// kept, so it is not the place a bad frame is caught.
+fn kept_if_allowed<E>(
+    made: Result<PathBuf, Option<E>>,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<PathBuf, Option<E>> {
+    let file = made?;
+    if progress(1.0) {
+        return Ok(file);
+    }
+    if let Err(error) = std::fs::remove_file(&file) {
+        cutlass_logger::error!("picks: {}: {error}", file.display());
+    }
+    Err(None)
 }
 
 /// Frees the GPU's kept buffers, saying how much went.
@@ -638,6 +754,130 @@ impl PhoneHost {
         }
     }
 
+    /// The mattes the movie draws with that the project lacks, each once,
+    /// with those of clips inside compound clips and templates, which have
+    /// no Remove BG panel of their own to make them from: a template used
+    /// with new media in a cut-out place, or one whose mattes did not come
+    /// with it.
+    fn uncut(&self) -> Vec<MatteAsk> {
+        let end = self.draft().duration.0.max(0);
+        let shown = TimeRange::new(0, end);
+        let mut asks: Vec<MatteAsk> = Vec::new();
+        for missing in cutlass_eval::missing_mattes(self.draft(), self.root(), Some(&shown)) {
+            if !missing.body && !asks.contains(&missing.ask) {
+                asks.push(missing.ask);
+            }
+        }
+        asks
+    }
+
+    /// Refuse an export while an object AI remove takes out, of a clip in a
+    /// compound clip or not, would go out in the picture: its fill was
+    /// stopped or failed, or its settings changed since.
+    pub(crate) fn refuse_unfilled(&self) -> Result<(), FfiError> {
+        let Some(missing) = self.unfilled().into_iter().next() else {
+            return Ok(());
+        };
+        cutlass_logger::warn!("export: {} is not filled", missing.segment_id);
+        Err(refused(if missing.ask.still {
+            UNFILLED
+        } else {
+            UNFILLED_VIDEO
+        }))
+    }
+
+    /// The fills AI remove draws the movie with that the project lacks.
+    fn unfilled(&self) -> Vec<Missing<RemoveAsk>> {
+        let shown = TimeRange::new(0, self.draft().duration.0.max(0));
+        cutlass_eval::missing_removed(self.draft(), self.root(), Some(&shown))
+    }
+
+    /// [`Self::unfilled`] for photos, each once: a video's is the
+    /// desktop's to make.
+    fn unfilled_photos(&self) -> Vec<RemoveAsk> {
+        let mut asks: Vec<RemoveAsk> = Vec::new();
+        for missing in self.unfilled() {
+            if missing.ask.still && !asks.contains(&missing.ask) {
+                asks.push(missing.ask);
+            }
+        }
+        asks
+    }
+
+    /// How many mattes and photo fills an export has to make first, and the
+    /// features whose models this phone lacks for them. With `for_export` a
+    /// compound open for editing is closed, as the export does; without,
+    /// as after a template's places are filled, it counts what is drawn
+    /// where the editor is.
+    ///
+    /// # Errors
+    ///
+    /// A compound that cannot be closed.
+    pub fn mattes_due(
+        &mut self,
+        home: &Home,
+        for_export: bool,
+    ) -> Result<PhoneMattesDue, FfiError> {
+        if for_export {
+            self.close_all_compounds()?;
+        }
+        let asks = self.uncut();
+        let mut needs: Vec<PhonePickFeature> = Vec::new();
+        for ask in &asks {
+            let feature = feature_of(ask);
+            if !needs.contains(&feature) && !all_ready(matte_models(ask), &home.models()) {
+                needs.push(feature);
+            }
+        }
+        let fills = self.unfilled_photos();
+        if !fills.is_empty() && !fill_ready(&home.models()) {
+            needs.push(PhonePickFeature::AiRemove);
+        }
+        Ok(PhoneMattesDue {
+            count: asks.len() + fills.len(),
+            needs,
+        })
+    }
+
+    /// The jobs making every matte and fill [`Self::mattes_due`] counts, for
+    /// the export to run before its frames; none when nothing is missing.
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::Refused`] when a model one needs is not on this phone,
+    /// or a compound cannot be closed.
+    pub fn sweeping_mattes(
+        &mut self,
+        home: &Home,
+        for_export: bool,
+    ) -> Result<Vec<PhonePickJob>, FfiError> {
+        if for_export {
+            self.close_all_compounds()?;
+        }
+        let asks = self.uncut();
+        if asks
+            .iter()
+            .any(|ask| !all_ready(matte_models(ask), &home.models()))
+        {
+            return Err(refused("the Remove BG model is not on this phone"));
+        }
+        let fills = self.unfilled_photos();
+        if !fills.is_empty() && !fill_ready(&home.models()) {
+            return Err(refused("the AI remove models are not on this phone"));
+        }
+        let mattes = asks.into_iter().map(Making::Matte);
+        Ok(mattes
+            .chain(fills.into_iter().map(Making::Removed))
+            .map(|making| PhonePickJob {
+                making,
+                root: self.root().to_path_buf(),
+                models: home.models(),
+                checks: home.gpu_checks(),
+                readers: self.preview.readers().clone(),
+            })
+            .collect())
+    }
+
     /// The job making clip `segment_id`'s matte when the project lacks it
     /// and its model is on this phone; `None` when there is nothing to
     /// make.
@@ -663,11 +903,7 @@ impl PhoneHost {
         if cutlass_eval::made_matte(self.root(), &ask).is_some() {
             return Ok(None);
         }
-        let models = match ask.matting.mode {
-            MattingMode::Auto => phone_auto(ask.still),
-            MattingMode::Custom => &[PickModel::Follow],
-        };
-        if !all_ready(models, &home.models()) {
+        if !all_ready(matte_models(&ask), &home.models()) {
             return Err(refused("the Remove BG model is not on this phone"));
         }
         Ok(Some(PhonePickJob {
@@ -883,7 +1119,13 @@ impl PhoneHost {
     /// [`FfiError::Refused`] for a locked clip.
     pub fn clear_removal(&mut self, home: &Home, segment_id: &SegmentId) -> Result<(), FfiError> {
         self.cuttable_clip(segment_id)?;
-        if self.removal_of(segment_id).is_some_and(|r| r.on) {
+        // Asked of the clip itself, not of [`Self::removal_of`], which
+        // answers for photos only: a video can carry one from a computer,
+        // and it has to come off here too.
+        let draft = self.draft();
+        let on = cutlass_picks::placed(draft, segment_id)
+            .is_some_and(|(segment, _)| segment_removal(draft, segment).is_some());
+        if on {
             self.put_removal(home, segment_id, None, Vec::new())?;
         }
         Ok(())

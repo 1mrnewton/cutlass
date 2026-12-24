@@ -1,9 +1,10 @@
+#if DEBUG
 import Foundation
 import os
 import SwiftUI
 
 /// Remove BG, AI remove and Tracking tried on the phone without a hand on
-/// it, in any build.
+/// it, for Debug builds only.
 ///
 /// Launched with `-cutlassPicks <steps>`, the app opens (or makes) the
 /// project "AI test picks", brings in `Documents/picks-clip.mp4` when it
@@ -421,3 +422,4 @@ enum PicksBench {
         say("track: follows \(String(describing: following))")
     }
 }
+#endif

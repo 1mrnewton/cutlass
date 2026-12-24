@@ -34,8 +34,10 @@ import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.random.Random
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.cutlass_ffi_bindings.EditorInterface
 import uniffi.cutlass_ffi_bindings.Lane
@@ -43,6 +45,7 @@ import uniffi.cutlass_ffi_bindings.Stage
 import uniffi.cutlass_ffi_bindings.createProject
 import uniffi.cutlass_ffi_bindings.listProjects
 import uniffi.cutlass_ffi_bindings.renameProject
+import uniffi.cutlass_ffi_bindings.timingWritten
 
 /**
  * Repeatable speed tests of the editor, for bench and debug builds only,
@@ -598,9 +601,14 @@ object Bench {
 
     private fun logLength(): Long = logFile.length()
 
-    /** One cheap call, so Rust writes out the stages recorded so far and starts a new window. */
+    /**
+     * One cheap call, so Rust writes out the stages recorded so far and starts a new window. A thread of Rust's own writes
+     * the lines, after the call is back: wait for them, so the log read next holds them all and none land in a later window.
+     */
     private suspend fun flush(model: EditorModel) {
         ask(model) { it.playheadUs() }
+        val written = withContext(Dispatchers.IO) { timingWritten(5000u) }
+        if (!written) say("WARNING Rust's timing lines were not all written; the rust lines that follow may miss stages")
     }
 
     private val timing = Regex("""timing (.+?): (\d+) times, median ([\d.]+) ms, p95 ([\d.]+) ms, longest ([\d.]+) ms, total (\d+) ms""")

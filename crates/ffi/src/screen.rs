@@ -25,6 +25,12 @@ pub trait Screen: Send {
     /// A screen may show it after this returns; a later draw into the same
     /// canvas then shows the later picture, which is the one wanted.
     fn show(&mut self, renderer: &Arc<Renderer>, canvas: &Arc<Canvas>) -> Result<(), RenderError>;
+
+    /// Whether the last picture given to [`Self::show`] never came onto the
+    /// view, so the view still shows the one before and wants it again.
+    fn missed(&self) -> bool {
+        false
+    }
 }
 
 /// The newest value waiting for a thread that takes them one at a time.
@@ -92,6 +98,7 @@ pub use view::{View, ViewScreen};
 /// and keeps the bytes, read back by the test, not by the preview.
 #[cfg(test)]
 pub(crate) mod kept {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     use cutlass_render::{Canvas, RenderError, Renderer};
@@ -102,6 +109,8 @@ pub(crate) mod kept {
         pub(crate) size: (u32, u32),
         /// Each picture shown, oldest first.
         pub(crate) shown: Arc<Mutex<Vec<Vec<u8>>>>,
+        /// Set by a test to say the view lost its last picture.
+        pub(crate) missed: Arc<AtomicBool>,
     }
 
     impl Kept {
@@ -110,6 +119,7 @@ pub(crate) mod kept {
             let screen = Self {
                 size: (width, height),
                 shown: Arc::clone(&shown),
+                missed: Arc::default(),
             };
             (screen, shown)
         }
@@ -138,7 +148,12 @@ pub(crate) mod kept {
             )?;
             let bytes = renderer.read(&target)?;
             self.shown.lock().unwrap().push(bytes);
+            self.missed.store(false, Ordering::SeqCst);
             Ok(())
+        }
+
+        fn missed(&self) -> bool {
+            self.missed.load(Ordering::SeqCst)
         }
     }
 }

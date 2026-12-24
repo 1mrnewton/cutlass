@@ -7,6 +7,9 @@
 //! queue, so tiles that scrolled out of view are dropped. While paused the
 //! worker stops between frames, so playback keeps the decoder to itself.
 //!
+//! Each ask names every tile the timeline shows, those stored already too,
+//! so storing one never drops another that is in view.
+//!
 //! Seeking costs far more than decoding on, so the worker takes the asks in
 //! runs: from the most wanted one it steps back to the earliest ask of that
 //! file within [`RUN_REACH`], then forward through every ask within reach of
@@ -33,6 +36,7 @@ use cutlass_model::{Micros, TimeRange};
 use cutlass_picture::{Picture, rgba_len};
 
 use crate::error::EngineError;
+use crate::kept::Kept;
 use crate::reader::{DecodedFrame, Media, ReaderFactory};
 use crate::source::decoded_picture;
 use cutlass_container::DisplayQuarter;
@@ -41,10 +45,11 @@ use cutlass_container::DisplayQuarter;
 /// A shorter picture keeps its own height.
 pub const THUMB_HEIGHT: u32 = 160;
 
-/// Thumbnails kept at once. The oldest is dropped past this.
+/// Thumbnails kept at once. Past this the oldest out of view is dropped,
+/// and tiles in view that do not fit are left without a picture.
 pub const MAX_THUMBS: usize = 1200;
 
-/// Bytes of thumbnails kept at once. The oldest is dropped past this.
+/// Bytes of thumbnails kept at once, held to as [`MAX_THUMBS`] is.
 pub const MAX_THUMB_BYTES: usize = 96 << 20;
 
 /// How far apart two asks of one file may be and still share a seek: the
@@ -121,12 +126,10 @@ struct Shared {
     wake: Condvar,
 }
 
-#[derive(Default)]
 struct State {
-    stored: HashMap<ThumbKey, Arc<Thumb>>,
+    stored: Kept<ThumbKey, Arc<Thumb>>,
     /// The times stored for each file, in order, for the nearest one.
     times: HashMap<PathBuf, BTreeSet<i64>>,
-    order: VecDeque<ThumbKey>,
     wanted: VecDeque<ThumbKey>,
     /// When each ask last failed.
     failed: HashMap<ThumbKey, Instant>,
@@ -134,8 +137,6 @@ struct State {
     decoding: Option<ThumbKey>,
     /// Each opened file's picture size, upright.
     shapes: HashMap<PathBuf, (u32, u32)>,
-    /// Bytes of the stored thumbnails.
-    bytes: usize,
     /// The last picture the worker made, where a run goes on from.
     last: Option<ThumbKey>,
     paused: bool,
@@ -187,7 +188,7 @@ impl Thumbnails {
         ready: impl Fn() + Send + 'static,
     ) -> Self {
         let shared = Arc::new(Shared {
-            state: Mutex::new(State::default()),
+            state: Mutex::new(State::holding(MAX_THUMBS, MAX_THUMB_BYTES)),
             wake: Condvar::new(),
         });
         let worker = {
@@ -258,20 +259,41 @@ impl Thumbnails {
             .cloned()
     }
 
-    /// Ask for `keys`, most wanted first. The asks replace the earlier ones.
-    /// A key already stored or being decoded is not asked again; one that
-    /// failed is asked again once [`RETRY_AFTER`] has passed.
+    /// Whether `key` was named by the last ask and has no room beside the
+    /// ones wanted more, so its thumbnail is not coming.
+    #[must_use]
+    pub fn left_out(&self, key: &ThumbKey) -> bool {
+        let state = self.shared.lock();
+        state.stored.left_out(key) && state.decoding.as_ref() != Some(key)
+    }
+
+    /// Whether the last try at `key` failed, so its thumbnail is not coming
+    /// until an ask after [`RETRY_AFTER`] tries it again. A shell that asks
+    /// again while a tile is on its way stops for this one.
+    #[must_use]
+    pub fn failed(&self, key: &ThumbKey) -> bool {
+        self.shared.lock().failed.contains_key(key)
+    }
+
+    /// Show the thumbnails of `keys`, every tile in view, most wanted first,
+    /// and make those that are missing. The asks replace the earlier ones. A
+    /// key already stored or being decoded is not made again; one that
+    /// failed is once [`RETRY_AFTER`] has passed. A key named here stays
+    /// while those before it leave it room.
     pub fn want(&self, keys: impl IntoIterator<Item = ThumbKey>) {
         let now = Instant::now();
         let mut state = self.shared.lock();
         state
             .failed
             .retain(|_, when| now.duration_since(*when) < RETRY_AFTER);
+        let view: Vec<ThumbKey> = keys.into_iter().collect();
+        state.stored.look(view.clone());
         let mut seen = HashSet::new();
-        let wanted: VecDeque<ThumbKey> = keys
+        let wanted: VecDeque<ThumbKey> = view
             .into_iter()
             .filter(|key| {
-                !state.stored.contains_key(key)
+                state.stored.get(key).is_none()
+                    && !state.stored.left_out(key)
                     && !state.failed.contains_key(key)
                     && state.decoding.as_ref() != Some(key)
             })
@@ -349,7 +371,7 @@ fn work(
                 if !held.paused
                     && let Some(key) = next_ask(&mut held.wanted, held.last.as_ref())
                 {
-                    if held.stored.contains_key(&key) {
+                    if held.stored.get(&key).is_some() {
                         continue;
                     }
                     held.decoding = Some(key.clone());
@@ -436,34 +458,39 @@ fn rest(drawer: Option<&(dyn ThumbDrawer + 'static)>, drew: &mut Option<Instant>
 }
 
 impl State {
-    /// Keep `thumb` as the newest, dropping the oldest past [`MAX_THUMBS`]
-    /// or [`MAX_THUMB_BYTES`]. A key stored again moves to the newest, so
-    /// the order names each stored key once.
-    fn store(&mut self, key: ThumbKey, thumb: Thumb) {
-        self.bytes = self.bytes.saturating_add(thumb.rgba.len());
-        if let Some(old) = self.stored.insert(key.clone(), Arc::new(thumb)) {
-            self.bytes = self.bytes.saturating_sub(old.rgba.len());
-            self.order.retain(|kept| kept != &key);
+    fn holding(count: usize, bytes: usize) -> Self {
+        Self {
+            stored: Kept::new(count, bytes),
+            times: HashMap::new(),
+            wanted: VecDeque::new(),
+            failed: HashMap::new(),
+            decoding: None,
+            shapes: HashMap::new(),
+            last: None,
+            paused: false,
+            let_go: false,
+            closed: false,
         }
+    }
+
+    /// Keep `thumb` as the newest, and ask no more for tiles the store has
+    /// no room for beside those wanted more.
+    fn store(&mut self, key: ThumbKey, thumb: Thumb) {
         self.times
             .entry(key.path.clone())
             .or_default()
             .insert(key.time.0);
-        self.order.push_back(key);
-        while self.order.len() > MAX_THUMBS || self.bytes > MAX_THUMB_BYTES {
-            let Some(oldest) = self.order.pop_front() else {
-                break;
-            };
-            if let Some(old) = self.stored.remove(&oldest) {
-                self.bytes = self.bytes.saturating_sub(old.rgba.len());
-            }
-            if let Some(times) = self.times.get_mut(&oldest.path) {
-                times.remove(&oldest.time.0);
+        let bytes = thumb.rgba.len();
+        for gone in self.stored.store(key, Arc::new(thumb), bytes) {
+            if let Some(times) = self.times.get_mut(&gone.path) {
+                times.remove(&gone.time.0);
                 if times.is_empty() {
-                    self.times.remove(&oldest.path);
+                    self.times.remove(&gone.path);
                 }
             }
         }
+        let Self { stored, wanted, .. } = self;
+        wanted.retain(|key| !stored.left_out(key));
     }
 }
 
@@ -1049,8 +1076,11 @@ mod tests {
             Thumbnails::start_with(ReaderFactory::default(), Some(Box::new(cache)), move || {
                 *count.lock().unwrap() += 1;
             });
-        thumbnails.want(asks.clone());
-        settle(&thumbnails, &answered, asks.len());
+        // Asked for in turn, as a timeline scrolled along them does.
+        for (at, asks) in asks.chunks(60).enumerate() {
+            thumbnails.want(asks.to_vec());
+            settle(&thumbnails, &answered, (at + 1) * 60);
+        }
         let stored = asks
             .iter()
             .filter(|ask| thumbnails.get(ask).is_some())
@@ -1063,8 +1093,42 @@ mod tests {
         assert!(
             times
                 .iter()
-                .all(|time| state.stored.contains_key(&key("/a.mp4", *time)))
+                .all(|time| state.stored.get(&key("/a.mp4", *time)).is_some())
         );
+    }
+
+    #[test]
+    fn tiles_in_view_past_the_room_are_left_out_and_not_made_in_turns() {
+        // Each thumbnail is a megabyte: 96 of the 150 in view fit.
+        let mut cache = Kept::default();
+        let loads = Arc::clone(&cache.loads);
+        let asks: Vec<ThumbKey> = (0..150)
+            .map(|index| key("/a.mp4", index * 1_000_000))
+            .collect();
+        for ask in &asks {
+            cache.thumbs.insert(ask.clone(), gray(7, 512, 512));
+        }
+        let thumbnails =
+            Thumbnails::start_with(ReaderFactory::default(), Some(Box::new(cache)), || {});
+        // Asked four times a second, as a phone does while a tile waits.
+        let poll = || {
+            let until = Instant::now() + Duration::from_secs(30);
+            loop {
+                thumbnails.want(asks.clone());
+                let settled =
+                    |ask: &ThumbKey| thumbnails.get(ask).is_some() || thumbnails.left_out(ask);
+                if asks.iter().all(settled) {
+                    return loads.lock().unwrap().len();
+                }
+                assert!(Instant::now() < until, "the tiles never settle");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let made = poll();
+        assert!((96..=97).contains(&made), "{made} were made");
+        assert!(asks[..96].iter().all(|ask| thumbnails.get(ask).is_some()));
+        // Shown on, nothing more is made.
+        assert_eq!(poll(), made);
     }
 
     #[test]
@@ -1231,9 +1295,8 @@ mod tests {
         state.store(busy.clone(), gray(1, 2, 2));
         state.store(key("/a.mp4", 2_000_000), gray(2, 2, 2));
         state.store(busy.clone(), gray(3, 2, 2));
-        assert_eq!(state.order.len(), 2);
-        assert_eq!(state.order.back(), Some(&busy));
-        assert_eq!(state.bytes, 2 * 16);
+        assert_eq!(state.stored.keys(), [key("/a.mp4", 2_000_000), busy]);
+        assert_eq!(state.stored.bytes(), 2 * 16);
     }
 
     #[test]
@@ -1275,8 +1338,19 @@ mod tests {
             .recv_timeout(Duration::from_secs(5))
             .expect("the worker answered");
         assert!(thumbs.get(&key).is_none());
-        thumbs.want([key]);
+        // It says so, and that it is not left out for want of room.
+        assert!(thumbs.failed(&key) && !thumbs.left_out(&key));
+        thumbs.want([key.clone()]);
         assert_eq!(thumbs.pending(), 0);
+        assert!(thumbs.failed(&key));
+        // Asked for again after the wait, it is on its way once more.
+        thumbs.set_paused(true);
+        let long_ago = Instant::now()
+            .checked_sub(RETRY_AFTER + Duration::from_secs(1))
+            .expect("clock");
+        thumbs.shared.lock().failed.insert(key.clone(), long_ago);
+        thumbs.want([key.clone()]);
+        assert!(!thumbs.failed(&key));
     }
 
     #[test]

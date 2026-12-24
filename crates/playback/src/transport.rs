@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use cutlass_eval::{Heard, ReaderFactory};
 use cutlass_model::{Draft, Micros};
 
-use crate::apple::{AudioGap, AudioHost, AudioOutput, RATE};
+use crate::apple::{AudioGap, AudioHost, AudioOutput, RATE, StreamClock};
 use crate::master::PlayMastering;
 use crate::mixer::{MixJob, Mixer};
 use crate::preview::{PLAY_FRAMES, PreviewMix, preview_frames, queue_mix_peak};
@@ -24,7 +24,8 @@ const AUDIO_SNAP: i64 = 60_000;
 /// buffer-sized clock steps do not reach the picture.
 const AUDIO_PULL: i64 = 16;
 /// How long the playhead waits for the device to play the first frame before
-/// it gives up on the audio clock and follows the wall.
+/// it gives up on the audio clock and follows the wall, and how long a device
+/// that played may leave queued sound untaken before it counts as stopped.
 const DEAF_GRACE: i64 = 300_000;
 /// How long a desktop output runs on after the last sound. Starting it again
 /// takes a frame or two, so a pause and play or a scrub finds it running.
@@ -38,6 +39,9 @@ const OVERRUN: Duration = Duration::from_secs(2);
 /// How soon the window looks again at a stream nobody ticks, at the least
 /// and at the most.
 const LOOK: (Duration, Duration) = (Duration::from_millis(50), Duration::from_secs(1));
+/// The most one tick adds to that wait, so one late tick, as after the app
+/// was suspended, does not take a running device for a stopped one.
+const DEAF_STEP: i64 = 50_000;
 
 /// What is playing: the draft at one revision, the folder its media paths
 /// resolve against, and the readers that open them.
@@ -86,9 +90,17 @@ struct Stream {
     began: Instant,
     /// When a playhead last followed it, if one ever did.
     ticked: Option<Instant>,
+    /// The device's played count at the last tick, and how long it has
+    /// stood there with sound queued.
+    taken: (u64, i64),
+    /// The device played and then stopped, as when a call takes the sound:
+    /// the wall moves the playhead until it takes sound again.
+    stopped: bool,
 }
 
 impl Stream {
+    /// A stream from `start` to `end` on a device that has played `played`
+    /// frames.
     fn new(start: Micros, end: Micros, played: u64) -> Self {
         Self {
             start,
@@ -99,6 +111,8 @@ impl Stream {
             end,
             began: Instant::now(),
             ticked: None,
+            taken: (played, 0),
+            stopped: false,
         }
     }
 
@@ -355,7 +369,7 @@ impl Transport {
     /// Queue `frames` of the mix at `at`, for a scrub or a host with no
     /// stream.
     pub fn queue(&mut self, program: Program<'_>, at: Micros, frames: u32) {
-        if self.resting {
+        if self.resting || self.output.lost() {
             self.wake();
         }
         self.quiet = Some(Instant::now());
@@ -382,7 +396,10 @@ impl Transport {
     /// timeline stops at zero. A draft changed while playing goes on in the
     /// same stream, so a drag that makes an edit a frame neither stops the
     /// sound nor holds the playhead; see [`Mixer::follow`]. An edit that
-    /// [`Self::adopt`] took on leaves the mix as it is.
+    /// [`Self::adopt`] took on leaves the mix as it is. A device that closed
+    /// its stream gets a new one, on the output the sound moved to. A device
+    /// that stops leaves the playhead to the wall, and gets the stream anew
+    /// from the playhead once it plays again, so sound and picture meet.
     pub fn tick(
         &mut self,
         program: Program<'_>,
@@ -403,6 +420,11 @@ impl Transport {
                 playhead,
                 playing: true,
             };
+        }
+        // A closed stream plays nothing more: its count of heard frames stands
+        // still, and would hold the playhead there for good.
+        if self.stream.is_some() && self.output.lost() {
+            self.start(program, playhead, end);
         }
         if let Some(stream) = &mut self.stream {
             stream.ticked = Some(Instant::now());
@@ -437,7 +459,7 @@ impl Transport {
                 let deaf = self.stream.is_some_and(|stream| stream.deaf)
                     && self.mix_revision() != Some(program.revision);
                 let follows = |mixer: &Mixer| mixer.follow(&program, end);
-                if deaf || !self.mixer.as_ref().is_some_and(follows) {
+                if deaf || self.plays_again() || !self.mixer.as_ref().is_some_and(follows) {
                     self.start(program, playhead, end);
                 } else if let Some(stream) = &mut self.stream {
                     // An edit may have moved the end the mixer plays to.
@@ -491,18 +513,51 @@ impl Transport {
     /// The playhead the heard audio gives, or `None` to follow the wall.
     fn streamed_playhead(&mut self, wall: i64, elapsed: i64) -> Option<i64> {
         let heard_frames = self.heard_frames()?;
-        self.stream.as_mut()?.playhead(heard_frames, wall, elapsed)
+        let clock = self.output.clock()?;
+        let stream = self.stream.as_mut()?;
+        stream.watch(clock, elapsed);
+        stream.playhead(heard_frames, wall, elapsed)
+    }
+
+    /// Whether a device that stopped mid-stream takes sound again.
+    fn plays_again(&self) -> bool {
+        let (Some(stream), Some(clock)) = (self.stream, self.output.clock()) else {
+            return false;
+        };
+        stream.plays_again(clock)
     }
 }
 
 impl Stream {
+    /// Notice a device that played and then stopped asking for sound: its
+    /// count stands still though sound is queued. A count that stands still
+    /// with nothing queued is the mixer being late, and the playhead waits
+    /// for it as before.
+    fn watch(&mut self, clock: StreamClock, elapsed: i64) {
+        if self.stopped {
+            return;
+        }
+        if !self.heard || clock.played != self.taken.0 || clock.buffered == 0 {
+            self.taken = (clock.played, 0);
+            return;
+        }
+        self.taken.1 = self.taken.1.saturating_add(elapsed.min(DEAF_STEP));
+        self.stopped = self.taken.1 > DEAF_GRACE;
+    }
+
+    /// Whether the device stopped and has taken sound since.
+    fn plays_again(self, clock: StreamClock) -> bool {
+        self.stopped && clock.played != self.taken.0
+    }
+
     /// The playhead once the device has played `heard_frames`: held at the
     /// start until the first frame is heard, on it then, and leaning toward
     /// it after. `None` once the device has played nothing for
-    /// [`DEAF_GRACE`], as when another app holds the audio, so the wall
-    /// moves the playhead instead of a picture frozen at the start.
+    /// [`DEAF_GRACE`], as when another app holds the audio, or has stopped
+    /// after playing, so the wall moves the playhead instead of a frozen
+    /// picture.
     fn playhead(&mut self, heard_frames: u64, wall: i64, elapsed: i64) -> Option<i64> {
-        if self.deaf {
+        if self.deaf || self.stopped {
             return None;
         }
         let heard = self.time_at(heard_frames).0;
@@ -579,7 +634,7 @@ mod tests {
         LINGER, LOOK, OVERRUN, Program, Sound, Stream, Ticked, Transport, UNTENDED, follow_audio,
         sound_for,
     };
-    use crate::apple::AudioHost;
+    use crate::apple::{AudioHost, StreamClock};
     use crate::color_session;
 
     #[test]
@@ -628,6 +683,75 @@ mod tests {
         assert_eq!(stream.playhead(480, 32_000, 16_000), Some(10_000));
         assert!(stream.heard && !stream.deaf);
         assert_eq!(stream.playhead(960, 26_000, 16_000), Some(25_625));
+    }
+
+    /// One screen frame.
+    const FRAME: i64 = 16_667;
+
+    fn clock(played: u64, buffered: usize) -> StreamClock {
+        StreamClock {
+            played,
+            since: None,
+            buffer: 512,
+            buffered,
+            latency: 0,
+        }
+    }
+
+    /// Tick `stream` once and move `playhead` as the transport does.
+    fn step(stream: &mut Stream, clock: StreamClock, playhead: &mut i64) {
+        let wall = *playhead + FRAME;
+        stream.watch(clock, FRAME);
+        *playhead = stream
+            .playhead(clock.heard(), wall, FRAME)
+            .map_or(wall, |next| next.max(*playhead));
+    }
+
+    /// A call took the sound two seconds in: the playhead stood at the last
+    /// heard frame for ever, with play still on.
+    #[test]
+    fn a_device_that_stops_hands_the_playhead_to_the_wall_until_it_plays_again() {
+        let mut stream = Stream::new(Micros(0), Micros(i64::MAX), 0);
+        let mut playhead = 0;
+        // Two seconds of sound, 800 frames taken each tick.
+        for tick in 1..=120 {
+            step(&mut stream, clock(tick * 800, 6_144), &mut playhead);
+        }
+        assert!((playhead - 2_000_000).abs() < 20_000, "{playhead}");
+        // The device stops with sound queued. The playhead waits a moment,
+        // then goes on at the wall's pace.
+        let stood = clock(96_000, 6_144);
+        for _ in 0..60 {
+            step(&mut stream, stood, &mut playhead);
+        }
+        assert!(playhead > 2_600_000, "stuck at {playhead}");
+        assert!(!stream.plays_again(stood));
+        let before = playhead;
+        step(&mut stream, stood, &mut playhead);
+        assert_eq!(playhead, before + FRAME);
+        // It takes sound again: the transport starts a stream from here.
+        assert!(stream.plays_again(clock(96_512, 5_632)));
+    }
+
+    #[test]
+    fn a_late_mixer_or_one_late_tick_is_not_a_stopped_device() {
+        let mut stream = Stream::new(Micros(0), Micros(i64::MAX), 0);
+        let mut playhead = 0;
+        for tick in 1..=60 {
+            step(&mut stream, clock(tick * 800, 6_144), &mut playhead);
+        }
+        // Nothing queued: the picture waits for the sound, however long.
+        for _ in 0..60 {
+            step(&mut stream, clock(48_000, 0), &mut playhead);
+        }
+        assert!(!stream.stopped);
+        assert!(playhead < 1_100_000, "ran ahead to {playhead}");
+        // The mixer is back, and a tick comes ten seconds late.
+        step(&mut stream, clock(48_000, 6_144), &mut playhead);
+        stream.watch(clock(48_000, 6_144), 10_000_000);
+        assert!(!stream.stopped);
+        step(&mut stream, clock(48_800, 5_344), &mut playhead);
+        assert!(!stream.stopped && !stream.plays_again(clock(49_600, 6_144)));
     }
 
     fn program<'a>(
@@ -693,6 +817,56 @@ mod tests {
             false,
         );
         assert!(transport.resting, "play that ends lets the output rest");
+    }
+
+    #[test]
+    fn a_lost_output_is_opened_again_for_the_next_sound() {
+        let session = color_session(1_000_000, 1_000_000);
+        let readers = ReaderFactory::default();
+        let mut transport = Transport::new();
+        transport.queue(program(&session, &readers), Micros(0), 480);
+        transport.output.lose();
+        transport.queue(program(&session, &readers), Micros(0), 480);
+        assert!(!transport.output().lost(), "a scrub stays silent");
+        transport.output.lose();
+        transport.start(program(&session, &readers), Micros(0), Micros(1_000_000));
+        assert!(!transport.output().lost(), "play stays silent");
+    }
+
+    /// Tick at the screen's pace from `playhead`, `times` times.
+    fn run(transport: &mut Transport, program: Program<'_>, playhead: Micros, times: u32) -> i64 {
+        let mut playhead = playhead;
+        let mut last = std::time::Instant::now();
+        for _ in 0..times {
+            std::thread::sleep(std::time::Duration::from_micros(16_667));
+            let now = std::time::Instant::now();
+            let elapsed = i64::try_from(now.duration_since(last).as_micros()).unwrap_or(0);
+            last = now;
+            playhead = transport
+                .tick(program, playhead, elapsed, Micros(9_000_000), false)
+                .playhead;
+        }
+        playhead.0
+    }
+
+    #[test]
+    #[ignore = "needs an audio output device"]
+    fn a_device_lost_while_playing_is_opened_again_and_play_goes_on() {
+        let session = color_session(9_000_000, 9_000_000);
+        let readers = ReaderFactory::default();
+        let program = program(&session, &readers);
+        let mut transport = Transport::new();
+        transport.open(AudioHost::current());
+        if transport.output().clock().is_none() {
+            return;
+        }
+        transport.start(program, Micros(0), Micros(9_000_000));
+        let before = run(&mut transport, program, Micros(0), 60);
+        assert!(before > 300_000, "playback moved to {before}");
+        transport.output.lose();
+        let after = run(&mut transport, program, Micros(before), 60);
+        assert!(after > before + 300_000, "play stood still at {after}");
+        assert!(transport.is_streaming(), "the sound came back");
     }
 
     #[test]

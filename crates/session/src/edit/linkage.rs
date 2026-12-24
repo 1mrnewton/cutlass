@@ -1003,6 +1003,52 @@ mod tests {
         assert_eq!(row(&session, &over), moved);
     }
 
+    /// An edit holds every clip against where it lay. Its cost may grow
+    /// with the project and not with its square: with a search for each
+    /// clip that did not move, or for each blend, this takes many times
+    /// the bound in a debug build.
+    #[test]
+    fn an_edit_in_a_very_long_project_looks_for_no_clip_that_did_not_move() {
+        let mut draft = crate::edit::test_draft("D");
+        draft.config.maintrack_adsorb = true;
+        for index in 0..40_000_i64 {
+            let blend = MaterialId::new(format!("blend{index}"));
+            draft
+                .materials
+                .transitions
+                .push(cutlass_model::MaterialTransition {
+                    id: blend.clone(),
+                    duration: Micros(500_000),
+                    ..Default::default()
+                });
+            let mut clip = Segment::new(
+                format!("clip{index}"),
+                "media",
+                TimeRange::new(index * 2_000_000, 2_000_000),
+            );
+            clip.extra_material_refs.push(blend);
+            draft.tracks[0].segments.push(clip);
+        }
+        let request = [Request::SetVolume {
+            segment_id: "clip20000".into(),
+            volume: 0.5,
+        }];
+        let settings = cutlass_model::LinkageSettings::default();
+        let quickest = (0..3)
+            .map(|_| {
+                let mut draft = draft.clone();
+                let started = std::time::Instant::now();
+                crate::edit::apply_all(&mut draft, &request, &settings).unwrap();
+                let took = started.elapsed();
+                assert_eq!(draft.tracks[0].segments[20_000].volume, 0.5);
+                assert_eq!(draft.materials.transitions.len(), 40_000);
+                took
+            })
+            .min()
+            .unwrap();
+        assert!(quickest < std::time::Duration::from_secs(2), "{quickest:?}");
+    }
+
     #[test]
     fn unlink_drops_the_pairs_of_an_owner_or_a_dependent_and_refuses_a_lone_clip() {
         let (mut session, main, over) = open();

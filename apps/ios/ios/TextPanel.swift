@@ -84,21 +84,7 @@ struct TextPanel: View {
                 ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
-            switch tab {
-            case .fonts: fonts
-            case .styles, .effects, .bubble:
-                if let typed {
-                    switch tab {
-                    case .effects: TextCatalogPage(model: model, clip: typed, catalog: .effects)
-                    case .bubble: TextCatalogPage(model: model, clip: typed, catalog: .bubbles)
-                    default: StylesTab(model: model, clip: typed)
-                    }
-                } else {
-                    Text("Type some words to style them.")
-                        .font(.footnote)
-                        .foregroundStyle(.white.opacity(0.6))
-                }
-            }
+            page.modifier(ScrollsBeside())
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 16)
@@ -139,6 +125,26 @@ struct TextPanel: View {
         .onChange(of: marked) { _, _ in read() }
         .onChange(of: typing) { _, _ in read() }
         .onChange(of: model.edits) { _, _ in read() }
+    }
+
+    /// What the chosen tab shows.
+    @ViewBuilder
+    private var page: some View {
+        switch tab {
+        case .fonts: fonts
+        case .styles, .effects, .bubble:
+            if let typed {
+                switch tab {
+                case .effects: TextCatalogPage(model: model, clip: typed, catalog: .effects)
+                case .bubble: TextCatalogPage(model: model, clip: typed, catalog: .bubbles)
+                default: StylesTab(model: model, clip: typed)
+                }
+            } else {
+                Text("Type some words to style them.")
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.6))
+            }
+        }
     }
 
     /// The letters the buttons act on. The field keeps its selection after
@@ -378,12 +384,15 @@ private struct StylesTab: View {
             if part == .presets {
                 TextPresetRow(model: model, clip: clip)
                     .frame(height: 84 + 44, alignment: .top)
+                    .sliderRoom(2, more: 44)
             } else if let style {
                 if part == .format { format(style) } else { swatches(style) }
                 // Room for two sliders on every part, so the panel and the
-                // preview above it keep their size.
+                // preview above it keep their size. With large text two take
+                // more, and the second lay under the panel's edge.
                 VStack(spacing: 6) { sliders(style) }
-                    .frame(height: 84, alignment: .top)
+                    .frame(minHeight: 84, alignment: .top)
+                    .sliderRoom(2)
             }
         }
         .onAppear(perform: read)
@@ -657,13 +666,7 @@ struct StyleSlider: View {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
-            Text(label)
-                .font(.footnote)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .foregroundStyle(.white.opacity(0.75))
-                .frame(width: 72, alignment: .leading)
+        SliderRow(label, width: 72, color: .white.opacity(0.75)) {
             Slider(
                 value: Binding(
                     get: { value },
@@ -676,10 +679,11 @@ struct StyleSlider: View {
             .tint(Palette.accent)
             .accessibilityLabel(label)
             .accessibilityValue(shown(value))
+        } end: {
             Text(shown(value))
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.white.opacity(0.6))
-                .frame(width: 36, alignment: .trailing)
+                .frame(minWidth: 36, alignment: .trailing)
         }
         .onChange(of: current) { _, current in
             if !dragging { value = min(max(current, range.lowerBound), range.upperBound) }

@@ -3,6 +3,7 @@
 //! Rows follow the editor's lanes: file order, an empty ordinary track left
 //! out, and main kept when it is empty. A split keeps a frame on each side.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use cutlass_editor::{
@@ -53,7 +54,11 @@ pub struct PhoneLane {
 /// The rows of `draft`, top first.
 #[must_use]
 pub fn phone_lanes(draft: &Draft) -> Vec<PhoneLane> {
-    let beats = cutlass_model::visible_beats(draft);
+    let mut beats: HashMap<SegmentId, Vec<Micros>> = HashMap::new();
+    for beat in cutlass_model::visible_beats(draft) {
+        beats.entry(beat.segment_id).or_default().push(beat.time);
+    }
+    let materials = draft.materials.by_id();
     lanes(draft)
         .into_iter()
         .filter_map(|lane| {
@@ -72,16 +77,16 @@ pub fn phone_lanes(draft: &Draft) -> Vec<PhoneLane> {
                     .iter()
                     .map(|segment| PhoneClip {
                         id: segment.id.clone(),
-                        name: clip_name(draft, segment),
+                        name: name_with(
+                            draft,
+                            segment,
+                            materials.get(segment.material_id.as_str()).copied(),
+                        ),
                         start: segment.target.start,
                         duration: segment.target.duration,
                         volume: segment.volume,
                         speed: segment.speed,
-                        beats: beats
-                            .iter()
-                            .filter(|beat| beat.segment_id == segment.id)
-                            .map(|beat| beat.time)
-                            .collect(),
+                        beats: beats.get(&segment.id).cloned().unwrap_or_default(),
                     })
                     .collect(),
             })
@@ -90,13 +95,19 @@ pub fn phone_lanes(draft: &Draft) -> Vec<PhoneLane> {
 }
 
 pub(crate) fn clip_name(draft: &Draft, segment: &Segment) -> String {
+    let material = draft.materials.get(segment.material_id.as_str());
+    name_with(draft, segment, material)
+}
+
+/// The name of `segment`, which shows `material`.
+fn name_with(draft: &Draft, segment: &Segment, material: Option<MaterialRef<'_>>) -> String {
     let file = |path: &str| {
         Path::new(path).file_name().map_or_else(
             || path.to_owned(),
             |name| name.to_string_lossy().into_owned(),
         )
     };
-    match draft.materials.get(segment.material_id.as_str()) {
+    match material {
         // A sticker from the shelf shows its own name, not its file's.
         Some(MaterialRef::Video(video)) if !video.path.is_empty() => {
             if let Some(name) = cutlass_stickers::own_name_of_stored(&video.path) {

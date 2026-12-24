@@ -9,12 +9,14 @@
 //! attenuation limit mixes some of the sound as it was back in, so noise
 //! is turned down by at most that much.
 //!
-//! [`clean`] is the voice tools' sound, any rate and any channels:
+//! [`clean`] is the voice tools' sound, any rate and any channels, and
+//! [`clean_through`] the same for a sound too long to hold, a piece at a
+//! time:
 //!
 //! - [`Clean::ReduceNoise`]: the network at full strength. Hum, hiss and
 //!   the room's noise go; the voice stays.
 //! - [`Clean::EnhanceVoice`]: noise turned down by at most `intensity`
-//!   × 0.3 dB (30 dB at 100), then [`voice_polish`]: rumble below 80 Hz
+//!   × 0.3 dB (30 dB at 100), then a polish: rumble below 80 Hz
 //!   cut, the boxy low mids around 300 Hz lowered, presence around
 //!   3.5 kHz lifted, and the level evened by a gentle compressor, each by
 //!   `intensity`, the loudness kept as it was.
@@ -30,15 +32,16 @@ mod tests;
 
 use std::fmt;
 
-use cutlass_codec::access::{ChannelLayout, Pcm};
 use cutlass_ml::MlError;
 use cutlass_ml::weights::Weights;
 
 use frames::{BANDS, BINS, Bin, DF_BINS, FFT, Features, HOP, Stft, bin_bands};
 use net::{Network, ORDER};
+use polish::{Loudness, Polish};
+
+use crate::resample::Resampler;
 
 pub use frames::RATE;
-pub use polish::voice_polish;
 
 /// The file the app keeps the model in: the author's checkpoint's tensors,
 /// as safetensors.
@@ -198,93 +201,10 @@ impl Denoiser {
         chunk: usize,
         done: &mut dyn FnMut(f32) -> bool,
     ) -> Result<Vec<f32>, VoiceError> {
-        if samples.is_empty() {
-            return Ok(Vec::new());
-        }
-        // The author pads the sound with one transform of silence, so the
-        // last of it comes out, then drops the first half transform.
-        let frames = (samples.len() + FFT) / HOP;
-        let keep = limit_db
-            .filter(|limit| limit.abs() > 0.0)
-            .map_or(0.0, |limit| 10_f32.powf(-limit.abs() / 20.0));
-        let mut stft = Stft::new();
-        let mut features = Features::new();
-        let mut state = self.network.state();
-        // Every frame's spectrum and features, made as they are needed and
-        // dropped once no frame looks back on them.
-        let mut spectra: Vec<[Bin; BINS]> = Vec::new();
-        let mut bands: Vec<f32> = Vec::new();
-        let mut low: Vec<f32> = Vec::new();
-        let mut first = 0_usize;
-        let mut made = 0_usize;
-        let mut out = Vec::with_capacity(frames * HOP);
-        let mut input = [0.0_f32; HOP];
-        let mut sound = [0.0_f32; HOP];
-        let chunk = chunk.max(1);
-        let mut start = 0;
-        while start < frames {
-            let end = (start + chunk).min(frames);
-            // Frames up to `end + LOOKAHEAD` exist before this chunk runs.
-            while made < (end + LOOKAHEAD).min(frames) {
-                for (index, slot) in input.iter_mut().enumerate() {
-                    *slot = samples.get(made * HOP + index).copied().unwrap_or(0.0);
-                }
-                let mut spectrum = [Bin::default(); BINS];
-                stft.analyse(&input, &mut spectrum);
-                let mut b = [0.0; BANDS];
-                let mut l = [0.0; 2 * DF_BINS];
-                features.push(&spectrum, &mut b, &mut l);
-                spectra.push(spectrum);
-                bands.extend_from_slice(&b);
-                low.extend_from_slice(&l);
-                made += 1;
-            }
-            // The network answers for frame t from the features of t + 2;
-            // past the end they are zero.
-            let rows = end - start;
-            let mut b_in = vec![0.0; rows * BANDS];
-            let mut l_in = vec![0.0; rows * 2 * DF_BINS];
-            for row in 0..rows {
-                let frame = start + row + LOOKAHEAD;
-                if frame < frames {
-                    let at = frame - first;
-                    b_in[row * BANDS..(row + 1) * BANDS]
-                        .copy_from_slice(&bands[at * BANDS..(at + 1) * BANDS]);
-                    l_in[row * 2 * DF_BINS..(row + 1) * 2 * DF_BINS]
-                        .copy_from_slice(&low[at * 2 * DF_BINS..(at + 1) * 2 * DF_BINS]);
-                }
-            }
-            let answer = self.network.forward(&mut state, &b_in, &l_in, rows)?;
-            for row in 0..rows {
-                let t = start + row;
-                let mut enhanced = self.enhance_frame(&spectra, first, t, frames, &answer, row);
-                if keep > 0.0 {
-                    let noisy = &spectra[t - first];
-                    for (bin, noisy) in enhanced.iter_mut().zip(noisy) {
-                        *bin = noisy * keep + *bin * (1.0 - keep);
-                    }
-                }
-                stft.synthesise(&enhanced, &mut sound);
-                out.extend_from_slice(&sound);
-            }
-            // Keep the frames the next chunk's filter looks back on.
-            let drop = end
-                .saturating_sub(ORDER - 1 - LOOKAHEAD)
-                .saturating_sub(first);
-            spectra.drain(..drop);
-            bands.drain(..drop * BANDS);
-            low.drain(..drop * 2 * DF_BINS);
-            first += drop;
-            start = end;
-            if !done(start as f32 / frames as f32) {
-                return Err(VoiceError::Stopped);
-            }
-        }
-        let delay = FFT - HOP;
-        Ok(out
-            .get(delay..delay + samples.len())
-            .map(<[f32]>::to_vec)
-            .unwrap_or_default())
+        let mut out = Vec::with_capacity(samples.len());
+        let mut pass = Denoising::new(self, samples.len(), limit_db, chunk);
+        pass.push(self, samples, &mut out, done)?;
+        Ok(out)
     }
 
     /// Frame `t`: every bin masked by its band's gain, then the low bins
@@ -326,9 +246,466 @@ impl Denoiser {
     }
 }
 
+/// One channel at 48 kHz on its way through the network, a piece at a time.
+/// It holds the sound of one chunk and the frames the next looks back on.
+struct Denoising {
+    /// The channel's samples in all.
+    samples: usize,
+    /// Its frames, with the author's padding: one transform of silence, so
+    /// the last of the sound comes out. The first half transform is dropped.
+    frames: usize,
+    chunk: usize,
+    /// How much of the sound as it was stays, for a limit.
+    keep: f32,
+    stft: Stft,
+    features: Features,
+    state: net::State,
+    /// Samples taken, and the last of them, not yet in a frame.
+    taken: usize,
+    waiting: Vec<f32>,
+    /// Every frame's spectrum and features from frame `first` on, made as
+    /// they are needed and dropped once no frame looks back on them.
+    spectra: Vec<[Bin; BINS]>,
+    bands: Vec<f32>,
+    low: Vec<f32>,
+    first: usize,
+    made: usize,
+    /// The frames the network has answered for.
+    start: usize,
+}
+
+impl Denoising {
+    fn new(denoiser: &Denoiser, samples: usize, limit_db: Option<f32>, chunk: usize) -> Self {
+        Self {
+            samples,
+            frames: if samples == 0 {
+                0
+            } else {
+                (samples + FFT) / HOP
+            },
+            chunk: chunk.max(1),
+            keep: limit_db
+                .filter(|limit| limit.abs() > 0.0)
+                .map_or(0.0, |limit| 10_f32.powf(-limit.abs() / 20.0)),
+            stft: Stft::new(),
+            features: Features::new(),
+            state: denoiser.network.state(),
+            taken: 0,
+            waiting: Vec::new(),
+            spectra: Vec::new(),
+            bands: Vec::new(),
+            low: Vec::new(),
+            first: 0,
+            made: 0,
+            start: 0,
+        }
+    }
+
+    /// The share of the channel that is through.
+    fn share(&self) -> f32 {
+        self.start as f32 / self.frames.max(1) as f32
+    }
+
+    /// Take the channel's next `samples` and add to `out` the sound of
+    /// every chunk they finish. `done` hears [`Self::share`] after each.
+    fn push(
+        &mut self,
+        denoiser: &Denoiser,
+        samples: &[f32],
+        out: &mut Vec<f32>,
+        done: &mut dyn FnMut(f32) -> bool,
+    ) -> Result<(), VoiceError> {
+        self.taken += samples.len();
+        self.waiting.extend_from_slice(samples);
+        while self.start < self.frames {
+            let end = (self.start + self.chunk).min(self.frames);
+            // Frames up to `end + LOOKAHEAD` exist before this chunk runs.
+            if !self.analyse((end + LOOKAHEAD).min(self.frames)) {
+                break;
+            }
+            self.answer(denoiser, end, out)?;
+            if !done(self.share()) {
+                return Err(VoiceError::Stopped);
+            }
+        }
+        Ok(())
+    }
+
+    /// Make the spectra and features of every frame before `until`, or as
+    /// many as the samples taken reach. Whether all are made.
+    fn analyse(&mut self, until: usize) -> bool {
+        let mut used = 0;
+        let mut input = [0.0_f32; HOP];
+        while self.made < until {
+            if self.taken < self.samples && self.waiting.len() < used + HOP {
+                break;
+            }
+            for (index, slot) in input.iter_mut().enumerate() {
+                *slot = self.waiting.get(used + index).copied().unwrap_or(0.0);
+            }
+            used = (used + HOP).min(self.waiting.len());
+            let mut spectrum = [Bin::default(); BINS];
+            self.stft.analyse(&input, &mut spectrum);
+            let mut b = [0.0; BANDS];
+            let mut l = [0.0; 2 * DF_BINS];
+            self.features.push(&spectrum, &mut b, &mut l);
+            self.spectra.push(spectrum);
+            self.bands.extend_from_slice(&b);
+            self.low.extend_from_slice(&l);
+            self.made += 1;
+        }
+        self.waiting.drain(..used);
+        self.made >= until
+    }
+
+    /// Run the network over the frames from `start` to `end` and add their
+    /// sound to `out`.
+    fn answer(
+        &mut self,
+        denoiser: &Denoiser,
+        end: usize,
+        out: &mut Vec<f32>,
+    ) -> Result<(), VoiceError> {
+        // The network answers for frame t from the features of t + 2;
+        // past the end they are zero.
+        let rows = end - self.start;
+        let mut b_in = vec![0.0; rows * BANDS];
+        let mut l_in = vec![0.0; rows * 2 * DF_BINS];
+        for row in 0..rows {
+            let frame = self.start + row + LOOKAHEAD;
+            if frame < self.frames {
+                let at = frame - self.first;
+                b_in[row * BANDS..(row + 1) * BANDS]
+                    .copy_from_slice(&self.bands[at * BANDS..(at + 1) * BANDS]);
+                l_in[row * 2 * DF_BINS..(row + 1) * 2 * DF_BINS]
+                    .copy_from_slice(&self.low[at * 2 * DF_BINS..(at + 1) * 2 * DF_BINS]);
+            }
+        }
+        let answer = denoiser
+            .network
+            .forward(&mut self.state, &b_in, &l_in, rows)?;
+        let delay = FFT - HOP;
+        let mut sound = [0.0_f32; HOP];
+        for row in 0..rows {
+            let t = self.start + row;
+            let mut enhanced =
+                denoiser.enhance_frame(&self.spectra, self.first, t, self.frames, &answer, row);
+            if self.keep > 0.0 {
+                let noisy = &self.spectra[t - self.first];
+                for (bin, noisy) in enhanced.iter_mut().zip(noisy) {
+                    *bin = noisy * self.keep + *bin * (1.0 - self.keep);
+                }
+            }
+            self.stft.synthesise(&enhanced, &mut sound);
+            // Only the channel's own samples, `delay` late, are its sound.
+            let from = delay.saturating_sub(t * HOP).min(HOP);
+            let to = (delay + self.samples).saturating_sub(t * HOP).min(HOP);
+            out.extend_from_slice(sound.get(from..to).unwrap_or_default());
+        }
+        // Keep the frames the next chunk's filter looks back on.
+        let drop = end
+            .saturating_sub(ORDER - 1 - LOOKAHEAD)
+            .saturating_sub(self.first);
+        self.spectra.drain(..drop);
+        self.bands.drain(..drop * BANDS);
+        self.low.drain(..drop * 2 * DF_BINS);
+        self.first += drop;
+        self.start = end;
+        Ok(())
+    }
+}
+
+/// The size of a sound: its rate, its channels, and its frames in all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shape {
+    pub rate: u32,
+    pub channels: usize,
+    pub frames: usize,
+}
+
+/// Where [`clean_through`] reads a sound and writes what it makes of it, a
+/// piece at a time. Every piece is whole interleaved frames.
+pub trait Through {
+    type Error: From<VoiceError>;
+
+    /// Add the sound's next piece to `into`, of any length. Adding nothing
+    /// says the sound ended early; the rest of it is silence.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not be read.
+    fn read(&mut self, into: &mut Vec<f32>) -> Result<(), Self::Error>;
+
+    /// Take the cleaned sound's next piece, at the sound's own rate.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not be written.
+    fn write(&mut self, cleaned: &[f32]) -> Result<(), Self::Error>;
+
+    /// Put `voice` after what was put aside before, to be read again: a
+    /// polish needs the whole voice's loudness before it starts. Only
+    /// [`Clean::EnhanceVoice`] and [`Clean::Both`] ask for this.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not be kept.
+    fn put_aside(&mut self, voice: &[f32]) -> Result<(), Self::Error>;
+
+    /// Go back to the start of what was put aside.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not.
+    fn back_to_start(&mut self) -> Result<(), Self::Error>;
+
+    /// Add the next piece of what was put aside to `into`.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not be read.
+    fn take_back(&mut self, into: &mut Vec<f32>) -> Result<(), Self::Error>;
+
+    /// Hears the share finished and answers whether to go on.
+    fn done(&mut self, share: f32) -> bool;
+}
+
+/// The share of an enhanced sound's work that is the network; the rest goes
+/// through the voice twice more, to measure the polish and to make it.
+const NETWORK_SHARE: f32 = 0.9;
+
+/// One channel of [`clean_through`].
+struct Lane {
+    up: Resampler,
+    denoising: Denoising,
+    /// The channel at 48 kHz whose voice is not out yet, for
+    /// [`Clean::Rest`].
+    heard: Vec<f32>,
+    /// What the last piece made, at 48 kHz.
+    voice: Vec<f32>,
+    before: Loudness,
+    down: Resampler,
+    /// What the last piece made, at the sound's rate.
+    back: Vec<f32>,
+}
+
+/// A sound of `shape` cleaned as `how` says, read from `through` and written
+/// back to it at the same rate, channels and length. Each channel is cleaned
+/// on its own at 48 kHz. No more than about ten seconds of the sound is held
+/// at once, however long it is.
+///
+/// # Errors
+///
+/// [`VoiceError::Stopped`] when `through` said no, [`VoiceError::Sound`]
+/// for no channels, no rate or a sample that is not finite, or what
+/// `through` answered.
+pub fn clean_through<T: Through>(
+    denoiser: &Denoiser,
+    shape: Shape,
+    how: Clean,
+    through: &mut T,
+) -> Result<(), T::Error> {
+    let Shape {
+        rate,
+        channels,
+        frames,
+    } = shape;
+    let refused = |error| T::Error::from(VoiceError::Sound(error));
+    if channels == 0 {
+        return Err(refused(crate::Error::Layout));
+    }
+    let strength = how.polish();
+    let mut lanes = Vec::with_capacity(channels);
+    for _ in 0..channels {
+        let up = Resampler::new(rate, RATE, frames).map_err(refused)?;
+        let heard = up.len();
+        lanes.push(Lane {
+            denoising: Denoising::new(denoiser, heard, how.limit_db(), CHUNK),
+            down: Resampler::new(RATE, rate, heard).map_err(refused)?,
+            up,
+            heard: Vec::new(),
+            voice: Vec::new(),
+            before: Loudness::default(),
+            back: Vec::new(),
+        });
+    }
+    let network = if strength > 0.0 { NETWORK_SHARE } else { 1.0 };
+    let mut written = 0;
+    let mut taken = 0;
+    let mut piece = Vec::new();
+    let mut out = Vec::new();
+    while taken < frames {
+        piece.clear();
+        through.read(&mut piece)?;
+        if !piece.len().is_multiple_of(channels) {
+            return Err(refused(crate::Error::Layout));
+        }
+        if piece.is_empty() {
+            piece.resize((frames - taken).min(CHUNK * HOP) * channels, 0.0);
+        }
+        piece.truncate((frames - taken) * channels);
+        if piece.iter().any(|sample| !sample.is_finite()) {
+            return Err(refused(crate::Error::NonFinite));
+        }
+        taken += piece.len() / channels;
+        hear(denoiser, &mut lanes, &piece, how, &mut |share| {
+            through.done(network * share)
+        })?;
+        if strength > 0.0 {
+            out.clear();
+            for lane in &mut lanes {
+                lane.voice.iter().for_each(|x| lane.before.add(*x));
+            }
+            interleave(&lanes, |lane| &lane.voice, &mut out);
+            through.put_aside(&out)?;
+        } else {
+            written += give_back(&mut lanes, frames - written, &mut out, through)?;
+        }
+    }
+    if strength > 0.0 {
+        written = polish_through(&mut lanes, shape, strength, through)?;
+    }
+    // A rate there and back can land a sample off; the copy keeps the
+    // source's length so it lines up sample for sample.
+    if written < frames {
+        through.write(&vec![0.0; (frames - written) * channels])?;
+    }
+    Ok(())
+}
+
+/// Put `piece` through each lane's network, leaving the voice, or the rest,
+/// that comes out in [`Lane::voice`]. `done` hears the share of all lanes.
+fn hear(
+    denoiser: &Denoiser,
+    lanes: &mut [Lane],
+    piece: &[f32],
+    how: Clean,
+    done: &mut dyn FnMut(f32) -> bool,
+) -> Result<(), VoiceError> {
+    let channels = lanes.len();
+    let mut shares: f32 = lanes.iter().map(|lane| lane.denoising.share()).sum();
+    let mut mono = Vec::with_capacity(piece.len() / channels);
+    let mut heard = Vec::new();
+    for (channel, lane) in lanes.iter_mut().enumerate() {
+        mono.clear();
+        mono.extend(piece.iter().skip(channel).step_by(channels));
+        heard.clear();
+        lane.up.push(&mono, &mut heard)?;
+        lane.voice.clear();
+        shares -= lane.denoising.share();
+        lane.denoising
+            .push(denoiser, &heard, &mut lane.voice, &mut |share| {
+                done((shares + share) / channels as f32)
+            })?;
+        shares += lane.denoising.share();
+        if how == Clean::Rest {
+            lane.heard.extend_from_slice(&heard);
+            for (voice, heard) in lane.voice.iter_mut().zip(&lane.heard) {
+                *voice = heard - *voice;
+            }
+            lane.heard.drain(..lane.voice.len());
+        }
+    }
+    Ok(())
+}
+
+/// Bring each [`Lane::voice`] back to the sound's rate and write it, `most`
+/// frames at the most. How many were written.
+fn give_back<T: Through>(
+    lanes: &mut [Lane],
+    most: usize,
+    out: &mut Vec<f32>,
+    through: &mut T,
+) -> Result<usize, T::Error> {
+    for lane in lanes.iter_mut() {
+        lane.back.clear();
+        lane.down
+            .push(&lane.voice, &mut lane.back)
+            .map_err(VoiceError::Sound)?;
+        lane.back.truncate(most);
+    }
+    out.clear();
+    interleave(lanes, |lane| &lane.back, out);
+    if !out.is_empty() {
+        through.write(out)?;
+    }
+    Ok(out.len() / lanes.len().max(1))
+}
+
+/// Polish the voice put aside and write it: once through to hear how loud
+/// the polish leaves it, and once to write it as loud as it was. How many
+/// frames were written.
+fn polish_through<T: Through>(
+    lanes: &mut [Lane],
+    shape: Shape,
+    strength: f32,
+    through: &mut T,
+) -> Result<usize, T::Error> {
+    let channels = shape.channels;
+    let voices = lanes.first().map_or(0, |lane| lane.up.len());
+    let mut after = vec![Loudness::default(); channels];
+    let mut written = 0;
+    let mut piece = Vec::new();
+    let mut out = Vec::new();
+    for writes in [false, true] {
+        through.back_to_start()?;
+        let mut polishes: Vec<_> = lanes
+            .iter()
+            .map(|lane| Polish::new(RATE, strength, &lane.before))
+            .collect();
+        let mut read = 0;
+        while read < voices {
+            piece.clear();
+            through.take_back(&mut piece)?;
+            if piece.is_empty() || !piece.len().is_multiple_of(channels) {
+                return Err(VoiceError::Sound(crate::Error::Layout).into());
+            }
+            read += piece.len() / channels;
+            for (channel, lane) in lanes.iter_mut().enumerate() {
+                lane.voice.clear();
+                lane.voice
+                    .extend(piece.iter().skip(channel).step_by(channels));
+                let Some(polish) = &mut polishes[channel] else {
+                    continue;
+                };
+                polish.run(&mut lane.voice);
+                if writes {
+                    let [level, peak] = after[channel].back_to(&lane.before);
+                    for sample in &mut lane.voice {
+                        *sample = *sample * level * peak;
+                    }
+                } else {
+                    lane.voice.iter().for_each(|x| after[channel].add(*x));
+                }
+            }
+            if writes {
+                written += give_back(lanes, shape.frames - written, &mut out, through)?;
+            }
+            let passes = f32::from(u8::from(writes)) + read as f32 / voices as f32;
+            if !through.done(NETWORK_SHARE + (1.0 - NETWORK_SHARE) * passes / 2.0) {
+                return Err(VoiceError::Stopped.into());
+            }
+        }
+    }
+    Ok(written)
+}
+
+/// Each lane's `samples`, all as long, one after the other frame by frame.
+fn interleave(lanes: &[Lane], samples: impl Fn(&Lane) -> &Vec<f32>, out: &mut Vec<f32>) {
+    let frames = lanes.first().map_or(0, |lane| samples(lane).len());
+    out.reserve(frames * lanes.len());
+    for frame in 0..frames {
+        out.extend(
+            lanes
+                .iter()
+                .map(|lane| samples(lane).get(frame).copied().unwrap_or(0.0)),
+        );
+    }
+}
+
 /// `samples`, `channels` interleaved at `rate`, cleaned as `how` says, at
-/// the same rate and channels and as long as they were. Each channel is
-/// cleaned on its own at 48 kHz.
+/// the same rate and channels and as long as they were: [`clean_through`]
+/// for a sound short enough to hold.
 ///
 /// # Errors
 ///
@@ -346,55 +723,57 @@ pub fn clean(
     if channels == 0 || !samples.len().is_multiple_of(channels) {
         return Err(VoiceError::Sound(crate::Error::Layout));
     }
-    if rate == 0 {
-        return Err(VoiceError::Sound(crate::Error::Rate));
-    }
-    if samples.iter().any(|sample| !sample.is_finite()) {
-        return Err(VoiceError::Sound(crate::Error::NonFinite));
-    }
-    let frames = samples.len() / channels;
-    let mut cleaned = vec![0.0; samples.len()];
-    let share = 1.0 / channels as f32;
-    for channel in 0..channels {
-        let mono: Vec<f32> = samples
-            .iter()
-            .skip(channel)
-            .step_by(channels)
-            .copied()
-            .collect();
-        let heard = mono_at(&mono, rate, RATE)?;
-        let mut voice = denoiser.denoise(&heard, how.limit_db(), &mut |part| {
-            done((channel as f32 + part) * share)
-        })?;
-        if how == Clean::Rest {
-            for (voice, heard) in voice.iter_mut().zip(&heard) {
-                *voice = heard - *voice;
-            }
-        }
-        let strength = how.polish();
-        if strength > 0.0 {
-            voice_polish(&mut voice, RATE, strength);
-        }
-        let mut back = mono_at(&voice, RATE, rate)?;
-        // A rate there and back can land a sample off; the copy keeps the
-        // source's length so it lines up sample for sample.
-        back.resize(frames, 0.0);
-        for (index, sample) in back.iter().enumerate() {
-            cleaned[index * channels + channel] = *sample;
-        }
-    }
-    Ok(cleaned)
+    let shape = Shape {
+        rate,
+        channels,
+        frames: samples.len() / channels,
+    };
+    let mut held = Held {
+        samples,
+        cleaned: Vec::with_capacity(samples.len()),
+        aside: Vec::new(),
+        done,
+    };
+    clean_through(denoiser, shape, how, &mut held)?;
+    Ok(held.cleaned)
 }
 
-/// One channel from `from` to `to`.
-fn mono_at(samples: &[f32], from: u32, to: u32) -> Result<Vec<f32>, VoiceError> {
-    if from == to {
-        return Ok(samples.to_vec());
+/// A sound held whole, for [`clean`].
+struct Held<'a> {
+    samples: &'a [f32],
+    cleaned: Vec<f32>,
+    aside: Vec<f32>,
+    done: &'a mut dyn FnMut(f32) -> bool,
+}
+
+impl Through for Held<'_> {
+    type Error = VoiceError;
+
+    fn read(&mut self, into: &mut Vec<f32>) -> Result<(), VoiceError> {
+        into.extend_from_slice(std::mem::take(&mut self.samples));
+        Ok(())
     }
-    let pcm = Pcm::from_f32(from, ChannelLayout::mono(), samples.to_vec())
-        .map_err(|_| VoiceError::Sound(crate::Error::TooLong))?;
-    let out = crate::resample(&pcm, to)?;
-    out.as_f32()
-        .map(<[f32]>::to_vec)
-        .ok_or(VoiceError::Sound(crate::Error::Layout))
+
+    fn write(&mut self, cleaned: &[f32]) -> Result<(), VoiceError> {
+        self.cleaned.extend_from_slice(cleaned);
+        Ok(())
+    }
+
+    fn put_aside(&mut self, voice: &[f32]) -> Result<(), VoiceError> {
+        self.aside.extend_from_slice(voice);
+        Ok(())
+    }
+
+    fn back_to_start(&mut self) -> Result<(), VoiceError> {
+        Ok(())
+    }
+
+    fn take_back(&mut self, into: &mut Vec<f32>) -> Result<(), VoiceError> {
+        into.extend_from_slice(&self.aside);
+        Ok(())
+    }
+
+    fn done(&mut self, share: f32) -> bool {
+        (self.done)(share)
+    }
 }

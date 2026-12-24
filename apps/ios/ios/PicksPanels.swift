@@ -9,19 +9,17 @@ private struct PickSlider: View {
     @State private var value = 0.0
 
     var body: some View {
-        HStack(spacing: 12) {
-            Text(name)
-                .font(.footnote)
-                .frame(width: 68, alignment: .leading)
+        SliderRow(name, width: 68) {
             Slider(value: $value, in: 0...1) { editing in
                 if !editing { send(value) }
             }
             .tint(Palette.accent)
             .accessibilityLabel(name)
             .accessibilityValue("\(Int((value * 100).rounded())) percent")
+        } end: {
             Text("\(Int((value * 100).rounded()))")
                 .font(.footnote.monospacedDigit())
-                .frame(width: 32, alignment: .trailing)
+                .frame(minWidth: 32, alignment: .trailing)
         }
         .onAppear { value = current }
         .onChange(of: current) { _, now in value = now }
@@ -53,11 +51,11 @@ private struct PickingTools: View {
                 ) { picks.keep = $0 }
             }
             if picks.finger == .paint {
-                HStack(spacing: 12) {
-                    Text("Brush").font(.footnote).frame(width: 68, alignment: .leading)
+                SliderRow("Brush", width: 68) {
                     Slider(value: Binding(get: { picks.brush }, set: { picks.brush = $0 }), in: 0...1)
                         .tint(Palette.accent)
                         .accessibilityLabel("Brush size")
+                } end: {
                     Toggle("Smart", isOn: Binding(get: { picks.smart }, set: { picks.smart = $0 }))
                         .toggleStyle(.button)
                         .font(.caption)

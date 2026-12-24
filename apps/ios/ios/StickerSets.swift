@@ -114,6 +114,8 @@ final class StickerSetShelf {
 struct StickerSetsSection: View {
     let model: EditorModel
     let shelf: StickerSetShelf
+    /// The set whose download waits for a yes, on a connection that costs.
+    @State private var asked: StickerSetCard?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -140,6 +142,14 @@ struct StickerSetsSection: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .alert("Download \(asked?.name ?? "")?", isPresented: Binding(
+            get: { asked != nil }, set: { if !$0 { asked = nil } }
+        ), presenting: asked) { card in
+            Button(Connection.now.download) { shelf.download(card.id, model: model) }
+            Button("Not now", role: .cancel) {}
+        } message: { card in
+            Text(Connection.now.asking("It is \(Self.size(card.bytes))."))
+        }
     }
 
     private var emptyMessage: String {
@@ -170,7 +180,13 @@ struct StickerSetsSection: View {
             } else {
                 if !card.installed || card.update {
                     Button(card.installed ? "Update" : "Download") {
-                        shelf.download(card.id, model: model)
+                        // The row says how large it is; only a connection
+                        // that costs something is worth a question.
+                        if Connection.now.cost.words == nil {
+                            shelf.download(card.id, model: model)
+                        } else {
+                            asked = card
+                        }
                     }
                     .font(.footnote.weight(.semibold))
                     .disabled(shelf.downloading != nil)

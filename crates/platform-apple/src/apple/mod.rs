@@ -19,7 +19,7 @@ pub use imp::{
 #[cfg(target_vendor = "apple")]
 pub use imp::{
     ComputeUnits, CoreMlError, CoreMlModel, MetalLayer, OutputQueue, QueueError, StreamSink,
-    decode_file, encode_file, import_surface, os_version, register_decoders,
+    decode_file, encode_file, free_room, import_surface, os_version, register_decoders,
     register_decoders_with, register_encoders, register_encoders_with,
     register_surface_decoders_with, release_buffer, run_at_interface_priority, to_cpu,
     with_pixel_buffer,

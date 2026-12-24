@@ -265,14 +265,11 @@ struct DrawPanel: View {
                     }
                     .padding(4)
                 }
-                HStack(spacing: 12) {
-                    Text("Width")
-                        .font(.footnote)
-                        .foregroundStyle(.white.opacity(0.75))
-                        .frame(width: 72, alignment: .leading)
+                SliderRow("Width", width: 72, color: .white.opacity(0.75)) {
                     Slider(value: $model.penWidth, in: Self.ranges.penMin...Self.ranges.penMax)
                         .tint(Palette.accent)
                         .accessibilityLabel("Pen width")
+                } end: {
                     Circle()
                         .fill(Color(hex: model.penColor))
                         .frame(width: min(model.penWidth, 28), height: min(model.penWidth, 28))

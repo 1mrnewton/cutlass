@@ -177,9 +177,14 @@ impl SandboxExecutor for ProcessExecutor {
 /// can guess its name and be there first in a shared temp folder, and what
 /// is already there is never used.
 fn scratch_folder(temp: &std::path::Path) -> std::io::Result<PathBuf> {
-    let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    let builder = {
+        let mut builder = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder
+    };
+    #[cfg(not(unix))]
+    let builder = std::fs::DirBuilder::new();
     let mut last = std::io::ErrorKind::AlreadyExists.into();
     for _ in 0..64 {
         let path = temp.join(format!(

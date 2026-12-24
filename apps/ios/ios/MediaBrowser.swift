@@ -74,7 +74,9 @@ struct MediaBrowser: View {
 
     var body: some View {
         ZStack {
+            // Out of VoiceOver's reach while the previewer covers it.
             browser
+                .accessibilityHidden(previewing != nil)
             if let previewing {
                 MediaPreview(
                     items: library.items, first: previewing,
@@ -458,6 +460,7 @@ struct MediaBrowser: View {
 
     private func say(_ text: String, undoes: Bool = false) {
         notice = text
+        Spoken.say(text)
         self.undoes = undoes
         Task {
             try? await Task.sleep(for: .seconds(undoes ? 4 : 2))
@@ -870,7 +873,7 @@ private struct MediaBrowserPresenter: ViewModifier {
             }
             .photosPicker(
                 isPresented: $system, selection: $systemPicked,
-                maxSelectionCount: most == 0 ? nil : Int(most), matching: filter,
+                maxSelectionCount: most == 0 ? nil : Int(most), matching: kinds.filter,
                 preferredItemEncoding: .current)
             .onChange(of: systemPicked) { _, items in
                 guard !items.isEmpty else { return }
@@ -900,13 +903,5 @@ private struct MediaBrowserPresenter: ViewModifier {
                         browsing = false
                     })
             }
-    }
-
-    private var filter: PHPickerFilter {
-        switch kinds {
-        case .all: .any(of: [.images, .videos])
-        case .videos: .videos
-        case .photos: .images
-        }
     }
 }

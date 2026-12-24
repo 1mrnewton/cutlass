@@ -555,6 +555,20 @@ mod tests {
     }
 
     #[test]
+    fn every_material_by_id_is_the_one_a_lookup_finds() {
+        let materials: Materials = serde_json::from_str(
+            r#"{"videos":[{"id":"v"},{"id":""}],"texts":[{"id":"t","content":"first"},{"id":"t","content":"second"},{"id":"v"}],"stickers":[{"id":"s"}],"future_pool":[{"id":"z","n":1},{"id":"t"},{"n":2}],"odd_pool":5}"#,
+        )
+        .unwrap();
+        let by_id = materials.by_id();
+        assert_eq!(by_id.len(), 4);
+        for id in ["v", "t", "s", "z", "", "none"] {
+            assert_eq!(by_id.get(id).copied(), materials.get(id), "{id:?}");
+        }
+        assert!(matches!(by_id["t"], MaterialRef::Text(text) if text.content == "first"));
+    }
+
+    #[test]
     fn lookup_finds_typed_pools_and_keeps_unnamed_keys() {
         let materials: Materials = serde_json::from_str(
             r#"{"texts":[{"id":"t","type":"text","content":"hi","autoAdaptCanvasEnabled":true}],"speeds":[{"id":"s","type":"speed","mode":0,"speed":1.0}],"shapes":[{"id":"sh","roundness":[0.2]}],"effects":[{"id":"ef","value":0.2}],"material_colors":[{"id":"co","solid_color":"white"}],"hsl":[{"id":"h","hue":12}],"video_effects":[{"id":"ve","name":"glow"}]}"#,

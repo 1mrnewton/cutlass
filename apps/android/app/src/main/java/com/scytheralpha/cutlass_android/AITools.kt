@@ -25,12 +25,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -56,7 +54,10 @@ import uniffi.cutlass_ffi_bindings.aiModelReady
 import uniffi.cutlass_ffi_bindings.downloadAiModel
 
 /** What an AI tool is doing now: which tool, on which clip, the step Rust named and how far it is. */
-data class AIWork(val tool: String, val clip: String, val stage: String, val fraction: Double? = null)
+data class AIWork(val tool: String, val clip: String, val stage: String, val fraction: Double? = null) {
+    /** The step in words, without its share. */
+    val words: String get() = if (tool == AI_DOWNLOAD) "Downloading the model" else "$tool: $stage"
+}
 
 /** A model the tool waiting needs, asked about before it downloads. */
 data class AIAsk(val model: AiModelKind, val question: String)
@@ -71,11 +72,10 @@ const val AI_DOWNLOAD = "Download"
 const val AI_SWEEP = "Cleaning sound"
 
 /** Each open editor's AI job or download, while one runs, and its question. */
-private val aiJobs = mutableStateMapOf<EditorModel, AIWork>()
+internal val aiJobs = mutableStateMapOf<EditorModel, AIWork>()
 private val aiAsks = mutableStateMapOf<EditorModel, AIAsk>()
 private val aiWaiting = HashMap<EditorModel, () -> Unit>()
 private val aiStops = HashMap<EditorModel, AtomicBoolean>()
-private val aiTook = HashMap<EditorModel, AITook>()
 
 /** The editors being asked what a voice sweep is due to make. */
 private val aiSweepAsking = HashSet<EditorModel>()
@@ -93,7 +93,16 @@ val EditorModel.ai: AIWork? get() = aiJobs[this]
 val EditorModel.aiAsk: AIAsk? get() = aiAsks[this]
 
 /** How the last AI job went, taken once. */
-fun EditorModel.takeAITook(): AITook? = aiTook.remove(this)
+fun EditorModel.takeAITook(): AITook? = aiTook.also { aiTook = null }
+
+/** The editor screen left: stop its job or download, and forget its question and what waited for an answer. */
+internal fun EditorModel.leaveAI() {
+    aiStops.remove(this)?.set(true)
+    aiJobs.remove(this)
+    aiAsks.remove(this)
+    aiWaiting.remove(this)
+    aiSweepAsking.remove(this)
+}
 
 /**
  * Hears an AI job's or download's steps and share on Rust's threads, and
@@ -152,13 +161,13 @@ fun EditorModel.runAI(
         val result = withContext(Dispatchers.Default) {
             runCatching {
                 val answer = work(editor, listener)
-                editor.save()
+                saveJob(editor)
                 answer
             }
         }
         aiJobs.remove(model)
         aiStops.remove(model)
-        aiTook[model] = AITook(tool, SystemClock.elapsedRealtime() - started, result.isSuccess)
+        model.aiTook = AITook(tool, SystemClock.elapsedRealtime() - started, result.isSuccess)
         result.onSuccess { answer ->
             // Read the project again: the edit was made off this thread.
             edit(save = false) {}
@@ -184,12 +193,17 @@ fun EditorModel.sweepVoices() {
     val editor = offMain ?: return
     val model = this
     if (ai != null || aiAsk != null || model in aiSweepAsking) return
-    if (!aiModelReady(Places.root, AiModelKind.VOICE)) return
+    val root = Places.root
     aiSweepAsking.add(model)
     aiScope.launch {
-        val due = withContext(Dispatchers.Default) { runCatching { editor.voiceSweepDue(false) }.getOrDefault(0u) }
+        // The look for the model is off the main thread too, as this runs
+        // after every edit.
+        val due = withContext(Dispatchers.Default) {
+            if (!aiModelReady(root, AiModelKind.VOICE)) return@withContext 0u
+            runCatching { editor.voiceSweepDue(false) }.getOrDefault(0u)
+        }
         aiSweepAsking.remove(model)
-        if (due == 0u || ai != null || aiAsk != null || exporting) return@launch
+        if (due == 0u || closed || ai != null || aiAsk != null || exporting) return@launch
         val stop = AtomicBoolean(false)
         aiJobs[model] = AIWork(AI_SWEEP, "", "Starting")
         aiStops[model] = stop
@@ -209,8 +223,11 @@ fun EditorModel.sweepVoices() {
     }
 }
 
-/** Download the model asked about, then run the tool that waited. */
-fun EditorModel.acceptAIModel() {
+/** Download the model asked about, then run the tool that waited: after the export, when one has the editor by then. */
+fun EditorModel.acceptAIModel() = acceptAIModel(::downloadAiModel)
+
+/** [acceptAIModel] with the download given, for a test. */
+internal fun EditorModel.acceptAIModel(download: (String, AiModelKind, AiProgress) -> Unit) {
     val ask = aiAsks.remove(this) ?: return
     val then = aiWaiting.remove(this)
     val model = this
@@ -220,10 +237,10 @@ fun EditorModel.acceptAIModel() {
     val listener = AIListener(model, stop)
     val root = Places.root
     aiScope.launch {
-        val result = withContext(Dispatchers.IO) { runCatching { downloadAiModel(root, ask.model, listener) } }
+        val result = withContext(Dispatchers.IO) { runCatching { download(root, ask.model, listener) } }
         aiJobs.remove(model)
         aiStops.remove(model)
-        result.onSuccess { then?.invoke() }.onFailure { error ->
+        result.onSuccess { then?.let(::onceFree) }.onFailure { error ->
             if (stop.get()) say("Download stopped. It goes on from here next time.") else show(error)
         }
     }
@@ -286,65 +303,64 @@ fun EditorModel.autoBeats() {
 @Composable
 fun AIBanner(model: EditorModel, modifier: Modifier = Modifier) {
     val work = model.ai
-    AnimatedVisibility(
-        visible = work != null,
-        modifier = modifier,
-        enter = slideInVertically { -it } + fadeIn(),
-        exit = slideOutVertically { -it } + fadeOut(),
-    ) {
-        val shown = work ?: return@AnimatedVisibility
-        val view = LocalView.current
-        DisposableEffect(view) {
-            view.keepScreenOn = true
-            onDispose { view.keepScreenOn = false }
-        }
-        Row(
-            Modifier
-                .padding(top = 8.dp)
-                .semantics(mergeDescendants = true) {}
-                .background(Color.White, CircleShape)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    Spoken(work?.words, modifier) {
+        AnimatedVisibility(
+            visible = work != null,
+            enter = slideInVertically { -it } + fadeIn(),
+            exit = slideOutVertically { -it } + fadeOut(),
         ) {
-            CircularProgressIndicator(color = Color.Black, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                val percent = shown.fraction?.let { " ${(it * 100).roundToInt()}%" } ?: ""
-                Text(
-                    if (shown.tool == AI_DOWNLOAD) "Downloading the model$percent" else "${shown.tool}: ${shown.stage}$percent",
-                    color = Color.Black,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val share = shown.fraction
-                if (share != null) {
-                    Box(
-                        Modifier
-                            .padding(vertical = 3.dp)
-                            .width(160.dp)
-                            .height(4.dp)
-                            .background(Color.Black.copy(alpha = 0.12f), CircleShape),
-                    ) {
+            val shown = work ?: return@AnimatedVisibility
+            KeepScreenOn()
+            Row(
+                Modifier
+                    .padding(top = 8.dp)
+                    .semantics(mergeDescendants = true) {}
+                    .background(Color.White, CircleShape)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator(color = Color.Black, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                // Measured after Stop, so long or large words never take its room.
+                Column(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    val percent = shown.fraction?.let { " ${(it * 100).roundToInt()}%" } ?: ""
+                    Text(
+                        "${shown.words}$percent",
+                        color = Color.Black,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.shareOnly(shown.fraction),
+                    )
+                    val share = shown.fraction
+                    if (share != null) {
                         Box(
                             Modifier
-                                .fillMaxWidth(share.toFloat().coerceIn(0f, 1f))
-                                .fillMaxHeight()
-                                .background(Color.Black, CircleShape),
-                        )
+                                .padding(vertical = 3.dp)
+                                .width(160.dp)
+                                .height(4.dp)
+                                .background(Color.Black.copy(alpha = 0.12f), CircleShape),
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth(share.toFloat().coerceIn(0f, 1f))
+                                    .fillMaxHeight()
+                                    .background(Color.Black, CircleShape),
+                            )
+                        }
                     }
                 }
+                Text(
+                    "Stop",
+                    color = Color.Black,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clickable(onClick = model::stopAI)
+                        .semantics { role = Role.Button },
+                )
             }
-            Text(
-                "Stop",
-                color = Color.Black,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier
-                    .clickable(onClick = model::stopAI)
-                    .semantics { role = Role.Button },
-            )
         }
     }
 }

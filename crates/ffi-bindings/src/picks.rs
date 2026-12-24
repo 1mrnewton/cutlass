@@ -42,6 +42,44 @@ pub enum PickFeature {
     Retouch,
 }
 
+impl From<PhonePickFeature> for PickFeature {
+    fn from(feature: PhonePickFeature) -> Self {
+        match feature {
+            PhonePickFeature::AutoRemoval => Self::AutoRemoval,
+            PhonePickFeature::AutoRemovalPhoto => Self::AutoRemovalPhoto,
+            PhonePickFeature::CustomRemoval => Self::CustomRemoval,
+            PhonePickFeature::AiRemove => Self::AiRemove,
+            PhonePickFeature::Tracking => Self::Tracking,
+            PhonePickFeature::Retouch => Self::Retouch,
+        }
+    }
+}
+
+/// What an export has to cut out and fill before its frames.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct MattesDue {
+    /// The mattes and AI remove photos the movie draws with that the
+    /// project lacks.
+    pub count: u32,
+    /// The features whose models are not on this phone yet.
+    pub needs: Vec<PickFeature>,
+}
+
+/// One job's progress as its share of a run of `total` jobs.
+struct PartOf {
+    whole: Arc<dyn JobProgress>,
+    index: usize,
+    total: usize,
+}
+
+impl JobProgress for PartOf {
+    fn fraction(&self, done: f32) -> bool {
+        #[allow(clippy::cast_precision_loss)]
+        let (index, total) = (self.index as f32, self.total.max(1) as f32);
+        self.whole.fraction((index + done.clamp(0.0, 1.0)) / total)
+    }
+}
+
 impl From<PickFeature> for PhonePickFeature {
     fn from(feature: PickFeature) -> Self {
         match feature {
@@ -287,6 +325,16 @@ pub fn pick_compute_name(root: String) -> Result<String, EditorError> {
 
 /// MobileSAM, loaded once for the process, with the folder it came from.
 static SELECT: Mutex<Option<(std::path::PathBuf, Compute, SelectModel)>> = Mutex::new(None);
+
+/// Let the selection model and the frame it read go, giving their memory
+/// back, when the system asks for it. The next tap loads them again. A tap
+/// being worked on keeps them.
+#[uniffi::export]
+pub fn release_select_model() {
+    if let Ok(mut held) = SELECT.try_lock() {
+        *held = None;
+    }
+}
 
 /// Run `use_model` with MobileSAM from `home`, loading it the first time.
 fn with_select_model<T>(
@@ -578,6 +626,48 @@ impl Editor {
         run_job(&self.home, removed?, &progress)
     }
 
+    /// How many mattes and AI remove photos an export has to make before
+    /// its frames, and the features whose models to download first: above
+    /// all for clips inside a template or a compound clip, which have no
+    /// panel to make them from. Before an export ask with `for_export`
+    /// true, which closes a compound open for editing, as the export does;
+    /// after a template's places are filled, with it false.
+    pub fn mattes_due(&self, for_export: bool) -> Result<MattesDue, EditorError> {
+        let home = self.home.clone();
+        let due = self.run(move |host| host.mattes_due(&home, for_export))??;
+        Ok(MattesDue {
+            count: u32::try_from(due.count).unwrap_or(u32::MAX),
+            needs: due.needs.into_iter().map(PickFeature::from).collect(),
+        })
+    }
+
+    /// Make what [`Self::mattes_due`] counts, one after another; none due
+    /// does nothing. Slow, and it needs their models: call it off the main
+    /// thread. Nothing in the draft changes: each clip is cut or filled
+    /// once its file is made. Stopped or failed, it keeps those it made.
+    pub fn sweep_mattes(
+        &self,
+        for_export: bool,
+        progress: Arc<dyn JobProgress>,
+    ) -> Result<(), EditorError> {
+        let home = self.home.clone();
+        let jobs = self.run(move |host| host.sweeping_mattes(&home, for_export))??;
+        let total = jobs.len();
+        for (index, job) in jobs.into_iter().enumerate() {
+            if job.made() {
+                continue;
+            }
+            // Each job's share of its own work, as its share of them all.
+            let part: Arc<dyn JobProgress> = Arc::new(PartOf {
+                whole: Arc::clone(&progress),
+                index,
+                total,
+            });
+            run_job(&self.home, Some(job), &part)?;
+        }
+        Ok(())
+    }
+
     /// What the item follows, when it follows a track.
     pub fn following(&self, item_id: String) -> Result<Option<FollowState>, EditorError> {
         self.run(move |host| {
@@ -762,4 +852,48 @@ pub fn pick_bench(
     .map_err(|message| EditorError::Failed { message })?;
     cutlass_logger::info!("picks: bench {line}");
     Ok(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Shares(Mutex<Vec<f32>>);
+
+    impl JobProgress for Shares {
+        fn fraction(&self, done: f32) -> bool {
+            let mut heard = self.0.lock().unwrap();
+            heard.push(done);
+            heard.len() < 4
+        }
+    }
+
+    #[test]
+    fn each_job_of_a_sweep_reports_its_share_of_them_all_and_passes_a_stop_on() {
+        let heard = Arc::new(Shares(Mutex::new(Vec::new())));
+        let whole: Arc<dyn JobProgress> = heard.clone();
+        let part = |index| PartOf {
+            whole: Arc::clone(&whole),
+            index,
+            total: 2,
+        };
+        assert!(part(0).fraction(0.0));
+        assert!(part(0).fraction(1.0));
+        assert!(part(1).fraction(0.5));
+        // Past its own end a job cannot run into the next one's share,
+        // and the listener's stop is the job's.
+        assert!(!part(1).fraction(7.0));
+        assert_eq!(*heard.0.lock().unwrap(), [0.0, 0.5, 0.75, 1.0]);
+    }
+
+    /// The app asks on its way out of sight, while a tap may still be worked
+    /// on: it does not wait for it. (Loading the model needs its download.)
+    #[test]
+    fn letting_the_selection_model_go_does_not_wait_for_a_tap_in_work() {
+        let working = SELECT.lock().unwrap();
+        std::thread::spawn(release_select_model).join().unwrap();
+        drop(working);
+        release_select_model();
+        assert!(SELECT.lock().unwrap().is_none());
+    }
 }

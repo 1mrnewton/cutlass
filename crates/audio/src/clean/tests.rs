@@ -176,6 +176,191 @@ fn the_rest_and_the_voice_add_back_to_the_sound() {
     assert!(worst < 0.02, "{worst}");
 }
 
+/// `samples` cleaned as [`clean`] was first written: each channel whole,
+/// one step after the other.
+fn whole(denoiser: &Denoiser, samples: &[f32], channels: usize, rate: u32, how: Clean) -> Vec<f32> {
+    let at = |samples: Vec<f32>, from, to| {
+        let mono = cutlass_codec::access::ChannelLayout::mono();
+        let pcm = cutlass_codec::access::Pcm::from_f32(from, mono, samples).unwrap();
+        crate::resample(&pcm, to)
+            .unwrap()
+            .as_f32()
+            .unwrap()
+            .to_vec()
+    };
+    let mut out = vec![0.0; samples.len()];
+    for channel in 0..channels {
+        let mono = samples.iter().skip(channel).step_by(channels).copied();
+        let heard = at(mono.collect(), rate, RATE);
+        let mut voice = denoiser
+            .denoise(&heard, how.limit_db(), &mut |_| true)
+            .unwrap();
+        if how == Clean::Rest {
+            for (voice, heard) in voice.iter_mut().zip(&heard) {
+                *voice = heard - *voice;
+            }
+        }
+        let loudness = |samples: &[f32]| {
+            let mut loudness = Loudness::default();
+            samples.iter().for_each(|x| loudness.add(*x));
+            loudness
+        };
+        let before = loudness(&voice);
+        if let Some(mut polish) = Polish::new(RATE, how.polish(), &before) {
+            polish.run(&mut voice);
+            let [level, peak] = loudness(&voice).back_to(&before);
+            for sample in &mut voice {
+                *sample = *sample * level * peak;
+            }
+        }
+        let mut back = at(voice, RATE, rate);
+        back.resize(samples.len() / channels, 0.0);
+        for (index, sample) in back.iter().enumerate() {
+            out[index * channels + channel] = *sample;
+        }
+    }
+    out
+}
+
+/// A sound read and written in pieces, counting what is held between.
+struct InPieces<'a> {
+    left: &'a [f32],
+    piece: usize,
+    cleaned: Vec<f32>,
+    aside: Vec<f32>,
+    at: usize,
+    read: usize,
+    most_held: usize,
+    shares: Vec<f32>,
+}
+
+impl<'a> InPieces<'a> {
+    fn new(samples: &'a [f32], piece: usize) -> Self {
+        Self {
+            left: samples,
+            piece,
+            cleaned: Vec::new(),
+            aside: Vec::new(),
+            at: 0,
+            read: 0,
+            most_held: 0,
+            shares: Vec::new(),
+        }
+    }
+}
+
+impl Through for InPieces<'_> {
+    type Error = VoiceError;
+
+    fn read(&mut self, into: &mut Vec<f32>) -> Result<(), VoiceError> {
+        let (piece, left) = self.left.split_at(self.piece.min(self.left.len()));
+        self.left = left;
+        self.read += piece.len();
+        let gone = self.cleaned.len().max(self.aside.len());
+        self.most_held = self.most_held.max(self.read - gone.min(self.read));
+        into.extend_from_slice(piece);
+        Ok(())
+    }
+
+    fn write(&mut self, cleaned: &[f32]) -> Result<(), VoiceError> {
+        self.cleaned.extend_from_slice(cleaned);
+        Ok(())
+    }
+
+    fn put_aside(&mut self, voice: &[f32]) -> Result<(), VoiceError> {
+        self.aside.extend_from_slice(voice);
+        Ok(())
+    }
+
+    fn back_to_start(&mut self) -> Result<(), VoiceError> {
+        self.at = 0;
+        Ok(())
+    }
+
+    fn take_back(&mut self, into: &mut Vec<f32>) -> Result<(), VoiceError> {
+        let end = (self.at + self.piece).min(self.aside.len());
+        into.extend_from_slice(&self.aside[self.at..end]);
+        self.at = end;
+        Ok(())
+    }
+
+    fn done(&mut self, share: f32) -> bool {
+        self.shares.push(share);
+        true
+    }
+}
+
+#[test]
+fn a_sound_cleaned_in_pieces_is_the_whole_ones_samples() {
+    let Some(weights) = weights() else { return };
+    let denoiser = Denoiser::new(&weights).unwrap();
+    let mono = signal();
+    let stereo: Vec<f32> = mono[..24_001].iter().flat_map(|x| [*x, x * 0.5]).collect();
+    for rate in [44_100, 48_000] {
+        for how in [
+            Clean::ReduceNoise,
+            Clean::Rest,
+            Clean::EnhanceVoice { intensity: 75.0 },
+            Clean::Both { intensity: 100.0 },
+        ] {
+            let whole = whole(&denoiser, &stereo, 2, rate, how);
+            let mut pieces = InPieces::new(&stereo, 2 * 1_111);
+            let shape = Shape {
+                rate,
+                channels: 2,
+                frames: 24_001,
+            };
+            clean_through(&denoiser, shape, how, &mut pieces).unwrap();
+            assert!(pieces.cleaned == whole, "{how:?} at {rate}");
+            let shares = &pieces.shares;
+            assert!(shares.is_sorted(), "{shares:?}");
+            assert!(shares.last().is_some_and(|last| (last - 1.0).abs() < 1e-4));
+        }
+    }
+}
+
+#[test]
+fn a_long_sound_is_not_held_whole() {
+    let Some(weights) = weights() else { return };
+    let denoiser = Denoiser::new(&weights).unwrap();
+    let second = 48_000;
+    let mut long = signal();
+    while long.len() < 45 * second {
+        long.extend_from_within(..36_000);
+    }
+    for how in [Clean::ReduceNoise, Clean::EnhanceVoice { intensity: 50.0 }] {
+        let shape = Shape {
+            rate: RATE,
+            channels: 1,
+            frames: long.len(),
+        };
+        let mut pieces = InPieces::new(&long, second);
+        clean_through(&denoiser, shape, how, &mut pieces).unwrap();
+        assert_eq!(pieces.cleaned.len(), long.len());
+        assert!(pieces.most_held < 12 * second, "{}", pieces.most_held);
+    }
+}
+
+#[test]
+fn a_sound_that_ends_early_is_silent_after() {
+    let Some(weights) = weights() else { return };
+    let denoiser = Denoiser::new(&weights).unwrap();
+    let mono = signal();
+    let mut padded = mono[..9_600].to_vec();
+    padded.resize(24_000, 0.0);
+    let shape = Shape {
+        rate: RATE,
+        channels: 1,
+        frames: 24_000,
+    };
+    let mut pieces = InPieces::new(&mono[..9_600], 4_800);
+    clean_through(&denoiser, shape, Clean::ReduceNoise, &mut pieces).unwrap();
+    let whole = clean(&denoiser, &padded, 1, RATE, Clean::ReduceNoise, &mut |_| {
+        true
+    });
+    assert_eq!(Ok(pieces.cleaned), whole);
+}
+
 #[test]
 fn a_sound_that_is_not_whole_frames_or_not_finite_is_refused() {
     let Some(weights) = weights() else { return };

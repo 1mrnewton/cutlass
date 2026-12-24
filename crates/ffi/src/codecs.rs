@@ -22,6 +22,11 @@ use cutlass_still::{StillDemux, still_limits};
 /// and stills, decoded with [`decoders`].
 #[must_use]
 pub fn readers() -> ReaderFactory {
+    // Before the first clip opens: what a drag back may keep decoded.
+    #[cfg(target_os = "android")]
+    if let Some(memory) = cutlass_platform_android::total_memory() {
+        cutlass_engine::size_behind_for(memory);
+    }
     let mut readers = ReaderFactory::new();
     // Stills first: a HEIC photo is an ISO base media file, and the first
     // family that accepts a file opens it.

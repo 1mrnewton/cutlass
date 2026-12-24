@@ -11,6 +11,7 @@ mod ahead;
 mod cache;
 mod clock;
 mod error;
+mod kept;
 mod map;
 mod mix;
 mod reader;
@@ -19,7 +20,7 @@ mod source;
 mod thumbs;
 mod waves;
 
-pub use ahead::BEHIND;
+pub use ahead::{BEHIND, size_behind_for};
 pub use cache::{FrameWindow, MAX_WINDOW};
 pub use clock::{ClockKind, MediaClock};
 pub use cutlass_container::DisplayQuarter;

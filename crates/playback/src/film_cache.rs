@@ -443,10 +443,18 @@ mod tests {
             std::fs::create_dir_all(&held).unwrap();
             std::fs::write(held.join("0.jpg"), vec![0_u8; 1000]).unwrap();
             let when = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
-            std::fs::File::open(&held)
-                .unwrap()
-                .set_modified(when)
-                .unwrap();
+            let mut open = std::fs::OpenOptions::new();
+            #[cfg(not(windows))]
+            open.read(true);
+            // Windows opens a folder only when asked for one, and sets its
+            // time only through a handle that may write.
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+                open.write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+            }
+            open.open(&held).unwrap().set_modified(when).unwrap();
         }
         let left = |root: &Path| {
             let mut names: Vec<String> = std::fs::read_dir(root)

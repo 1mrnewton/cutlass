@@ -30,12 +30,7 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode|fontScale|locale|layoutDirection"
             android:exported="true"
             android:label="@string/app_name"
-            android:launchMode="singleTask"
             android:theme="@style/Theme.Cutlassandroid">
-            <!-- singleTask: one window however the app is started. In the
-                 standard mode a start by an intent unlike the one that began
-                 the task (a store's Open button, then the app's icon) put a
-                 second window over the first, each with the project open. -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 

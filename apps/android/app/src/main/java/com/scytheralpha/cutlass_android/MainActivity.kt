@@ -86,6 +86,11 @@ object Places {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (isSecondWindow()) {
+            // The window under this one comes back as it was left.
+            finish()
+            return
+        }
         Places.set(this)
         Scratch.sweep(cacheDir)
         Bench.read(this, intent)
@@ -118,6 +123,26 @@ class MainActivity : ComponentActivity() {
                 AppScreen()
             }
         }
+    }
+}
+
+/**
+ * Whether Android put this window over another of the app's in the same
+ * task. It does when the app is started by an intent unlike the one that
+ * began the task: a store's Open button, then the app's icon. The window
+ * underneath still has its project open, and the two would each save it
+ * over the other's edits; this one leaves instead.
+ *
+ * The launch mode is left standard on purpose: singleTask also allows only
+ * one window, but each tap on the icon would then close a photo or file
+ * picker the app had open.
+ */
+private fun MainActivity.isSecondWindow(): Boolean {
+    if (isTaskRoot) return false
+    val tasks = runCatching { getSystemService(ActivityManager::class.java)?.appTasks }.getOrNull().orEmpty()
+    return tasks.any { task ->
+        val info = runCatching { task.taskInfo }.getOrNull() ?: return@any false
+        info.persistentId == taskId && info.baseActivity?.className == MainActivity::class.java.name
     }
 }
 

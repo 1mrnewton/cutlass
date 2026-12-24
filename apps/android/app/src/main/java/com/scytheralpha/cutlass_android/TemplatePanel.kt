@@ -1,7 +1,5 @@
 package com.scytheralpha.cutlass_android
 
-import android.content.Context
-import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,6 +28,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
@@ -44,11 +43,11 @@ import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -66,10 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.File
 import kotlin.math.roundToInt
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import uniffi.cutlass_ffi_bindings.TemplateMarkKind
 import uniffi.cutlass_ffi_bindings.TemplatePlace
 import uniffi.cutlass_ffi_bindings.TemplateView
@@ -84,14 +80,14 @@ fun EditorModel.templateView(clip: String): TemplateView? =
 fun EditorModel.templatePoster(clip: String, slot: String): ImageBitmap? =
     reading("templatePoster:$clip:$slot", fallback = null) { it.templatePoster(clip, slot, 160u)?.bitmap() }
 
-fun EditorModel.fillTemplateSlot(clip: String, slot: String, path: String) =
-    edit { it.fillTemplateSlot(clip, slot, path) }
+fun EditorModel.fillTemplateSlot(clip: String, slot: String, scratch: File) =
+    edit { it.movedIn(scratch) { path -> it.fillTemplateSlot(clip, slot, path) } }
 
 fun EditorModel.setTemplateText(clip: String, text: String, words: String) =
     edit { it.setTemplateText(clip, text, words) }
 
-fun EditorModel.setTemplateMusic(clip: String, path: String) =
-    edit { it.setTemplateMusic(clip, path) }
+fun EditorModel.setTemplateMusic(clip: String, scratch: File) =
+    edit { it.movedIn(scratch) { path -> it.setTemplateMusic(clip, path) } }
 
 fun EditorModel.setTemplateMusicVolume(clip: String, volume: Double) =
     edit { it.setTemplateMusicVolume(clip, volume) }
@@ -111,30 +107,6 @@ fun EditorModel.templateMark(clip: String): TemplateMarkKind =
 fun EditorModel.setTemplateMark(clip: String, mark: TemplateMarkKind) =
     edit { it.setTemplateMark(clip, mark) }
 
-/**
- * Copy the picked item out of the system picker into a folder of its own,
- * kept in `copies`, and hand its path to `use`. The panel drops the copies
- * when it closes: an edit may be queued, so Rust may read the file after
- * `use` returns.
- */
-private fun usePicked(
-    context: Context,
-    model: EditorModel,
-    scope: CoroutineScope,
-    uri: Uri?,
-    copies: MutableList<File>,
-    use: (String) -> Unit,
-) {
-    uri ?: return
-    scope.launch {
-        val copy = withContext(Dispatchers.IO) { runCatching { copyOut(context, uri) } }
-        copy.onSuccess { file ->
-            file.parentFile?.let(copies::add)
-            use(file.path)
-        }.onFailure { model.show(it) }
-    }
-}
-
 // Template panel
 
 /**
@@ -147,19 +119,25 @@ fun TemplatePanel(model: EditorModel, clip: String, close: () -> Unit) = key(cli
     val view = model.templateView(clip)
     val context = LocalContext.current
     val focus = LocalFocusManager.current
-    val scope = rememberCoroutineScope()
     var filling by remember { mutableStateOf<String?>(null) }
+    // The words typed and not yet sent, by text. They are sent when their
+    // field is left, by the keyboard's Done, a tap elsewhere or the next
+    // field, and when the panel goes, by its check, Back or another clip.
     val words = remember { mutableStateMapOf<String, String>() }
+    val send = { text: String -> words.remove(text)?.let { model.setTemplateText(clip, text, it) } }
+    DisposableEffect(Unit) { onDispose { words.keys.toList().forEach { send(it) } } }
+    // The project's volume comes in after the panel's first frame, and changes with Undo.
     var volume by remember { mutableDoubleStateOf(view?.musicVolume ?: 1.0) }
+    LaunchedEffect(view?.musicVolume) { view?.let { volume = it.musicVolume } }
 
-    val copies = remember { mutableListOf<File>() }
-    DisposableEffect(Unit) { onDispose { copies.forEach { it.deleteRecursively() } } }
+    // A picked file goes on being copied when the panel closes, and counts
+    // as an import, so leaving the project asks first.
     val placePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         val slot = filling ?: return@rememberLauncherForActivityResult
-        usePicked(context, model, scope, uri, copies) { model.fillTemplateSlot(clip, slot, it) }
+        model.takePicked(context, uri) { model.fillTemplateSlot(clip, slot, it) }
     }
     val musicPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        usePicked(context, model, scope, uri, copies) { model.setTemplateMusic(clip, it) }
+        model.takePicked(context, uri) { model.setTemplateMusic(clip, it) }
     }
 
     PanelFrame(title = view?.badge ?: "Template", close = close) {
@@ -184,15 +162,21 @@ fun TemplatePanel(model: EditorModel, clip: String, close: () -> Unit) = key(cli
                 }
             }
             for (text in view.texts) {
-                val typed = words[text.textId] ?: text.words
+                // Sent words show until the project is read again with them.
+                var shown by remember(text.textId, text.words) { mutableStateOf(text.words) }
+                val typed = words[text.textId] ?: shown
                 OutlinedTextField(
                     value = typed,
-                    onValueChange = { words[text.textId] = it },
+                    onValueChange = {
+                        words[text.textId] = it
+                        shown = it
+                    },
                     singleLine = true,
                     placeholder = { Text("Words") },
+                    textStyle = LocalTextStyle.current.copy(textDirection = typedDirection()),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = {
-                        words[text.textId]?.let { model.setTemplateText(clip, text.textId, it) }
+                        send(text.textId)
                         focus.clearFocus()
                     }),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -203,6 +187,7 @@ fun TemplatePanel(model: EditorModel, clip: String, close: () -> Unit) = key(cli
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .onFocusChanged { if (!it.isFocused) send(text.textId) }
                         .semantics { contentDescription = "Template words" },
                 )
             }

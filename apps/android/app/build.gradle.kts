@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -17,7 +19,31 @@ val workspaceVersion: String = workspaceVersionParts.value.substringAfter('"').r
 val workspaceVersionCode: Int = workspaceVersionParts.groupValues.subList(1, 4).map(String::toInt)
     .let { (major, minor, patch) -> major * 1_000_000 + minor * 1_000 + patch }
 
+// The NDK whose tools strip the libraries: the one build-rust.sh builds with,
+// which is ANDROID_NDK_HOME, else the newest installed. Left alone, Gradle
+// looks for the one version it was made with, and without it packs the Rust
+// library with all its symbols, 16 MB a processor, and only a warning.
+val ndkFolder: File? = System.getenv("ANDROID_NDK_HOME")?.let(::File)?.takeIf(File::isDirectory)
+    ?: androidComponents.sdkComponents.sdkDirectory.get().dir("ndk").asFile
+        .listFiles { folder -> folder.resolve("source.properties").isFile }
+        ?.maxWithOrNull { a, b ->
+            fun parts(folder: File) = folder.name.split('.', '-').map { it.toIntOrNull() ?: 0 }
+            parts(a).zip(parts(b)) { x, y -> x.compareTo(y) }.firstOrNull { it != 0 } ?: 0
+        }
+
+// `./gradlew -Pshrunk connectedBenchmarkAndroidTest` runs the device tests on
+// code R8 has shrunk by the release's rules, as a class or name it should have
+// left alone is missed only there.
+val shrunk: Boolean = providers.gradleProperty("shrunk").isPresent
+
 android {
+    if (shrunk) testBuildType = "benchmark"
+    ndkFolder?.let { folder ->
+        ndkPath = folder.path
+        // Gradle leaves out a folder of any version but the one named here.
+        ndkVersion = Properties().apply { folder.resolve("source.properties").inputStream().use(::load) }
+            .getProperty("Pkg.Revision")
+    }
     namespace = "com.scytheralpha.cutlass_android"
     compileSdk {
         version = release(37)
@@ -62,7 +88,13 @@ android {
         }
         release {
             signingConfig = signingConfigs.findByName("release")
-            isMinifyEnabled = false
+            // The names taken out of the library go in the bundle beside it,
+            // for Play to read crash reports with; phones do not get them.
+            ndk { debugSymbolLevel = "SYMBOL_TABLE" }
+            // R8 leaves out the code nothing calls, most of Compose and Material,
+            // which is 20 MB on the phone. The resources stay whole: HugeIcon
+            // finds icons by name, which the shrinker cannot see.
+            isMinifyEnabled = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -78,6 +110,10 @@ android {
             isDebuggable = false
             matchingFallbacks += listOf("release")
             buildConfigField("boolean", "BENCH", "true")
+            if (shrunk) {
+                proguardFiles("proguard-tests.pro")
+                testProguardFiles("proguard-tests.pro")
+            }
         }
     }
     compileOptions {
@@ -91,6 +127,16 @@ android {
     }
     // The device tests read the engine's small test pictures.
     sourceSets.getByName("androidTest").assets.srcDir("../../../crates/engine/fixtures")
+}
+
+// The debug build keeps the names in the Rust library: the app's own log
+// (Logs/cutlass.log) names the calls that led to a Rust panic from them. A
+// release has them taken out; its log gives addresses, which
+// panic-names.sh turns into names with the symbols kept in the bundle.
+androidComponents {
+    onVariants(selector().withBuildType("debug")) { variant ->
+        variant.packaging.jniLibs.keepDebugSymbols.add("**/libcutlass_ffi_bindings.so")
+    }
 }
 
 dependencies {
@@ -112,6 +158,7 @@ dependencies {
     androidTestImplementation(libs.androidx.junit)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
+    if (shrunk) "benchmarkImplementation"(libs.androidx.compose.ui.test.manifest)
 }
 // The Rust library is built by apps/android/build-rust.sh, as the iOS app's
 // is by apps/ios/build-rust.sh. Without it the app would crash at launch.

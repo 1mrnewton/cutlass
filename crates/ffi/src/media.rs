@@ -138,16 +138,13 @@ pub(crate) fn check(probed: &Probed) -> Result<(), FfiError> {
 }
 
 /// Copy `source` into `root/Resources` under a name not already taken.
-/// Returns the stored relative path and the copy. `awaited` is as
-/// [`reserve_in`] takes it.
+/// Returns the stored relative path and the copy. A copy that fails part-way,
+/// as on a full phone, is removed. `awaited` is as [`reserve_in`] takes it.
 pub(crate) fn copy_in(
     root: &Path,
     source: &Path,
     awaited: &HashSet<PathBuf>,
 ) -> Result<(String, PathBuf), FfiError> {
-    let io = |error: std::io::Error| FfiError::Refused {
-        reason: error.to_string(),
-    };
     if !source.is_file() {
         return Err(FfiError::Refused {
             reason: format!("{} is not a file", source.display()),
@@ -161,25 +158,34 @@ pub(crate) fn copy_in(
             reason: "the file has no name".to_owned(),
         })?;
     let (stored, destination) = free_slot(root, name, awaited)?;
-    std::fs::copy(source, &destination).map_err(io)?;
+    whole(&destination, std::fs::copy(source, &destination))?;
     Ok((stored, destination))
 }
 
 /// Write `bytes` into `root/Resources` as `name`, or a name beside it not
-/// already taken. Returns the stored relative path and the file. `awaited`
-/// is as [`reserve_in`] takes it.
+/// already taken. Returns the stored relative path and the file; one that
+/// could not be written whole is removed. `awaited` is as [`reserve_in`]
+/// takes it.
 pub(crate) fn write_in(
     root: &Path,
     name: &str,
     bytes: &[u8],
     awaited: &HashSet<PathBuf>,
 ) -> Result<(String, PathBuf), FfiError> {
-    let io = |error: std::io::Error| FfiError::Refused {
-        reason: error.to_string(),
-    };
     let (stored, destination) = reserve_in(root, name, awaited)?;
-    std::fs::write(&destination, bytes).map_err(io)?;
+    whole(&destination, std::fs::write(&destination, bytes))?;
     Ok((stored, destination))
+}
+
+/// What writing the new file `destination` gave. A write that failed may
+/// have left the bytes that fitted, which nothing refers to, so they go.
+fn whole<T>(destination: &Path, written: std::io::Result<T>) -> Result<T, FfiError> {
+    written.map_err(|error| {
+        let _ = std::fs::remove_file(destination);
+        FfiError::Refused {
+            reason: error.to_string(),
+        }
+    })
 }
 
 /// A path in `root/Resources` for a new file called `name`, or a name
@@ -434,5 +440,49 @@ mod tests {
             };
             assert_eq!(material.has_audio, sound);
         }
+    }
+
+    /// Set in the copy of this test that runs with little room for files.
+    #[cfg(unix)]
+    const CRAMPED: &str = "CUTLASS_TEST_CRAMPED";
+
+    /// Runs itself again where no file may grow past 64 KiB, which stops a
+    /// write part-way as a full phone does.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_does_not_fit_leaves_nothing_in_the_project() {
+        use super::{copy_in, write_in};
+
+        if let Some(root) = std::env::var_os(CRAMPED) {
+            let root = std::path::PathBuf::from(root);
+            let none = std::collections::HashSet::new();
+            // A Mac copies by sharing the file's blocks, which always fits.
+            if !cfg!(target_vendor = "apple") {
+                assert!(copy_in(&root, &root.join("film.mp4"), &none).is_err());
+            }
+            assert!(write_in(&root, "freeze.png", &[7; 1 << 20], &none).is_err());
+            let left = std::fs::read_dir(root.join("Resources")).unwrap();
+            let left: Vec<_> = left.map(|entry| entry.unwrap().file_name()).collect();
+            assert!(left.is_empty(), "left behind: {left:?}");
+            return;
+        }
+        let temp = crate::tests::Temp::new();
+        std::fs::write(temp.path.join("film.mp4"), vec![7; 1 << 20]).unwrap();
+        // With the signal ignored, the write past the limit is an error.
+        let run = std::process::Command::new("sh")
+            .args(["-c", "trap '' XFSZ; ulimit -f 128; exec \"$0\" \"$@\""])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg("media::tests::a_file_that_does_not_fit_leaves_nothing_in_the_project")
+            .env(CRAMPED, &temp.path)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            run.status.success(),
+            "{said}{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert!(said.contains("1 passed"), "{said}");
     }
 }

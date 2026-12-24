@@ -32,6 +32,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedTextField
@@ -44,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,8 +53,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -65,7 +71,9 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.Executors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.cutlass_ffi_bindings.ProjectSummary
 import uniffi.cutlass_ffi_bindings.TemplateSummary
@@ -109,42 +117,58 @@ fun ProjectsScreen(onOpen: (ProjectSummary) -> Unit) {
     // The template waiting for its delete to be confirmed.
     var deletingTemplate by remember { mutableStateOf<TemplateSummary?>(null) }
 
-    fun reload() {
-        projects = listProjects(Places.root)
-        templates = listTemplates(Places.root)
+    // The slow work runs here, off the main thread and one job at a time:
+    // a duplicate or a template copies the project's media, and the main
+    // thread waiting for gigabytes of it is a frozen, "not responding" app.
+    val jobs = ListJobs.shared
+    val scope = rememberCoroutineScope()
+
+    /** Read the lists again, off the main thread. */
+    suspend fun reload() {
+        val (readProjects, readTemplates) = withContext(Dispatchers.IO) {
+            listProjects(Places.root) to listTemplates(Places.root)
+        }
+        projects = readProjects
+        templates = readTemplates
     }
 
-    /** Run a project change in Rust, showing its refusal, then read the list again. */
-    fun change(body: () -> Unit) {
-        failure = try {
-            body()
-            null
-        } catch (error: Exception) {
-            error.message ?: error.toString()
+    /**
+     * Run a project change in Rust, showing its refusal, then read the list
+     * again. Read here and not left to the effect below: a quick job (a
+     * delete, a rename) ends before the next frame, so no frame sees it
+     * running and the effect, which hears only a change between frames,
+     * never starts again.
+     */
+    fun change(label: String, body: () -> Unit) {
+        scope.launch {
+            val result = jobs.run(label, body) ?: return@launch
+            failure = result.exceptionOrNull()?.let { it.message ?: it.toString() }
+            reload()
         }
-        reload()
     }
 
     /** Make a project in Rust, then open it. */
-    fun openMade(make: () -> String) {
-        try {
-            val path = make()
-            failure = null
+    fun openMade(label: String, make: () -> String) {
+        scope.launch {
+            val result = jobs.run(label, make) ?: return@launch
+            failure = result.exceptionOrNull()?.let { it.message ?: it.toString() }
+            val path = result.getOrNull() ?: return@launch
             reload()
             projects.firstOrNull { it.path == path }?.let(onOpen)
-        } catch (error: Exception) {
-            failure = error.message ?: error.toString()
         }
     }
 
-    LaunchedEffect(Unit) { reload() }
+    // At the start, and when a job a screen before this one started and
+    // left running ends. This screen's own jobs read the list themselves.
+    val doing = jobs.doing
+    LaunchedEffect(doing) { if (doing == null) reload() }
 
     val actions = ProjectActions(
         rename = {
             newName = it.name
             renaming = it
         },
-        duplicate = { project -> change { duplicateProject(Places.root, project.path) } },
+        duplicate = { project -> change("Duplicating") { duplicateProject(Places.root, project.path) } },
         saveTemplate = {
             templateName = it.name
             templating = it
@@ -188,7 +212,7 @@ fun ProjectsScreen(onOpen: (ProjectSummary) -> Unit) {
                             .height(48.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(Palette.button)
-                            .clickable { openMade { createProject(Places.root) } },
+                            .clickable { openMade("Making the project") { createProject(Places.root) } },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -205,7 +229,7 @@ fun ProjectsScreen(onOpen: (ProjectSummary) -> Unit) {
                             items(templates, key = { it.path }) { template ->
                                 TemplateCard(
                                     template,
-                                    use = { openMade { useTemplate(Places.root, template.path) } },
+                                    use = { openMade("Making the project") { useTemplate(Places.root, template.path) } },
                                     delete = { deletingTemplate = template },
                                 )
                             }
@@ -234,7 +258,7 @@ fun ProjectsScreen(onOpen: (ProjectSummary) -> Unit) {
                 renaming = null
                 if (confirmed) {
                     val name = newName
-                    change { renameProject(Places.root, project.path, name) }
+                    change("Renaming") { renameProject(Places.root, project.path, name) }
                 }
             },
         )
@@ -250,7 +274,7 @@ fun ProjectsScreen(onOpen: (ProjectSummary) -> Unit) {
                 templating = null
                 if (confirmed) {
                     val name = templateName
-                    change { saveAsTemplate(Places.root, project.path, name, "Mine") }
+                    change("Saving the template") { saveAsTemplate(Places.root, project.path, name, "Mine") }
                 }
             },
         )
@@ -261,7 +285,7 @@ fun ProjectsScreen(onOpen: (ProjectSummary) -> Unit) {
             message = "The project and its imported media are removed from this phone.",
             done = { confirmed ->
                 deleting = null
-                if (confirmed) change { deleteProject(Places.root, project.path) }
+                if (confirmed) change("Deleting") { deleteProject(Places.root, project.path) }
             },
         )
     }
@@ -271,12 +295,42 @@ fun ProjectsScreen(onOpen: (ProjectSummary) -> Unit) {
             message = "Projects made from it keep their clips.",
             done = { confirmed ->
                 deletingTemplate = null
-                if (confirmed) change { deleteTemplate(Places.root, template.path) }
+                if (confirmed) change("Deleting") { deleteTemplate(Places.root, template.path) }
             },
         )
     }
     if (showsAbout) {
         AboutSheet(onDismiss = { showsAbout = false })
+    }
+    LostSaveDialog()
+    doing?.let { Working(it) }
+}
+
+/**
+ * Covers the list while a job runs: says what is being done, and takes
+ * every touch, so nothing else starts until it ends.
+ */
+@Composable
+private fun Working(label: String) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.6f))
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) awaitPointerEvent().changes.forEach { it.consume() }
+                }
+            }
+            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            CircularProgressIndicator(color = Palette.text, strokeWidth = 3.dp, modifier = Modifier.size(32.dp))
+            Text("$label…", color = Palette.text, fontSize = 15.sp)
+        }
     }
 }
 
@@ -395,37 +449,39 @@ fun TitleBar(
     leading: @Composable RowScope.() -> Unit = {},
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
-    Box(
-        Modifier
+    Layout(
+        content = {
+            Text(
+                title,
+                color = Palette.text,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 17.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically, content = leading)
+            Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically, content = trailing)
+        },
+        modifier = Modifier
             .fillMaxWidth()
             .background(background)
-            .height(48.dp),
-    ) {
-        Text(
-            title,
-            color = Palette.text,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 17.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .align(Alignment.Center)
-                .padding(horizontal = 80.dp),
-        )
-        Row(
-            Modifier
-                .align(Alignment.CenterStart)
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            content = leading,
-        )
-        Row(
-            Modifier
-                .align(Alignment.CenterEnd)
-                .padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            content = trailing,
-        )
+            .heightIn(min = 48.dp),
+    ) { (name, before, after), constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val start = before.measure(loose)
+        val end = after.measure(loose)
+        val width = constraints.maxWidth
+        // The title is in the middle, and only between the buttons: large
+        // text makes them wider than the 80 dp usually kept for them.
+        val room = (width - maxOf(160.dp.roundToPx(), start.width + end.width)).coerceAtLeast(0)
+        val middle = name.measure(loose.copy(maxWidth = room))
+        val height = maxOf(constraints.minHeight, start.height, end.height, middle.height)
+        layout(width, height) {
+            val last = maxOf(start.width, width - end.width - middle.width)
+            middle.placeRelative(((width - middle.width) / 2).coerceIn(start.width, last), (height - middle.height) / 2)
+            start.placeRelative(0, (height - start.height) / 2)
+            end.placeRelative(width - end.width, (height - end.height) / 2)
+        }
     }
 }
 

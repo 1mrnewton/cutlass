@@ -178,6 +178,14 @@ impl OutputQueue {
         Ok(())
     }
 
+    /// Whether AAudio closed the stream under the queue, as it does when the
+    /// sound moves to other headphones or a speaker. Nothing plays on it any
+    /// more: open a new queue.
+    #[must_use]
+    pub fn lost(&self) -> bool {
+        self.shared.failed.load(Ordering::Acquire)
+    }
+
     /// Replace what the callback plays, for a scrub. An empty slice is
     /// silence.
     pub fn set_sample(&self, sample: &[u8]) -> Result<(), QueueError> {
@@ -403,5 +411,11 @@ mod tests {
         queue.pause();
         queue.resume().expect("resume");
         queue.resume().expect("resume again");
+        assert!(!queue.lost());
+        let user = Arc::as_ptr(&queue.shared).cast_mut().cast::<c_void>();
+        // SAFETY: `user` is the queue's `Shared`, which outlives the call.
+        unsafe { error_callback(queue.stream, user, -899) };
+        assert!(queue.lost());
+        assert_eq!(queue.resume(), Err(QueueError::NoDevice));
     }
 }

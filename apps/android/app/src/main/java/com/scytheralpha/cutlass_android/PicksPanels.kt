@@ -23,7 +23,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -33,7 +32,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -122,11 +120,7 @@ private fun PickSlider(name: String, current: Double, send: (Double) -> Unit) {
 /** A picking job under way in a panel: its share and a Stop. The screen stays on meanwhile. */
 @Composable
 internal fun PicksProgress(model: EditorModel, work: PicksWork) {
-    val view = LocalView.current
-    DisposableEffect(view) {
-        view.keepScreenOn = true
-        onDispose { view.keepScreenOn = false }
-    }
+    KeepScreenOn()
     Column(
         Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -228,13 +222,8 @@ fun RemoveBgPanel(model: EditorModel, clip: String, done: () -> Unit) {
     val state = model.removeBgState(clip)
     val picks = model.picks
     val work = picks.work
-    val close = {
-        if (picks.hasPicks) model.clearPickMarks(clip)
-        picks.reset()
-        done()
-    }
     LaunchedEffect(Unit) { model.timeFollowing() }
-    PanelFrame(title = "Remove BG", close = close) {
+    PanelFrame(title = "Remove BG", close = done) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             when {
                 work != null && (work.clip == clip || work.tool == "Download") -> PicksProgress(model, work)
@@ -264,7 +253,12 @@ fun RemoveBgPanel(model: EditorModel, clip: String, done: () -> Unit) {
                         }
                     }
                     if (state.mode != RemoveBgMode.OFF && picks.finger == null) {
-                        if (!state.made) Action("Cut the clip", strong = true) { model.makePicked(clip, PickTarget.KEEP) }
+                        if (!state.made) {
+                            Action("Cut the clip", strong = true) {
+                                // Auto needs its own model, not the ones Custom selects and follows with.
+                                if (state.mode == RemoveBgMode.AUTO) model.setAutoRemoval(clip, true) else model.makePicked(clip, PickTarget.KEEP)
+                            }
+                        }
                         PickSlider("Feather", state.feather) { model.setRemoveBgEdge(clip, it, state.cleanUp) }
                         PickSlider("Clean up", state.cleanUp) { model.setRemoveBgEdge(clip, state.feather, it) }
                     }
@@ -283,12 +277,7 @@ fun AiRemovePanel(model: EditorModel, clip: String, done: () -> Unit) {
     val state = model.aiRemoveState(clip)
     val picks = model.picks
     val work = picks.work
-    val close = {
-        if (picks.hasPicks) model.clearPickMarks(clip)
-        picks.reset()
-        done()
-    }
-    PanelFrame(title = "AI remove", close = close) {
+    PanelFrame(title = "AI remove", close = done) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             when {
                 work != null && (work.clip == clip || work.tool == "Download") -> PicksProgress(model, work)
@@ -321,10 +310,7 @@ fun TrackingPanel(model: EditorModel, item: String, done: () -> Unit) {
     val picks = model.picks
     val work = picks.work
     LaunchedEffect(item) { model.startTrackBox(item) }
-    PanelFrame(title = "Tracking", close = {
-        picks.reset()
-        done()
-    }) {
+    PanelFrame(title = "Tracking", close = done) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             when {
                 work != null && (work.clip == item || work.tool == "Download") -> PicksProgress(model, work)

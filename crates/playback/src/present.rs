@@ -214,6 +214,18 @@ impl FrameCache {
         self.clips.take_stale()
     }
 
+    /// Close the clips asked for longest ago past `keep`: see
+    /// [`OpenClips::close_all_but`].
+    pub fn close_all_but(&mut self, keep: usize) {
+        self.clips.close_all_but(keep);
+    }
+
+    /// How many clips are open.
+    #[must_use]
+    pub fn open_count(&self) -> usize {
+        self.clips.open_count()
+    }
+
     /// Open clips that start within `horizon` after `time` and start
     /// decoding their first pictures.
     pub fn preroll(

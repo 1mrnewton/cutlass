@@ -15,10 +15,13 @@
 //!
 //! On Android, [`NativeWindow`] holds the window behind the shell's preview
 //! `Surface` and makes the wgpu surface the preview is drawn on.
+//!
+//! [`total_memory`] is how much memory the phone has.
 
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 mod media;
+mod memory;
 mod planes;
 mod preview;
 
@@ -36,6 +39,7 @@ pub use off::{OutputQueue, StreamSink};
 #[cfg(target_os = "android")]
 pub use window::NativeWindow;
 
+pub use memory::total_memory;
 pub use preview::QueueError;
 
 pub use media::{

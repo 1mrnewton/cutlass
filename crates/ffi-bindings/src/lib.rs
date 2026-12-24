@@ -1946,6 +1946,11 @@ pub fn start(root: String) -> Result<(), EditorError> {
     let _ = std::thread::Builder::new()
         .name("sticker sets".to_owned())
         .spawn(move || cutlass_ffi::load_sticker_sets(&content));
+    // A copy of a project that the app was ended in the middle of can be
+    // gigabytes, which only this gives back.
+    let _ = std::thread::Builder::new()
+        .name("stopped copies".to_owned())
+        .spawn(move || cutlass_ffi::clear_stopped_copies(&home.projects()));
     Ok(())
 }
 
@@ -2309,6 +2314,13 @@ fn device_audio() -> cutlass_ffi::AudioHost {
 fn open_home(root: &str) -> Result<Home, EditorError> {
     // A project closed a moment ago may still be writing.
     cutlass_ffi::settle_saves();
+    settings_home(root)
+}
+
+/// The Cutlass folder at `root` for a call that reads or writes its
+/// settings and no project. It does not wait for the saves being written,
+/// so a tap may call it on the main thread.
+fn settings_home(root: &str) -> Result<Home, EditorError> {
     Home::open(root).map_err(|error| EditorError::from(FfiError::from(error)))
 }
 
@@ -3930,7 +3942,12 @@ impl Editor {
     /// the project: after its last save there is no other to answer. Call
     /// it off the main thread.
     pub fn settle(&self) -> Result<(), EditorError> {
-        self.run(|host| host.settle())?.map_err(EditorError::from)
+        // The wait is on the caller's thread, not the editor's: a slow disk
+        // holds up no seek, edit or frame. Said here and not above, as the
+        // words above are copied into the Kotlin and Swift bindings, which
+        // CI builds again and compares with the committed ones.
+        let saves = self.run(|host| host.settling())?;
+        saves.settle().map_err(EditorError::from)
     }
 }
 
@@ -4147,8 +4164,8 @@ fn lane_kind(kind: cutlass_ffi::TrackType) -> LaneKind {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, mpsc};
 
     use super::{
         Editor, LaneKind, create_project, delete_project, delete_template, duplicate_project,
@@ -4477,7 +4494,7 @@ mod tests {
         assert!(made.unwrap().success());
         editor.save().unwrap();
 
-        let (send, answer) = std::sync::mpsc::channel();
+        let (send, answer) = mpsc::channel();
         let root = temp.root();
         std::thread::spawn(move || {
             send.send(crate::ai::ai_model_ready(
@@ -4515,6 +4532,76 @@ mod tests {
         assert_ne!(host, std::thread::current().id());
         drop(editor);
         assert!(finished.load(Ordering::SeqCst));
+    }
+
+    /// A tap that starts a tool or picks a model is on the main thread,
+    /// often just after an edit whose save is still being written.
+    #[cfg(unix)]
+    #[test]
+    fn a_model_is_looked_for_and_picked_while_a_save_is_still_writing() {
+        use std::time::Duration;
+        type Tap = Box<dyn FnOnce(String) -> bool + Send>;
+
+        let temp = Temp::new();
+        let editor = temp.open();
+        // A pipe where the save puts its first file: the write waits in the
+        // open until something reads it.
+        let timelines = PathBuf::from(temp.project()).join("Timelines");
+        let timeline = std::fs::read_dir(&timelines)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.join("draft_info.json").is_file())
+            .unwrap();
+        let pipe = timeline.join(".draft_info.json.saving");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        editor.save().unwrap();
+
+        let (send, answers) = mpsc::channel();
+        let root = temp.root();
+        let speech = crate::speech_models::speech_choice(root.clone());
+        let mut voice = crate::voice::voice_choice(root.clone());
+        voice.speed = 1.5;
+        let (picked, wanted) = (speech.clone(), voice.clone());
+        let taps: [(&str, Tap); 4] = [
+            (
+                "ai_model_ready",
+                Box::new(|root| !crate::ai::ai_model_ready(root, crate::ai::AiModelKind::Voice)),
+            ),
+            (
+                "set_speech_choice",
+                Box::new(move |root| crate::speech_models::set_speech_choice(root, picked).is_ok()),
+            ),
+            (
+                "decline_speech_speedup",
+                Box::new(move |root| {
+                    crate::speech_models::decline_speech_speedup(root, speech.model).is_ok()
+                }),
+            ),
+            (
+                "set_voice_choice",
+                Box::new(move |root| crate::voice::set_voice_choice(root, wanted).is_ok()),
+            ),
+        ];
+        // One after the other, as they all write the one settings file.
+        let mut waited = Vec::new();
+        let mut wrong = Vec::new();
+        for (name, tap) in taps {
+            let (send, root) = (send.clone(), root.clone());
+            std::thread::spawn(move || send.send((name, tap(root))));
+            match answers.recv_timeout(Duration::from_secs(5)) {
+                Ok((_, true)) => {}
+                Ok((name, false)) => wrong.push(name),
+                Err(_) => waited.push(name),
+            }
+        }
+        // Let the save go on before anything can fail.
+        let written = std::fs::read(&pipe).unwrap();
+        assert!(!written.is_empty(), "the save was not waiting");
+        drop(editor);
+        assert_eq!(waited, [""; 0], "waited for the save");
+        assert_eq!(wrong, [""; 0]);
+        assert_eq!(crate::voice::voice_choice(root).speed, voice.speed);
     }
 
     #[test]
@@ -4939,6 +5026,69 @@ mod tests {
         assert_eq!(texts(&again), 1);
     }
 
+    /// A named pipe where a save's first file is written holds the write
+    /// until someone reads it, as a nearly full phone holds one.
+    #[cfg(unix)]
+    #[test]
+    fn waiting_for_a_slow_save_does_not_hold_the_editor() {
+        use std::io::Read as _;
+        use std::time::Duration;
+
+        let temp = Temp::new();
+        let editor = temp.open();
+        editor.save().unwrap();
+        editor.settle().unwrap();
+        let timelines = PathBuf::from(temp.project()).join("Timelines");
+        let main = std::fs::read_dir(&timelines)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        let pipe = main.path().join(".draft_info.json.saving");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap();
+        assert!(made.success());
+
+        editor
+            .add_text("slow".to_owned(), String::new(), 0)
+            .unwrap();
+        editor.save().unwrap();
+        let (told, settled) = mpsc::channel();
+        let waiting = Arc::clone(&editor);
+        let waiter = std::thread::spawn(move || {
+            let _ = told.send(waiting.settle());
+        });
+        assert!(
+            settled.recv_timeout(Duration::from_millis(300)).is_err(),
+            "the save is still being written"
+        );
+        // The editor answers and takes edits meanwhile.
+        let (answered, answer) = mpsc::channel();
+        let asking = Arc::clone(&editor);
+        let asker = std::thread::spawn(move || {
+            let _ = answered.send(asking.add_text("meanwhile".to_owned(), String::new(), 0));
+        });
+        let free = answer.recv_timeout(Duration::from_secs(20));
+        // Let the write go on, whatever was found, so nothing is left waiting.
+        let mut read = Vec::new();
+        std::fs::File::open(&pipe)
+            .unwrap()
+            .read_to_end(&mut read)
+            .unwrap();
+        waiter.join().unwrap();
+        asker.join().unwrap();
+        assert!(
+            free.is_ok_and(|added| added.is_ok()),
+            "the editor waited for the disk"
+        );
+        assert!(!read.is_empty());
+        // How the write ends is the system's: Linux refuses to flush a
+        // pipe, a Mac does not. Either way the one who waited is answered.
+        assert!(settled.recv_timeout(Duration::from_secs(20)).is_ok());
+    }
+
     #[test]
     fn a_project_starts_in_each_ratio_the_editor_offers() {
         let temp = Temp::new();
@@ -5047,6 +5197,10 @@ mod tests {
     #[test]
     fn start_lays_out_the_root_and_writes_the_log_there() {
         let temp = Temp::new();
+        // A copy of a project that the app was ended in the middle of.
+        let left = temp.0.join("Cutlass/Projects/.copying/1");
+        std::fs::create_dir_all(left.join("project/Resources")).unwrap();
+        std::fs::write(left.join(".locked"), b"{\"open\":true}").unwrap();
         start(temp.root()).unwrap();
         for folder in [
             "Projects",
@@ -5059,6 +5213,11 @@ mod tests {
             assert!(temp.0.join("Cutlass").join(folder).is_dir(), "{folder}");
         }
         assert!(temp.0.join("Cutlass/Logs/cutlass.log").is_file());
+        let begun = std::time::Instant::now();
+        while left.exists() && begun.elapsed() < std::time::Duration::from_secs(20) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!left.exists(), "the stopped copy still takes the space");
         start(temp.root()).unwrap();
     }
 

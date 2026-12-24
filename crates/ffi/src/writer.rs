@@ -201,6 +201,39 @@ impl Writer {
     }
 }
 
+/// The wait for a writer's saves, to do away from the thread that owns the
+/// writer: a slow disk then holds only the one who asked, not the editor.
+#[derive(Debug)]
+pub struct Settling {
+    shared: Arc<Shared>,
+}
+
+impl Writer {
+    /// The wait for every folder handed over so far.
+    #[must_use]
+    pub fn settling(&self) -> Settling {
+        Settling {
+            shared: Arc::clone(&self.shared),
+        }
+    }
+}
+
+impl Settling {
+    /// Wait as [`Writer::settle`] does, and answer as it does. The first
+    /// to ask after a failure is the one told of it.
+    pub fn settle(self) -> Result<(), FfiError> {
+        let mut state = lock(&self.shared.state);
+        while state.next.is_some() || state.busy {
+            state = self
+                .shared
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        state.failed.take().map_or(Ok(()), Err)
+    }
+}
+
 impl Drop for Writer {
     fn drop(&mut self) {
         lock(&self.shared.state).stop = true;

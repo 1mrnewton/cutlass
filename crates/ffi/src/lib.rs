@@ -136,9 +136,9 @@ pub use cutlass_session::{Arrange, Micros, SegmentId, TrackId};
 pub use cutlass_speech::model::Speech;
 pub use cutlass_storage::Home;
 pub use cutlass_store::{
-    ListedProject, ListedTemplate, TemplateSave, create_project, delete_template,
-    duplicate_project, list_templates, listed_template, rename_project, save_as_template,
-    use_template,
+    ListedProject, ListedTemplate, TemplateSave, clear_stopped_copies, create_project,
+    delete_template, duplicate_project, list_templates, listed_template, rename_project,
+    save_as_template, use_template,
 };
 pub use cutlass_vision::{Compute, Part};
 pub use effect::{
@@ -226,6 +226,7 @@ pub use voice::{
     download_voice_model, make_speech, set_voice_choice, voice_choice, voice_model, voice_sample,
     voices,
 };
+pub use writer::Settling;
 pub use writer::settle_all as settle_saves;
 
 use std::path::{Path, PathBuf};
@@ -312,8 +313,10 @@ pub struct PhoneHost {
     /// The cleaned sounds whose sweep failed or was stopped, which the
     /// next sweep leaves until an export asks again.
     voices_held: std::collections::HashSet<String>,
-    /// Paths in `Resources` the phone was given to write to and has not
-    /// imported yet: Clear undo history leaves them.
+    /// Paths in `Resources` the phone was given to write to, by
+    /// [`Self::library_destination`], and has not brought in yet. Clear undo
+    /// history leaves them, and a file there is the phone's own new one,
+    /// brought in with no copy.
     awaited: std::collections::HashSet<PathBuf>,
     /// Paths of media and of cover pictures whose files Clear undo history
     /// removed while this project was open. The strip keeps a file's pictures and
@@ -446,6 +449,13 @@ impl PhoneHost {
     /// Wait until every save is on the disk.
     pub fn settle(&self) -> Result<(), FfiError> {
         self.project.settle()
+    }
+
+    /// The wait [`Self::settle`] does, for a caller that must not hold the
+    /// host while the disk is slow.
+    #[must_use]
+    pub fn settling(&self) -> Settling {
+        self.project.settling()
     }
 
     /// A path inside the project folder. A path that leaves it is refused.
@@ -608,11 +618,28 @@ impl PhoneHost {
     /// into the project, for [`Self::import_in_place`]: a free path in the
     /// project's `Resources` folder. Nothing is written, and nothing else
     /// is given the same path meanwhile: two videos picked one after the
-    /// other often share a name.
+    /// other often share a name. A file the phone puts there can also be
+    /// handed to [`Self::replace_file`], [`Self::import_sound_of`] and the
+    /// template fills, which then use it where it lies. When one of those
+    /// refuses it, the phone removes it.
     pub fn library_destination(&mut self, name: &str) -> Result<PathBuf, FfiError> {
         let (_, path) = media::reserve_in(self.root(), name, &self.taken_names())?;
         self.awaited.insert(path.clone());
         Ok(path)
+    }
+
+    /// Bring the file at `source` into the project's `Resources` folder: by
+    /// copy, or as it lies when the phone put it at a path from
+    /// [`Self::library_destination`]. Every call to the phone's editor waits
+    /// behind this one, so a large video must not be copied here. Returns
+    /// the stored relative path and the file.
+    pub(crate) fn bring_in(&mut self, source: &Path) -> Result<(String, PathBuf), FfiError> {
+        if self.awaited.remove(source)
+            && let Some(stored) = media::stored_in(self.root(), source)
+        {
+            return Ok((stored, source.to_owned()));
+        }
+        media::copy_in(self.root(), source, &self.taken_names())
     }
 
     /// Import a library item the phone wrote at `file`, a path from
@@ -672,7 +699,7 @@ impl PhoneHost {
     ) -> Result<String, FfiError> {
         media::check(&probed)?;
         let id = media::fresh(&media::ids(self.draft()), "mat");
-        let (stored, copy) = media::copy_in(self.root(), source, &self.taken_names())?;
+        let (stored, copy) = self.bring_in(source)?;
         let request = Request::Import {
             medium: self.library_medium(media::imported(&id, stored, probed), library_id),
         };
@@ -720,7 +747,7 @@ impl PhoneHost {
             });
         }
         let id = media::fresh(&media::ids(self.draft()), "mat");
-        let (stored, copy) = media::copy_in(self.root(), source, &self.taken_names())?;
+        let (stored, copy) = self.bring_in(source)?;
         let mut requests = vec![
             Request::Import {
                 medium: self.library_medium(media::imported(&id, stored, probed), library_id),
@@ -772,7 +799,7 @@ impl PhoneHost {
             });
         }
         let id = media::fresh(&media::ids(self.draft()), "mat");
-        let (stored, copy) = media::copy_in(self.root(), source, &self.taken_names())?;
+        let (stored, copy) = self.bring_in(source)?;
         let mut medium = media::imported(&id, stored, Probed::Audio { duration });
         if let cutlass_session::ImportedMedium::Audio(audio) = &mut medium {
             cutlass_model::MetaType::ExtractMusic
@@ -5453,6 +5480,33 @@ mod tests {
         assert_eq!(OPENS.load(Ordering::SeqCst), first);
         host.frame(Micros(2_100_000)).unwrap();
         assert!(OPENS.load(Ordering::SeqCst) > first, "opened ahead of 3 s");
+    }
+
+    #[test]
+    fn looking_through_a_project_closes_the_clips_left_behind() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let id = host
+            .import_probed(&fixture("pattern.png"), still(1_000_000))
+            .unwrap();
+        for _ in 0..12 {
+            host.append(&id).unwrap();
+        }
+        let middle = |clip: i64| Micros(clip * 1_000_000 + 500_000);
+        let there: Vec<_> = (0..12)
+            .map(|clip| {
+                let picture = host.frame(middle(clip)).unwrap();
+                let open = host.preview.open_clips();
+                assert!((1..=4).contains(&open), "{open} open at clip {clip}");
+                picture
+            })
+            .collect();
+        // Back again, the clips closed on the way show the same pictures.
+        for clip in (0..12).rev() {
+            assert_eq!(host.frame(middle(clip)).unwrap(), there[clip as usize]);
+            assert!(host.preview.open_clips() <= 4);
+        }
     }
 
     #[test]

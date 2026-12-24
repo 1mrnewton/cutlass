@@ -2,7 +2,6 @@ package com.scytheralpha.cutlass_android
 
 import android.content.Context
 import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -28,7 +27,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,7 +35,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -45,30 +42,31 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.cutlass_ffi_bindings.SpeechStage
 
-/** Bring in an SRT or LRC file as captions; Rust reads it by its name and words. */
-fun EditorModel.importCaptions(context: Context, uri: Uri) {
-    captionScope.launch {
-        val read = withContext(Dispatchers.IO) {
-            runCatching {
-                val name = context.contentResolver
-                    .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                    ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-                    ?: "captions.srt"
-                val text = context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
-                    ?: throw IllegalStateException("The file could not be read")
-                name to text
-            }
-        }
-        read.onSuccess { (name, text) -> edit { it.importSubtitles(name, text) } }.onFailure { show(it) }
-    }
+/**
+ * Bring in an SRT or LRC file as captions. The picked file is copied out
+ * under its own name and Rust reads the copy: it tells the kind by the
+ * name's ending and the way the letters are stored by the bytes, so a file
+ * saved in UTF-16 or Windows-1252 keeps its letters. The copy counts as an
+ * import, so leaving the editor while it is made asks first.
+ */
+fun EditorModel.importCaptions(context: Context, uri: Uri) = importing {
+    copyPicked(context, uri, ownName = true, most = SUBTITLE_MOST).onSuccess { file ->
+        edit { it.importSubtitleFile(file.path) }
+        afterEdits { file.parentFile?.deleteRecursively() }
+    }.onFailure { show(it) }
+    sent()
 }
 
-private val captionScope = MainScope()
+/**
+ * The most of a picked subtitle file that is copied out: one byte past the
+ * 8 MB Rust takes, so a larger file is refused there by its size without
+ * the whole of it being written to the phone first.
+ */
+internal const val SUBTITLE_MOST = 8L * 1024 * 1024 + 1
 
 /**
  * Hear the speech in a clip, or bring in an SRT or LRC file: the question
@@ -129,6 +127,16 @@ fun SpeechModelQuestion(model: EditorModel) {
     )
 }
 
+/** The step in words. */
+private val SpeechStage.words: String
+    get() = when (this) {
+        SpeechStage.DOWNLOADING -> "Downloading the speech model"
+        SpeechStage.PREPARING -> "Preparing the speech model"
+        SpeechStage.LOADING -> "Loading the speech model"
+        SpeechStage.READYING_ON_DEVICE -> "Getting the speech model ready on this device, the first time only"
+        SpeechStage.LISTENING -> "Listening for speech"
+    }
+
 /**
  * What hearing speech is doing, with the download's share and a Stop
  * while it downloads, in a white capsule at the top. The screen stays on
@@ -137,72 +145,64 @@ fun SpeechModelQuestion(model: EditorModel) {
 @Composable
 fun SpeechBanner(model: EditorModel, modifier: Modifier = Modifier) {
     val work = model.speech
-    AnimatedVisibility(
-        visible = work != null,
-        modifier = modifier,
-        enter = slideInVertically { -it } + fadeIn(),
-        exit = slideOutVertically { -it } + fadeOut(),
-    ) {
-        val shown = work ?: return@AnimatedVisibility
-        val view = LocalView.current
-        DisposableEffect(view) {
-            view.keepScreenOn = true
-            onDispose { view.keepScreenOn = false }
-        }
-        val downloading = shown.stage == SpeechStage.DOWNLOADING
-        Row(
-            Modifier
-                .padding(top = 8.dp)
-                // Read as one, as iOS combines it; Stop stays its own button.
-                .semantics(mergeDescendants = true) {}
-                .background(Color.White, CircleShape)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    Spoken(work?.stage?.words, modifier) {
+        AnimatedVisibility(
+            visible = work != null,
+            enter = slideInVertically { -it } + fadeIn(),
+            exit = slideOutVertically { -it } + fadeOut(),
         ) {
-            CircularProgressIndicator(color = Color.Black, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    when (shown.stage) {
-                        SpeechStage.DOWNLOADING -> "Downloading the speech model"
-                        SpeechStage.PREPARING -> "Preparing the speech model"
-                        SpeechStage.LOADING -> "Loading the speech model"
-                        SpeechStage.READYING_ON_DEVICE ->
-                            "Getting the speech model ready on this device, the first time only"
-                        SpeechStage.LISTENING -> "Listening for speech"
-                    },
-                    color = Color.Black,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                val share = shown.fraction
-                if (downloading && share != null) {
-                    Box(
-                        Modifier
-                            .padding(vertical = 3.dp)
-                            .width(140.dp)
-                            .height(4.dp)
-                            .background(Color.Black.copy(alpha = 0.12f), CircleShape),
-                    ) {
+            val shown = work ?: return@AnimatedVisibility
+            KeepScreenOn()
+            val downloading = shown.stage == SpeechStage.DOWNLOADING
+            Row(
+                Modifier
+                    .padding(top = 8.dp)
+                    // Read as one, as iOS combines it; Stop stays its own button.
+                    .semantics(mergeDescendants = true) {}
+                    .background(Color.White, CircleShape)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator(color = Color.Black, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                // Measured after Stop, so long or large words never take its room.
+                Column(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        shown.stage.words,
+                        color = Color.Black,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.shareOnly(shown.fraction?.toDouble().takeIf { downloading }),
+                    )
+                    val share = shown.fraction
+                    if (downloading && share != null) {
                         Box(
                             Modifier
-                                .fillMaxWidth(share.coerceIn(0f, 1f))
-                                .fillMaxHeight()
-                                .background(Color.Black, CircleShape),
-                        )
+                                .padding(vertical = 3.dp)
+                                .width(140.dp)
+                                .height(4.dp)
+                                .background(Color.Black.copy(alpha = 0.12f), CircleShape),
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth(share.coerceIn(0f, 1f))
+                                    .fillMaxHeight()
+                                    .background(Color.Black, CircleShape),
+                            )
+                        }
                     }
                 }
-            }
-            if (downloading) {
-                Text(
-                    "Stop",
-                    color = Color.Black,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .clickable(onClick = model::stopSpeech)
-                        .semantics { role = Role.Button },
-                )
+                if (downloading) {
+                    Text(
+                        "Stop",
+                        color = Color.Black,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clickable(onClick = model::stopSpeech)
+                            .semantics { role = Role.Button },
+                    )
+                }
             }
         }
     }

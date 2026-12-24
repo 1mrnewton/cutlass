@@ -3,7 +3,6 @@ package com.scytheralpha.cutlass_android
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -45,7 +44,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,10 +68,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.io.File
-import java.util.UUID
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.cutlass_ffi_bindings.OwnStickerChoice
@@ -128,94 +124,76 @@ fun EditorModel.removeOwnSticker(fileName: String, then: (List<OwnStickerChoice>
 
 /**
  * Keep the picked files as your own stickers; one that does not read says
- * why. Each is copied out of the picker under its own name, handed to Rust,
- * which keeps its own copy, and the copy is removed. `then` hears your
- * stickers once they are kept.
+ * why. Each is copied out of the picker under its own name and handed to
+ * Rust at once, which keeps its own copy, and the copy is removed. It is an
+ * import like any other: it goes on when the panel closes, and leaving the
+ * project asks first; the stickers already kept then stay. `then` hears
+ * your stickers once they are kept.
  */
 fun EditorModel.importOwnStickers(
     context: Context,
-    scope: CoroutineScope,
     uris: List<Uri>,
-    then: (List<OwnStickerChoice>) -> Unit,
+    then: (List<OwnStickerChoice>) -> Unit = {},
 ) {
     if (uris.isEmpty()) return
-    scope.launch {
-        val files = uris.mapNotNull { uri ->
-            withContext(Dispatchers.IO) { runCatching { copyPicked(context, uri) } }.onFailure { show(it) }.getOrNull()
+    importing {
+        var added = 0
+        for (uri in uris) {
+            copyPicked(context, uri).onSuccess { file ->
+                ask({ it.importOwnSticker(file.path) }) { kept ->
+                    // Rust keeps its own copy: the picked one goes.
+                    file.parentFile?.deleteRecursively()
+                    kept.onSuccess { added += 1 }.onFailure { show(it) }
+                }
+            }.onFailure { show(it) }
         }
-        ask({ editor ->
-            files.map { file -> runCatching { editor.importOwnSticker(file.path) } }
-        }) { kept ->
-            // Rust keeps its own copy: the picked ones go.
-            for (file in files) file.parentFile?.deleteRecursively()
-            var added = 0
-            for (result in kept.getOrNull().orEmpty()) {
-                result.onSuccess { added += 1 }.onFailure { show(it) }
-            }
-            if (added > 0) say(if (added == 1) "Added 1 sticker to Yours" else "Added $added stickers to Yours")
-            ownStickers(then)
-        }
+        sent()
+        if (added > 0) say(if (added == 1) "Added 1 sticker to Yours" else "Added $added stickers to Yours")
+        ownStickersKept += 1
+        ownStickers(then)
     }
-}
-
-private fun copyPicked(context: Context, uri: Uri): File {
-    val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-        ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-        ?.replace('/', '_')
-        ?: "sticker"
-    val folder = File(context.cacheDir, UUID.randomUUID().toString()).apply { mkdirs() }
-    val file = File(folder, name)
-    val input = context.contentResolver.openInputStream(uri)
-        ?: throw IllegalStateException("The file could not be read")
-    input.use { source -> file.outputStream().use { source.copyTo(it) } }
-    return file
 }
 
 /** Shelf tiles, each drawn once off the main thread and kept for the app's life. */
-private object StickerPosters {
+internal object StickerPosters {
     val images = mutableStateMapOf<String, ImageBitmap>()
-    val drawing = mutableSetOf<String>()
+    private val drawing = mutableSetOf<String>()
+
+    /** Not the panel's: a tile being drawn when the panel closes is still kept. */
+    private val scope = MainScope()
+
+    /** The tile kept for `key`, or null while `draw` makes it. One that did not draw is tried again when next asked for. */
+    fun tile(key: String, draw: () -> ImageBitmap?): ImageBitmap? {
+        images[key]?.let { return it }
+        if (drawing.add(key)) {
+            scope.launch {
+                val image = withContext(Dispatchers.Default) { runCatching(draw).getOrNull() }
+                if (image != null) images[key] = image
+                drawing.remove(key)
+            }
+        }
+        return null
+    }
 }
 
 /** A sticker's shelf tile, or null until it has been drawn. */
-private fun EditorModel.stickerPoster(scope: CoroutineScope, id: String): ImageBitmap? {
-    val key = "sticker:$id"
-    StickerPosters.images[key]?.let { return it }
-    if (StickerPosters.drawing.add(key)) {
-        scope.launch {
-            val image = withContext(Dispatchers.Default) {
-                runCatching { drawStickerPoster(id, 128u)?.bitmap() }.getOrNull()
-            }
-            if (image != null) StickerPosters.images[key] = image
-        }
-    }
-    return null
-}
+private fun stickerPoster(id: String): ImageBitmap? =
+    StickerPosters.tile("sticker:$id") { drawStickerPoster(id, 128u)?.bitmap() }
 
 /**
  * The tile of one of your own stickers: a picture's first frame as the
  * system reads it, a Lottie one's pose drawn by Rust.
  */
-private fun EditorModel.ownStickerPoster(scope: CoroutineScope, sticker: OwnStickerChoice): ImageBitmap? {
-    val key = "own-sticker:" + sticker.path
-    StickerPosters.images[key]?.let { return it }
+private fun EditorModel.ownStickerPoster(sticker: OwnStickerChoice): ImageBitmap? {
     // Drawn on a thread of its own, as on iOS: a tile is slow and never edits.
-    val editor = offMain ?: return null
-    if (StickerPosters.drawing.add(key)) {
-        scope.launch {
-            val image = withContext(Dispatchers.Default) {
-                runCatching {
-                    if (sticker.lottie) {
-                        editor.ownStickerPoster(sticker.fileName, 128u)?.bitmap()
-                    } else {
-                        thumbnail(sticker.path, 128)
-                    }
-                }.getOrNull()
-            }
-            if (image != null) StickerPosters.images[key] = image
+    val editor = offMain
+    return StickerPosters.tile("own-sticker:" + sticker.path) {
+        if (sticker.lottie) {
+            editor?.ownStickerPoster(sticker.fileName, 128u)?.bitmap()
+        } else {
+            thumbnail(sticker.path, 128)
         }
     }
-    return null
 }
 
 /** The picture at `path`, its first frame, shrunk until its long side is near `side`. */
@@ -245,15 +223,13 @@ fun StickersPanel(model: EditorModel, close: () -> Unit) {
     var query by remember { mutableStateOf("") }
     var set by remember { mutableStateOf("") }
     var mine by remember { mutableStateOf(emptyList<OwnStickerChoice>()) }
-    val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        model.importOwnStickers(context, scope, uris) { mine = it }
+        model.importOwnStickers(context, uris)
     }
-    LaunchedEffect(model) {
-        model.ownStickers { mine = it }
-        StickerSetShelf.appear()
-    }
+    // Read again when an import ends: it may have begun under a panel closed since.
+    LaunchedEffect(model, model.ownStickersKept) { model.ownStickers { mine = it } }
+    LaunchedEffect(model) { StickerSetShelf.appear() }
     // The shelf's sets and stickers are read again when a set comes or goes.
     val generation = StickerSetShelf.generation
     val setNames = remember(generation) { stickerSets() }
@@ -317,7 +293,7 @@ fun StickersPanel(model: EditorModel, close: () -> Unit) {
                     Shelf.STICKERS -> {
                         items(stickers, key = { it.id }) { sticker ->
                             StickerTile(
-                                model.stickerPoster(scope, sticker.id),
+                                stickerPoster(sticker.id),
                                 animated = sticker.animated,
                                 label = sticker.name,
                             ) { model.addSticker(sticker.id) }
@@ -352,7 +328,7 @@ fun StickersPanel(model: EditorModel, close: () -> Unit) {
                             var menu by remember { mutableStateOf(false) }
                             Box {
                                 StickerTile(
-                                    model.ownStickerPoster(scope, sticker),
+                                    model.ownStickerPoster(sticker),
                                     animated = false,
                                     label = sticker.name,
                                     hold = { menu = true },
@@ -410,7 +386,7 @@ private fun StickerSearch(query: String, change: (String) -> Unit) {
         value = query,
         onValueChange = change,
         singleLine = true,
-        textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
+        textStyle = TextStyle(color = Color.White, fontSize = 13.sp, textDirection = typedDirection()),
         cursorBrush = SolidColor(Palette.accent),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),

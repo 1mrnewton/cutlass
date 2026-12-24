@@ -360,9 +360,11 @@ jobs:
         run: |
           apps/android/build-rust.sh
           git diff --exit-code -- apps/android/app/src/main/java/uniffi
-      - name: Build and unit test
+      # Lint is what sees a call to an Android API the oldest phones lack:
+      # the device tests below run on new ones only.
+      - name: Build, unit test and lint
         working-directory: apps/android
-        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest
+        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest lintDebug
       - name: KVM for the emulator
         if: github.event_name != 'pull_request' || github.base_ref == 'main'
         run: |
@@ -385,7 +387,11 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-boot-anim -camera-back none
           disable-animations: true
           working-directory: apps/android
-          script: ./gradlew --no-daemon connectedDebugAndroidTest
+          # Then the calls, callbacks, edits, playback and exports once more
+          # on code R8 has shrunk by the release's rules.
+          script: |
+            ./gradlew --no-daemon connectedDebugAndroidTest
+            ./gradlew --no-daemon -Pshrunk connectedBenchmarkAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.scytheralpha.cutlass_android.RustBridgeTest,com.scytheralpha.cutlass_android.EditorFlowTest,com.scytheralpha.cutlass_android.ClipEditsTest,com.scytheralpha.cutlass_android.PlaybackTest,com.scytheralpha.cutlass_android.GesturesTest
       - name: The export service on Android 14
         # Up to Android 14 it asks for another type than from Android 15 on.
         if: github.event_name != 'pull_request' || github.base_ref == 'main'

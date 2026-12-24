@@ -4,8 +4,8 @@
 //! the Rust decoders' sample for sample on streams the Rust encoders write.
 
 use cutlass_decode::{
-    CodecError, CodecId, CodecParams, DecodeFactory, Decoder, Output, Packet, PictureOutput,
-    PictureSamples, PixelFormat, SideData,
+    CodecError, CodecId, CodecParams, ColorRange, DecodeFactory, Decoder, Output, Packet,
+    PictureOutput, PictureSamples, PixelFormat, SideData,
 };
 use cutlass_encode::{CpuFrame, Encoder, FrameInput, FrameTime, VideoEncoder, VideoInput, Yuv420p};
 
@@ -202,6 +202,52 @@ fn a_drained_decoder_decodes_again_and_a_second_drain_is_empty() {
     assert_same(&after_reset, &first, "after a reset");
 }
 
+/// The system can take a decoder back, and the media process can crash:
+/// every call on the codec fails from then on. The decoder must say so
+/// while it is dead and decode again once the caller starts over, on
+/// Android's software decoder and on the platform's own.
+#[test]
+fn a_decoder_whose_codec_died_decodes_again_after_a_reset_or_a_drain() {
+    let (mut params, packets) = h264_stream(6);
+    params.pixel = PixelFormat::Yuv420p;
+    for hardware in [false, true] {
+        let mut decoder = open_decoder_on(&params, hardware).expect("decoder");
+        let name = decoder.name().to_owned();
+        let first = decode_all(&mut decoder, &packets);
+        assert_eq!(first.len(), 6, "{name}");
+
+        // It dies between two units, after it has given pictures.
+        decoder.push(&packets[0]).expect("push");
+        decoder.kill();
+        assert!(
+            decoder.push(&packets[1]).is_err(),
+            "{name} took a unit dead"
+        );
+        assert!(
+            decoder.push(&packets[2]).is_err(),
+            "{name} took a unit dead"
+        );
+        decoder.reset();
+        let after_reset = decode_all(&mut decoder, &packets);
+        assert_same(&after_reset, &first, "after it died and a reset");
+        assert_eq!(decoder.name(), name, "the same decoder is opened again");
+
+        // It dies before the stream is drained: the drain fails, and the
+        // next stream decodes.
+        decoder.push(&packets[0]).expect("push");
+        decoder.kill();
+        assert!(decoder.drain().is_err(), "{name} drained dead");
+        let after_drain = decode_all(&mut decoder, &packets);
+        assert_same(&after_drain, &first, "after it died and a drain");
+
+        // It dies while nothing is queued: the next reset finds out.
+        decoder.kill();
+        decoder.reset();
+        let after_idle = decode_all(&mut decoder, &packets);
+        assert_same(&after_idle, &first, "after it died idle");
+    }
+}
+
 #[test]
 fn an_rgba_request_gives_rgba_pictures() {
     let (mut params, packets) = h264_stream(3);
@@ -213,6 +259,56 @@ fn an_rgba_request_gives_rgba_pictures() {
         assert_eq!(picture.info().pixel, PixelFormat::Rgba8);
         assert_eq!(bytes(picture).len(), WIDTH as usize * HEIGHT as usize * 4);
     }
+}
+
+/// One 320 by 240 H.264 picture whose parameter set says full range: luma 16
+/// on the left half and 235 on the right, both chroma planes 128.
+#[rustfmt::skip]
+const FULL_RANGE: [u8; 100] = [
+    0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x0d, 0xac, 0xb4, 0x0a, 0x0f,
+    0xd8, 0x0b, 0x64, 0x00, 0x00, 0x03, 0x00, 0x04, 0x00, 0x00, 0x03, 0x00,
+    0xc8, 0x3c, 0x50, 0xaa, 0x80, 0x00, 0x00, 0x00, 0x01, 0x68, 0xef, 0x06,
+    0xcb, 0x22, 0xc0, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x3f, 0xfe, 0xf4,
+    0xa0, 0xf8, 0x14, 0xd0, 0x62, 0x60, 0x20, 0xa3, 0xa4, 0x43, 0x13, 0xbb,
+    0xbd, 0xa2, 0x93, 0x36, 0xa8, 0x0c, 0x0e, 0x78, 0x0d, 0x1f, 0xdf, 0xd6,
+    0x9c, 0x60, 0xa1, 0xdf, 0x6b, 0x4e, 0x13, 0xe5, 0x4a, 0x75, 0x7d, 0xe0,
+    0x59, 0xc0, 0x00, 0x0c, 0x50, 0xb0, 0x81, 0x15, 0xc1, 0x65, 0x20, 0x80,
+    0x81, 0x7a, 0x57, 0x51,
+];
+
+fn full_range_pictures(pixel: PixelFormat) -> Vec<PictureOutput> {
+    let params = CodecParams::with_format(CodecId::H264, WIDTH, HEIGHT, pixel);
+    let packet = Packet::video(FULL_RANGE.to_vec(), 0, 1, 30, true);
+    // Android's own decoder: the emulator's stand-in for a hardware one
+    // gives nothing for a stream of one picture.
+    let mut decoder = open_decoder_on(&params, false).expect("decoder");
+    decode_all(&mut decoder, &[packet])
+}
+
+#[test]
+fn a_range_only_the_bitstream_states_reaches_the_picture() {
+    let pictures = full_range_pictures(PixelFormat::Yuv420p);
+    assert_eq!(pictures.len(), 1);
+    assert_eq!(pictures[0].info().range, ColorRange::Full);
+    assert_eq!(
+        (bytes(&pictures[0])[0], bytes(&pictures[0])[319]),
+        (16, 235)
+    );
+    // A stream that names no range is left to the container.
+    let (params, packets) = h264_stream(1);
+    let mut decoder = open_decoder_on(&params, false).expect("decoder");
+    let pictures = decode_all(&mut decoder, &packets);
+    assert_eq!(pictures[0].info().range, ColorRange::Unspecified);
+}
+
+#[test]
+fn a_full_range_picture_asked_for_as_rgba_is_not_stretched() {
+    let pictures = full_range_pictures(PixelFormat::Rgba8);
+    assert_eq!(pictures.len(), 1);
+    let rgba = bytes(&pictures[0]);
+    assert_eq!(rgba.len(), WIDTH as usize * HEIGHT as usize * 4);
+    assert_eq!(rgba[..4], [16, 16, 16, 255]);
+    assert_eq!(rgba[319 * 4..320 * 4], [235, 235, 235, 255]);
 }
 
 #[test]

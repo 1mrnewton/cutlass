@@ -197,7 +197,7 @@ fun TextPanel(model: EditorModel, clip: String?, done: () -> Unit) {
                         .onFocusChanged { typing = it.isFocused }
                         // iOS reads the placeholder.
                         .semantics { contentDescription = "Enter text" },
-                    textStyle = TextStyle(color = Color.White, fontSize = 17.sp),
+                    textStyle = TextStyle(color = Color.White, fontSize = 17.sp, textDirection = typedDirection()),
                     // Return starts a new line, as in the iPhone's vertical
                     // field; the done button beside it ends the typing.
                     keyboardOptions = KeyboardOptions(
@@ -213,6 +213,9 @@ fun TextPanel(model: EditorModel, clip: String?, done: () -> Unit) {
                                 .fillMaxWidth()
                                 .background(Palette.white(0.18), RoundedCornerShape(8.dp))
                                 .padding(horizontal = 12.dp, vertical = 9.dp),
+                            // The words take the whole width, so a right-to-left
+                            // line starts at the right edge of the field.
+                            propagateMinConstraints = true,
                         ) {
                             if (words.isEmpty()) {
                                 Text("Enter text", color = Color.White.copy(alpha = 0.4f), fontSize = 17.sp)
@@ -401,7 +404,7 @@ private fun FontSearch(query: String, modifier: Modifier, change: (String) -> Un
         value = query,
         onValueChange = change,
         modifier = modifier.semantics { contentDescription = "Search fonts" },
-        textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
+        textStyle = TextStyle(color = Color.White, fontSize = 13.sp, textDirection = typedDirection()),
         keyboardOptions = KeyboardOptions(
             capitalization = KeyboardCapitalization.None,
             autoCorrectEnabled = false,
@@ -920,7 +923,7 @@ private fun NoColorTile(chosen: Boolean, tap: () -> Unit) {
 
 /** A tile of one color, ringed when chosen. */
 @Composable
-private fun ColorTile(color: String, chosen: Boolean, tap: () -> Unit) {
+internal fun ColorTile(color: String, chosen: Boolean, tap: () -> Unit) {
     val shape = RoundedCornerShape(8.dp)
     Box(
         Modifier
@@ -930,7 +933,7 @@ private fun ColorTile(color: String, chosen: Boolean, tap: () -> Unit) {
             .background(hexColor(color))
             .border(1.dp, Color.White.copy(alpha = 0.15f), shape)
             .selectable(selected = chosen, onClick = tap)
-            .semantics { contentDescription = color },
+            .semantics { contentDescription = colorName(color) },
     )
 }
 

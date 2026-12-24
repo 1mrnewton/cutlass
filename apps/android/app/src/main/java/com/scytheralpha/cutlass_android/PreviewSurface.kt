@@ -14,13 +14,17 @@ import androidx.compose.ui.viewinterop.AndroidView
  * the model its size in pixels each time its surface changes, and that the
  * surface is going, so the model attaches and lets it go. The surface goes
  * when the view leaves the screen and when the app goes to the background;
- * it comes back, and is attached again, on return.
+ * it comes back, and is attached again, on return. While the project plays
+ * the screen stays on, as in any video player.
  */
 @Composable
 fun PreviewSurface(model: EditorModel, modifier: Modifier = Modifier, full: Boolean = false) {
     AndroidView(
         factory = { context -> PreviewSurfaceView(context, model, full) },
         modifier = modifier,
+        // Set on this view and not on the window's: the panels set theirs
+        // there while a job runs, and a pause would turn it off under them.
+        update = { view -> view.keepScreenOn = model.isPlaying },
     )
 }
 

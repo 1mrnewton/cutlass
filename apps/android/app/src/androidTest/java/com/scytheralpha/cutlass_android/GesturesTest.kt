@@ -9,6 +9,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pinch
@@ -123,6 +125,58 @@ class GesturesTest {
         compose.waitForIdle()
         compose.waitUntil(5_000) { mainClips() != order }
         assertEquals(order.reversed(), mainClips())
+    }
+
+    private fun mainEnd() = model.lanes.first { it.main }.clips.first().endUs
+
+    /** Select the first clip and put the playhead 40 dp before its end, which is given back. */
+    private fun playheadBeforeTheEnd(): Long {
+        val end = mainEnd()
+        compose.runOnUiThread {
+            model.seek(end - (40 / model.pixelSize).toLong())
+            model.selectedClip = mainClips().first()
+        }
+        settle()
+        return end
+    }
+
+    /** Drag the end of the selected clip to 4 dp from that playhead and leave the finger there. */
+    private fun dragEndToThePlayhead() {
+        compose.onNodeWithContentDescription("Trim end").performTouchInput {
+            down(center)
+            for (step in 1..9) {
+                moveBy(Offset(-4.dp.toPx(), 0f))
+            }
+        }
+    }
+
+    private fun snapLines() = compose.onAllNodesWithTag("snapLine").fetchSemanticsNodes().size
+
+    @Test
+    fun the_snap_line_goes_with_the_finger_however_late_its_answer() {
+        compose.setContent {
+            Column {
+                TimelineStrip(model, onAdd = {}, modifier = Modifier.fillMaxWidth().height(300.dp))
+            }
+        }
+
+        // Held until Rust has answered: the line shows the edge on the playhead, and goes as the finger lifts.
+        playheadBeforeTheEnd()
+        dragEndToThePlayhead()
+        settle()
+        assertEquals("the line while the finger is down", 1, snapLines())
+        compose.onNodeWithContentDescription("Trim end").performTouchInput { up() }
+        settle()
+        assertEquals("the line after the finger lifted", 0, snapLines())
+
+        // Lifted while Rust is busy with something sent before.
+        val end = playheadBeforeTheEnd()
+        compose.runOnUiThread { model.rust!!.post { Thread.sleep(1_000) } }
+        dragEndToThePlayhead()
+        compose.onNodeWithContentDescription("Trim end").performTouchInput { up() }
+        settle()
+        assertTrue("the clip was trimmed", mainEnd() < end)
+        assertEquals("the line after a finger that lifted before the answer", 0, snapLines())
     }
 
     @Test

@@ -114,6 +114,9 @@ struct SampleBuffer {
     live: Option<cutlass_platform_android::OutputQueue>,
     #[cfg(target_os = "linux")]
     live: Option<cutlass_platform_linux::OutputQueue>,
+    /// Stands in for a device that closed its stream: where its clock stopped.
+    #[cfg(test)]
+    lost: Option<Option<StreamClock>>,
 }
 
 impl SampleBuffer {
@@ -129,6 +132,8 @@ impl SampleBuffer {
             live: None,
             #[cfg(target_os = "linux")]
             live: None,
+            #[cfg(test)]
+            lost: None,
         }
     }
 
@@ -138,6 +143,8 @@ impl SampleBuffer {
             copied: Vec::new(),
             queued: Vec::new(),
             live: Some(queue),
+            #[cfg(test)]
+            lost: None,
         }
     }
 
@@ -147,6 +154,8 @@ impl SampleBuffer {
             copied: Vec::new(),
             queued: Vec::new(),
             live: Some(queue),
+            #[cfg(test)]
+            lost: None,
         }
     }
 
@@ -156,6 +165,8 @@ impl SampleBuffer {
             copied: Vec::new(),
             queued: Vec::new(),
             live: Some(queue),
+            #[cfg(test)]
+            lost: None,
         }
     }
 
@@ -165,6 +176,8 @@ impl SampleBuffer {
             copied: Vec::new(),
             queued: Vec::new(),
             live: Some(queue),
+            #[cfg(test)]
+            lost: None,
         }
     }
 
@@ -232,6 +245,10 @@ impl SampleBuffer {
     }
 
     fn clock(&self) -> Option<StreamClock> {
+        #[cfg(test)]
+        if let Some(stopped) = self.lost {
+            return stopped;
+        }
         #[cfg(any(
             target_vendor = "apple",
             target_os = "android",
@@ -264,6 +281,21 @@ impl SampleBuffer {
         }
         let _ = self;
         true
+    }
+
+    /// Whether the device closed the stream under us. Only AAudio says so,
+    /// when the sound moves to another output.
+    fn lost(&self) -> bool {
+        #[cfg(test)]
+        if self.lost.is_some() {
+            return true;
+        }
+        #[cfg(target_os = "android")]
+        if let Some(queue) = &self.live {
+            return queue.lost();
+        }
+        let _ = self;
+        false
     }
 
     /// Let the device sleep while nothing plays. Only a phone does: the
@@ -468,7 +500,7 @@ impl AudioOutput {
     /// anything holding the old one must let it go.
     pub fn wake(&mut self, host: AudioHost) -> bool {
         let reopen = match &mut self.kind {
-            OutputKind::Buffer(queue) => !queue.resume(),
+            OutputKind::Buffer(queue) => queue.lost() || !queue.resume(),
             OutputKind::Silent(AudioGap::NoDevice) => {
                 matches!(
                     host,
@@ -484,6 +516,24 @@ impl AudioOutput {
             }
         }
         reopen
+    }
+
+    /// Whether the device closed its stream, so nothing sent is heard until
+    /// the next [`Self::wake`] opens it anew.
+    #[must_use]
+    pub fn lost(&self) -> bool {
+        match &self.kind {
+            OutputKind::Buffer(queue) => queue.lost(),
+            OutputKind::Silent(_) => false,
+        }
+    }
+
+    /// Lose the device, as when the headphones it played on are unplugged.
+    #[cfg(test)]
+    pub(crate) fn lose(&mut self) {
+        if let OutputKind::Buffer(queue) = &mut self.kind {
+            queue.lost = Some(queue.clock());
+        }
     }
 
     /// Let the device sleep until the next [`Self::wake`], on a host whose

@@ -377,6 +377,50 @@ mod tests {
     }
 
     #[test]
+    fn a_file_put_at_a_handed_out_place_replaces_a_clips_media_without_a_copy() {
+        use crate::tests::{Roots, Temp, fixture};
+
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let resources = host.root().join("Resources");
+        let files = || {
+            let mut names: Vec<_> = std::fs::read_dir(&resources)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        let id = host.import(&fixture("pattern.png")).unwrap();
+        let clip = host.append(&id).unwrap();
+
+        let place = host.library_destination("new.jpg").unwrap();
+        std::fs::copy(fixture("pattern.jpg"), &place).unwrap();
+        host.replace_file(&clip, &place).unwrap();
+        assert_eq!(files(), ["new.jpg", "pattern.png"]);
+        let plays = |host: &PhoneHost| {
+            let id = host.draft().tracks[0].segments[0].material_id.clone();
+            let videos = &host.draft().materials.videos;
+            videos.iter().find(|v| v.id == id).unwrap().path.clone()
+        };
+        assert_eq!(plays(&host), "Resources/new.jpg");
+
+        // The place is taken up once: the same path again is a file the
+        // project plays, and is copied like any other.
+        host.replace_file(&clip, &place).unwrap();
+        assert_eq!(files(), ["new 2.jpg", "new.jpg", "pattern.png"]);
+        assert_eq!(plays(&host), "Resources/new 2.jpg");
+
+        // A file from elsewhere is copied and left where it was.
+        let outside = temp.path.join("out.png");
+        std::fs::copy(fixture("pattern.png"), &outside).unwrap();
+        host.replace_file(&clip, &outside).unwrap();
+        assert!(outside.is_file());
+        assert_eq!(plays(&host), "Resources/out.png");
+    }
+
+    #[test]
     fn an_in_place_import_refuses_files_elsewhere_and_leaves_them() {
         use crate::tests::{Roots, Temp, fixture};
 

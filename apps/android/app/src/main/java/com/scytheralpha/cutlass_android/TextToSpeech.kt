@@ -1,5 +1,6 @@
 package com.scytheralpha.cutlass_android
 
+import android.media.AudioManager
 import android.media.MediaPlayer
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -32,7 +33,6 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -42,7 +42,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -51,6 +50,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
@@ -100,6 +100,9 @@ data class VoiceWork(
             }
         }
 
+    /** The step as a screen reader hears it once: [title] without its line, as a caption's line takes a second or two. */
+    val spoken: String get() = if (stage == VoiceStage.SPEAKING && lines > 1) "Making the speech" else title
+
     /** The step has a share done to show. */
     val measured: Boolean get() = stage == VoiceStage.DOWNLOADING || stage == VoiceStage.SPEAKING
 }
@@ -120,7 +123,7 @@ data class VoiceAsk(val question: String, val job: VoiceJob)
  * What the picker holds for one open editor: the voice and speed picked
  * last, as the settings keep them from one launch to the next.
  */
-private class VoicePick {
+internal class VoicePick {
     private val kept = voiceChoice(Places.root)
     var voice by mutableStateOf(kept.voice)
     var speed by mutableStateOf(kept.speed)
@@ -132,13 +135,17 @@ private class VoicePick {
 }
 
 /** Each open editor's Text to speech job, question and picks. */
-private val voiceJobs = mutableStateMapOf<EditorModel, VoiceWork>()
+internal val voiceJobs = mutableStateMapOf<EditorModel, VoiceWork>()
 private val voiceAsks = mutableStateMapOf<EditorModel, VoiceAsk>()
-private val voicePicks = HashMap<EditorModel, VoicePick>()
 private val voiceStops = HashMap<EditorModel, AtomicBoolean>()
 
 /** Plays a voice's sample. */
 private var voicePlayer: MediaPlayer? = null
+
+/** Held for the few seconds of a sample, so music pauses for it and comes back. */
+private val sampleSound by lazy {
+    PlaySound(Places.app, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT) { stopSample() }
+}
 
 /** Jobs outlive the panel, as the iPhone's do; they land on the main thread. */
 private val voiceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -149,7 +156,12 @@ val EditorModel.voiceWork: VoiceWork? get() = voiceJobs[this]
 /** The download question waiting for an answer, or null. */
 val EditorModel.voiceAsk: VoiceAsk? get() = voiceAsks[this]
 
-private val EditorModel.voicePick: VoicePick get() = voicePicks.getOrPut(this) { VoicePick() }
+/** The editor screen left: stop its speech or download, and forget its question. */
+internal fun EditorModel.leaveVoice() {
+    voiceStops.remove(this)?.set(true)
+    voiceJobs.remove(this)
+    voiceAsks.remove(this)
+}
 
 /**
  * How many lines Text to speech would say for `clip`: one for a text
@@ -191,8 +203,11 @@ fun EditorModel.declineVoiceModel() {
     voiceAsks.remove(this)
 }
 
-/** Download the voice model with its voices, then do the job that waited for it. */
-fun EditorModel.acceptVoiceModel() {
+/** Download the voice model with its voices, then do the job that waited for it: after the export, when one has the editor by then. */
+fun EditorModel.acceptVoiceModel() = acceptVoiceModel(::downloadVoiceModel)
+
+/** [acceptVoiceModel] with the download given, for a test. */
+internal fun EditorModel.acceptVoiceModel(download: (String, ULong, VoiceProgress) -> Unit) {
     val ask = voiceAsks.remove(this) ?: return
     val model = this
     val stop = AtomicBoolean(false)
@@ -201,11 +216,11 @@ fun EditorModel.acceptVoiceModel() {
     val listener = listener(model, stop)
     voiceScope.launch {
         val result = withContext(Dispatchers.IO) {
-            runCatching { downloadVoiceModel(Places.root, Places.memory, listener) }
+            runCatching { download(Places.root, Places.memory, listener) }
         }
         voiceJobs.remove(model)
         voiceStops.remove(model)
-        result.onSuccess { runVoice(ask.job) }.onFailure { error ->
+        result.onSuccess { onceFree { runVoice(ask.job) } }.onFailure { error ->
             if (stop.get()) say("Download stopped. It goes on from here next time.") else show(error)
         }
     }
@@ -229,6 +244,7 @@ private fun stopSample() {
     voicePlayer?.let { player ->
         runCatching { player.stop() }
         player.release()
+        sampleSound.giveBack()
     }
     voicePlayer = null
 }
@@ -249,7 +265,7 @@ private fun EditorModel.runVoice(job: VoiceJob) {
                 when (job) {
                     is VoiceJob.Make -> {
                         val lines = editor.speak(job.clip, Places.memory, voice, speed, listener).toInt()
-                        editor.save()
+                        saveJob(editor)
                         lines to null
                     }
                     VoiceJob.Sample -> 0 to voiceSample(Places.root, Places.memory, voice, speed, listener)
@@ -260,7 +276,7 @@ private fun EditorModel.runVoice(job: VoiceJob) {
         voiceStops.remove(model)
         result.onSuccess { (lines, sample) ->
             if (sample != null) {
-                play(sample)
+                playSample(sample)
             } else {
                 // Read the project again: the edit was made off this thread.
                 edit(save = false) {}
@@ -274,15 +290,23 @@ private fun EditorModel.runVoice(job: VoiceJob) {
     }
 }
 
-private fun EditorModel.play(sample: String) {
+internal fun EditorModel.playSample(sample: String) {
     stopSample()
+    if (!sampleSound.take()) {
+        say(PlaySound.REFUSED)
+        return
+    }
+    val player = MediaPlayer()
+    voicePlayer = player
     runCatching {
-        voicePlayer = MediaPlayer().apply {
-            setDataSource(sample)
-            prepare()
-            start()
-        }
-    }.onFailure { say("The sample could not be played") }
+        player.setDataSource(sample)
+        player.prepare()
+        player.setOnCompletionListener { if (voicePlayer === it) stopSample() }
+        player.start()
+    }.onFailure {
+        stopSample()
+        say("The sample could not be played")
+    }
 }
 
 /** Rust calls this from its own threads. */
@@ -334,16 +358,8 @@ fun TextToSpeechPanel(model: EditorModel, clip: String, done: () -> Unit) {
     val refusal = remember { voiceModel(Places.root, Places.memory).refusal }
     val picked = pick.voice.ifEmpty { voiceList.firstOrNull()?.id.orEmpty() }
     // The screen stays on while the model downloads or speaks.
-    val view = LocalView.current
-    DisposableEffect(view, work != null) {
-        val busy = work != null
-        if (busy) view.keepScreenOn = true
-        onDispose { if (busy) view.keepScreenOn = false }
-    }
-    PanelFrame(title = "Text to speech", close = {
-        model.closeVoice()
-        done()
-    }) {
+    KeepScreenOn(work != null)
+    PanelFrame(title = "Text to speech", close = done) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             when {
                 refusal.isNotEmpty() -> Text(refusal, fontSize = 13.sp, color = Palette.muted)
@@ -530,56 +546,62 @@ private fun Working(model: EditorModel, work: VoiceWork) {
 @Composable
 fun VoiceBanner(model: EditorModel, hidden: Boolean, modifier: Modifier = Modifier) {
     val work = model.voiceWork
-    AnimatedVisibility(
-        visible = work != null && !hidden,
-        modifier = modifier,
-        enter = slideInVertically { -it } + fadeIn(),
-        exit = slideOutVertically { -it } + fadeOut(),
-    ) {
-        val shown = work ?: return@AnimatedVisibility
-        val view = LocalView.current
-        DisposableEffect(view) {
-            view.keepScreenOn = true
-            onDispose { view.keepScreenOn = false }
-        }
-        Row(
-            Modifier
-                .padding(top = 8.dp)
-                .semantics(mergeDescendants = true) {}
-                .background(Color.White, CircleShape)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    Spoken(work?.takeIf { !hidden }?.spoken, modifier) {
+        AnimatedVisibility(
+            visible = work != null && !hidden,
+            enter = slideInVertically { -it } + fadeIn(),
+            exit = slideOutVertically { -it } + fadeOut(),
         ) {
-            CircularProgressIndicator(color = Color.Black, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(shown.title, color = Color.Black, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                if (shown.measured) {
-                    Box(
-                        Modifier
-                            .padding(vertical = 3.dp)
-                            .width(160.dp)
-                            .height(4.dp)
-                            .background(Color.Black.copy(alpha = 0.12f), CircleShape),
-                    ) {
+            val shown = work ?: return@AnimatedVisibility
+            KeepScreenOn()
+            Row(
+                Modifier
+                    .padding(top = 8.dp)
+                    .semantics(mergeDescendants = true) {}
+                    .background(Color.White, CircleShape)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator(color = Color.Black, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                // Measured after Stop, so long or large words never take its room.
+                Column(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        shown.title,
+                        color = Color.Black,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.shareOnly(shown.fraction.takeIf { shown.measured }),
+                    )
+                    if (shown.measured) {
                         Box(
                             Modifier
-                                .fillMaxWidth(shown.fraction.toFloat().coerceIn(0f, 1f))
-                                .fillMaxHeight()
-                                .background(Color.Black, CircleShape),
-                        )
+                                .padding(vertical = 3.dp)
+                                .width(160.dp)
+                                .height(4.dp)
+                                .background(Color.Black.copy(alpha = 0.12f), CircleShape),
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth(shown.fraction.toFloat().coerceIn(0f, 1f))
+                                    .fillMaxHeight()
+                                    .background(Color.Black, CircleShape),
+                            )
+                        }
                     }
                 }
+                Text(
+                    "Stop",
+                    color = Color.Black,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clickable(onClick = model::stopVoice)
+                        .semantics { role = Role.Button },
+                )
             }
-            Text(
-                "Stop",
-                color = Color.Black,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier
-                    .clickable(onClick = model::stopVoice)
-                    .semantics { role = Role.Button },
-            )
         }
     }
 }

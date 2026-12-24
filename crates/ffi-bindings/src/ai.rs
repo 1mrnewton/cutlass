@@ -99,6 +99,7 @@ pub fn set_ai_device(device: String) {
 #[uniffi::export]
 #[must_use]
 pub fn ai_model_ready(root: String, model: AiModelKind) -> bool {
+    // Only the model's files are looked at, so it waits for no project's save.
     Home::at(root).is_ok_and(|home| cutlass_ffi::ai_model_ready(&home, model.into()))
 }
 

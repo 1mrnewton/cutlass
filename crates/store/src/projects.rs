@@ -270,16 +270,36 @@ pub fn duplicate_project(path: &Path) -> Result<PathBuf, StoreError> {
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(io_error(&copy, &error)),
         }
-        // Windows does not move a folder over one that is there.
-        #[cfg(windows)]
-        let _ = fs::remove_dir(&copy);
-        if let Err(error) = fs::rename(&whole, &copy) {
-            let _ = fs::remove_dir(&copy);
-            return Err(io_error(&copy, &error));
+        match take_place(&whole, &copy) {
+            Ok(true) => return Ok(copy),
+            // Another copy has the name now: the next one.
+            Ok(false) => {}
+            Err(error) => {
+                let _ = fs::remove_dir(&copy);
+                return Err(io_error(&copy, &error));
+            }
         }
-        return Ok(copy);
     }
     Err(no_free_name(root))
+}
+
+/// Move the finished copy `whole` onto `copy`, the empty folder that claims
+/// its name. False when the name went to another copy instead, and `whole`
+/// is still where it was.
+fn take_place(whole: &Path, copy: &Path) -> std::io::Result<bool> {
+    match fs::rename(whole, copy) {
+        Ok(()) => Ok(true),
+        // An older Windows, and a drive that is not NTFS, move no folder
+        // over one that is there, so the name is let go for the move. A
+        // copy made at the same moment may claim it then.
+        #[cfg(windows)]
+        Err(_) if fs::remove_dir(copy).is_ok() => match fs::rename(whole, copy) {
+            Ok(()) => Ok(true),
+            Err(_) if copy.symlink_metadata().is_ok() => Ok(false),
+            Err(error) => Err(error),
+        },
+        Err(error) => Err(error),
+    }
 }
 
 /// The folder in the projects folder that copies are made in. It holds no

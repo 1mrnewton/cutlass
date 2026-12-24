@@ -456,6 +456,10 @@ pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<(), StoreError> {
             copy_tree(&entry.path(), &target)?;
         } else if kind.is_file() {
             fs::copy(entry.path(), &target).map_err(|error| io(&target, error))?;
+            // What is made for a file (a matte, a camera path) is named for
+            // the file's size and time, and not every system's copy keeps
+            // the time.
+            crate::matte::keep_time(&entry.path(), &target);
         }
     }
     Ok(())
@@ -723,6 +727,24 @@ mod tests {
             .unwrap();
         rename_project(&project, "Later").unwrap();
         assert_eq!(open(&project).unwrap().folder.draft.fps, 24.0);
+    }
+
+    #[test]
+    fn a_copied_projects_files_keep_their_times() {
+        let temp = Temp::new();
+        let first = create_project(&temp.path).unwrap();
+        fs::create_dir_all(first.join("Resources")).unwrap();
+        let clip = first.join("Resources/clip.mp4");
+        fs::write(&clip, b"movie").unwrap();
+        // Long enough ago that a copy given the time it was made at shows.
+        fs::File::options()
+            .write(true)
+            .open(&clip)
+            .and_then(|file| file.set_modified(SystemTime::now() - Duration::from_secs(3_600)))
+            .unwrap();
+        let changed = |file: &std::path::Path| fs::metadata(file).unwrap().modified().unwrap();
+        let copy = duplicate_project(&first).unwrap();
+        assert_eq!(changed(&copy.join("Resources/clip.mp4")), changed(&clip));
     }
 
     #[test]

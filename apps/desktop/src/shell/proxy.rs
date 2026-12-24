@@ -407,7 +407,7 @@ impl Shell {
         // project's movies are read from the draft around it.
         let inside = !self.outer.is_empty();
         let draft = if inside {
-            self.root_draft().map(std::borrow::Cow::Owned)
+            self.root_draft().ok().map(std::borrow::Cow::Owned)
         } else {
             self.draft().map(std::borrow::Cow::Borrowed)
         };

@@ -2281,7 +2281,7 @@ impl Shell {
         let session = self.session.as_ref().ok_or(ShellError::NoProject)?;
         let linkage = session.linkage();
         let revision = session.revision();
-        let draft = self.root_draft().ok_or(ShellError::NoProject)?;
+        let draft = self.root_draft()?;
         let history = self.root_history().ok_or(ShellError::NoProject)?;
         let folder = self.folder.as_mut().ok_or(ShellError::NoProject)?;
         let main = folder.project.main_timeline_id.clone();

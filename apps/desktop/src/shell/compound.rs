@@ -173,7 +173,12 @@ impl Shell {
         let session = self.session.take().ok_or(ShellError::NoProject)?;
         // The inside counts from its own start: a revision read from the
         // project, or from an earlier visit, is not one of its revisions.
-        let mut opened = Session::open(inside.clone()).starting_at(super::opening_revision());
+        // It is also told how many compound clips it is inside of, so an
+        // edit that would nest the project too deep is refused where it
+        // is made and not when the project is saved.
+        let mut opened = Session::open(inside.clone())
+            .starting_at(super::opening_revision())
+            .under(session.levels_above() + 1);
         opened.set_linkage(session.linkage());
         let opened_at = opened.revision();
         self.outer.push(Outer {
@@ -349,13 +354,17 @@ impl Shell {
     }
 
     /// The project's draft with every open inside stored in place: what a
-    /// save writes.
-    pub(super) fn root_draft(&self) -> Option<Draft> {
-        let mut draft = self.session.as_ref()?.draft().clone();
+    /// save writes. An inside a level above cannot hold is refused with
+    /// the reason, as Back from it would be.
+    pub(super) fn root_draft(&self) -> Result<Draft, ShellError> {
+        let session = self.session.as_ref().ok_or(ShellError::NoProject)?;
+        let mut draft = session.draft().clone();
         for outer in self.outer.iter().rev() {
-            draft = cutlass_editor::with_inside(outer.session.draft(), &outer.material_id, draft)?;
+            draft =
+                cutlass_editor::try_with_inside(outer.session.draft(), &outer.material_id, draft)
+                    .map_err(ShellError::Edit)?;
         }
-        Some(draft)
+        Ok(draft)
     }
 
     /// The project's undo history as a save writes it beside
@@ -431,6 +440,15 @@ mod tests {
         let mut desktop = shell();
         desktop.open_folder(&temp.path).unwrap();
         desktop
+    }
+
+    /// How many compound clips are inside each other in `draft`.
+    fn depth(draft: &Draft) -> usize {
+        let insides = draft.materials.drafts.iter();
+        insides
+            .map(|material| 1 + material.draft.as_deref().map_or(0, depth))
+            .max()
+            .unwrap_or(0)
     }
 
     fn ids(desktop: &crate::shell::Shell) -> Vec<String> {
@@ -768,6 +786,106 @@ mod tests {
 
     /// Back stores the inside on the project. When that is refused, the
     /// window stays inside with the visit's edits and their undo steps.
+    /// Sixteen deep with the outermost open, one more compound clip inside
+    /// was let through, as the inside alone is fifteen deep. The project
+    /// was then seventeen: every save said no project was open, and Back
+    /// was refused.
+    #[test]
+    fn a_compound_clip_made_inside_an_open_one_counts_the_levels_above() {
+        let temp = Temp::new();
+        let mut desktop = project(&temp);
+        desktop.select(Some(SegmentId::new("a")));
+        for _ in 0..16 {
+            desktop.create_compound().unwrap();
+        }
+        desktop.save().unwrap();
+        let outermost = desktop.selected().unwrap().clone();
+        assert_eq!(depth(desktop.draft().unwrap()), 16);
+        // On the project a seventeenth is refused, as before.
+        assert_eq!(
+            desktop.create_compound().unwrap_err().to_string(),
+            "compound clips nest at most 16 deep"
+        );
+
+        desktop.open_compound().unwrap();
+        let inner = desktop.draft().unwrap().tracks[0].segments[0].id.clone();
+        desktop.select(Some(inner.clone()));
+        desktop
+            .apply(cutlass_session::Request::SetOpacity {
+                segment_id: inner.clone(),
+                opacity: 0.25,
+            })
+            .unwrap();
+        // The one more is refused here, by name, and nothing changes.
+        let inside = desktop.draft().unwrap().clone();
+        assert_eq!(
+            desktop.create_compound().unwrap_err().to_string(),
+            "compound clips nest at most 16 deep"
+        );
+        assert_eq!(desktop.draft().unwrap(), &inside);
+        // So the visit still saves, and goes back with its edit.
+        desktop.save().unwrap();
+        desktop.close_compound().unwrap();
+        assert_eq!(desktop.compound_depth(), 0);
+        assert_eq!(desktop.selected(), Some(&outermost));
+        desktop.save().unwrap();
+        drop(desktop);
+        let mut reopened = shell();
+        reopened.open_folder(&temp.path).unwrap();
+        let saved = reopened.draft().unwrap();
+        assert_eq!(depth(saved), 16);
+        let stored = saved
+            .materials
+            .drafts
+            .iter()
+            .filter_map(|material| material.draft.as_deref())
+            .find(|inside| depth(inside) == 15)
+            .unwrap();
+        assert!(
+            (stored.tracks[0].segments[0].clip.alpha - 0.25).abs() < 1e-6,
+            "the edit made inside is in the saved project"
+        );
+
+        // Two levels open count two: fourteen inside, and no more.
+        reopened.select(Some(outermost));
+        reopened.open_compound().unwrap();
+        let second = reopened.draft().unwrap().tracks[0].segments[0].id.clone();
+        reopened.select(Some(second));
+        reopened.open_compound().unwrap();
+        assert_eq!(reopened.compound_depth(), 2);
+        let third = reopened.draft().unwrap().tracks[0].segments[0].id.clone();
+        reopened.select(Some(third));
+        assert_eq!(
+            reopened.create_compound().unwrap_err().to_string(),
+            "compound clips nest at most 16 deep"
+        );
+        reopened.save().unwrap();
+        reopened.close_compound().unwrap();
+        reopened.close_compound().unwrap();
+    }
+
+    /// A save that cannot store the open inside says why, where it said
+    /// no project was open.
+    #[test]
+    fn a_save_that_cannot_store_the_inside_says_why() {
+        let temp = Temp::new();
+        let mut desktop = project(&temp);
+        desktop.select(Some(SegmentId::new("a")));
+        desktop.create_compound().unwrap();
+        desktop.open_compound().unwrap();
+        // The project no longer has the material the inside belongs to.
+        desktop.outer[0].material_id = "gone".into();
+        desktop
+            .apply(cutlass_session::Request::SetOpacity {
+                segment_id: SegmentId::new("a"),
+                opacity: 0.5,
+            })
+            .unwrap();
+        let error = desktop.save().unwrap_err().to_string();
+        assert_ne!(error, "no project is open");
+        assert_eq!(error, desktop.close_compound().unwrap_err().to_string());
+    }
+
     #[test]
     fn a_way_back_that_cannot_store_the_inside_keeps_the_visit() {
         let temp = Temp::new();

@@ -2012,10 +2012,25 @@ pub(crate) fn test_draft(id: &str) -> Draft {
     draft
 }
 
+/// [`apply_all_under`] on a project's own draft, for the tests here.
+#[cfg(test)]
 pub fn apply_all(
     draft: &mut Draft,
     requests: &[Request],
     linkage: &LinkageSettings,
+) -> Result<(), EditError> {
+    apply_all_under(draft, requests, linkage, 0)
+}
+
+/// Apply every request to `draft`, the inside of a compound clip `above`
+/// levels down from the project: 0 for the project's own draft, 1 for a
+/// compound clip on its timeline. The levels above count toward how deep
+/// compound clips nest, as the edit is stored up through each of them.
+pub(crate) fn apply_all_under(
+    draft: &mut Draft,
+    requests: &[Request],
+    linkage: &LinkageSettings,
+    above: usize,
 ) -> Result<(), EditError> {
     let depth = nest::depth(draft);
     let mut held = BTreeSet::new();
@@ -2053,7 +2068,7 @@ pub fn apply_all(
     drop_emptied_lanes(draft, &held);
     check_lengths(draft)?;
     // A project already deeper, from before the limit, is still edited.
-    if nest::depth(draft) > depth.max(nest::MAX_COMPOUND_DEPTH) {
+    if nest::depth(draft) > depth.max(nest::MAX_COMPOUND_DEPTH.saturating_sub(above)) {
         return Err(EditError::CompoundDepth);
     }
     sync_duration(draft);

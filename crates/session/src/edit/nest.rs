@@ -942,6 +942,118 @@ mod tests {
             .unwrap();
     }
 
+    /// The inside of an open compound clip is a session of its own, and
+    /// the limit counted that draft alone: sixteen deep, with the outermost
+    /// open, took one more inside, and the project was then seventeen deep
+    /// and neither saved nor went back.
+    #[test]
+    fn the_levels_above_an_open_compound_clip_count_toward_how_deep_it_nests() {
+        let wrap = |session: &mut Session, clip: &str, name: &str| {
+            session.apply(
+                session.revision(),
+                &[Request::CreateCompound {
+                    segment_ids: vec![clip.into()],
+                    segment_id: format!("c{name}").into(),
+                    material_id: format!("m{name}").into(),
+                }],
+            )
+        };
+        let inside_of = |draft: &Draft, material: &str| {
+            let Some(MaterialRef::Draft(material)) = draft.materials.get(material) else {
+                panic!("no compound material");
+            };
+            material.draft.as_deref().unwrap().clone()
+        };
+        let mut project = session();
+        wrap(&mut project, "a", "1").unwrap();
+        for level in 2..=MAX_COMPOUND_DEPTH {
+            wrap(&mut project, &format!("c{}", level - 1), &level.to_string()).unwrap();
+        }
+        assert_eq!(project.levels_above(), 0);
+        // Open the outermost: fifteen deep inside, and one level above.
+        let outermost = format!("m{MAX_COMPOUND_DEPTH}");
+        let innermost = format!("c{}", MAX_COMPOUND_DEPTH - 1);
+        let opened = inside_of(project.draft(), &outermost);
+        assert_eq!(depth(&opened), MAX_COMPOUND_DEPTH - 1);
+        let mut inside = Session::open(opened.clone()).under(project.levels_above() + 1);
+        assert_eq!(inside.levels_above(), 1);
+        assert_eq!(
+            wrap(&mut inside, &innermost, "more").unwrap_err(),
+            EditError::CompoundDepth
+        );
+        assert_eq!(
+            inside.preview(&[Request::CreateCompound {
+                segment_ids: vec![innermost.as_str().into()],
+                segment_id: "cmore".into(),
+                material_id: "mmore".into(),
+            }]),
+            Err(EditError::CompoundDepth)
+        );
+        assert_eq!(inside.draft(), &opened, "a refused edit changes nothing");
+        // What the inside may still be is stored back and the project is
+        // sixteen deep, as before.
+        let revision = inside.revision();
+        inside
+            .apply(
+                revision,
+                &[Request::SetOpacity {
+                    segment_id: innermost.as_str().into(),
+                    opacity: 0.25,
+                }],
+            )
+            .unwrap();
+        let revision = project.revision();
+        project
+            .apply(
+                revision,
+                &[Request::SetInside {
+                    material_id: outermost.as_str().into(),
+                    inside: Box::new(inside.draft().clone()),
+                }],
+            )
+            .unwrap();
+        assert_eq!(depth(project.draft()), MAX_COMPOUND_DEPTH);
+        // Two levels open: the second counts both above it.
+        let second = inside_of(inside.draft(), &format!("m{}", MAX_COMPOUND_DEPTH - 1));
+        let mut inner = Session::open(second).under(inside.levels_above() + 1);
+        let last = format!("c{}", MAX_COMPOUND_DEPTH - 2);
+        assert_eq!(
+            wrap(&mut inner, &last, "more").unwrap_err(),
+            EditError::CompoundDepth
+        );
+        // Told nothing of the levels above, the same edit was let through:
+        // the fault this test is for.
+        let mut alone = Session::open(opened);
+        wrap(&mut alone, &innermost, "more").unwrap();
+        assert_eq!(depth(alone.draft()), MAX_COMPOUND_DEPTH);
+        // A shallow project opened one level down still nests up to the
+        // limit there, and a project saved deeper than the limit is still
+        // edited inside.
+        let mut shallow = session();
+        wrap(&mut shallow, "a", "1").unwrap();
+        let mut inside = Session::open(inside_of(shallow.draft(), "m1")).under(1);
+        wrap(&mut inside, "a", "1").unwrap();
+        for level in 2..MAX_COMPOUND_DEPTH {
+            wrap(&mut inside, &format!("c{}", level - 1), &level.to_string()).unwrap();
+        }
+        assert_eq!(depth(inside.draft()), MAX_COMPOUND_DEPTH - 1);
+        let top = format!("c{}", MAX_COMPOUND_DEPTH - 1);
+        assert_eq!(
+            wrap(&mut inside, &top, "more").unwrap_err(),
+            EditError::CompoundDepth
+        );
+        let mut old = Session::open(project.draft().clone()).under(3);
+        let revision = old.revision();
+        old.apply(
+            revision,
+            &[Request::SetOpacity {
+                segment_id: format!("c{MAX_COMPOUND_DEPTH}").into(),
+                opacity: 0.5,
+            }],
+        )
+        .unwrap();
+    }
+
     /// An inside built by hand or by an assistant names no protocol, as
     /// the set_inside example does not. It was stored that way, and the
     /// saved project then refused to open at all.

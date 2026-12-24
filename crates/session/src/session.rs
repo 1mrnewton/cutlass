@@ -1,7 +1,7 @@
 use cutlass_model::{Draft, LinkageSettings};
 use serde_json::Value;
 
-use crate::edit::{EditError, apply_all};
+use crate::edit::{EditError, apply_all_under};
 use crate::history::{History, SavedHistory};
 use crate::request::Request;
 
@@ -12,6 +12,8 @@ pub struct Session {
     revision: u64,
     pub(crate) history: History,
     linkage: LinkageSettings,
+    /// How many compound clips this draft is inside of: 0 for a project.
+    above: usize,
 }
 
 impl Session {
@@ -25,6 +27,7 @@ impl Session {
             revision: 0,
             history: History::default(),
             linkage: LinkageSettings::default(),
+            above: 0,
         }
     }
 
@@ -52,6 +55,25 @@ impl Session {
     pub fn starting_at(mut self, revision: u64) -> Self {
         self.revision = revision;
         self
+    }
+
+    /// Say that this draft is the inside of a compound clip `levels` down
+    /// from the project: 1 for a compound clip on the project's own
+    /// timeline, and one more than [`Self::levels_above`] of the session
+    /// that clip is in. An edit here is stored up through each of those
+    /// levels, so they count toward how deep compound clips may nest: an
+    /// edit that fits this draft alone but not the project is refused here,
+    /// where it can be said, and not when the project is saved.
+    #[must_use]
+    pub fn under(mut self, levels: usize) -> Self {
+        self.above = levels;
+        self
+    }
+
+    /// How many compound clips this draft is inside of: 0 for a project.
+    #[must_use]
+    pub fn levels_above(&self) -> usize {
+        self.above
     }
 
     /// Follow and cut switches. A new draft starts with all of them on.
@@ -90,7 +112,7 @@ impl Session {
             return Ok(self.revision);
         }
         let mut next = self.draft.clone();
-        apply_all(&mut next, requests, &self.linkage)?;
+        apply_all_under(&mut next, requests, &self.linkage, self.above)?;
         self.history
             .push_undo(std::mem::replace(&mut self.draft, next));
         self.history.clear_redo();
@@ -103,7 +125,7 @@ impl Session {
     /// outcome from it while the finger is down.
     pub fn preview(&self, requests: &[Request]) -> Result<Draft, EditError> {
         let mut next = self.draft.clone();
-        apply_all(&mut next, requests, &self.linkage)?;
+        apply_all_under(&mut next, requests, &self.linkage, self.above)?;
         Ok(next)
     }
 
@@ -142,7 +164,7 @@ impl Session {
             return Ok(self.revision);
         }
         let mut next = self.draft.clone();
-        apply_all(&mut next, requests, &self.linkage)?;
+        apply_all_under(&mut next, requests, &self.linkage, self.above)?;
         self.draft = next;
         self.history.clear_redo();
         self.revision = self.revision.saturating_add(1);

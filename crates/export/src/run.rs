@@ -3332,6 +3332,102 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A compound clip that is on the timeline twice, and one that is
+    /// reversed, each over a clip at 1.5x with its pitch kept: the clip
+    /// inside was followed by its id alone and first frame to last, so in
+    /// both its stretch started again at every video frame of the movie.
+    #[test]
+    fn a_movie_of_a_sped_clip_in_a_compound_clip_used_twice_or_reversed_has_no_seam() {
+        let root =
+            std::env::temp_dir().join(format!("cutlass-export-twice-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("root");
+        write_sine_wav(&root.join("sine.wav"));
+        // A second and a half of the sine in a second, inside a compound
+        // clip that plays at its own speed.
+        let mut inner = Draft::empty("inner");
+        inner.duration = Micros(1_000_000);
+        inner.materials.audios.push(cutlass_model::MaterialAudio {
+            id: MaterialId::new("sine"),
+            path: "sine.wav".to_owned(),
+            duration: Micros(2_000_000),
+            ..cutlass_model::MaterialAudio::default()
+        });
+        push_sound(&mut inner, "sine", 0.25, 0, false);
+        {
+            let segment = &mut inner.tracks.last_mut().expect("audio").segments[0];
+            segment.target = TimeRange::new(0, 1_000_000);
+            segment.source_range = Some(TimeRange::new(0, 1_500_000));
+            segment.speed = 1.5;
+        }
+        let readers = wav_readers();
+        for (name, twice, reverse) in [("twice", true, false), ("reversed", false, true)] {
+            let mut draft = color_draft(240, 135, 1_000_000);
+            draft.materials.drafts.push(cutlass_model::MaterialDraft {
+                id: MaterialId::new("inside"),
+                draft: Some(Box::new(inner.clone())),
+                ..cutlass_model::MaterialDraft::default()
+            });
+            for id in ["group", "copy"]
+                .into_iter()
+                .take(if twice { 2 } else { 1 })
+            {
+                let mut row = Track::main(id);
+                row.kind = TrackType::Audio;
+                let mut group = Segment::new(id, "inside", TimeRange::new(0, 1_000_000));
+                group.source_range = Some(TimeRange::new(0, 1_000_000));
+                group.reverse = reverse;
+                row.segments.push(group);
+                draft.tracks.push(row);
+            }
+            let mut request = gif_request(TimeRange::new(0, 1_000_000));
+            request.audio = Some(AudioExport {
+                sample_rate: 48_000,
+                ..audio_settings()
+            });
+            let mut mux = MuxDraft::new(
+                ContainerId::Isobmff,
+                MuxMode::Progressive,
+                IndexPlace::End,
+                Limits::standard(),
+            );
+            let mut device = SoftwareDevice::new();
+            let factory = factory();
+            let movie: Vec<f32> = export(
+                ExportRun {
+                    draft: &draft,
+                    device: &mut device,
+                    request: &request,
+                    factory: &factory,
+                    readers: &readers,
+                    mux: &mut mux,
+                    destination: None,
+                    root: Some(&root),
+                    fonts: &cutlass_eval::NoFonts,
+                    renderer: None,
+                    progress: None,
+                },
+                crate::file_audio(&readers, &draft, Some(&root)),
+            )
+            .expect("export")
+            .finished
+            .packets()
+            .iter()
+            .filter(|packet| packet.stream() == 1)
+            .flat_map(samples_of)
+            .collect();
+            assert_eq!(movie.len(), 48_000);
+            // The worst 20 ms: one jump shows there.
+            let worst = movie[4_800..43_200]
+                .as_chunks::<960>()
+                .0
+                .iter()
+                .map(|window| off_the_tone(window))
+                .fold(f64::NEG_INFINITY, f64::max);
+            assert!(worst < -60.0, "{name}: {worst:.1} dB off the tone");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// v24 and ten more of the film remakes: a hot mix played louder than
     /// the movie carried it. The same draft and the same time give the
     /// same mastered samples in playback and in a movie export (a lossy

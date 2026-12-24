@@ -6406,9 +6406,17 @@ impl Shell {
         let segment_id = self.letterbox_segment()?;
         self.refuse_locked(&segment_id)?;
         let canvas_id = MaterialId::new(self.fresh("canvas"));
-        let mut requests = letterbox_requests(self.session_draft()?, segment_id, color, canvas_id);
+        // The request takes a drawn background's place, and the color keys
+        // hidden under one off with it; so does clearing the color.
+        let drawn = self.letterbox_pattern().is_some();
+        let mut requests = vec![Request::SetLetterbox {
+            segment_id,
+            color: color.to_owned(),
+            canvas_id,
+        }];
         // A keyed color plays its keys, so a new one keys it here.
         if !color.is_empty()
+            && !drawn
             && let Some(key) = self.key_setting_here(
                 KeyedSetting::CanvasColor,
                 inspector::unit_rgb(color).to_vec(),
@@ -6480,8 +6488,11 @@ impl Shell {
                     canvas_id,
                 });
             } else {
-                let draft = self.session_draft()?;
-                requests.extend(letterbox_requests(draft, segment_id, &color, canvas_id));
+                requests.push(Request::SetLetterbox {
+                    segment_id,
+                    color: color.clone(),
+                    canvas_id,
+                });
             }
         }
         self.apply_requests(&requests)?;
@@ -11139,32 +11150,6 @@ fn letterbox_pattern<'a>(
         .filter(|canvas| canvas.kind == "canvas_pattern")?
         .pattern
         .as_ref()
-}
-
-/// The requests that color the bars around a clip. A drawn background would
-/// cover the color, so it comes off first.
-fn letterbox_requests(
-    draft: &Draft,
-    segment_id: SegmentId,
-    color: &str,
-    canvas_id: MaterialId,
-) -> Vec<Request> {
-    let drawn = placed(draft, &segment_id)
-        .is_some_and(|(segment, _)| letterbox_pattern(draft, segment).is_some());
-    let mut requests = Vec::with_capacity(2);
-    if drawn {
-        requests.push(Request::SetLetterboxPattern {
-            segment_id: segment_id.clone(),
-            pattern: None,
-            canvas_id: canvas_id.clone(),
-        });
-    }
-    requests.push(Request::SetLetterbox {
-        segment_id,
-        color: color.to_owned(),
-        canvas_id,
-    });
-    requests
 }
 
 fn fade_durations(draft: &Draft, segment: &Segment) -> (i64, i64) {
@@ -20945,6 +20930,79 @@ mod tests {
         assert_eq!(desktop.inspection().unwrap().letterbox, "");
         desktop.select(Some(SegmentId::new("l")));
         assert!(desktop.set_letterbox_design(design).is_err());
+    }
+
+    /// Keys on the canvas colour play over the stored one. Canvas off takes
+    /// them off, or the bars would go on drawing them; so does a colour
+    /// picked over a design that hid them.
+    #[test]
+    fn canvas_off_or_a_colour_over_a_design_leaves_no_colour_keys_drawing() {
+        use super::KeyedSetting;
+        let (mut desktop, _temp) = three_stills();
+        // What the bars draw at the playhead: the keyed colour, else the
+        // stored one.
+        let drawn = |desktop: &Shell| {
+            let draft = desktop.draft().unwrap();
+            let (segment, _) = super::placed(draft, desktop.selected().unwrap()).unwrap();
+            cutlass_model::hex_color_at(
+                segment,
+                &draft.keyframe_graph_list,
+                &cutlass_model::CANVAS_COLOR_KEYS,
+                desktop.playhead,
+            )
+            .unwrap_or_else(|| super::letterbox_color(draft, segment))
+        };
+        let start = desktop.playhead;
+        let later = Micros(start.0 + 400_000);
+        desktop.set_letterbox("#FF0000").unwrap();
+        desktop
+            .toggle_setting_key(KeyedSetting::CanvasColor)
+            .unwrap();
+        desktop.seek(later);
+        desktop.set_letterbox("#0000FF").unwrap();
+        assert_eq!(
+            desktop
+                .setting_keys(KeyedSetting::CanvasColor)
+                .unwrap()
+                .times,
+            [start, later]
+        );
+        desktop.seek(start);
+        assert_eq!(drawn(&desktop), "#ff0000");
+        let keyed = desktop.draft().unwrap().clone();
+
+        // Canvas off: the inspector reads off, and nothing is left to draw.
+        desktop.set_letterbox("").unwrap();
+        assert_eq!(desktop.inspection().unwrap().letterbox, "");
+        assert_eq!(drawn(&desktop), "");
+        assert!(
+            !desktop
+                .setting_keys(KeyedSetting::CanvasColor)
+                .unwrap()
+                .is_keyed()
+        );
+        desktop.undo().unwrap();
+        assert_eq!(desktop.draft().unwrap(), &keyed, "one undo step");
+
+        // A design hides the keys; a colour over it is that colour all along.
+        let design = &cutlass_backgrounds::presets()[0].name;
+        desktop.set_letterbox_design(design).unwrap();
+        let hidden = desktop.draft().unwrap().clone();
+        desktop.set_letterbox("#00FF00").unwrap();
+        assert!(desktop.letterbox_pattern().is_none());
+        assert!(
+            !desktop
+                .setting_keys(KeyedSetting::CanvasColor)
+                .unwrap()
+                .is_keyed()
+        );
+        for at in [start, later] {
+            desktop.seek(at);
+            assert_eq!(drawn(&desktop), "#00FF00");
+            assert_eq!(desktop.inspection().unwrap().letterbox, "#00FF00");
+        }
+        desktop.undo().unwrap();
+        assert_eq!(desktop.draft().unwrap(), &hidden, "one undo step");
     }
 
     #[test]

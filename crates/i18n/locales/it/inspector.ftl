@@ -871,6 +871,51 @@ inspector-look-search-captions = Cerca preset di sottotitoli
 # en: 2297197b
 inspector-look-search-text = Cerca effetti di testo
 
+# en: 4da89260
+inspector-erase = Rimuovi con IA
+
+# en: 0238fd42
+inspector-erase-picking = Fai clic più volte su ciò che vuoi rimuovere nell’anteprima, su tutte le sue parti: un clic trova solo la parte che ha sotto. Shift-clic per escludere una parte dalla rimozione.
+
+# en: f16e45c7
+inspector-erase-no-model = Il modello di selezione non è ancora su questo computer.
+
+# en: 5a6ae965
+inspector-erase-grow = Espandi
+
+# en: 5d80d7b2
+inspector-erase-select = Seleziona
+
+# en: 8a40be95
+inspector-erase-select-object = Seleziona oggetto
+
+# en: 54062d12
+inspector-erase-done = Fine
+
+# en: d0e2e952
+inspector-erase-select-tip = Porta l’indicatore di riproduzione su una clip video non bloccata.
+
+# en: 2cb649f3
+inspector-erase-clear = Azzera
+
+# en: 6244c18a
+inspector-erase-progress = Rimozione: { $percent }%
+
+# en: 95e75fbe
+inspector-erase-progress-left = Rimozione: { $percent }%, ancora circa { $time }
+
+# en: 88258e59
+inspector-erase-waiting = La clip si vede com’era finché l’oggetto non viene rimosso.
+
+# en: 1b3041aa
+inspector-erase-now = Rimuovi ora
+
+# en: 018715da
+inspector-erase-downloading = Download dei modelli: { $percent }%
+
+# en: aab2c6ae
+inspector-erase-wait = Attendi la fine dell’operazione in corso.
+
 # en: 983b4088
 inspector-sound-normalize = Normalizza loudness
 

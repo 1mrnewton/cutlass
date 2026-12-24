@@ -868,6 +868,51 @@ inspector-look-search-captions = 字幕プリセットを検索
 # en: 2297197b
 inspector-look-search-text = テキストエフェクトを検索
 
+# en: 4da89260
+inspector-erase = AI除去
+
+# en: 0238fd42
+inspector-erase-picking = プレビュー上で除去したいものを数回クリックして、全体を指定してください。1回のクリックで検出できるのは、その下にある部分だけです。Shiftキーを押しながらクリックすると、その部分を除去の対象から外します。
+
+# en: f16e45c7
+inspector-erase-no-model = 選択モデルがまだこのコンピュータにありません。
+
+# en: 5a6ae965
+inspector-erase-grow = 範囲を拡張
+
+# en: 5d80d7b2
+inspector-erase-select = 選択
+
+# en: 8a40be95
+inspector-erase-select-object = オブジェクトを選択
+
+# en: 54062d12
+inspector-erase-done = 完了
+
+# en: d0e2e952
+inspector-erase-select-tip = ロックされていないビデオクリップに再生ヘッドを合わせてください。
+
+# en: 2cb649f3
+inspector-erase-clear = クリア
+
+# en: 6244c18a
+inspector-erase-progress = 除去中 { $percent }%
+
+# en: 95e75fbe
+inspector-erase-progress-left = 除去中 { $percent }%、残り約{ $time }
+
+# en: 88258e59
+inspector-erase-waiting = オブジェクトが除去されるまで、クリップは元のまま表示されます。
+
+# en: 1b3041aa
+inspector-erase-now = 今すぐ除去
+
+# en: 018715da
+inspector-erase-downloading = モデルをダウンロード中 { $percent }%
+
+# en: aab2c6ae
+inspector-erase-wait = 実行中の処理が終わるまでお待ちください。
+
 # en: 983b4088
 inspector-sound-normalize = ラウドネスを均一化
 

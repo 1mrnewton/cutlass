@@ -875,6 +875,51 @@ inspector-look-search-captions = कैप्शन प्रीसेट खो
 # en: 2297197b
 inspector-look-search-text = टेक्स्ट इफ़ेक्ट खोजें
 
+# en: 4da89260
+inspector-erase = AI से हटाएँ
+
+# en: 0238fd42
+inspector-erase-picking = जिसे हटाना है, प्रीव्यू पर उसके अलग-अलग हिस्सों पर कुछ बार क्लिक करें: एक क्लिक से केवल उसके नीचे का हिस्सा मिलता है। कोई हिस्सा वापस रखने के लिए Shift के साथ क्लिक करें।
+
+# en: f16e45c7
+inspector-erase-no-model = चयन मॉडल अभी इस कंप्यूटर पर नहीं है।
+
+# en: 5a6ae965
+inspector-erase-grow = फैलाएँ
+
+# en: 5d80d7b2
+inspector-erase-select = चुनें
+
+# en: 8a40be95
+inspector-erase-select-object = ऑब्जेक्ट चुनें
+
+# en: 54062d12
+inspector-erase-done = हो गया
+
+# en: d0e2e952
+inspector-erase-select-tip = प्लेहेड को ऐसी वीडियो क्लिप पर ले जाएँ जिसका ट्रैक लॉक न हो।
+
+# en: 2cb649f3
+inspector-erase-clear = साफ़ करें
+
+# en: 6244c18a
+inspector-erase-progress = हटाया जा रहा है { $percent }%
+
+# en: 95e75fbe
+inspector-erase-progress-left = हटाया जा रहा है { $percent }%, लगभग { $time } बाकी
+
+# en: 88258e59
+inspector-erase-waiting = ऑब्जेक्ट हटने तक क्लिप पहले जैसी दिखती है।
+
+# en: 1b3041aa
+inspector-erase-now = अभी हटाएँ
+
+# en: 018715da
+inspector-erase-downloading = मॉडल डाउनलोड हो रहे हैं { $percent }%
+
+# en: aab2c6ae
+inspector-erase-wait = चल रहा काम पूरा होने तक रुकें।
+
 # en: 983b4088
 inspector-sound-normalize = लाउडनेस एक जैसी करें
 

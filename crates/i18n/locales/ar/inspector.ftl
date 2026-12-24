@@ -891,6 +891,51 @@ inspector-look-search-captions = البحث في أنماط الترجمة ال�
 # en: 2297197b
 inspector-look-search-text = البحث في تأثيرات النص
 
+# en: 4da89260
+inspector-erase = إزالة بالذكاء الاصطناعي
+
+# en: 0238fd42
+inspector-erase-picking = انقر ما تريد إزالته في المعاينة بضع مرات في أنحائه كلها، فالنقرة الواحدة لا تعثر إلا على الجزء الذي تحتها. وانقر مع Shift لإبقاء جزء.
+
+# en: f16e45c7
+inspector-erase-no-model = نموذج التحديد غير موجود على هذا الجهاز بعد.
+
+# en: 5a6ae965
+inspector-erase-grow = توسيع
+
+# en: 5d80d7b2
+inspector-erase-select = تحديد
+
+# en: 8a40be95
+inspector-erase-select-object = تحديد الكائن
+
+# en: 54062d12
+inspector-erase-done = تم
+
+# en: d0e2e952
+inspector-erase-select-tip = انقل رأس التشغيل إلى مقطع فيديو غير مقفل.
+
+# en: 2cb649f3
+inspector-erase-clear = مسح
+
+# en: 6244c18a
+inspector-erase-progress = جارٍ الإزالة { $percent }%
+
+# en: 95e75fbe
+inspector-erase-progress-left = جارٍ الإزالة { $percent }%، متبقٍّ نحو { $time }
+
+# en: 88258e59
+inspector-erase-waiting = يظهر المقطع كما كان إلى أن يُزال الكائن.
+
+# en: 1b3041aa
+inspector-erase-now = إزالة الآن
+
+# en: 018715da
+inspector-erase-downloading = جارٍ تنزيل النماذج { $percent }%
+
+# en: aab2c6ae
+inspector-erase-wait = انتظر انتهاء العملية الجارية.
+
 # en: 983b4088
 inspector-sound-normalize = توحيد جهارة الصوت
 

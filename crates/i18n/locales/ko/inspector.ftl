@@ -868,6 +868,51 @@ inspector-look-search-captions = 자막 프리셋 검색
 # en: 2297197b
 inspector-look-search-text = 텍스트 효과 검색
 
+# en: 4da89260
+inspector-erase = AI 제거
+
+# en: 0238fd42
+inspector-erase-picking = 미리보기에서 제거할 대상을 전체에 걸쳐 여러 번 클릭하십시오. 한 번의 클릭으로는 클릭한 부분만 찾을 수 있습니다. 일부를 다시 남기려면 Shift-클릭하십시오.
+
+# en: f16e45c7
+inspector-erase-no-model = 선택 모델이 아직 이 컴퓨터에 없습니다.
+
+# en: 5a6ae965
+inspector-erase-grow = 확장
+
+# en: 5d80d7b2
+inspector-erase-select = 선택
+
+# en: 8a40be95
+inspector-erase-select-object = 개체 선택
+
+# en: 54062d12
+inspector-erase-done = 완료
+
+# en: d0e2e952
+inspector-erase-select-tip = 잠기지 않은 비디오 클립에 재생 헤드를 놓으십시오.
+
+# en: 2cb649f3
+inspector-erase-clear = 지우기
+
+# en: 6244c18a
+inspector-erase-progress = 제거 중 { $percent }%
+
+# en: 95e75fbe
+inspector-erase-progress-left = 제거 중 { $percent }%, 약 { $time } 남음
+
+# en: 88258e59
+inspector-erase-waiting = 개체를 제거하기 전까지 클립은 원래대로 표시됩니다.
+
+# en: 1b3041aa
+inspector-erase-now = 지금 제거
+
+# en: 018715da
+inspector-erase-downloading = 모델 다운로드 중 { $percent }%
+
+# en: aab2c6ae
+inspector-erase-wait = 진행 중인 작업이 끝날 때까지 기다리십시오.
+
 # en: 983b4088
 inspector-sound-normalize = 라우드니스 균일화
 

@@ -682,6 +682,57 @@ inspector-look-search-captions = Search caption presets
 # In the empty search field over the looks for letters.
 inspector-look-search-text = Search text effects
 
+## AI remove: takes a thing out of a video clip and fills the place where it was
+
+# The name of a part of the panel, with a box that switches it on: the user clicks a thing
+# on the preview, and the app takes it out of the whole clip and fills the place where it
+# was. AI is the short form of artificial intelligence; remove is the verb, used as the
+# tool's name. Keep it short.
+inspector-erase = AI remove
+# Under that name, while the user is choosing the thing to take out. The preview is the
+# picture of the film. Shift is a key of the keyboard: name it as timeline-key-tip does.
+# To take a part back is to leave it in the picture after all. There is room.
+inspector-erase-picking = Click what to remove on the preview a few times, across all of it: one click can find only the part under it. Shift-click to take a part back.
+# Under that name. The selection model is the file the app needs to find a whole thing
+# from a click; it has to be downloaded first. The machine is this computer.
+inspector-erase-no-model = The selection model is not on this machine yet.
+# A row's name: how far the area that is taken out reaches beyond the thing's edge, from 0
+# to 100. A verb: to make larger. The names of rows have room for about 14 letters.
+inspector-erase-grow = Grow
+# A row's name, before the buttons inspector-erase-select-object and
+# inspector-erase-clear. A verb: to choose the thing to take out. Room for about 14
+# letters.
+inspector-erase-select = Select
+# A small button in that row: starts choosing a thing by clicks on the preview. A command.
+# An object is anything in the picture, such as a person, a car or a sign.
+inspector-erase-select-object = Select object
+# The small button in its place while the user is choosing: ends the choosing and keeps
+# what was chosen. Use the word of common-done.
+inspector-erase-done = Done
+# Over inspector-erase-select-object while it is greyed. Unlocked: on a track that is not
+# locked against changes; see common-lock.
+inspector-erase-select-tip = Put the playhead on an unlocked video clip.
+# A small button in that row: takes away everything that was chosen, so that nothing is
+# removed from the clip any more. A command, one word. Unlike project-clear, a verb.
+inspector-erase-clear = Clear
+# Under the name, while the app fills the clip where the thing was. $percent is a whole
+# number from 0 to 100. Write the percent sign as your language does.
+inspector-erase-progress = Removing { $percent }%
+# The same, once the app can tell how long the work still takes. $percent is a whole
+# number from 0 to 100, $time a wait such as "40 s" or "3 min". Write the percent sign as
+# your language does.
+inspector-erase-progress-left = Removing { $percent }%, about { $time } left
+# Under the name, when a thing is chosen and the clip is not filled yet. Use the word of
+# inspector-erase-select-object for the object.
+inspector-erase-waiting = The clip shows as it was until the object is removed.
+# The small button under that line: starts the work. A command.
+inspector-erase-now = Remove now
+# Under the name, while the files the app needs for this are fetched from the internet.
+# $percent is a whole number from 0 to 100. Write the percent sign as your language does.
+inspector-erase-downloading = Downloading the models { $percent }%
+# Over the greyed button common-download: the app does one job at a time.
+inspector-erase-wait = Wait for the job that is running.
+
 ## Sound: Normalize loudness and Fill channel, two parts of the page of sound settings
 
 # The name of a part of the panel, beside a box to tick that turns it on: makes the clip

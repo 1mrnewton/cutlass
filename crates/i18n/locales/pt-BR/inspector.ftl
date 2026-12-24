@@ -871,6 +871,51 @@ inspector-look-search-captions = Buscar predefinições de legenda
 # en: 2297197b
 inspector-look-search-text = Buscar efeitos de texto
 
+# en: 4da89260
+inspector-erase = Remover com IA
+
+# en: 0238fd42
+inspector-erase-picking = Clique algumas vezes, na prévia, no que deseja remover, por toda a extensão: cada clique só encontra a parte que está embaixo. Clique com Shift para manter uma parte na imagem.
+
+# en: f16e45c7
+inspector-erase-no-model = O modelo de seleção ainda não está neste computador.
+
+# en: 5a6ae965
+inspector-erase-grow = Expandir
+
+# en: 5d80d7b2
+inspector-erase-select = Selecionar
+
+# en: 8a40be95
+inspector-erase-select-object = Selecionar objeto
+
+# en: 54062d12
+inspector-erase-done = Concluir
+
+# en: d0e2e952
+inspector-erase-select-tip = Coloque o cursor de reprodução sobre um clipe de vídeo desbloqueado.
+
+# en: 2cb649f3
+inspector-erase-clear = Limpar
+
+# en: 6244c18a
+inspector-erase-progress = Removendo: { $percent }%
+
+# en: 95e75fbe
+inspector-erase-progress-left = Removendo: { $percent }%, faltam cerca de { $time }
+
+# en: 88258e59
+inspector-erase-waiting = O clipe aparece como estava até o objeto ser removido.
+
+# en: 1b3041aa
+inspector-erase-now = Remover agora
+
+# en: 018715da
+inspector-erase-downloading = Baixando os modelos: { $percent }%
+
+# en: aab2c6ae
+inspector-erase-wait = Aguarde a operação em andamento terminar.
+
 # en: 983b4088
 inspector-sound-normalize = Normalizar loudness
 

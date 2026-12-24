@@ -877,6 +877,51 @@ inspector-look-search-captions = Искать пресеты субтитров
 # en: 2297197b
 inspector-look-search-text = Искать эффекты текста
 
+# en: 4da89260
+inspector-erase = ИИ-удаление
+
+# en: 0238fd42
+inspector-erase-picking = Щёлкните то, что нужно удалить, в окне просмотра несколько раз, в разных его частях: один щелчок находит только ту часть, что под ним. Щелчок с Shift возвращает часть в кадр.
+
+# en: f16e45c7
+inspector-erase-no-model = Модели выделения на этом компьютере пока нет.
+
+# en: 5a6ae965
+inspector-erase-grow = Расширить
+
+# en: 5d80d7b2
+inspector-erase-select = Выбрать
+
+# en: 8a40be95
+inspector-erase-select-object = Выбрать объект
+
+# en: 54062d12
+inspector-erase-done = Готово
+
+# en: d0e2e952
+inspector-erase-select-tip = Переместите курсор воспроизведения на видеоклип на незаблокированной дорожке.
+
+# en: 2cb649f3
+inspector-erase-clear = Очистить
+
+# en: 6244c18a
+inspector-erase-progress = Удаление: { $percent } %
+
+# en: 95e75fbe
+inspector-erase-progress-left = Удаление: { $percent } %, осталось около { $time }
+
+# en: 88258e59
+inspector-erase-waiting = Клип показывается как был, пока объект не удалён.
+
+# en: 1b3041aa
+inspector-erase-now = Удалить сейчас
+
+# en: 018715da
+inspector-erase-downloading = Скачивание моделей: { $percent } %
+
+# en: aab2c6ae
+inspector-erase-wait = Дождитесь конца текущей задачи.
+
 # en: 983b4088
 inspector-sound-normalize = Нормализовать громкость
 

@@ -871,6 +871,51 @@ inspector-look-search-captions = Buscar preajustes de subtítulos
 # en: 2297197b
 inspector-look-search-text = Buscar efectos de texto
 
+# en: 4da89260
+inspector-erase = Quitar con IA
+
+# en: 0238fd42
+inspector-erase-picking = Haz clic varias veces en lo que quieres quitar en la vista previa, por todas sus partes: un clic solo encuentra la parte que tiene debajo. Mayús-clic para quitar una parte de la selección.
+
+# en: f16e45c7
+inspector-erase-no-model = El modelo de selección aún no está en este ordenador.
+
+# en: 5a6ae965
+inspector-erase-grow = Ampliar
+
+# en: 5d80d7b2
+inspector-erase-select = Seleccionar
+
+# en: 8a40be95
+inspector-erase-select-object = Seleccionar objeto
+
+# en: 54062d12
+inspector-erase-done = Listo
+
+# en: d0e2e952
+inspector-erase-select-tip = Coloca el cabezal de reproducción sobre un clip de vídeo sin bloquear.
+
+# en: 2cb649f3
+inspector-erase-clear = Borrar
+
+# en: 6244c18a
+inspector-erase-progress = Quitando: { $percent } %
+
+# en: 95e75fbe
+inspector-erase-progress-left = Quitando: { $percent } %, queda aprox. { $time }
+
+# en: 88258e59
+inspector-erase-waiting = El clip se muestra como estaba hasta que se quite el objeto.
+
+# en: 1b3041aa
+inspector-erase-now = Quitar ahora
+
+# en: 018715da
+inspector-erase-downloading = Descargando los modelos: { $percent } %
+
+# en: aab2c6ae
+inspector-erase-wait = Espera a que termine la tarea en curso.
+
 # en: 983b4088
 inspector-sound-normalize = Normalizar sonoridad
 

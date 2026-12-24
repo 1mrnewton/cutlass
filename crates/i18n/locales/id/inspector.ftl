@@ -871,6 +871,51 @@ inspector-look-search-captions = Cari preset teks terjemahan
 # en: 2297197b
 inspector-look-search-text = Cari efek teks
 
+# en: 4da89260
+inspector-erase = Hapus AI
+
+# en: 0238fd42
+inspector-erase-picking = Klik yang ingin dihapus di pratinjau beberapa kali, di seluruh bagiannya: satu klik hanya menemukan bagian di bawahnya. Shift-klik untuk mengembalikan satu bagian.
+
+# en: f16e45c7
+inspector-erase-no-model = Model seleksi belum ada di komputer ini.
+
+# en: 5a6ae965
+inspector-erase-grow = Perluas
+
+# en: 5d80d7b2
+inspector-erase-select = Pilih
+
+# en: 8a40be95
+inspector-erase-select-object = Pilih objek
+
+# en: 54062d12
+inspector-erase-done = Selesai
+
+# en: d0e2e952
+inspector-erase-select-tip = Pindahkan playhead ke klip video yang tidak terkunci.
+
+# en: 2cb649f3
+inspector-erase-clear = Bersihkan
+
+# en: 6244c18a
+inspector-erase-progress = Menghapus { $percent }%
+
+# en: 95e75fbe
+inspector-erase-progress-left = Menghapus { $percent }%, sekitar { $time } lagi
+
+# en: 88258e59
+inspector-erase-waiting = Klip tampil seperti semula sampai objeknya dihapus.
+
+# en: 1b3041aa
+inspector-erase-now = Hapus sekarang
+
+# en: 018715da
+inspector-erase-downloading = Mengunduh model { $percent }%
+
+# en: aab2c6ae
+inspector-erase-wait = Tunggu pekerjaan yang sedang berjalan.
+
 # en: 983b4088
 inspector-sound-normalize = Normalkan kenyaringan
 

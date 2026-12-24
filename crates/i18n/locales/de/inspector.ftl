@@ -871,6 +871,51 @@ inspector-look-search-captions = Untertitel-Presets suchen
 # en: 2297197b
 inspector-look-search-text = Texteffekte suchen
 
+# en: 4da89260
+inspector-erase = KI-Entfernen
+
+# en: 0238fd42
+inspector-erase-picking = Klicke in der Vorschau mehrmals an, was entfernt werden soll, über seine ganze Fläche verteilt: Ein Klick findet nur den Teil darunter. Mit Umschalt-Klick nimmst du einen Teil wieder aus.
+
+# en: f16e45c7
+inspector-erase-no-model = Das Auswahlmodell ist noch nicht auf diesem Computer.
+
+# en: 5a6ae965
+inspector-erase-grow = Erweitern
+
+# en: 5d80d7b2
+inspector-erase-select = Auswählen
+
+# en: 8a40be95
+inspector-erase-select-object = Objekt auswählen
+
+# en: 54062d12
+inspector-erase-done = Fertig
+
+# en: d0e2e952
+inspector-erase-select-tip = Bewege den Abspielkopf auf einen Videoclip, dessen Spur nicht gesperrt ist.
+
+# en: 2cb649f3
+inspector-erase-clear = Löschen
+
+# en: 6244c18a
+inspector-erase-progress = Wird entfernt: { $percent } %
+
+# en: 95e75fbe
+inspector-erase-progress-left = Wird entfernt: { $percent } %, noch etwa { $time }
+
+# en: 88258e59
+inspector-erase-waiting = Der Clip wird unverändert gezeigt, bis das Objekt entfernt ist.
+
+# en: 1b3041aa
+inspector-erase-now = Jetzt entfernen
+
+# en: 018715da
+inspector-erase-downloading = Modelle werden geladen: { $percent } %
+
+# en: aab2c6ae
+inspector-erase-wait = Warte, bis der laufende Vorgang fertig ist.
+
 # en: 983b4088
 inspector-sound-normalize = Lautheit normalisieren
 

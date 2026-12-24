@@ -868,6 +868,51 @@ inspector-look-search-captions = 搜索字幕预设
 # en: 2297197b
 inspector-look-search-text = 搜索文字特效
 
+# en: 4da89260
+inspector-erase = AI 消除
+
+# en: 0238fd42
+inspector-erase-picking = 在预览上点按要消除的对象几次，覆盖它的各个部分：每次点按只能找到其下方的那一部分。按住 Shift 点按可保留某一部分。
+
+# en: f16e45c7
+inspector-erase-no-model = 这台电脑上还没有选取模型。
+
+# en: 5a6ae965
+inspector-erase-grow = 扩展
+
+# en: 5d80d7b2
+inspector-erase-select = 选择
+
+# en: 8a40be95
+inspector-erase-select-object = 选择对象
+
+# en: 54062d12
+inspector-erase-done = 完成
+
+# en: d0e2e952
+inspector-erase-select-tip = 请将播放头移到未锁定的视频片段上。
+
+# en: 2cb649f3
+inspector-erase-clear = 清除
+
+# en: 6244c18a
+inspector-erase-progress = 正在消除 { $percent }%
+
+# en: 95e75fbe
+inspector-erase-progress-left = 正在消除 { $percent }%，剩余约 { $time }
+
+# en: 88258e59
+inspector-erase-waiting = 对象消除前，片段显示为原样。
+
+# en: 1b3041aa
+inspector-erase-now = 立即消除
+
+# en: 018715da
+inspector-erase-downloading = 正在下载模型 { $percent }%
+
+# en: aab2c6ae
+inspector-erase-wait = 请等待当前任务完成。
+
 # en: 983b4088
 inspector-sound-normalize = 统一响度
 

@@ -868,6 +868,51 @@ inspector-look-search-captions = 搜尋字幕預設組
 # en: 2297197b
 inspector-look-search-text = 搜尋文字特效
 
+# en: 4da89260
+inspector-erase = AI 移除
+
+# en: 0238fd42
+inspector-erase-picking = 在預覽上要移除的物件各處多按幾下：每按一下只能找到該處下方的部分。按住 Shift 再按一下可將某個部分保留下來。
+
+# en: f16e45c7
+inspector-erase-no-model = 這部電腦上還沒有選取模型。
+
+# en: 5a6ae965
+inspector-erase-grow = 擴張
+
+# en: 5d80d7b2
+inspector-erase-select = 選取
+
+# en: 8a40be95
+inspector-erase-select-object = 選取物件
+
+# en: 54062d12
+inspector-erase-done = 完成
+
+# en: d0e2e952
+inspector-erase-select-tip = 請將播放磁頭移到未鎖定的視訊片段上。
+
+# en: 2cb649f3
+inspector-erase-clear = 清除
+
+# en: 6244c18a
+inspector-erase-progress = 正在移除 { $percent }%
+
+# en: 95e75fbe
+inspector-erase-progress-left = 正在移除 { $percent }%，剩下約 { $time }
+
+# en: 88258e59
+inspector-erase-waiting = 物件移除前，片段會維持原樣顯示。
+
+# en: 1b3041aa
+inspector-erase-now = 立即移除
+
+# en: 018715da
+inspector-erase-downloading = 正在下載模型 { $percent }%
+
+# en: aab2c6ae
+inspector-erase-wait = 請等待目前的工作完成。
+
 # en: 983b4088
 inspector-sound-normalize = 統一響度
 

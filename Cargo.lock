@@ -1361,6 +1361,7 @@ dependencies = [
  "cutlass-decode",
  "cutlass-encode",
  "cutlass-isobmff",
+ "memory-stats",
 ]
 
 [[package]]

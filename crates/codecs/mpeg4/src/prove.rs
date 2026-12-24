@@ -72,6 +72,16 @@ fn env_u64(name: &str, default: u64) -> u64 {
         .unwrap_or(default)
 }
 
+/// The memory this process holds, in KiB, as Windows counts it: there is
+/// no `ps` to ask there.
+#[cfg(windows)]
+fn resident_kib() -> u64 {
+    let held = memory_stats::memory_stats().expect("this process's memory");
+    u64::try_from(held.physical_mem / 1024).expect("KiB")
+}
+
+/// The memory this process holds, in KiB, as `ps` reports it.
+#[cfg(not(windows))]
 fn resident_kib() -> u64 {
     let pid = std::process::id().to_string();
     let out = Command::new("ps")

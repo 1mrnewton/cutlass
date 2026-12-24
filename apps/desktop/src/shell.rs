@@ -6912,7 +6912,13 @@ impl Shell {
     /// Land the job if it finished. True while one still runs.
     pub fn poll_job(&mut self) -> bool {
         let Some(running) = self.job.as_ref() else {
+            // A job the app starts for the next clip is not another try at
+            // the last one: a clip whose job failed is not tried again, so
+            // its failure stays told while the others are made.
+            let failed = std::mem::take(&mut self.failed_jobs);
             self.sweep_mattes();
+            let later = std::mem::replace(&mut self.failed_jobs, failed);
+            self.failed_jobs.extend(later);
             return self.job.is_some();
         };
         let landing = match running.job.poll() {
@@ -9987,7 +9993,9 @@ impl Shell {
 
     /// The jobs that failed, the oldest first: what each was and why, until
     /// it is closed, the user starts a job of its name again, or its
-    /// project closes or gives way to another. A later job's failure does
+    /// project closes or gives way to another. A job the app starts by
+    /// itself, for the next file of a batch or the next clip that lacks
+    /// something, clears none. A later job's failure does
     /// not take an earlier one's place, and neither hides a finished export.
     pub fn failed_jobs(&self) -> impl Iterator<Item = (&str, &str)> {
         self.failed_jobs

@@ -4721,7 +4721,8 @@ mod tests {
         assert_eq!(listed[0].path, made);
         assert_eq!(listed[0].duration_us, 0);
         assert!(listed[0].modified_ms > 0);
-        assert!(made.starts_with(&format!("{root}/Projects/")));
+        // By its folders: Windows writes them with another separator.
+        assert!(Path::new(&made).starts_with(Path::new(&root).join("Projects")));
         let editor = Editor::open(root, temp.bundle(), made).unwrap();
         assert_eq!(editor.duration_us().unwrap(), 0);
         assert!(temp.0.join("Cutlass/Cache/index.json").is_file());

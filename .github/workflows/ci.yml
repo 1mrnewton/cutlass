@@ -309,6 +309,15 @@ jobs:
         run: cargo clippy -p cutlass -p ${{ matrix.platform }} --all-targets -- -D warnings
       - name: Test
         run: cargo nextest run -p cutlass -p ${{ matrix.platform }} --all-targets --no-fail-fast
+      - name: Every transition and effect with this system's shader compiler
+        # The Linux job draws on a software Vulkan GPU, which says nothing
+        # about Direct3D's compiler. GitHub's own machines have no GPU to
+        # count on.
+        if: ${{ !cancelled() && runner.environment == 'self-hosted' }}
+        env:
+          CUTLASS_REQUIRE_GPU: '1'
+          WGPU_BACKEND: ${{ runner.os == 'Windows' && 'dx12' || 'metal' }}
+        run: cargo nextest run -p cutlass-render --no-fail-fast
       - name: Smoke test
         run: |
           cargo build -p cutlass

@@ -955,6 +955,12 @@ inspector-matte-luma = ルミナンス
 # en: d3ad9492
 inspector-matte-invert = 反転
 
+# en: a76f4d3d
+inspector-backdrop-color = 色
+
+# en: f65f7cbd
+inspector-backdrop-designs = デザイン
+
 # en: 983b4088
 inspector-sound-normalize = ラウドネスを均一化
 

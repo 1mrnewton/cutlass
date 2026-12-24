@@ -955,6 +955,12 @@ inspector-matte-luma = 亮度
 # en: d3ad9492
 inspector-matte-invert = 反转
 
+# en: a76f4d3d
+inspector-backdrop-color = 颜色
+
+# en: f65f7cbd
+inspector-backdrop-designs = 样式
+
 # en: 983b4088
 inspector-sound-normalize = 统一响度
 

@@ -955,6 +955,12 @@ inspector-matte-luma = 루마
 # en: d3ad9492
 inspector-matte-invert = 반전
 
+# en: a76f4d3d
+inspector-backdrop-color = 색상
+
+# en: f65f7cbd
+inspector-backdrop-designs = 디자인
+
 # en: 983b4088
 inspector-sound-normalize = 라우드니스 균일화
 

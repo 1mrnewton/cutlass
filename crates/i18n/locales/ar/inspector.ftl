@@ -978,6 +978,12 @@ inspector-matte-luma = لوما
 # en: d3ad9492
 inspector-matte-invert = عكس
 
+# en: a76f4d3d
+inspector-backdrop-color = اللون
+
+# en: f65f7cbd
+inspector-backdrop-designs = تصاميم
+
 # en: 983b4088
 inspector-sound-normalize = توحيد جهارة الصوت
 

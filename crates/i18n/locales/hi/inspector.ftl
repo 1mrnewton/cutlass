@@ -962,6 +962,12 @@ inspector-matte-luma = लूमा
 # en: d3ad9492
 inspector-matte-invert = इनवर्ट करें
 
+# en: a76f4d3d
+inspector-backdrop-color = रंग
+
+# en: f65f7cbd
+inspector-backdrop-designs = डिज़ाइन
+
 # en: 983b4088
 inspector-sound-normalize = लाउडनेस एक जैसी करें
 

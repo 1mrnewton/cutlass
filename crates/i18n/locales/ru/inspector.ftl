@@ -964,6 +964,12 @@ inspector-matte-luma = Яркость
 # en: d3ad9492
 inspector-matte-invert = Инвертировать
 
+# en: a76f4d3d
+inspector-backdrop-color = Цвет
+
+# en: f65f7cbd
+inspector-backdrop-designs = Фоны
+
 # en: 983b4088
 inspector-sound-normalize = Нормализовать громкость
 

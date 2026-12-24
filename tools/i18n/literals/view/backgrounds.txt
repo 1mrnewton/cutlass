@@ -1,4 +1,0 @@
-Color
-Designs
-background {}
-canvas designs

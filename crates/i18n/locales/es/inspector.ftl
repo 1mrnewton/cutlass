@@ -958,6 +958,12 @@ inspector-matte-luma = Luma
 # en: d3ad9492
 inspector-matte-invert = Invertir
 
+# en: a76f4d3d
+inspector-backdrop-color = Color
+
+# en: f65f7cbd
+inspector-backdrop-designs = Diseños
+
 # en: 983b4088
 inspector-sound-normalize = Normalizar sonoridad
 

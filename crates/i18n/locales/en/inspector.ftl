@@ -787,6 +787,16 @@ inspector-matte-luma = Luma
 # where it showed. A command, a verb.
 inspector-matte-invert = Invert
 
+## The drawn backgrounds, in the part inspector-canvas
+
+# The first of two choices side by side at the top of the part inspector-canvas: one plain
+# color fills the picture behind the clip. A noun. One word; use the word of
+# inspector-color.
+inspector-backdrop-color = Color
+# The other of those two choices: a ready drawn background, such as a gradient or a
+# pattern, fills the picture behind the clip. A noun in the plural. One word.
+inspector-backdrop-designs = Designs
+
 ## Sound: Normalize loudness and Fill channel, two parts of the page of sound settings
 
 # The name of a part of the panel, beside a box to tick that turns it on: makes the clip

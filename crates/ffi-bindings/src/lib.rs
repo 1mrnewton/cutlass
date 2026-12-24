@@ -1932,6 +1932,11 @@ pub fn start(root: String) -> Result<(), EditorError> {
     let _ = std::thread::Builder::new()
         .name("sticker sets".to_owned())
         .spawn(move || cutlass_ffi::load_sticker_sets(&content));
+    // A copy of a project that the app was ended in the middle of can be
+    // gigabytes, which only this gives back.
+    let _ = std::thread::Builder::new()
+        .name("stopped copies".to_owned())
+        .spawn(move || cutlass_ffi::clear_stopped_copies(&home.projects()));
     Ok(())
 }
 
@@ -4974,6 +4979,21 @@ mod tests {
         }
         assert!(std::path::Path::new(&project).is_dir());
         assert_eq!(list_projects(root).len(), 1);
+    }
+
+    #[test]
+    fn launching_clears_a_copy_the_app_was_ended_in_the_middle_of() {
+        let temp = Temp::new();
+        let projects = PathBuf::from(temp.root()).join("Projects");
+        let left = projects.join(".copying/1");
+        std::fs::create_dir_all(left.join("project/Resources")).unwrap();
+        std::fs::write(left.join(".locked"), b"{\"open\":true}").unwrap();
+        super::start(temp.root()).unwrap();
+        let begun = std::time::Instant::now();
+        while left.exists() && begun.elapsed() < std::time::Duration::from_secs(20) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!left.exists());
     }
 
     #[test]

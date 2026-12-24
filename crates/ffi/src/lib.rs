@@ -132,9 +132,9 @@ pub use cutlass_session::{Arrange, Micros, SegmentId, TrackId};
 pub use cutlass_speech::model::Speech;
 pub use cutlass_storage::Home;
 pub use cutlass_store::{
-    ListedProject, ListedTemplate, TemplateSave, create_project, delete_project, delete_template,
-    duplicate_project, list_projects, list_templates, listed_template, rename_project,
-    save_as_template, use_template,
+    ListedProject, ListedTemplate, TemplateSave, clear_stopped_copies, create_project,
+    delete_project, delete_template, duplicate_project, list_projects, list_templates,
+    listed_template, rename_project, save_as_template, use_template,
 };
 pub use cutlass_vision::{Compute, Part};
 pub use effect::{

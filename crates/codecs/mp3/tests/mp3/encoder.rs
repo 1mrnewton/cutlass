@@ -199,13 +199,24 @@ fn the_reference_decoders_read_what_the_encoder_writes() {
         if let Some(oracle) = &mpg123 {
             oracle_compare(oracle, &bytes, &label);
         }
-        // ffmpeg trims only behind a LAME, Lavf or Lavc tag name: compare
-        // every decoded sample.
+        // ffmpeg trimmed only behind a LAME, Lavf or Lavc tag name. 9.1
+        // trims behind any other name too, by the tag's two counts as
+        // they are written, without the 529 samples of the decoder's own
+        // delay that mpg123 and this crate move both cuts by: compare
+        // every sample it decoded with the same of ours.
         if let Some(oracle) = &ffmpeg {
-            let ours = decode_packets(&demux(&bytes), false).pcm;
+            let file = demux(&bytes);
+            let whole = decode_packets(&file, false).pcm;
             let reference = reference_pcm(oracle, &bytes);
+            let ours = if reference.len() == whole.len() {
+                &whole[..]
+            } else {
+                let (delay, padding) = file.trim.expect("the trim the tag names");
+                let (delay, padding) = (delay as usize * channels, padding as usize * channels);
+                &whole[delay..whole.len() - padding]
+            };
             assert_eq!(ours.len(), reference.len(), "{label}");
-            let (rms, max) = difference(&ours, &reference);
+            let (rms, max) = difference(ours, &reference);
             assert!(rms < ISO_RMS && max <= ISO_MAX, "{label}: {rms:e} {max:e}");
         }
     }

@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cutlass_download::{ModelFile, fetch_model, one_at_a_time};
+use cutlass_download::{ModelFile, fetch_model, one_at_a_time, room_for};
 
 use crate::Accent;
 
@@ -275,6 +275,8 @@ pub fn download(
         let wanted: Vec<&ModelFile> = files()
             .filter(|file| !dir.join(file.file).is_file())
             .collect();
+        // All of them or none, before the first.
+        room_for(wanted.iter().copied(), models)?;
         let total = wanted.iter().map(|file| file.bytes).sum::<u64>().max(1) as f32;
         let mut done = 0;
         for file in wanted {

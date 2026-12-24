@@ -21,7 +21,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cutlass_download::{ModelFile, fetch_model, one_at_a_time};
+use cutlass_download::{ModelFile, fetch_model, one_at_a_time, room_for};
 use cutlass_transcription::{
     ModelError, ParakeetUnified, Pcm, Precision, RecognizeError, Recognizer, Utterance, Whisper,
 };
@@ -416,6 +416,9 @@ impl SpeechModel {
             .chain(self.extra_files())
             .filter(|file| !in_place(file, models))
             .collect();
+        // All of them or none: asked file by file, Whisper's first 1.6 GB
+        // came in before its last file was refused.
+        room_for(wanted.iter().copied(), models)?;
         let total = wanted.iter().map(|file| file.bytes).sum::<u64>().max(1) as f32;
         let mut done = 0;
         for file in wanted {
@@ -802,6 +805,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Whisper on an iPhone with 3.5 GB free and nothing downloaded: its
+    /// 2.9 GB do not fit with room to spare, so it is refused before a byte
+    /// is asked for. Asked file by file, its 1.6 GB of weights passed and
+    /// came in, and its last file, the 1.27 GB Core ML weights, was refused.
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn whisper_is_refused_before_its_first_file_when_all_of_it_does_not_fit() {
+        const MARK: &str = "whisper-room";
+        // Only this test's folder is measured; every other test hears None.
+        cutlass_download::measure_room_with(|folder| {
+            folder
+                .to_string_lossy()
+                .contains(MARK)
+                .then_some(3_500_000_000)
+        });
+        let models = scratch(MARK);
+        if !super::WHISPER_COREML_HOSTED {
+            return;
+        }
+        assert_eq!(super::WHISPER.bytes(), 2_898_211_486);
+        // Were a file let in, stopping at once keeps the test off the net.
+        let none = |part: f32| assert!(part <= 0.0, "{part} came in");
+        let said = super::WHISPER
+            .download(&models, &|| true, &none, &|| {})
+            .unwrap_err();
+        assert_eq!(
+            said,
+            "there is not enough free space: the download needs 3.89 GB and 3.50 GB is free"
+        );
+        let left: Vec<_> = std::fs::read_dir(&models).unwrap().collect();
+        assert!(left.is_empty(), "{left:?}");
+
+        let _ = std::fs::remove_dir_all(&models);
     }
 
     /// Another project is fetching Parakeet: this one waits, and does not

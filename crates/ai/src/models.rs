@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cutlass_download::{ModelFile, fetch_model, one_at_a_time};
+use cutlass_download::{ModelFile, fetch_model, one_at_a_time, room_for};
 
 use crate::tools::{Device, listed};
 use cutlass_audio::clean::{
@@ -209,6 +209,8 @@ impl AiModel {
             if self.ready(models) {
                 return Ok(());
             }
+            // With room to spare: the archives are unpacked beside themselves.
+            room_for([&self.download()], models)?;
             let file = fetch_model(&self.download(), models, cancelled, fraction)?;
             if self == Self::Interpolate {
                 cutlass_vision::prepare_interpolate(&file, &self.dir(models))

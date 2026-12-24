@@ -63,6 +63,11 @@ struct Pending {
 const STOPPED_RUNNING: &str = "stopped while it was running: the request had already been sent, \
     so it may have taken effect. Find out whether it did before doing it again.";
 
+/// What the model is told of a hand-off that Stop found with its helper
+/// at work: it did start, and a helper cannot have changed the project.
+const STOPPED_HELPING: &str = "stopped while its helper was working: the helper gave no answer. \
+    A helper only reads, so nothing in the project was changed by it.";
+
 /// A tool call running on a thread of its own.
 struct Away {
     /// The call, to answer in the kept conversation when it is given up.
@@ -139,6 +144,9 @@ pub struct Assistant {
     pending: Option<Pending>,
     /// The turn's call that runs away from the window now.
     away: Option<Away>,
+    /// The id of the hand-off whose helper is at work now. A helper's own
+    /// calls are no part of the turn: only the hand-off is answered in it.
+    helping: Option<String>,
     /// Where this conversation is kept; `None` keeps it nowhere.
     chat_file: Option<PathBuf>,
     /// What the project this conversation is about calls itself, kept
@@ -402,6 +410,7 @@ impl Assistant {
         let (events, received) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         self.turn.clear();
+        self.helping = None;
         // Old listings and transcripts are not sent again in full.
         cutlass_agent::shorten_results(&mut self.history, OLD_RESULT_LIMIT);
         let sent_from = cutlass_agent::first_sent(&self.history, budget);
@@ -517,8 +526,12 @@ impl Assistant {
             running.stop.store(true, Ordering::Relaxed);
             // What the loop already sent is part of the turn.
             for event in running.events.try_iter() {
-                if let Event::Heard(message) = event {
-                    self.turn.push(message);
+                match event {
+                    Event::Heard(message) => self.turn.push(message),
+                    Event::Helper { call, outcome } => {
+                        self.helping = outcome.is_none().then_some(call.id);
+                    }
+                    _ => {}
                 }
             }
             if let Some((call_id, name, outcome)) = given_up {
@@ -533,13 +546,18 @@ impl Assistant {
                     *result = Some(outcome.content.clone());
                     *failed = outcome.is_error;
                 }
-                self.turn.push(Message::Tool {
-                    call_id,
-                    name,
-                    content: outcome.content,
-                    is_error: outcome.is_error,
-                    picture: outcome.picture,
-                });
+                // A helper's call was made in the helper's own
+                // conversation: an answer to it here would answer a call
+                // this one never made, and no model takes that back.
+                if open_call(&self.turn, &call_id) {
+                    self.turn.push(Message::Tool {
+                        call_id,
+                        name,
+                        content: outcome.content,
+                        is_error: outcome.is_error,
+                        picture: outcome.picture,
+                    });
+                }
             }
             self.keep_turn();
             for entry in &mut self.entries {
@@ -577,6 +595,7 @@ impl Assistant {
     /// turn with only its ask did nothing and is not kept.
     fn keep_turn(&mut self) {
         let mut turn = std::mem::take(&mut self.turn);
+        let helping = self.helping.take();
         if turn.len() <= 1 {
             return;
         }
@@ -596,10 +615,16 @@ impl Assistant {
                 .cloned()
                 .collect();
             for call in unanswered {
+                // A hand-off whose helper was at work did start.
+                let content = if helping.as_deref() == Some(call.id.as_str()) {
+                    STOPPED_HELPING
+                } else {
+                    "stopped before it ran"
+                };
                 turn.push(Message::Tool {
                     call_id: call.id,
                     name: call.name,
-                    content: "stopped before it ran".to_owned(),
+                    content: content.to_owned(),
                     is_error: true,
                     picture: None,
                 });
@@ -782,16 +807,20 @@ impl Assistant {
                 Event::Helper {
                     call,
                     outcome: None,
-                } => self.entries.push(Entry::Step {
-                    tool: call.name,
-                    input: call.arguments,
-                    result: None,
-                    failed: false,
-                }),
+                } => {
+                    self.helping = Some(call.id);
+                    self.entries.push(Entry::Step {
+                        tool: call.name,
+                        input: call.arguments,
+                        result: None,
+                        failed: false,
+                    });
+                }
                 Event::Helper {
                     call,
                     outcome: Some(outcome),
                 } => {
+                    self.helping = None;
                     if let Some(Entry::Step { result, failed, .. }) =
                         self.entries.iter_mut().rev().find(|entry| {
                             matches!(entry, Entry::Step { tool, result: None, .. } if *tool == call.name)
@@ -892,6 +921,24 @@ impl Assistant {
             }
         }
     }
+}
+
+/// Whether the last reply in `turn` made a call with the id `call_id` that
+/// nothing after it answers yet.
+fn open_call(turn: &[Message], call_id: &str) -> bool {
+    let Some(at) = turn
+        .iter()
+        .rposition(|message| matches!(message, Message::Assistant { .. }))
+    else {
+        return false;
+    };
+    let Message::Assistant { calls, .. } = &turn[at] else {
+        return false;
+    };
+    calls.iter().any(|call| call.id == call_id)
+        && !turn[at + 1..]
+            .iter()
+            .any(|message| matches!(message, Message::Tool { call_id: id, .. } if id == call_id))
 }
 
 /// The panel's lines for a conversation read back.
@@ -1593,6 +1640,93 @@ mod tests {
             Entry::Step { result: Some(said), failed: false, .. } if said == "echo: ok"
         )));
         drop(shell);
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[test]
+    fn stop_during_a_helpers_script_keeps_a_conversation_a_model_takes() {
+        let (mut shell, path) = shell_with_project("helper-stop");
+        let mut assistant = Assistant::default();
+        let call = |id: &str, name: &str, arguments: &str| {
+            vec![ToolCall {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                arguments: arguments.to_owned(),
+            }]
+        };
+        let parent = LocalModel::scripted(vec![
+            completion("", call("parent-1", "agent.delegate", "Work it out.")),
+            completion("Done.", Vec::new()),
+        ]);
+        let mut helper = Some(LocalModel::scripted(vec![
+            completion("", call("helper-1", "sandbox.run", "1 + 1")),
+            completion("Two.", Vec::new()),
+        ]));
+        let child = move || helper.take().ok_or_else(|| "one helper only".to_owned());
+        assistant.launch(parent, Some(child), 8, usize::MAX, "work it out");
+        let began = Instant::now();
+        while assistant.away.is_none() {
+            assert!(assistant.poll(&mut shell));
+            assert!(began.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // Stop comes while the helper's script is away on its thread.
+        assert_eq!(assistant.away.as_ref().unwrap().call_id, "helper-1");
+        assistant.stop();
+        assert!(!assistant.busy());
+        // Every kept answer is to a call the reply before it made, once.
+        let mut open: Vec<String> = Vec::new();
+        for message in &assistant.history {
+            match message {
+                Message::Assistant { calls, .. } => {
+                    assert!(open.is_empty(), "left unanswered: {open:?}");
+                    open = calls.iter().map(|call| call.id.clone()).collect();
+                }
+                Message::Tool { call_id, .. } => {
+                    let at = open.iter().position(|id| id == call_id);
+                    assert!(
+                        at.is_some(),
+                        "result for {call_id}, which no call in the history made: {open:?}"
+                    );
+                    open.remove(at.unwrap());
+                }
+                _ => {}
+            }
+        }
+        assert!(open.is_empty(), "left unanswered: {open:?}");
+        // The hand-off had started, and is not said to have never run.
+        let kept: Vec<&Message> = assistant
+            .history
+            .iter()
+            .filter(|message| matches!(message, Message::Tool { .. }))
+            .collect();
+        assert!(
+            matches!(
+                kept[..],
+                [Message::Tool { call_id, name, content, is_error: true, .. }]
+                    if call_id == "parent-1"
+                        && name == "agent.delegate"
+                        && content == super::STOPPED_HELPING
+            ),
+            "{kept:?}"
+        );
+        // The helper's step is ended in the panel, and so is the hand-off's.
+        assert!(assistant.entries.iter().all(|entry| !matches!(
+            entry,
+            Entry::Step { result: None, .. }
+        )));
+        assert!(assistant.entries.iter().any(|entry| matches!(
+            entry,
+            Entry::Step { tool, result: Some(_), .. } if tool == "sandbox.run"
+        )));
+        // The next turn is sent the kept conversation and goes through.
+        let model = LocalModel::scripted(vec![completion("Still here.", Vec::new())]);
+        assistant.start(model, 8, "and now?");
+        finish(&mut assistant, &mut shell);
+        assert_eq!(
+            assistant.entries.last(),
+            Some(&Entry::Said("Still here.".to_owned()))
+        );
         let _ = std::fs::remove_dir_all(&path);
     }
 

@@ -29,6 +29,12 @@ use crate::nest_sound::{self, Flip, Nests};
 /// Source frames one preview window may ask a file for.
 const MAX_SOURCE_FRAMES: u32 = 480_000;
 
+/// Frames a window's reach has to spare before the first its filter reads:
+/// [`reach`] asks for two more. A tape handed on from the piece before a
+/// cut may start that much after the window's own first frame, as the
+/// piece's place in the file is rounded and the tape's is not.
+const SPARE_FRAMES: i64 = 2;
+
 /// Files kept open at once. One more closes the file read longest ago,
 /// which opens again if it is read again: an export is one revision from
 /// end to end, and a project of hundreds of sound files would otherwise
@@ -183,10 +189,10 @@ impl Heard {
             .find_map(|stream| stream.sample_rate)
             .filter(|rate| *rate > 0)
             .unwrap_or(ask.rate);
+        // No frames at all for a window of a sample or two of a slow clip:
+        // under half a frame of the file. Its samples are still made where
+        // the clip is resampled or stretched.
         let count = source_frames(ask.frames, ask.rate, file_rate, at.speed);
-        if count == 0 {
-            return Ok(ClipPcm::Missing);
-        }
         // The mix says which use of the clip it asks for, and whether that
         // use's windows come last first.
         let (trail, backward) = nest_sound::asked();
@@ -207,6 +213,9 @@ impl Heard {
             }
         }
         tapes.remove(key);
+        if count == 0 {
+            return Ok(ClipPcm::Missing);
+        }
         let read = heard_frames(media, voices, key, segment, &at, count, file_rate);
         Ok(read.map_or(ClipPcm::Missing, ClipPcm::Ready))
     }
@@ -460,12 +469,17 @@ fn timed(
         if high.saturating_sub(low) > i64::from(MAX_SOURCE_FRAMES) {
             return None;
         }
+        let spare = if count == Count::Clip {
+            0
+        } else {
+            SPARE_FRAMES
+        };
         let follows = tapes.get(take.key).is_some_and(|tape| {
             tape.path == take.path
                 && tape.rate == rate
                 && tape.flipped == take.backward
                 && tape.count == count
-                && tape.first <= low
+                && tape.first <= low.saturating_add(spare)
                 && low <= tape.past()
         });
         if !follows {
@@ -729,7 +743,7 @@ fn piece_before(
                 && tape.rate == rate
                 && tape.trail == take.trail
                 && tape.path == take.path
-                && tape.first <= low
+                && tape.first <= low.saturating_add(SPARE_FRAMES)
                 && low <= tape.past()
                 && (tape.stream.reads() - start).abs() <= 2.0 * step + 1.0
                 && tape

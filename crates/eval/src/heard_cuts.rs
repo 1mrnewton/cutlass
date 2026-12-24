@@ -261,6 +261,32 @@ fn assert_cuts_at_speeds(name: &str, rate: u32, speeds: &[(f64, i64)]) {
     }
 }
 
+/// A clip slow enough that one of the mix's samples is under half a frame
+/// of its file was not there to mix where a window held a single sample of
+/// it, as a piece cut beside a window's edge does: a hole one sample long,
+/// in the preview and in an export. A kept pitch, stretched a piece at a
+/// time, had the same hole.
+#[test]
+fn a_split_slow_sound_has_every_sample() {
+    let speeds = [(0.5, 2_200_000), (0.4, 2_200_000)];
+    assert_cuts_at_speeds("cut-slow", 44_100, &speeds);
+    assert_cuts_at_speeds("cut-slow-mix", 48_000, &speeds);
+    for rate in [44_100, 48_000] {
+        let (path, mut kept) = rich_sound("cut-slow-kept", rate, 880_000);
+        kept.duration = Micros(LENGTH);
+        kept.tracks[0].segments[0].target = TimeRange::new(0, LENGTH);
+        kept.tracks[0].segments[0].speed = 0.4;
+        let split = split_at(&kept, &CUTS);
+        for edges in WINDOWS {
+            // This mix refuses a window whose clip is not there, where an
+            // export plays silence for it.
+            let mixed = mixed_in_windows(&split, 0, LENGTH, edges);
+            assert!(mixed.iter().any(|sample| sample.abs() > 0.2));
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
 /// Fades are laid over the resampled sound: each piece's fade is the gain
 /// it gives a steady level, on the samples the unfaded pieces have.
 #[test]

@@ -750,4 +750,92 @@ mod tests {
         assert_eq!(super::LookShelf::open(file).looks().len(), 2);
         let _ = std::fs::remove_dir_all(&folder);
     }
+
+    /// The names of the looks `file` holds, oldest first.
+    fn names_in(file: &std::path::Path) -> Vec<String> {
+        super::LookShelf::open(file.to_path_buf())
+            .looks()
+            .iter()
+            .map(|look| look.name.clone())
+            .collect()
+    }
+
+    #[test]
+    fn two_shelves_on_one_file_keep_the_looks_of_both() {
+        let folder = std::env::temp_dir().join(format!("cutlass-two-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let (draft, title) = titled();
+        let file = folder.join("Presets").join("text.json");
+        // Two Cutlass windows, each a program of its own, start on one
+        // file that holds nothing yet.
+        let mut first = super::LookShelf::open(file.clone());
+        let mut second = super::LookShelf::open(file.clone());
+        for _ in 0..3 {
+            first.keep(&draft, &title).unwrap();
+        }
+        assert_eq!(names_in(&file).len(), 3);
+
+        // The other keeps one: it joins the three, under a name none has.
+        let name = second.keep(&draft, &title).unwrap();
+        let mut names = names_in(&file);
+        assert_eq!(
+            names.len(),
+            4,
+            "the looks the other window kept were written over, leaving {names:?}"
+        );
+        assert_eq!(name, "Preset 4");
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 4, "two looks have one name");
+        assert_eq!(second.looks().len(), 4, "the shelf shows what is kept");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_shelf_forgets_its_one_look_from_what_the_file_holds_now() {
+        let folder =
+            std::env::temp_dir().join(format!("cutlass-two-forget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let (draft, title) = titled();
+        let file = folder.join("Presets").join("text.json");
+        let mut first = super::LookShelf::open(file.clone());
+        first.keep(&draft, &title).unwrap();
+        first.keep(&draft, &title).unwrap();
+        // A second window starts with the two, and the first keeps a third.
+        let mut second = super::LookShelf::open(file.clone());
+        first.keep(&draft, &title).unwrap();
+
+        // The second forgets its oldest: the third, which it never showed,
+        // stays.
+        second.forget(0).unwrap();
+        assert_eq!(names_in(&file), ["Preset 2", "Preset 3"]);
+        assert_eq!(second.looks().len(), 2, "the shelf shows what is kept");
+
+        // The first still shows all three. Its last is the one that goes,
+        // though the file holds it one place earlier now, and the look the
+        // second forgot does not come back.
+        first.forget(2).unwrap();
+        assert_eq!(names_in(&file), ["Preset 2"]);
+
+        // The second still shows the look the first forgot. It is gone, as
+        // was asked, and no other look goes in its place.
+        second.forget(1).unwrap();
+        assert_eq!(names_in(&file), ["Preset 2"]);
+        assert_eq!(second.looks().len(), 1);
+
+        // The second forgets the last one and keeps two more, the later of
+        // another colour under the name the first still shows. The first
+        // forgets the look it shows: that one is gone, and the new look of
+        // its name is another look, and stays.
+        second.forget(0).unwrap();
+        let (mut green, _) = titled();
+        green.materials.texts[0].text_color = "#00FF00".to_owned();
+        assert_eq!(second.keep(&draft, &title).as_deref(), Ok("Preset 1"));
+        assert_eq!(second.keep(&green, &title).as_deref(), Ok("Preset 2"));
+        assert_eq!(first.looks().len(), 1);
+        first.forget(0).unwrap();
+        assert_eq!(names_in(&file), ["Preset 1", "Preset 2"]);
+        assert_eq!(first.looks().len(), 2, "the shelf shows what is kept");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 }

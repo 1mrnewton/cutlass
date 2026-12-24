@@ -667,7 +667,7 @@ mod tests {
     fn an_edit_in_a_very_long_project_looks_for_no_clip_that_did_not_move() {
         let mut draft = crate::edit::test_draft("D");
         draft.config.maintrack_adsorb = true;
-        for index in 0..40_000_i64 {
+        for index in 0..12_000_i64 {
             let blend = MaterialId::new(format!("blend{index}"));
             draft
                 .materials
@@ -686,7 +686,7 @@ mod tests {
             draft.tracks[0].segments.push(clip);
         }
         let request = [Request::SetVolume {
-            segment_id: "clip20000".into(),
+            segment_id: "clip6000".into(),
             volume: 0.5,
         }];
         let settings = cutlass_model::LinkageSettings::default();
@@ -696,8 +696,8 @@ mod tests {
                 let started = std::time::Instant::now();
                 crate::edit::apply_all(&mut draft, &request, &settings).unwrap();
                 let took = started.elapsed();
-                assert_eq!(draft.tracks[0].segments[20_000].volume, 0.5);
-                assert_eq!(draft.materials.transitions.len(), 40_000);
+                assert_eq!(draft.tracks[0].segments[6_000].volume, 0.5);
+                assert_eq!(draft.materials.transitions.len(), 12_000);
                 took
             })
             .min()

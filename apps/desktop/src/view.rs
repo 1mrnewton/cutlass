@@ -15041,11 +15041,11 @@ mod tests {
         assert!(view.assistant.open);
         let output = frame(&mut shell, &mut view, Vec::new());
         let lines = galleys(&output);
-        for label in ["test-model on this machine", "Send", assistant::HINT] {
+        for label in ["test-model on this machine", "Send", assistant::hint()] {
             assert!(lines.iter().any(|line| line == label), "{label}: {lines:?}");
         }
         // Type in the box and send.
-        let hint = text_pos(&output, assistant::HINT).expect("the box") + Vec2::new(4.0, 4.0);
+        let hint = text_pos(&output, assistant::hint()).expect("the box") + Vec2::new(4.0, 4.0);
         let _ = click(&mut shell, &mut view, hint);
         let _ = frame(
             &mut shell,
@@ -15153,8 +15153,8 @@ mod tests {
         let _ = click(&mut shell, &mut view, toggle);
         let output = frame(&mut shell, &mut view, Vec::new());
         // No turn yet: nothing to take back.
-        assert!(text_pos(&output, assistant::UNDO_TURN).is_none());
-        let hint = text_pos(&output, assistant::HINT).expect("the box") + Vec2::new(4.0, 4.0);
+        assert!(text_pos(&output, assistant::undo_turn()).is_none());
+        let hint = text_pos(&output, assistant::hint()).expect("the box") + Vec2::new(4.0, 4.0);
         let _ = click(&mut shell, &mut view, hint);
         let _ = frame(
             &mut shell,
@@ -15173,7 +15173,7 @@ mod tests {
             let output = frame(&mut shell, &mut view, Vec::new());
             if view.assistant.busy() {
                 // Not offered while the turn runs.
-                assert!(text_pos(&output, assistant::UNDO_TURN).is_none());
+                assert!(text_pos(&output, assistant::undo_turn()).is_none());
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -15184,11 +15184,11 @@ mod tests {
         // puts the project back.
         let output = frame(&mut shell, &mut view, Vec::new());
         let undo =
-            text_pos(&output, assistant::UNDO_TURN).expect("the button") + Vec2::new(4.0, 4.0);
+            text_pos(&output, assistant::undo_turn()).expect("the button") + Vec2::new(4.0, 4.0);
         let _ = click(&mut shell, &mut view, undo);
         assert_eq!(clips(&shell), 1);
         let output = frame(&mut shell, &mut view, Vec::new());
-        assert!(text_pos(&output, assistant::UNDO_TURN).is_none());
+        assert!(text_pos(&output, assistant::undo_turn()).is_none());
         let lines = galleys(&output);
         assert!(
             lines
@@ -15278,7 +15278,7 @@ mod tests {
             let _ = frame(&mut shell, &mut view, events, &[]);
         }
         let output = frame(&mut shell, &mut view, Vec::new(), &[]);
-        let hint = text_pos(&output, assistant::HINT).expect("the box") + Vec2::new(4.0, 4.0);
+        let hint = text_pos(&output, assistant::hint()).expect("the box") + Vec2::new(4.0, 4.0);
         for events in [
             vec![egui::Event::PointerMoved(hint)],
             vec![press(hint, true)],

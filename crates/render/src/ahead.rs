@@ -72,6 +72,14 @@ impl Renderer {
         self.asks.get().is_some()
     }
 
+    /// Whether a draw can start without waiting: what draws a plain picture,
+    /// which no frame can go without, is built. Always so before
+    /// [`Self::build_ahead`].
+    #[must_use]
+    pub fn can_draw_now(&self) -> bool {
+        !self.builds_ahead() || self.layers.took().is_some()
+    }
+
     /// Run `draw`, whose draws leave out what is not built yet, and say
     /// whether they did. Before [`Self::build_ahead`] nothing is left out.
     pub fn draw_now<T>(&self, draw: impl FnOnce() -> T) -> (T, bool) {

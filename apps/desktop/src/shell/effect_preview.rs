@@ -263,4 +263,77 @@ mod tests {
         }
         assert!(waited > 0, "nothing was left out");
     }
+
+    /// How long the window is held while the Transitions tab fills in,
+    /// waiting for each shader, as it did up to 0.9.1. Run each of these
+    /// two by name, in a process of its own: a second device in the same
+    /// one finds the shaders compiled.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn how_long_transitions_hold_a_window_that_waits() {
+        time_the_transitions_tab(true);
+    }
+
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn how_long_transitions_hold_a_window_that_does_not() {
+        time_the_transitions_tab(false);
+    }
+
+    fn time_the_transitions_tab(waits: bool) {
+        /// Tiles tried in one frame, as the panel does.
+        const A_FRAME: usize = 12;
+        // The window's own graphics system: Vulkan's shaders build in a
+        // tenth of the time Direct3D's take.
+        let mut on = eframe::wgpu::InstanceDescriptor::new_without_display_handle();
+        if cfg!(target_os = "windows") {
+            on.backends = eframe::wgpu::Backends::DX12;
+        }
+        let instance = eframe::wgpu::Instance::new(on);
+        let Ok(state) = pollster::block_on(eframe::egui_wgpu::RenderState::create(
+            &eframe::egui_wgpu::WgpuConfiguration::default(),
+            &instance,
+            None,
+            eframe::egui_wgpu::RendererOptions::default(),
+        )) else {
+            eprintln!("skipped: no GPU");
+            return;
+        };
+        let mut desktop = shell();
+        desktop.attach_gpu(&state);
+        if !waits {
+            desktop.draw_without_waiting(&state, || {});
+        }
+        let mut left: Vec<String> = super::super::transition_offers()
+            .iter()
+            .map(|offer| offer.card_id())
+            .collect();
+        let tiles = left.len();
+        let mut held = Vec::new();
+        let started = std::time::Instant::now();
+        while !left.is_empty() && started.elapsed().as_secs() < 300 {
+            let frame = std::time::Instant::now();
+            let mut tried = 0;
+            left.retain(|card| {
+                if tried == A_FRAME {
+                    return true;
+                }
+                tried += 1;
+                desktop.transition_still(card).is_none()
+            });
+            held.push(frame.elapsed());
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+        let took = started.elapsed();
+        held.sort_unstable();
+        let slow = held.iter().filter(|held| held.as_millis() > 100).count();
+        eprintln!(
+            "{:?} on {:?}, waits {waits}: window held {:?} at worst, over 100 ms {slow} times, \
+             {} of {tiles} tiles in {took:?}",
+            state.adapter.get_info().name,
+            state.adapter.get_info().backend,
+            held.last(),
+            tiles - left.len(),
+        );
+    }
 }

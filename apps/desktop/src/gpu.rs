@@ -101,6 +101,10 @@ impl Preview {
         if self.asked.contains(&kind) {
             return;
         }
+        if !self.renderer.can_draw_now() {
+            self.incomplete = true;
+            return;
+        }
         let (from, to) = cutlass_effects::transition_scenes(kind);
         let scene = cutlass_effects::preview_scene;
         let (Some(from), Some(to)) = (scene(from), scene(to)) else {
@@ -134,6 +138,9 @@ impl Preview {
         scene: &PreviewScene,
         time: Micros,
     ) -> Result<Option<(egui::TextureId, [u32; 2])>, RenderError> {
+        if !self.renderer.can_draw_now() {
+            return Ok(None);
+        }
         let size = (scene.width, scene.height);
         let (canvas, id) = live_card(&self.renderer, &self.egui, &mut self.effect_live, size)?;
         let (drawn, missing) = self
@@ -152,6 +159,9 @@ impl Preview {
         to: &PreviewScene,
         t: f32,
     ) -> Result<Option<(egui::TextureId, [u32; 2])>, RenderError> {
+        if !self.renderer.can_draw_now() {
+            return Ok(None);
+        }
         let size = (from.width, from.height);
         let (canvas, id) = live_card(&self.renderer, &self.egui, &mut self.effect_live, size)?;
         let (drawn, missing) = self
@@ -169,6 +179,9 @@ impl Preview {
         from: &PreviewScene,
         to: &PreviewScene,
     ) -> Result<Option<Vec<u8>>, RenderError> {
+        if !self.renderer.can_draw_now() {
+            return Ok(None);
+        }
         let canvas = still_card(
             &self.renderer,
             &mut self.effect_still,
@@ -192,6 +205,9 @@ impl Preview {
         recipe: &Recipe,
         scene: &PreviewScene,
     ) -> Result<Option<Vec<u8>>, RenderError> {
+        if !self.renderer.can_draw_now() {
+            return Ok(None);
+        }
         let canvas = still_card(
             &self.renderer,
             &mut self.effect_still,
@@ -294,13 +310,17 @@ impl Preview {
         };
         if self.frame.as_ref() != Some(&frame) {
             self.frame = None;
-            let (drawn, missing) = self
-                .renderer
-                .draw_now(|| self.renderer.draw_frame_scaled(canvas, &frame));
-            drawn?;
-            self.incomplete |= missing;
-            if !missing {
-                self.frame = Some(frame);
+            if self.renderer.can_draw_now() {
+                let (drawn, missing) = self
+                    .renderer
+                    .draw_now(|| self.renderer.draw_frame_scaled(canvas, &frame));
+                drawn?;
+                self.incomplete |= missing;
+                if !missing {
+                    self.frame = Some(frame);
+                }
+            } else {
+                self.incomplete = true;
             }
         }
         self.drawn = Some(key);

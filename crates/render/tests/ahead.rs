@@ -51,6 +51,12 @@ fn a_transition_not_built_yet_is_asked_for_and_then_drawn_the_same() {
         waits.canvas(SIZE.0, SIZE.1).unwrap(),
         now.canvas(SIZE.0, SIZE.1).unwrap(),
     );
+    // As the window does: it draws nothing until a plain picture can be.
+    let until = Instant::now() + Duration::from_secs(60);
+    while !now.can_draw_now() {
+        assert!(Instant::now() < until, "a plain picture is never built");
+        std::thread::sleep(Duration::from_millis(2));
+    }
     let mut left_out = 0;
     let (mut longest, mut waited) = (Duration::ZERO, Duration::ZERO);
     for kind in kinds() {

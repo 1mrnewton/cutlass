@@ -376,11 +376,15 @@ impl Renderer {
             backends: backends(wgpu::Backends::from_env()),
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            ..wgpu::RequestAdapterOptions::default()
-        }))
-        .map_err(|error| RenderError::NoDevice(error.to_string()))?;
+        let adapter =
+            pollster::block_on(
+                instance.request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::from_env()
+                        .unwrap_or(wgpu::PowerPreference::HighPerformance),
+                    ..wgpu::RequestAdapterOptions::default()
+                }),
+            )
+            .map_err(|error| RenderError::NoDevice(error.to_string()))?;
         able(
             adapter.get_downlevel_capabilities().flags,
             &adapter.limits(),

@@ -506,6 +506,10 @@ const SPOTLIGHT: &[Param] = &[
 /// creeps out, 9 is `count` brush strokes tilted by `angle`, and 10 is a
 /// paper tear travelling along `angle`. `seed` picks the shape and `rough`
 /// is how far its edge wanders, or how dry the brush is.
+/// The kind of [`Block::Reveal`] that shows the picture grain by grain,
+/// each three pixels of the picture wide.
+const REVEAL_GRAINS: u32 = 7;
+
 const REVEAL: &[Param] = &[
     param("progress", 1.0, 0.0, 1.0),
     param("kind", 0.0, 0.0, 10.0),
@@ -2197,6 +2201,115 @@ impl Step {
         match self.block {
             Block::Blend => self.values[0] > BLEND_PLAIN_MODES + 0.5,
             block => block.reads_subject(),
+        }
+    }
+
+    /// Whether the step is worked in the pixels of the picture it is drawn
+    /// on, so that on a picture with more pixels it looks another way: a
+    /// grain one pixel a grain is finer and fainter, an outline found one
+    /// pixel around is thinner and weaker. Every other block is sized in
+    /// shares of the frame, or works one pixel at a time, and looks the
+    /// same at any size but for edges a pixel soft, and for lines, dots
+    /// and scratches drawn a pixel wide where they would be thinner. A
+    /// step that leaves the picture as it is counts nothing. Every block
+    /// is named, so a new one has to say which it is.
+    #[must_use]
+    pub fn works_in_pixels(&self) -> bool {
+        match self.block {
+            // A grain a pixel.
+            Block::Noise => self.values[0] != 0.0,
+            // Outlines found a pixel around.
+            Block::Edges => self.values[0] != 0.0 || self.values[1] != 0.0,
+            // Its seventh kind shows the picture by grains three pixels
+            // wide, until all of it shows.
+            Block::Reveal => {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let kind = (self.values[1] + 0.5).max(0.0) as u32;
+                kind == REVEAL_GRAINS && self.values[0] < 1.0
+            }
+            // Drawn round a subject by steps a pixel long, and not measured
+            // at another size.
+            Block::SubjectOutline
+            | Block::SubjectAura
+            | Block::SubjectFlames
+            | Block::SubjectSparks
+            | Block::SubjectEcho
+            | Block::SubjectWaves
+            | Block::SubjectTrace
+            | Block::SubjectDust => true,
+            Block::Dust
+            | Block::Transform
+            | Block::RgbSplit
+            | Block::Slices
+            | Block::Blur
+            | Block::Grade
+            | Block::Flash
+            | Block::Vignette
+            | Block::Scanlines
+            | Block::Mirror
+            | Block::Pixelate
+            | Block::Invert
+            | Block::ZoomBlur
+            | Block::MotionBlur
+            | Block::Swirl
+            | Block::Ripple
+            | Block::Bulge
+            | Block::Glow
+            | Block::LightLeak
+            | Block::Hue
+            | Block::Tile
+            | Block::Posterize
+            | Block::GradientMap
+            | Block::Grid
+            | Block::Spotlight
+            | Block::Stretch
+            | Block::Kaleido
+            | Block::Fringe
+            | Block::Halftone
+            | Block::Prints
+            | Block::Blocks
+            | Block::Rays
+            | Block::Focus
+            | Block::Place
+            | Block::Blend
+            | Block::Leak
+            | Block::Burn
+            | Block::Bokeh
+            | Block::Flare
+            | Block::Motes
+            | Block::Embers
+            | Block::Snow
+            | Block::Rain
+            | Block::Sparks
+            | Block::Fog
+            | Block::Smoke
+            | Block::FilmGrain
+            | Block::FilmDamage
+            | Block::Grime
+            | Block::Flicker
+            | Block::Tape
+            | Block::BandTear
+            | Block::Paper
+            | Block::Crumple
+            | Block::BurnAway
+            | Block::Fractal
+            | Block::Displace
+            | Block::Dissolve
+            | Block::Polar
+            | Block::Offset
+            | Block::Pattern
+            | Block::Emitter
+            | Block::SpectralZoom
+            | Block::LightPanels
+            | Block::StripFocus
+            | Block::ScanOut
+            | Block::Quarters
+            | Block::StreakTear
+            | Block::FilmEnd
+            | Block::EchoFrames
+            | Block::SlantSplit
+            | Block::Filament
+            | Block::FilmGate => false,
         }
     }
 

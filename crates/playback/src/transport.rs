@@ -101,10 +101,11 @@ impl Stream {
         }
     }
 
-    /// A playhead follows this stream and stops it at its end.
-    fn tended(self, now: Instant) -> bool {
-        self.ticked
-            .is_some_and(|ticked| now.saturating_duration_since(ticked) < UNTENDED)
+    /// How much longer a playhead counts as following this stream, to stop
+    /// it at its end; `None` when none does.
+    fn tended_for(self, now: Instant) -> Option<Duration> {
+        let since = now.saturating_duration_since(self.ticked?);
+        (since < UNTENDED).then(|| UNTENDED.saturating_sub(since))
     }
 
     /// How long the stream has left to play by the wall, and `None` once it
@@ -141,6 +142,9 @@ pub struct Transport {
     /// When the last sound was given or stopped, while the device may still
     /// run with nothing to play.
     quiet: Option<Instant>,
+    /// The device has a clock and still no mixer started on it, so play
+    /// goes slice by slice and a tick does not ask for a stream again.
+    unstreamed: bool,
 }
 
 impl Default for Transport {
@@ -162,6 +166,7 @@ impl Transport {
             queued_peak: None,
             resting: false,
             quiet: None,
+            unstreamed: false,
         }
     }
 
@@ -169,6 +174,7 @@ impl Transport {
     pub fn open(&mut self, host: AudioHost) {
         self.stream = None;
         self.mixer = None;
+        self.unstreamed = false;
         self.host = host;
         self.output = AudioOutput::open(host);
         self.rest();
@@ -218,20 +224,24 @@ impl Transport {
     /// Let a desktop's device go once nothing has sounded for [`LINGER`]: a
     /// device that runs keeps a Mac awake, silent or not. Returns how long
     /// until the window should ask again, or `None` when there is nothing to
-    /// wait for: a playhead follows the stream, or the device has been let go.
+    /// wait for: the device has been let go.
     ///
-    /// A stream no playhead follows, as a voice sample played with the
-    /// timeline paused, has no tick to stop it at its end. It is stopped
-    /// here once it has been heard to its end, so it does not hold the
-    /// device for good.
+    /// A stream no playhead follows has no tick to stop it at its end: a
+    /// voice sample played with the timeline paused, or timeline play in a
+    /// window that was covered or minimised and so stopped ticking. It is
+    /// stopped here once it has been heard to its end, so it does not hold
+    /// the device for good. While a playhead does follow the stream, the
+    /// window is asked to look again when it would have stopped following,
+    /// as a covered window has nothing else to wake it. Play that is still
+    /// on when the window ticks again gets a new stream from [`Self::tick`].
     pub fn settle(&mut self) -> Option<Duration> {
         self.settle_at(Instant::now())
     }
 
     fn settle_at(&mut self, now: Instant) -> Option<Duration> {
         if let Some(stream) = self.stream {
-            if stream.tended(now) {
-                return None;
+            if let Some(tended) = stream.tended_for(now) {
+                return Some(tended.max(LOOK.0));
             }
             match stream.left(now) {
                 Some(left) if !self.heard_out() => {
@@ -286,6 +296,7 @@ impl Transport {
         if self.output.wake(self.host) {
             self.stream = None;
             self.mixer = None;
+            self.unstreamed = false;
         }
     }
 
@@ -304,9 +315,11 @@ impl Transport {
         }
         let Some(mixer) = &self.mixer else {
             self.stream = None;
+            self.unstreamed = true;
             self.queue(program, at, PLAY_FRAMES);
             return;
         };
+        self.unstreamed = false;
         mixer.play(MixJob {
             draft: program.draft.clone(),
             revision: program.revision,
@@ -389,20 +402,27 @@ impl Transport {
             }
         }
         let playhead = Micros(next);
-        if !playing {
-            self.silence();
-        } else if wrapped && self.stream.is_some() {
-            self.start(program, playhead, end);
-        } else if self.stream.is_some() {
-            // A device that never played gets another start with an edit.
-            let deaf = self.stream.is_some_and(|stream| stream.deaf)
-                && self.mix_revision() != Some(program.revision);
-            let follows = |mixer: &Mixer| mixer.follow(&program, end);
-            if deaf || !self.mixer.as_ref().is_some_and(follows) {
-                self.start(program, playhead, end);
+        if playing && self.stream.is_none() && self.resting {
+            // Let go while nothing ticked: its clock is asked once awake.
+            self.wake();
+        }
+        let streams = !self.unstreamed && self.output.clock().is_some();
+        match sound_for(playing, wrapped, self.stream.is_some(), streams) {
+            Sound::Stop => self.silence(),
+            Sound::Start => self.start(program, playhead, end),
+            Sound::Follow => {
+                // A device that never played gets another start with an edit.
+                let deaf = self.stream.is_some_and(|stream| stream.deaf)
+                    && self.mix_revision() != Some(program.revision);
+                let follows = |mixer: &Mixer| mixer.follow(&program, end);
+                if deaf || !self.mixer.as_ref().is_some_and(follows) {
+                    self.start(program, playhead, end);
+                } else if let Some(stream) = &mut self.stream {
+                    // An edit may have moved the end the mixer plays to.
+                    stream.end = end;
+                }
             }
-        } else {
-            self.queue(program, playhead, preview_frames(elapsed));
+            Sound::Queue => self.queue(program, playhead, preview_frames(elapsed)),
         }
         Ticked { playhead, playing }
     }
@@ -480,6 +500,40 @@ impl Stream {
     }
 }
 
+/// What a tick does with the sound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sound {
+    /// Play ended: stop every sound.
+    Stop,
+    /// Stream anew from the playhead.
+    Start,
+    /// Go on with the stream that runs.
+    Follow,
+    /// Replace the held slice, on a host with no stream.
+    Queue,
+}
+
+/// What a tick that leaves play `playing` does with the sound, `wrapped`
+/// when it went round the end, `streaming` with a stream running, on an
+/// output that `streams`.
+///
+/// Play with no stream on an output that streams gets one: the stream of
+/// a play nobody ticked, in a covered window, is ended once heard, and the
+/// slice a tick queues is only for a host with no stream.
+fn sound_for(playing: bool, wrapped: bool, streaming: bool, streams: bool) -> Sound {
+    if !playing {
+        Sound::Stop
+    } else if streaming && wrapped {
+        Sound::Start
+    } else if streaming {
+        Sound::Follow
+    } else if streams {
+        Sound::Start
+    } else {
+        Sound::Queue
+    }
+}
+
 /// The playhead after one tick: moved by the frame's elapsed time, then
 /// pulled a little toward the heard audio, or onto it when far off.
 fn follow_audio(wall: i64, heard: i64) -> i64 {
@@ -497,7 +551,8 @@ mod tests {
     use cutlass_model::Micros;
 
     use super::{
-        LINGER, LOOK, OVERRUN, Program, Stream, Ticked, Transport, UNTENDED, follow_audio,
+        LINGER, LOOK, OVERRUN, Program, Sound, Stream, Ticked, Transport, UNTENDED, follow_audio,
+        sound_for,
     };
     use crate::apple::AudioHost;
     use crate::color_session;
@@ -760,15 +815,87 @@ mod tests {
         let ticked = stream.began + Duration::from_secs(5);
         stream.ticked = Some(ticked);
         transport.stream = Some(stream);
-        // Long past its end by the wall, as a looped play is.
-        assert_eq!(
-            transport.settle_at(ticked + Duration::from_millis(20)),
-            None
-        );
+        // Long past its end by the wall, as a looped play is: it is left
+        // alone, and looked at again when the playhead would have left it.
+        let soon = Duration::from_millis(20);
+        assert_eq!(transport.settle_at(ticked + soon), Some(UNTENDED - soon));
         assert!(transport.is_streaming());
         // The playhead stopped following without a pause: now it is ended.
         assert_eq!(transport.settle_at(ticked + UNTENDED), Some(LINGER));
         assert!(!transport.is_streaming());
+    }
+
+    /// A window covered or minimised while it plays stops ticking. Nothing
+    /// asked it to look again, so the stream and the device stayed for good.
+    #[test]
+    fn a_window_that_stops_ticking_is_asked_to_look_again_until_the_device_is_let_go() {
+        use std::time::Duration;
+
+        let mut transport = Transport::new();
+        transport.open(AudioHost::Software);
+        // A minute of timeline, covered half a second into it.
+        let mut stream = Stream::new(Micros(0), Micros(60_000_000), 0);
+        let began = stream.began;
+        let covered = began + Duration::from_millis(500);
+        stream.ticked = Some(covered);
+        transport.stream = Some(stream);
+        transport.resting = false;
+        transport.quiet = None;
+        // The passes that come with the cover fall while it is followed.
+        let mut now = covered + Duration::from_millis(100);
+        let mut asked = 0;
+        while let Some(wait) = transport.settle_at(now) {
+            assert!(wait > Duration::ZERO && wait <= LINGER, "{wait:?}");
+            asked += 1;
+            assert!(asked < 1000, "never let go");
+            // The sound goes on for as long as it has something to play.
+            let playing = now < began + Duration::from_secs(60);
+            assert!(transport.is_streaming() || !playing, "cut short at {now:?}");
+            now += wait;
+        }
+        assert!(!transport.is_streaming(), "the stream is ended");
+        assert!(transport.resting && transport.quiet.is_none(), "let go");
+        // Unheard on this output, it gets its length and the overrun.
+        let whole = Duration::from_secs(60) + OVERRUN + LINGER;
+        assert!(now >= began + whole && now < began + whole + LOOK.1 * 2);
+    }
+
+    #[test]
+    fn play_with_no_stream_gets_one_where_the_output_streams() {
+        // Play that ended stops the sound, whatever else.
+        for (wrapped, streaming, streams) in [
+            (false, false, false),
+            (false, true, true),
+            (true, true, true),
+            (false, false, true),
+        ] {
+            assert_eq!(sound_for(false, wrapped, streaming, streams), Sound::Stop);
+        }
+        assert_eq!(sound_for(true, false, true, true), Sound::Follow);
+        assert_eq!(sound_for(true, true, true, true), Sound::Start);
+        // The stream was ended while nothing ticked: a tick that finds play
+        // still on starts one, at a wrap and between wraps alike.
+        assert_eq!(sound_for(true, true, false, true), Sound::Start);
+        assert_eq!(sound_for(true, false, false, true), Sound::Start);
+        // A host with no stream goes on slice by slice.
+        assert_eq!(sound_for(true, false, false, false), Sound::Queue);
+        assert_eq!(sound_for(true, true, false, false), Sound::Queue);
+    }
+
+    /// As the last, through a tick: the software output has no stream, so
+    /// play on it stays on slices and is never asked for one.
+    #[test]
+    fn an_output_with_no_stream_plays_on_slices_after_its_stream_would_have_ended() {
+        let session = color_session(1_000_000, 1_000_000);
+        let readers = ReaderFactory::default();
+        let mut transport = Transport::new();
+        transport.open(AudioHost::Software);
+        let end = Micros(1_000_000);
+        transport.start(program(&session, &readers), Micros(0), end);
+        assert!(!transport.is_streaming() && !transport.unstreamed);
+        let ticked = transport.tick(program(&session, &readers), Micros(0), 16_000, end, true);
+        assert!(ticked.playing && !transport.is_streaming());
+        assert!(!transport.unstreamed && !transport.resting);
     }
 
     /// The real thing: a short stream nobody ticks, on the Mac's device.
@@ -809,6 +936,92 @@ mod tests {
         assert_eq!(taken, 0, "the device still runs after the sample");
     }
 
+    /// Play in a window that is then covered: the device is let go once the
+    /// cut has been heard, and looped play has a stream again on return.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "needs an audio output device"]
+    fn a_macs_play_in_a_covered_window_lets_the_device_go_and_streams_again_on_return() {
+        use std::time::{Duration, Instant};
+
+        let taken = |transport: &Transport| {
+            let sink = transport.output().sink().expect("sink");
+            sink.append(&[0_u8; 48_000]);
+            let before = transport.output().clock().expect("clock").played;
+            std::thread::sleep(Duration::from_millis(300));
+            transport.output().clock().expect("clock").played - before
+        };
+        let session = color_session(2_000_000, 2_000_000);
+        let readers = ReaderFactory::default();
+        let program = program(&session, &readers);
+        let end = Micros(2_000_000);
+        for looping in [true, false] {
+            let mut transport = Transport::new();
+            transport.open(AudioHost::current());
+            transport.start(program, Micros(0), end);
+            assert!(transport.is_streaming());
+            // Shown for half a second: a tick a frame.
+            let mut playhead = Micros(0);
+            let mut last = Instant::now();
+            let shown = Instant::now();
+            while shown.elapsed() < Duration::from_millis(500) {
+                std::thread::sleep(Duration::from_millis(16));
+                let elapsed = i64::try_from(last.elapsed().as_micros()).unwrap();
+                last = Instant::now();
+                playhead = transport
+                    .tick(program, playhead, elapsed, end, looping)
+                    .playhead;
+                transport.settle();
+            }
+            assert!(transport.is_streaming());
+            // Covered: no tick, and a pass only when the last one asked.
+            let covered = Instant::now();
+            let mut ended = None;
+            while let Some(wait) = transport.settle() {
+                if ended.is_none() && !transport.is_streaming() {
+                    ended = Some(covered.elapsed());
+                }
+                assert!(covered.elapsed() < Duration::from_secs(12), "never let go");
+                std::thread::sleep(wait);
+            }
+            let ended = ended.expect("the stream was ended before the device went");
+            assert!(
+                ended >= Duration::from_millis(1300),
+                "cut short of the cut's end: {ended:?}"
+            );
+            assert!(!transport.is_streaming());
+            assert_eq!(taken(&transport), 0, "the device still runs");
+            // Shown again: the whole gap comes with the first tick.
+            let elapsed = i64::try_from(last.elapsed().as_micros()).unwrap();
+            let ticked = transport.tick(program, playhead, elapsed, end, looping);
+            assert_eq!(ticked.playing, looping);
+            if !looping {
+                assert!(!transport.is_streaming());
+                continue;
+            }
+            assert!(transport.is_streaming(), "looped play has no stream");
+            playhead = ticked.playhead;
+            let mut last = Instant::now();
+            let mut streamed = 0;
+            let mut frames = 0;
+            let back = Instant::now();
+            // Long enough to go round the end again.
+            while back.elapsed() < Duration::from_millis(2500) {
+                std::thread::sleep(Duration::from_millis(16));
+                let elapsed = i64::try_from(last.elapsed().as_micros()).unwrap();
+                last = Instant::now();
+                playhead = transport
+                    .tick(program, playhead, elapsed, end, true)
+                    .playhead;
+                frames += 1;
+                streamed += usize::from(transport.is_streaming());
+            }
+            assert_eq!(streamed, frames, "frames that played on a slice");
+            assert!(transport.heard_frames().is_some_and(|heard| heard > 0));
+            transport.silence();
+        }
+    }
+
     /// A Mac with Cutlass open and idle never went to sleep.
     #[cfg(target_os = "macos")]
     #[test]
@@ -836,7 +1049,7 @@ mod tests {
             assert!(transport.is_streaming());
             // A playhead follows it, as in timeline play.
             transport.tick(program, Micros(0), 1, Micros(2_000_000), false);
-            assert_eq!(transport.settle(), None);
+            assert!(transport.settle().is_some_and(|wait| wait <= UNTENDED));
             assert!(transport.is_streaming());
             assert!(taken(&transport) > 0, "play goes on");
             transport.silence();

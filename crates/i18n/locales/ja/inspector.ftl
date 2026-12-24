@@ -1131,3 +1131,39 @@ inspector-speed-curve-pick = カーブを選ぶと、再生中にクリップの
 
 # en: 5e704b6b
 inspector-speed-curve-help = 長さ { $seconds }秒。点をドラッグして動かし、クリックで追加、ダブルクリックで削除します。
+
+# en: 0870beb9
+inspector-blur = モーションブラー
+
+# en: 7e3878fb
+inspector-blur-length = ブラー
+
+# en: ff8144b1
+inspector-blur-blend = ブレンド
+
+# en: 2981ab0f
+inspector-blur-direction = 方向
+
+# en: d026dec1
+inspector-blur-both = 両方向
+
+# en: b392b947
+inspector-blur-forward = 前方
+
+# en: e54b46c7
+inspector-blur-backward = 後方
+
+# en: 3d2f44ad
+inspector-blur-speed = 速度
+
+# en: 62935e7f
+inspector-blur-once = 1回
+
+# en: 35a6da5a
+inspector-blur-twice = 2回
+
+# en: e4d135dc
+inspector-blur-four-times = 4回
+
+# en: 48e2f08a
+inspector-blur-six-times = 6回

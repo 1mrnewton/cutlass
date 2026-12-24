@@ -1134,3 +1134,39 @@ inspector-speed-curve-pick = Choisissez une courbe pour accélérer et ralentir 
 
 # en: 5e704b6b
 inspector-speed-curve-help = Durée : { $seconds } s. Faites glisser un point ; cliquez pour en ajouter un, double-cliquez pour en retirer un.
+
+# en: 0870beb9
+inspector-blur = Flou de mouvement
+
+# en: 7e3878fb
+inspector-blur-length = Flou
+
+# en: ff8144b1
+inspector-blur-blend = Mélange
+
+# en: 2981ab0f
+inspector-blur-direction = Direction
+
+# en: d026dec1
+inspector-blur-both = Les deux
+
+# en: b392b947
+inspector-blur-forward = Avant
+
+# en: e54b46c7
+inspector-blur-backward = Arrière
+
+# en: 3d2f44ad
+inspector-blur-speed = Vitesse
+
+# en: 62935e7f
+inspector-blur-once = 1 fois
+
+# en: 35a6da5a
+inspector-blur-twice = 2 fois
+
+# en: e4d135dc
+inspector-blur-four-times = 4 fois
+
+# en: 48e2f08a
+inspector-blur-six-times = 6 fois

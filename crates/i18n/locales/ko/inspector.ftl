@@ -1131,3 +1131,39 @@ inspector-speed-curve-pick = 재생 중에 클립이 빨라지고 느려지도�
 
 # en: 5e704b6b
 inspector-speed-curve-help = 길이 { $seconds }초. 점을 드래그하십시오. 클릭하면 점이 추가되고, 이중 클릭하면 제거됩니다.
+
+# en: 0870beb9
+inspector-blur = 모션 블러
+
+# en: 7e3878fb
+inspector-blur-length = 블러
+
+# en: ff8144b1
+inspector-blur-blend = 혼합량
+
+# en: 2981ab0f
+inspector-blur-direction = 방향
+
+# en: d026dec1
+inspector-blur-both = 양방향
+
+# en: b392b947
+inspector-blur-forward = 정방향
+
+# en: e54b46c7
+inspector-blur-backward = 역방향
+
+# en: 3d2f44ad
+inspector-blur-speed = 속도
+
+# en: 62935e7f
+inspector-blur-once = 1회
+
+# en: 35a6da5a
+inspector-blur-twice = 2회
+
+# en: e4d135dc
+inspector-blur-four-times = 4회
+
+# en: 48e2f08a
+inspector-blur-six-times = 6회

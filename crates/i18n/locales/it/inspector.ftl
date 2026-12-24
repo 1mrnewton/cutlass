@@ -1134,3 +1134,39 @@ inspector-speed-curve-pick = Scegli una curva per accelerare e rallentare la cli
 
 # en: 5e704b6b
 inspector-speed-curve-help = Durata { $seconds } s. Trascina un punto; fai clic per aggiungerne uno, doppio clic per toglierlo.
+
+# en: 0870beb9
+inspector-blur = Effetto movimento
+
+# en: 7e3878fb
+inspector-blur-length = Sfocatura
+
+# en: ff8144b1
+inspector-blur-blend = Miscela
+
+# en: 2981ab0f
+inspector-blur-direction = Direzione
+
+# en: d026dec1
+inspector-blur-both = Entrambe
+
+# en: b392b947
+inspector-blur-forward = Avanti
+
+# en: e54b46c7
+inspector-blur-backward = Indietro
+
+# en: 3d2f44ad
+inspector-blur-speed = Velocità
+
+# en: 62935e7f
+inspector-blur-once = Una volta
+
+# en: 35a6da5a
+inspector-blur-twice = Due volte
+
+# en: e4d135dc
+inspector-blur-four-times = 4 volte
+
+# en: 48e2f08a
+inspector-blur-six-times = 6 volte

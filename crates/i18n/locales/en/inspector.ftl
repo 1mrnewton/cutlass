@@ -999,3 +999,44 @@ inspector-speed-curve-pick = Pick a curve to speed the clip up and slow it down 
 # with a space if your language writes it so. A point is one of the dots on the curve that
 # bend it. There is room.
 inspector-speed-curve-help = Length { $seconds }s. Drag a point; click to add one, double-click to take one away.
+
+## Motion blur: smears what moves fast in a video
+
+# The name of a part of the panel, beside a box to tick that turns it on: smears things
+# that move fast in a video, as a slow camera shutter does. Use the words
+# refusal-motion-blur has for it; glossary term "motion blur". Unlike inspector-move-blur,
+# the smear of a clip that is itself moved across the picture. Also put into
+# inspector-reset as $section.
+inspector-blur = Motion blur
+# A row's name in the Motion blur part, beside a slider from 0 to 100: how long the smear
+# is. A noun. The names of rows have room for about 14 letters.
+inspector-blur-length = Blur
+# A row's name in the Motion blur part, beside a slider from 0 to 100: how much of the
+# sharp picture is mixed back into the smeared one. A noun, the mixing; not the part of
+# the panel inspector-blend. The names of rows have room for about 14 letters.
+inspector-blur-blend = Blend
+# A row's name in the Motion blur part, beside a list of three: which way in time the
+# smear reaches from each picture. A noun. The names of rows have room for about 14
+# letters.
+inspector-blur-direction = Direction
+# A choice of inspector-blur-direction: the smear reaches both ways, before and after each
+# picture. It means both directions. One word.
+inspector-blur-both = Both
+# A choice of inspector-blur-direction: the smear trails after each picture. An adverb of
+# direction, one word.
+inspector-blur-forward = Forward
+# A choice of inspector-blur-direction: the smear leads before each picture. An adverb of
+# direction, one word.
+inspector-blur-backward = Backward
+# A row's name in the Motion blur part, beside a list of four: how many times the picture
+# is made across each smear, from once to 6 times; more makes the smear smoother. A noun.
+# May be the word of inspector-speed. The names of rows have room for about 14 letters.
+inspector-blur-speed = Speed
+# A choice of inspector-blur-speed: one time, the least. One word.
+inspector-blur-once = Once
+# A choice of inspector-blur-speed: two times. One word.
+inspector-blur-twice = Twice
+# A choice of inspector-blur-speed: four times. Keep the number as a digit.
+inspector-blur-four-times = 4 times
+# A choice of inspector-blur-speed: six times, the most. Keep the number as a digit.
+inspector-blur-six-times = 6 times

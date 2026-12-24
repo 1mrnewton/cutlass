@@ -1131,3 +1131,39 @@ inspector-speed-curve-pick = 選擇一條曲線，讓片段在播放時加速和
 
 # en: 5e704b6b
 inspector-speed-curve-help = 長度 { $seconds } 秒。拖移控制點；按一下可加入，按兩下可移除。
+
+# en: 0870beb9
+inspector-blur = 動態模糊
+
+# en: 7e3878fb
+inspector-blur-length = 模糊
+
+# en: ff8144b1
+inspector-blur-blend = 融合
+
+# en: 2981ab0f
+inspector-blur-direction = 方向
+
+# en: d026dec1
+inspector-blur-both = 雙向
+
+# en: b392b947
+inspector-blur-forward = 向前
+
+# en: e54b46c7
+inspector-blur-backward = 向後
+
+# en: 3d2f44ad
+inspector-blur-speed = 速度
+
+# en: 62935e7f
+inspector-blur-once = 一次
+
+# en: 35a6da5a
+inspector-blur-twice = 兩次
+
+# en: e4d135dc
+inspector-blur-four-times = 4 次
+
+# en: 48e2f08a
+inspector-blur-six-times = 6 次

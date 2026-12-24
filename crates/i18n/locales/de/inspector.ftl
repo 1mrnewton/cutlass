@@ -1134,3 +1134,39 @@ inspector-speed-curve-pick = Wähle eine Kurve, um den Clip beim Abspielen schne
 
 # en: 5e704b6b
 inspector-speed-curve-help = Dauer { $seconds } s. Ziehe einen Punkt; ein Klick fügt einen hinzu, ein Doppelklick entfernt einen.
+
+# en: 0870beb9
+inspector-blur = Bewegungsunschärfe
+
+# en: 7e3878fb
+inspector-blur-length = Unschärfe
+
+# en: ff8144b1
+inspector-blur-blend = Mischung
+
+# en: 2981ab0f
+inspector-blur-direction = Richtung
+
+# en: d026dec1
+inspector-blur-both = Beide
+
+# en: b392b947
+inspector-blur-forward = Vorwärts
+
+# en: e54b46c7
+inspector-blur-backward = Rückwärts
+
+# en: 3d2f44ad
+inspector-blur-speed = Tempo
+
+# en: 62935e7f
+inspector-blur-once = Einmal
+
+# en: 35a6da5a
+inspector-blur-twice = Zweimal
+
+# en: e4d135dc
+inspector-blur-four-times = 4-mal
+
+# en: 48e2f08a
+inspector-blur-six-times = 6-mal

@@ -1134,3 +1134,39 @@ inspector-speed-curve-pick = Elige una curva para acelerar y ralentizar el clip 
 
 # en: 5e704b6b
 inspector-speed-curve-help = Duración: { $seconds } s. Arrastra un punto; haz clic para añadir uno y doble clic para quitar uno.
+
+# en: 0870beb9
+inspector-blur = Desenfoque de movimiento
+
+# en: 7e3878fb
+inspector-blur-length = Desenfoque
+
+# en: ff8144b1
+inspector-blur-blend = Mezcla
+
+# en: 2981ab0f
+inspector-blur-direction = Dirección
+
+# en: d026dec1
+inspector-blur-both = Ambas
+
+# en: b392b947
+inspector-blur-forward = Adelante
+
+# en: e54b46c7
+inspector-blur-backward = Atrás
+
+# en: 3d2f44ad
+inspector-blur-speed = Velocidad
+
+# en: 62935e7f
+inspector-blur-once = Una vez
+
+# en: 35a6da5a
+inspector-blur-twice = Dos veces
+
+# en: e4d135dc
+inspector-blur-four-times = 4 veces
+
+# en: 48e2f08a
+inspector-blur-six-times = 6 veces

@@ -264,7 +264,7 @@ mod tests {
 
     impl ThumbDrawer for Models {
         fn draws(&self, path: &Path) -> bool {
-            path == Path::new("/car.glb")
+            path == Path::new(&crate::rooted("car.glb"))
         }
 
         fn draw(&self, _: &ThumbKey) -> Option<Thumb> {
@@ -309,7 +309,7 @@ mod tests {
         // A 3D model's file is never asked for a frame. Where its picture is
         // drawn, every tile has that one.
         for video in &mut draft.materials.videos {
-            video.path = "/car.glb".to_owned();
+            video.path = crate::rooted("car.glb");
             video.kind = MaterialVideo::MODEL.to_owned();
         }
         let id = SegmentId::new("photo");
@@ -370,7 +370,7 @@ mod tests {
         draft.materials.videos.push(MaterialVideo {
             id: "movie".into(),
             kind: MetaType::Video.as_str().to_owned(),
-            path: "/movie.mp4".to_owned(),
+            path: crate::rooted("movie.mp4"),
             width: 1920,
             height: 1080,
             duration: Micros(60_000_000),
@@ -439,7 +439,7 @@ mod tests {
             inside.materials.videos.push(MaterialVideo {
                 id: id.into(),
                 kind: MetaType::Video.as_str().to_owned(),
-                path: format!("/{id}.mp4"),
+                path: crate::rooted(&format!("{id}.mp4")),
                 width,
                 height: 1080,
                 duration: Micros(60_000_000),
@@ -494,12 +494,16 @@ mod tests {
             .collect()
         };
         let first = shown(&draft, "first");
-        assert_eq!(first[0], (0.0, "/wide.mp4".to_owned(), 2_000_000));
+        assert_eq!(first[0], (0.0, crate::rooted("wide.mp4"), 2_000_000));
         let second = shown(&draft, "second");
-        assert!(second.iter().all(|(_, file, _)| file == "/tall.mp4"));
+        assert!(
+            second
+                .iter()
+                .all(|(_, file, _)| *file == crate::rooted("tall.mp4"))
+        );
         // The cut starts two seconds into the first take, plays two of it,
         // shows nothing for two, and goes on with the second take.
-        assert_eq!(second[0], (0.0, "/tall.mp4".to_owned(), 3_000_000));
+        assert_eq!(second[0], (0.0, crate::rooted("tall.mp4"), 3_000_000));
         let lefts: Vec<f64> = second.iter().map(|(left, _, _)| *left).collect();
         assert!(!lefts.iter().any(|left| (80.0..160.0).contains(left)));
         let after = second.iter().find(|(left, _, _)| *left == 160.0);
@@ -509,7 +513,7 @@ mod tests {
         draft.tracks[0].segments[1].angle = Some("one".to_owned());
         draft.tracks[0].segments[1].source_range = None;
         let switched = shown(&draft, "second");
-        assert_eq!(switched[0], (0.0, "/wide.mp4".to_owned(), 0));
+        assert_eq!(switched[0], (0.0, crate::rooted("wide.mp4"), 0));
         // An ordinary compound clip has none.
         draft.materials.drafts[0].multicam = None;
         assert!(shown(&draft, "second").is_empty());
@@ -537,9 +541,10 @@ mod tests {
     #[test]
     fn a_stored_path_stays_inside_the_project() {
         let project = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let absolute = crate::rooted("clip.mov");
         assert_eq!(
-            media_file(None, Some("/absolute/clip.mov")),
-            Some(PathBuf::from("/absolute/clip.mov"))
+            media_file(None, Some(&absolute)),
+            Some(PathBuf::from(&absolute))
         );
         assert_eq!(media_file(None, Some("relative.mov")), None);
         assert_eq!(media_file(Some(project), None), None);

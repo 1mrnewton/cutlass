@@ -96,3 +96,14 @@ pub(crate) fn color_session(duration_us: i64, segment_us: i64) -> cutlass_sessio
     ));
     cutlass_session::Session::open(draft)
 }
+
+/// `name` at the top of the disk: a full path on this system, which `/name`
+/// is not on Windows.
+#[cfg(test)]
+pub(crate) fn rooted(name: &str) -> String {
+    if cfg!(windows) {
+        format!("C:\\{name}")
+    } else {
+        format!("/{name}")
+    }
+}

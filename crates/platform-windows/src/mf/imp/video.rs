@@ -39,6 +39,7 @@ use cutlass_encode::{AudioInput, Encoder, FrameInput, FrameTime, PictureInput};
 
 use super::com::{self, Com, DeviceManager, Hresult};
 use super::transform::Transform;
+use super::turn::Turn;
 use crate::format::Guid;
 use crate::limits::{self, even_picture};
 use crate::nal::{self, AvcConfig, Nal};
@@ -931,6 +932,7 @@ fn build_encoder(
     bitrate: u32,
     (numerator, denominator): (u32, u32),
 ) -> Result<Transform, Hresult> {
+    let _turn = matches!(candidate, Candidate::Hardware(_)).then(Turn::take);
     let (mut transform, _) = candidate.make()?;
     let mft = transform.mft();
     let _ = com::set_codec_u32(mft, &com::CODECAPI_B_PICTURE_COUNT, b_pictures());

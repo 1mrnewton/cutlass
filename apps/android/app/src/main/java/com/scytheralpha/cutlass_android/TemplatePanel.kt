@@ -126,7 +126,9 @@ fun TemplatePanel(model: EditorModel, clip: String, close: () -> Unit) = key(cli
     val words = remember { mutableStateMapOf<String, String>() }
     val send = { text: String -> words.remove(text)?.let { model.setTemplateText(clip, text, it) } }
     DisposableEffect(Unit) { onDispose { words.keys.toList().forEach { send(it) } } }
+    // The project's volume comes in after the panel's first frame, and changes with Undo.
     var volume by remember { mutableDoubleStateOf(view?.musicVolume ?: 1.0) }
+    LaunchedEffect(view?.musicVolume) { view?.let { volume = it.musicVolume } }
 
     // A picked file goes on being copied when the panel closes, and counts
     // as an import, so leaving the project asks first.

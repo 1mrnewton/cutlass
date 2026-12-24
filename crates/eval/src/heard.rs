@@ -24,7 +24,56 @@ use cutlass_engine::{
 use cutlass_model::{Draft, DraftId, Micros, Segment, SegmentId, VoiceChange};
 
 use crate::AudioError;
+use crate::media::FailedOpen;
 use crate::nest_sound::{self, Flip, Nests};
+
+thread_local! {
+    /// Why the last read of a file's sound gave nothing, when the file is
+    /// what failed: [`Heard::clip`] reads it after the window is made.
+    static FAULT: std::cell::RefCell<Option<EngineError>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Whether `error` says the file itself could not be read, and not that
+/// it has no sound where it was asked for: no sound stream, a time past
+/// its end.
+fn is_fault(error: &EngineError) -> bool {
+    matches!(
+        error,
+        EngineError::Truncated { .. }
+            | EngineError::Hostile { .. }
+            | EngineError::NoDecoder { .. }
+            | EngineError::UnknownCodec { .. }
+            | EngineError::DecodeLimit
+            | EngineError::Codec(_)
+            | EngineError::Read { .. }
+            | EngineError::Io { .. }
+    )
+}
+
+/// `frames` of `media`'s sound from `source` on. A read the file failed
+/// is kept for [`Heard::clip`] to name.
+fn read_sound(media: &mut Media, source: Micros, frames: u32) -> Option<Pcm> {
+    match media.audio_from(source, frames) {
+        Ok(pcm) => Some(pcm),
+        Err(error) => {
+            if is_fault(&error) {
+                let _ = FAULT.try_with(|fault| {
+                    fault.borrow_mut().get_or_insert(error);
+                });
+            }
+            None
+        }
+    }
+}
+
+/// The fault [`read_sound`] kept, taken.
+fn take_fault() -> Option<EngineError> {
+    FAULT
+        .try_with(|fault| fault.borrow_mut().take())
+        .ok()
+        .flatten()
+}
 
 /// Source frames one preview window may ask a file for.
 const MAX_SOURCE_FRAMES: u32 = 480_000;
@@ -70,6 +119,9 @@ pub struct Heard {
     /// The compound clips' runs of windows at another speed, for the mix
     /// that is given this reader's clips.
     nests: Nests,
+    /// The clips whose file is there and did not open or could not be
+    /// read, each once, until [`Self::take_failed`].
+    failed: Vec<FailedOpen>,
 }
 
 impl Default for Heard {
@@ -90,7 +142,38 @@ impl Heard {
             voices: HashMap::new(),
             tapes: HashMap::new(),
             nests: Nests::new(),
+            failed: Vec::new(),
         }
+    }
+
+    /// The clips whose file is there and gave no sound because it did not
+    /// open or a read of it failed, since the last call. Such a clip was
+    /// silent in the windows made. A caller that must not write silence
+    /// where the draft has sound, as export must not, fails on one; a file
+    /// that is not there is not named here, and neither is one that only
+    /// has no sound, as a picture has none.
+    pub fn take_failed(&mut self) -> Vec<FailedOpen> {
+        std::mem::take(&mut self.failed)
+    }
+
+    /// Name `segment`'s file at `path` as failed for `cause`, once.
+    fn fail(failed: &mut Vec<FailedOpen>, segment: &SegmentId, path: &Path, cause: &EngineError) {
+        if failed
+            .iter()
+            .any(|known| &known.segment == segment && known.path == path)
+        {
+            return;
+        }
+        cutlass_logger::warn!(
+            "clip {} could not read the sound of {}: {cause}",
+            segment.as_str(),
+            path.display()
+        );
+        failed.push(FailedOpen {
+            segment: segment.clone(),
+            path: path.to_path_buf(),
+            cause: cause.to_string(),
+        });
     }
 
     /// How many files are open.
@@ -106,6 +189,7 @@ impl Heard {
         self.voices.clear();
         self.tapes.clear();
         self.nests.clear();
+        self.failed.clear();
         self.revision = 0;
         self.bound = false;
     }
@@ -168,14 +252,22 @@ impl Heard {
         let voices = &mut self.voices;
         let tapes = &mut self.tapes;
         self.reads = self.reads.saturating_add(1);
-        let Ok(media) = Self::cached(
+        let media = match Self::cached(
             &mut self.open,
             (&mut self.read_at, self.reads),
             ask.readers,
             &path,
-        ) else {
-            return Ok(ClipPcm::Missing);
+        ) {
+            Ok(media) => media,
+            // A file that is not there is a hole, as it always was.
+            Err(EngineError::MissingFile { .. }) => return Ok(ClipPcm::Missing),
+            Err(error) => {
+                Self::fail(&mut self.failed, ask.segment, &path, &error);
+                return Ok(ClipPcm::Missing);
+            }
         };
+        let failed = &mut self.failed;
+        let _ = take_fault();
         let file_rate = media
             .info()
             .streams
@@ -201,12 +293,19 @@ impl Heard {
                 rate: ask.rate,
                 backward,
             };
-            if let Some(timed) = timed(tapes, voices, media, segment, &at, &take, file_rate) {
+            let timed = timed(tapes, voices, media, segment, &at, &take, file_rate);
+            if let Some(fault) = take_fault() {
+                Self::fail(failed, ask.segment, &path, &fault);
+            }
+            if let Some(timed) = timed {
                 return Ok(ClipPcm::Timed(timed));
             }
         }
         tapes.remove(key);
         let read = heard_frames(media, voices, key, segment, &at, count, file_rate);
+        if let Some(fault) = take_fault() {
+            Self::fail(failed, ask.segment, &path, &fault);
+        }
         Ok(read.map_or(ClipPcm::Missing, ClipPcm::Ready))
     }
 
@@ -220,6 +319,7 @@ impl Heard {
         // another place in its file.
         self.tapes.clear();
         self.nests.clear();
+        self.failed.clear();
         self.revision = revision;
         self.bound = true;
     }
@@ -311,7 +411,7 @@ fn heard_frames(
     });
     let read = match at.read {
         Read::Silent => silence(file_rate, count),
-        Read::Forward => media.audio_from(at.source, count).ok(),
+        Read::Forward => read_sound(media, at.source, count),
         Read::Backward(first) => backward(media, at.source, first, count, file_rate),
     };
     match (read, change, voice.as_mut()) {
@@ -770,7 +870,7 @@ fn backward(media: &mut Media, end: Micros, first: Micros, count: u32, rate: u32
     if frames == 0 {
         return silence(rate, 1);
     }
-    let pcm = media.audio_from(start, frames).ok()?;
+    let pcm = read_sound(media, start, frames)?;
     reversed(&pcm)
 }
 
@@ -957,6 +1057,148 @@ mod tests {
         .expect("mix");
         assert_eq!(draft, &before);
         mixed
+    }
+
+    /// A wave file whose reads fail once [`Breaks::left`] packets are out.
+    struct Breaks {
+        inner: Box<dyn Demux>,
+        left: u32,
+    }
+
+    impl Demux for Breaks {
+        fn family(&self) -> cutlass_codec::ContainerId {
+            self.inner.family()
+        }
+
+        fn streams(&self) -> &[cutlass_container::Stream] {
+            self.inner.streams()
+        }
+
+        fn gaps(&self) -> &[cutlass_container::Gap] {
+            self.inner.gaps()
+        }
+
+        fn read_packet(
+            &mut self,
+        ) -> Result<Option<cutlass_codec::Packet>, cutlass_container::ReadError> {
+            if self.left == 0 {
+                return Err(cutlass_container::ReadError::Truncated {
+                    expected: 2,
+                    got: 1,
+                });
+            }
+            self.left -= 1;
+            self.inner.read_packet()
+        }
+
+        fn seek(
+            &mut self,
+            to: cutlass_container::SeekTo,
+        ) -> Result<cutlass_container::SeekLanding, cutlass_container::ReadError> {
+            self.inner.seek(to)
+        }
+
+        fn cancel(&mut self) {
+            self.inner.cancel();
+        }
+
+        fn consumed(&self) -> u64 {
+            self.inner.consumed()
+        }
+    }
+
+    fn open_breaking(path: &Path) -> Result<Box<dyn Demux>, OpenError> {
+        Ok(Box::new(Breaks {
+            inner: open_wav(path)?,
+            left: 1,
+        }))
+    }
+
+    /// What `heard` gives for the clip of `draft` in the 480 frames from
+    /// `time` on, and the files it then names as failed.
+    fn clip_and_failed(
+        heard: &mut Heard,
+        readers: &cutlass_engine::ReaderFactory,
+        draft: &Draft,
+        time: i64,
+    ) -> (ClipPcm, Vec<crate::FailedOpen>) {
+        let pcm = heard
+            .clip(ClipAsk {
+                readers,
+                draft,
+                revision: 1,
+                segment: &"clip".into(),
+                time: Micros(time),
+                frames: 480,
+                rate: 48_000,
+                root: None,
+            })
+            .expect("clip");
+        (pcm, heard.take_failed())
+    }
+
+    /// A sound file that is there and did not open, and one a read of
+    /// failed part-way, were holes like a file that is not there, and
+    /// nothing told an export it was writing silence. The clip is still
+    /// a hole, which playback skips, and is named with its file and why.
+    #[test]
+    fn a_file_that_does_not_open_or_read_is_a_hole_that_is_named() {
+        let readers = readers();
+        // Bytes that are no sound file.
+        let junk = temp("junk");
+        std::fs::write(&junk, [0x5a_u8; 1_000]).expect("junk");
+        let draft = audio_draft(&junk.display().to_string(), 1.0, false);
+        let mut heard = Heard::new();
+        let (pcm, failed) = clip_and_failed(&mut heard, &readers, &draft, 0);
+        assert!(matches!(pcm, ClipPcm::Missing));
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].segment.as_str(), "clip");
+        assert_eq!(failed[0].path, junk);
+        assert!(!failed[0].cause.is_empty());
+        // Named again by the next window, once taken: an export ends on
+        // the first.
+        let (_, again) = clip_and_failed(&mut heard, &readers, &draft, 10_000);
+        assert_eq!(again.len(), 1);
+
+        // A file whose reads fail after its first packet, at the mix's
+        // rate, at another speed and played backward.
+        let tone = temp("breaks");
+        write_tone(&tone, &vec![8_000; 48_000]);
+        let mut breaking = cutlass_engine::ReaderFactory::new();
+        breaking.register_container(cutlass_riff::probe, open_breaking);
+        cutlass_pcm::register_decoders(breaking.decoders_mut());
+        for (speed, reverse) in [(1.0, false), (1.5, false), (1.0, true)] {
+            let mut draft = audio_draft(&tone.display().to_string(), 1.0, false);
+            let segment = &mut draft.tracks[0].segments[0];
+            segment.speed = speed;
+            segment.reverse = reverse;
+            segment.target = TimeRange::new(0, 500_000);
+            let mut heard = Heard::new();
+            let mut named = Vec::new();
+            for window in 0..50 {
+                let (_, failed) = clip_and_failed(&mut heard, &breaking, &draft, window * 10_000);
+                named.extend(failed);
+            }
+            assert!(!named.is_empty(), "speed {speed}, reverse {reverse}");
+            assert_eq!(named[0].path, tone);
+            assert!(named[0].cause.contains("truncated"), "{}", named[0].cause);
+        }
+
+        // A whole file names nothing, and neither does one that is not
+        // there.
+        let mut heard = Heard::new();
+        let whole = audio_draft(&tone.display().to_string(), 1.0, false);
+        for window in 0..50 {
+            let (pcm, failed) = clip_and_failed(&mut heard, &readers, &whole, window * 10_000);
+            assert!(!matches!(pcm, ClipPcm::Missing));
+            assert_eq!(failed, Vec::new());
+        }
+        let gone = audio_draft("/no/such/cutlass-heard-tone.wav", 1.0, false);
+        let (pcm, failed) = clip_and_failed(&mut heard, &readers, &gone, 0);
+        assert!(matches!(pcm, ClipPcm::Missing));
+        assert_eq!(failed, Vec::new());
+        let _ = std::fs::remove_file(&junk);
+        let _ = std::fs::remove_file(&tone);
     }
 
     #[test]

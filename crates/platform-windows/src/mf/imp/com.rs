@@ -9,7 +9,7 @@
 use std::ffi::{CStr, c_char, c_void};
 use std::mem::{transmute, transmute_copy};
 use std::ptr;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use cutlass_decode::CodecError;
 
@@ -915,7 +915,14 @@ impl Drop for Activated {
 }
 
 /// Make the transform an `IMFActivate` names, with what shuts it down.
+///
+/// One at a time in the whole program. Made on several threads at once,
+/// Intel's hardware transforms fault inside the graphics driver
+/// (`mfx_media_merit_64.dll` 25.12.5.4, with an access violation or a
+/// corrupted heap) and end the program.
 pub fn activate(activate: &Com) -> Result<(Com, Activated), Hresult> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let mut out = ptr::null_mut();
     let code = com!(
         activate.raw(),

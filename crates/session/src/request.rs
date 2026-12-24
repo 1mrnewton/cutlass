@@ -1668,80 +1668,6 @@ pub enum Request {
     },
 }
 
-#[cfg(test)]
-mod tests {
-    use cutlass_model::{Micros, Segment, SegmentId, TimeRange, TrackId};
-
-    use super::{Request, TrimEdge};
-
-    #[test]
-    fn a_request_reads_from_json_with_its_op() {
-        let requests: Vec<Request> = serde_json::from_str(
-            r#"[
-                {"op":"move","segment_id":"a","track_id":"t","start":250000},
-                {"op":"trim","segment_id":"a","edge":"end","time":900000}
-            ]"#,
-        )
-        .unwrap();
-        assert_eq!(
-            requests,
-            [
-                Request::Move {
-                    segment_id: SegmentId::new("a"),
-                    track_id: TrackId::new("t"),
-                    start: Micros(250_000),
-                },
-                Request::Trim {
-                    segment_id: SegmentId::new("a"),
-                    edge: TrimEdge::End,
-                    time: Micros(900_000),
-                },
-            ]
-        );
-        assert!(serde_json::from_str::<Request>(r#"{"op":"fly"}"#).is_err());
-        assert!(serde_json::from_str::<Request>(r#"{"op":"move","segment_id":"a"}"#).is_err());
-    }
-
-    #[test]
-    fn a_text_style_reads_without_a_face_and_new_text_does_not() {
-        let color: Request =
-            serde_json::from_str(r##"{"op":"set_text_color","segment_id":"t","color":"#ffcc00"}"##)
-                .unwrap();
-        assert_eq!(
-            color,
-            Request::SetTextColor {
-                segment_id: SegmentId::new("t"),
-                color: "#ffcc00".to_owned(),
-                face: String::new(),
-            }
-        );
-        for style in [
-            r#"{"op":"set_text_size","segment_id":"t","size":48.0}"#,
-            r#"{"op":"set_text_align","segment_id":"t","alignment":1,"line_width":800.0}"#,
-            r#"{"op":"set_text_pattern","segment_id":"t","bold":true,"italic":false,"underline":false}"#,
-            r#"{"op":"set_letter_spacing","segment_id":"t","spacing":0.1}"#,
-            r#"{"op":"set_line_spacing","segment_id":"t","spacing":0.1}"#,
-            r#"{"op":"set_line_width","segment_id":"t","width":800.0}"#,
-        ] {
-            assert!(serde_json::from_str::<Request>(style).is_ok(), "{style}");
-        }
-        // New text draws nothing without a face, so it must name one.
-        let text = r#"{"op":"add_text","track_id":"t","segment_id":"s","material_id":"m","start":0,"duration":1,"content":"Hi"}"#;
-        assert!(serde_json::from_str::<Request>(text).is_err());
-    }
-
-    #[test]
-    fn a_placed_segment_survives_a_round_trip() {
-        let request = Request::Place {
-            track_id: TrackId::new("main"),
-            segment: Box::new(Segment::new("s", "m", TimeRange::new(0, 1_000_000))),
-        };
-        let text = serde_json::to_string(&request).unwrap();
-        assert!(text.starts_with(r#"{"op":"place""#), "{text}");
-        assert_eq!(serde_json::from_str::<Request>(&text).unwrap(), request);
-    }
-}
-
 /// A mask that follows a track: the clip's mask at `index` (0 the first) of
 /// its clip masks, or with `color` of its colour masks, along `path`, the
 /// target's box in the clip's own frame. It reads from `[clip, path]`, the
@@ -1822,4 +1748,78 @@ where
         OneOrMany::One(value) => vec![value],
         OneOrMany::Many(values) => values,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use cutlass_model::{Micros, Segment, SegmentId, TimeRange, TrackId};
+
+    use super::{Request, TrimEdge};
+
+    #[test]
+    fn a_request_reads_from_json_with_its_op() {
+        let requests: Vec<Request> = serde_json::from_str(
+            r#"[
+                {"op":"move","segment_id":"a","track_id":"t","start":250000},
+                {"op":"trim","segment_id":"a","edge":"end","time":900000}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            requests,
+            [
+                Request::Move {
+                    segment_id: SegmentId::new("a"),
+                    track_id: TrackId::new("t"),
+                    start: Micros(250_000),
+                },
+                Request::Trim {
+                    segment_id: SegmentId::new("a"),
+                    edge: TrimEdge::End,
+                    time: Micros(900_000),
+                },
+            ]
+        );
+        assert!(serde_json::from_str::<Request>(r#"{"op":"fly"}"#).is_err());
+        assert!(serde_json::from_str::<Request>(r#"{"op":"move","segment_id":"a"}"#).is_err());
+    }
+
+    #[test]
+    fn a_text_style_reads_without_a_face_and_new_text_does_not() {
+        let color: Request =
+            serde_json::from_str(r##"{"op":"set_text_color","segment_id":"t","color":"#ffcc00"}"##)
+                .unwrap();
+        assert_eq!(
+            color,
+            Request::SetTextColor {
+                segment_id: SegmentId::new("t"),
+                color: "#ffcc00".to_owned(),
+                face: String::new(),
+            }
+        );
+        for style in [
+            r#"{"op":"set_text_size","segment_id":"t","size":48.0}"#,
+            r#"{"op":"set_text_align","segment_id":"t","alignment":1,"line_width":800.0}"#,
+            r#"{"op":"set_text_pattern","segment_id":"t","bold":true,"italic":false,"underline":false}"#,
+            r#"{"op":"set_letter_spacing","segment_id":"t","spacing":0.1}"#,
+            r#"{"op":"set_line_spacing","segment_id":"t","spacing":0.1}"#,
+            r#"{"op":"set_line_width","segment_id":"t","width":800.0}"#,
+        ] {
+            assert!(serde_json::from_str::<Request>(style).is_ok(), "{style}");
+        }
+        // New text draws nothing without a face, so it must name one.
+        let text = r#"{"op":"add_text","track_id":"t","segment_id":"s","material_id":"m","start":0,"duration":1,"content":"Hi"}"#;
+        assert!(serde_json::from_str::<Request>(text).is_err());
+    }
+
+    #[test]
+    fn a_placed_segment_survives_a_round_trip() {
+        let request = Request::Place {
+            track_id: TrackId::new("main"),
+            segment: Box::new(Segment::new("s", "m", TimeRange::new(0, 1_000_000))),
+        };
+        let text = serde_json::to_string(&request).unwrap();
+        assert!(text.starts_with(r#"{"op":"place""#), "{text}");
+        assert_eq!(serde_json::from_str::<Request>(&text).unwrap(), request);
+    }
 }

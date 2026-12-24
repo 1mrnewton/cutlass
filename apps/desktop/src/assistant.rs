@@ -500,18 +500,27 @@ impl Assistant {
 
     /// [`Self::stop`], saying `notice` in the panel.
     fn halt(&mut self, notice: &str) {
-        self.pending = None;
+        // The loop is told before anything it waits on is let go, and the
+        // senders it waits on are held until the turn is kept: let go
+        // first, they woke its thread with "the user stopped the turn",
+        // which could land in the kept turn in place of the call's real
+        // answer, or let a helper end and answer its hand-off.
+        if let Some(running) = &self.running {
+            running.stop.store(true, Ordering::Relaxed);
+        }
+        let pending = self.pending.take();
+        let away = self.away.take();
         // A call that runs away from the window was sent: it is answered
         // with what it gave, if that came, and never as one that did not
         // run, or the next turn would do it a second time.
-        let given_up = self.away.take().map(|away| {
+        let given_up = away.as_ref().map(|away| {
             away.halt.store(true, Ordering::Relaxed);
             let outcome = away.outcome.try_recv().unwrap_or_else(|_| ToolOutcome {
                 content: STOPPED_RUNNING.to_owned(),
                 is_error: true,
                 picture: None,
             });
-            (away.call_id, away.name, outcome)
+            (away.call_id.clone(), away.name.clone(), outcome)
         });
         for entry in &mut self.entries {
             if let Entry::Ask {
@@ -523,7 +532,8 @@ impl Assistant {
             }
         }
         if let Some(running) = self.running.take() {
-            running.stop.store(true, Ordering::Relaxed);
+            #[cfg(test)]
+            tests::wait_before_stop_reads();
             // What the loop already sent is part of the turn.
             for event in running.events.try_iter() {
                 match event {
@@ -573,6 +583,8 @@ impl Assistant {
             }
             self.entries.push(Entry::Notice(notice.to_owned()));
         }
+        // Now the loop's thread may wake: nothing reads what it sends.
+        drop((pending, away));
     }
 
     /// Start over: nothing said, and the model forgets the earlier turns.
@@ -1357,6 +1369,15 @@ mod tests {
 
     use super::{Assistant, Entry};
     use crate::shell::Shell;
+
+    /// Stop waits here in every test, before it reads what the model's
+    /// thread sent: long enough for that thread to wake and send, were
+    /// anything it waits on let go too early. That order came by chance
+    /// in about one run in fifty and put "the user stopped the turn", or
+    /// a helper's late answer, in the kept turn.
+    pub(super) fn wait_before_stop_reads() {
+        std::thread::sleep(Duration::from_millis(30));
+    }
 
     #[test]
     fn translate_says_where_the_captions_go_or_how_to_set_a_model_up() {

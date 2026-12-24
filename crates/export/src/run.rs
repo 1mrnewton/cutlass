@@ -3428,6 +3428,98 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// The sound-only export of a draft whose one sound clip plays `name`
+    /// in `root` for a second.
+    fn sound_of_file(root: &std::path::Path, name: &str) -> Result<Vec<f32>, ExportError> {
+        let mut draft = color_draft(240, 135, 1_000_000);
+        draft.materials.audios.push(cutlass_model::MaterialAudio {
+            id: MaterialId::new("song"),
+            path: name.to_owned(),
+            duration: Micros(1_000_000),
+            ..cutlass_model::MaterialAudio::default()
+        });
+        push_sound(&mut draft, "song", 1.0, 0, false);
+        {
+            let segment = &mut draft.tracks.last_mut().expect("audio").segments[0];
+            segment.source_range = Some(TimeRange::new(0, 1_000_000));
+        }
+        let readers = wav_readers();
+        let mut request = gif_request(TimeRange::new(0, 1_000_000));
+        request.audio = Some(AudioExport {
+            sample_rate: 48_000,
+            ..audio_settings()
+        });
+        let mut mux = MuxDraft::new(
+            ContainerId::Isobmff,
+            MuxMode::Progressive,
+            IndexPlace::End,
+            Limits::standard(),
+        );
+        let finished = export_sound(
+            &draft,
+            &request,
+            &factory(),
+            &mut mux,
+            crate::file_audio(&readers, &draft, Some(root)),
+            None,
+        )?;
+        Ok(finished.packets().iter().flat_map(samples_of).collect())
+    }
+
+    /// A sound file that is there and cannot be read was written as a
+    /// second of silence, and the export said it was done: a file of
+    /// bytes that are no sound, and one this user may not open. Each ends
+    /// the export now,
+    /// naming the clip and the file. A file that is not there is still
+    /// silence, which the app names beside the finished export.
+    #[test]
+    fn a_sound_file_that_is_there_and_cannot_be_read_ends_the_export() {
+        let root =
+            std::env::temp_dir().join(format!("cutlass-export-unread-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("root");
+        let root = root.canonicalize().expect("root");
+        write_wav(&root.join("good.wav"), 8_000);
+        let good = sound_of_file(&root, "good.wav").expect("good");
+        assert!(good.iter().any(|sample| sample.abs() > 0.1));
+
+        std::fs::write(root.join("junk.wav"), [0x5a_u8; 1_000]).expect("junk");
+        let mut unread = vec!["junk.wav"];
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            write_wav(&root.join("locked.wav"), 8_000);
+            std::fs::set_permissions(
+                root.join("locked.wav"),
+                std::fs::Permissions::from_mode(0o000),
+            )
+            .expect("lock");
+            // Whoever may read any file, as root may, has nothing locked.
+            if std::fs::File::open(root.join("locked.wav")).is_err() {
+                unread.push("locked.wav");
+            }
+        }
+        for name in unread {
+            match sound_of_file(&root, name) {
+                Err(ExportError::Sound(message)) => {
+                    assert!(message.contains("clip song"), "{name}: {message}");
+                    assert!(message.contains(name), "{name}: {message}");
+                }
+                other => panic!("{name}: {:?}", other.map(|sound| sound.len())),
+            }
+        }
+        let gone = sound_of_file(&root, "gone.wav").expect("a file that is not there");
+        assert!(gone.iter().all(|sample| *sample == 0.0));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(
+                root.join("locked.wav"),
+                std::fs::Permissions::from_mode(0o600),
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// v24 and ten more of the film remakes: a hot mix played louder than
     /// the movie carried it. The same draft and the same time give the
     /// same mastered samples in playback and in a movie export (a lossy

@@ -12,9 +12,12 @@ use crate::ExportError;
 /// through `readers`. A relative media path resolves against `root` and must
 /// stay inside it.
 ///
-/// A clip with no sound, such as a picture, or a file that cannot be opened,
-/// is silence, as in playback. The file is read on the spot, so there is
-/// nothing to wait for.
+/// A clip with no sound, such as a picture, or a file that is not there, is
+/// silence, as in playback. A file that is there and does not open, or
+/// that a read of fails, ends the export with [`ExportError::Sound`]: the
+/// file written would be silent where the draft has sound, and nothing
+/// would say so. The file is read on the spot, so there is nothing to wait
+/// for.
 pub fn file_audio<'a>(
     readers: &'a ReaderFactory,
     draft: &'a Draft,
@@ -34,6 +37,14 @@ pub fn file_audio<'a>(
                 root,
             })
             .map_err(ExportError::Audio)?;
+        if let Some(failed) = heard.take_failed().into_iter().next() {
+            return Err(ExportError::Sound(format!(
+                "clip {} could not read the sound of {}: {}",
+                failed.segment.as_str(),
+                failed.path.display(),
+                failed.cause
+            )));
+        }
         match pcm {
             ClipPcm::Missing => silence(frames, rate),
             ready => Ok(ready),

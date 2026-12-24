@@ -534,7 +534,7 @@ set_canvas_background: Set the project's canvas color "#rrggbb"; empty clears it
 set_canvas_size: Set the canvas width and height in pixels (1 to 7680) and its ratio name, one of original, custom, 16:9, 9:16, 1:1, 4:3, 3:4, 4:5, 2:1, 21:9, 2.35:1, 1.85:1, 1:2, 128:27, 1.125:2.436; the name is not checked against the size, so give a matching one (9:16 is 1080 by 1920).
 {"op":"set_canvas_size","width":1080,"height":1920,"ratio":"9:16"}
 
-set_letterbox: Fill the canvas around a fitted video or compound clip with color "#rrggbb", in place of a drawn background; empty clears it; a blurred copy or an image set behind the clip still covers the color, so take that off first with set_letterbox_blur null; canvas_id names the new canvas material when the clip has none.
+set_letterbox: Fill the canvas around a fitted video or compound clip with color "#rrggbb", in place of a drawn background; empty clears it and takes the keys on the color (KFTypeCanvasColorR, G and B) off, as does a color put in a drawn background's place; a color already showing keeps its keys and they play over the new one, so key the new color with key_values; a blurred copy or an image set behind the clip still covers the color, so take that off first with set_letterbox_blur null; canvas_id names the new canvas material when the clip has none.
 {"op":"set_letterbox","segment_id":"a","color":"#000000","canvas_id":"a-canvas"}
 
 set_letterbox_blur: Fill the canvas behind a video or compound clip with a blurred copy of it, blur 0 to 1 as a fraction of the short side, or null to remove the backdrop; canvas_id names the new canvas material when the clip has none.

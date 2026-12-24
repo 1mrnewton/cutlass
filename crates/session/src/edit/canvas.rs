@@ -155,6 +155,11 @@ fn picture_size(draft: &Draft, material_id: &str) -> Option<(i32, i32)> {
 /// can hold the color. A drawn background gives way to it, as it would
 /// cover the color; an existing blur or image keeps its kind. The crop, the
 /// scale, and the project canvas stay.
+///
+/// Keys on the color would play over what is stored. Clearing the color
+/// takes them off, and so does a color put in a drawn background's place,
+/// where they were hidden. A color already showing keeps its keys, and a
+/// new one is keyed with [`Request::KeyValues`].
 pub fn set_letterbox(
     draft: &mut Draft,
     segment_id: &SegmentId,
@@ -199,14 +204,19 @@ pub fn set_letterbox(
             return Err(EditError::MissingMaterial);
         };
         canvas.color = color.to_owned();
-        if canvas.kind == "canvas_pattern" {
+        let drawn = canvas.kind == "canvas_pattern";
+        if drawn {
             canvas.kind = "canvas_color".to_owned();
             canvas.pattern = None;
+        }
+        if drawn || color.is_empty() {
+            super::keyframe::drop_keys(draft, segment_id, &cutlass_model::CANVAS_COLOR_KEYS)?;
         }
         return Ok(());
     }
     if color.is_empty() {
-        return Ok(());
+        // Keys left with no canvas would play over the next color.
+        return super::keyframe::drop_keys(draft, segment_id, &cutlass_model::CANVAS_COLOR_KEYS);
     }
     if canvas_id.is_empty() {
         return Err(EditError::MissingMaterial);
@@ -418,7 +428,7 @@ fn packed(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use cutlass_model::{
-        Draft, MaterialCanvas, MaterialId, MaterialText, MaterialVideo, Segment, TimeRange,
+        Draft, MaterialCanvas, MaterialId, MaterialText, MaterialVideo, Micros, Segment, TimeRange,
         TrackAttribute,
     };
 
@@ -765,6 +775,118 @@ mod tests {
             session.undo().unwrap();
             assert_eq!(session.draft(), &shared);
         }
+    }
+
+    /// Keys on the bars' color play over the stored one, so a color that
+    /// is cleared, or put where a drawn background hid them, takes them off.
+    #[test]
+    fn a_letterbox_color_cleared_or_put_over_a_drawn_background_takes_its_keys_off() {
+        let [red, green, blue] = cutlass_model::CANVAS_COLOR_KEYS;
+        let mut draft = Draft::empty("D");
+        draft.config.maintrack_adsorb = false;
+        draft.materials.videos.push(MaterialVideo::new("picture"));
+        let mut segment = Segment::new("a", "picture", TimeRange::new(0, 2_000_000));
+        // Red at the start to blue a second in, one key before the clip as
+        // a split leaves it, and a key of another setting that must stay.
+        for (name, at, value) in [
+            (red, -1_000_000, 1.0),
+            (red, 0, 1.0),
+            (red, 1_000_000, 0.0),
+            (green, 0, 0.0),
+            (blue, 0, 0.0),
+            (blue, 1_000_000, 1.0),
+            ("KFTypeAlpha", 0, 0.5),
+        ] {
+            cutlass_model::put_key(&mut segment, name, Micros(at), value);
+        }
+        draft.tracks[0].segments.push(segment);
+        let set = |color: &str| Request::SetLetterbox {
+            segment_id: "a".into(),
+            color: color.to_owned(),
+            canvas_id: MaterialId::new("bars"),
+        };
+        let drawn = Request::SetLetterboxPattern {
+            segment_id: "a".into(),
+            pattern: Some(cutlass_model::CanvasPattern {
+                colors: vec!["#123456".to_owned()],
+                ..cutlass_model::CanvasPattern::default()
+            }),
+            canvas_id: MaterialId::new("bars"),
+        };
+        // What the bars draw half a second in: the keyed color, else the
+        // stored one.
+        let shown = |session: &Session| {
+            let draft = session.draft();
+            let segment = &draft.tracks[0].segments[0];
+            let stored = draft.materials.canvases.first();
+            let keyed = cutlass_model::hex_color_at(
+                segment,
+                &draft.keyframe_graph_list,
+                &cutlass_model::CANVAS_COLOR_KEYS,
+                Micros(500_000),
+            );
+            let kind = stored.map(|canvas| canvas.kind.clone()).unwrap_or_default();
+            let color = keyed.or_else(|| stored.map(|canvas| canvas.color.clone()));
+            (kind, color.unwrap_or_default())
+        };
+        let kept = |session: &Session| -> Vec<String> {
+            session.draft().tracks[0].segments[0]
+                .common_keyframes
+                .iter()
+                .map(|group| group.property_type.clone())
+                .collect()
+        };
+
+        // A color already showing keeps its keys: they are how it is edited.
+        let mut plain = Session::open(draft.clone());
+        plain.apply(0, &[set("#FF0000")]).unwrap();
+        assert_eq!(
+            shown(&plain),
+            ("canvas_color".to_owned(), "#800080".to_owned())
+        );
+        plain.apply(1, &[set("#00FF00")]).unwrap();
+        assert_eq!(kept(&plain).len(), 4, "a new color leaves the keys");
+        // Cleared, nothing is left to draw over the project color.
+        let before = plain.draft().clone();
+        plain.apply(2, &[set("")]).unwrap();
+        assert_eq!(shown(&plain), ("canvas_color".to_owned(), String::new()));
+        assert_eq!(kept(&plain), ["KFTypeAlpha"]);
+        plain.undo().unwrap();
+        assert_eq!(plain.draft(), &before, "one undo brings the keys back");
+
+        // Under a drawn background the keys are hidden; the color put in
+        // its place shows as asked, and so does clearing it.
+        for (color, wanted) in [("#00FF00", "#00FF00"), ("", "")] {
+            let mut session = Session::open(draft.clone());
+            session.apply(0, &[set("#FF0000"), drawn.clone()]).unwrap();
+            assert_eq!(
+                kept(&session).len(),
+                4,
+                "a drawn background leaves the keys"
+            );
+            let before = session.draft().clone();
+            session.apply(1, &[set(color)]).unwrap();
+            assert_eq!(
+                shown(&session),
+                ("canvas_color".to_owned(), wanted.to_owned())
+            );
+            assert_eq!(kept(&session), ["KFTypeAlpha"]);
+            session.undo().unwrap();
+            assert_eq!(session.draft(), &before);
+        }
+
+        // Cleared with no canvas at all, keys do not wait for the next color.
+        let mut bare = Session::open(draft.clone());
+        bare.apply(0, &[set("")]).unwrap();
+        assert_eq!(kept(&bare), ["KFTypeAlpha"]);
+        assert!(bare.draft().materials.canvases.is_empty());
+
+        // A locked row refuses, and nothing changes.
+        let mut locked = draft;
+        locked.tracks[0].attribute = TrackAttribute(TrackAttribute::LOCK);
+        let mut session = Session::open(locked.clone());
+        assert!(session.apply(0, &[set("")]).is_err());
+        assert_eq!(session.draft(), &locked);
     }
 
     #[test]

@@ -1635,7 +1635,8 @@ pub enum Request {
         ratio: String,
     },
     /// Store the color around a fitted picture, in place of a drawn
-    /// background. An empty string clears it.
+    /// background. An empty string clears it. Clearing it, or putting it in
+    /// a drawn background's place, takes the keys on the color off.
     SetLetterbox {
         segment_id: SegmentId,
         color: String,

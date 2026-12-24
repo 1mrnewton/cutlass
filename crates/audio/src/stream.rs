@@ -14,6 +14,11 @@
 //! window. A speed that takes the pitch with it is a resample at that
 //! step. A kept pitch overlap-adds the same Hann grains as
 //! [`stretch`](crate::stretch), each placed against the one before it.
+//!
+//! The grid is counted from the clip's first frame unless a window says
+//! where it lies ([`StreamWindow::grid`]). Two pieces of one file that
+//! meet at a cut are given the same grid and the file's sound past their
+//! ends, and then make the samples the uncut file makes.
 
 use cutlass_codec::access::Pcm;
 
@@ -43,6 +48,12 @@ pub struct StreamWindow<'a> {
     /// Source time per timeline time across the window.
     pub speed: f64,
     pub keep_pitch: bool,
+    /// Where one sample of the mix reads, counted as `start` is: the read
+    /// head is put a whole number of the mix's samples from there. At speed
+    /// 1 without grains every sample is then read at its own count from
+    /// there, so a sample is the same whichever windows came before it and
+    /// wherever `source` starts. `None` counts from the clip's first frame.
+    pub grid: Option<f64>,
 }
 
 /// The frames of a clip's sound one window reads.
@@ -166,6 +177,13 @@ impl Stream {
         self.next
     }
 
+    /// Where that next window's first sample reads, counted as
+    /// [`StreamWindow::start`] is.
+    #[must_use]
+    pub fn reads(&self) -> f64 {
+        self.read
+    }
+
     /// The window's `frames` samples at the mix's rate, in `source`'s
     /// layout. Where the clip has no sound the window is silent.
     pub fn window(&mut self, take: &StreamWindow<'_>) -> Result<Pcm, Error> {
@@ -185,7 +203,7 @@ impl Stream {
             .filter(|next| self.shape == Some(shape) && next.abs_diff(take.index) <= 1);
         if carried.is_none() {
             self.overlap = None;
-            self.read = on_grid(take.start, ratio);
+            self.read = on_grid(take.start, ratio, take.grid);
         }
         if self.shape != Some(shape) {
             self.sound = None;
@@ -216,7 +234,7 @@ impl Stream {
     fn step(&mut self, take: &StreamWindow<'_>, ratio: f64) -> f64 {
         let step = take.speed * ratio;
         if (self.read - take.start).abs() > 2.0 * step + 1.0 {
-            self.read = on_grid(take.start, ratio);
+            self.read = on_grid(take.start, ratio, take.grid);
         }
         step
     }
@@ -234,6 +252,18 @@ impl Stream {
         let cutoff = if step > 1.0 { 1.0 / step } else { 1.0 };
         let norm = i0_beta();
         let first = take.first as f64;
+        if let Some(grid) = take.grid.filter(|_| take.speed == 1.0) {
+            // Each sample by its own count from the grid's place, not by
+            // adding steps to where the last window stopped: those sums
+            // round differently for each way the windows are cut.
+            let count = ((self.read - grid) / ratio).round();
+            for index in 0..frames {
+                let center = grid + (count + index as f64) * ratio - first;
+                read_frame(input, center, cutoff, norm, out);
+            }
+            self.read = grid + (count + frames as f64) * ratio;
+            return;
+        }
         for index in 0..frames {
             let center = self.read + index as f64 * step - first;
             read_frame(input, center, cutoff, norm, out);
@@ -345,9 +375,12 @@ impl Stream {
 
 /// `start` moved to the nearest sample of the mix's rate, counted from the
 /// clip's first frame: a clip at the mix's own rate then reads whole
-/// frames, which are copied as they are.
-fn on_grid(start: f64, ratio: f64) -> f64 {
-    (start / ratio).round() * ratio
+/// frames, which are copied as they are. With `grid`, counted from there.
+fn on_grid(start: f64, ratio: f64, grid: Option<f64>) -> f64 {
+    match grid {
+        Some(grid) => grid + ((start - grid) / ratio).round() * ratio,
+        None => (start / ratio).round() * ratio,
+    }
 }
 
 /// The nearest whole sample, a half going up. A position a rounding error
@@ -649,6 +682,7 @@ mod tests {
                     rate,
                     speed,
                     keep_pitch,
+                    grid: None,
                 })
                 .unwrap();
             assert_eq!(window.samples, frames);
@@ -795,6 +829,7 @@ mod tests {
                     rate: 48_000,
                     speed: 1.5,
                     keep_pitch: true,
+                    grid: None,
                 })
                 .unwrap();
             window.as_f32().unwrap().to_vec()
@@ -825,6 +860,7 @@ mod tests {
             rate,
             speed,
             keep_pitch: true,
+            grid: None,
         };
         let window = Stream::new().window(&take(1.25, 48_000)).unwrap();
         assert_eq!(window.layout, ChannelLayout::stereo());
@@ -869,5 +905,72 @@ mod tests {
             })
             .unwrap();
         assert_eq!(silent.as_f32().unwrap(), vec![0.0; 4_800]);
+    }
+
+    /// A resample on a grid, from sample `from` on, in windows of the
+    /// given lengths, each window's own time `late` of a sample off.
+    fn played_on_grid(source: &Pcm, grid: f64, from: u64, windows: &[u32], late: f64) -> Vec<f32> {
+        let all = source.as_f32().unwrap();
+        let ratio = f64::from(source.rate) / 48_000.0;
+        let total = ((f64::from(source.samples) - grid) / ratio).floor() as u64;
+        let mut stream = Stream::new();
+        let mut out = Vec::new();
+        let mut index = from;
+        let mut turn = 0;
+        while index < total {
+            let frames = u64::from(windows[turn % windows.len()]).min(total - index) as u32;
+            turn += 1;
+            let start = grid + (index as f64 + late) * ratio;
+            let want = reach(start, frames, source.rate, 48_000, 1.0, false).unwrap();
+            let low = want.first.clamp(0, i64::from(source.samples));
+            let high = (want.first + i64::from(want.frames)).clamp(low, i64::from(source.samples));
+            let part = mono(all[low as usize..high as usize].to_vec(), source.rate);
+            let window = stream
+                .window(&StreamWindow {
+                    source: &part,
+                    first: low,
+                    start,
+                    index,
+                    frames,
+                    rate: 48_000,
+                    speed: 1.0,
+                    keep_pitch: false,
+                    grid: Some(grid),
+                })
+                .unwrap();
+            out.extend_from_slice(window.as_f32().unwrap());
+            index += u64::from(frames);
+            // The next sample's place, by its count from the grid.
+            assert_eq!(stream.reads(), grid + index as f64 * ratio);
+        }
+        out
+    }
+
+    /// On a grid each sample is one place in the source, counted from the
+    /// grid: the same bits however the windows are cut, wherever the
+    /// stream starts, and with each window's time part of a sample off.
+    #[test]
+    fn a_resample_on_a_grid_is_the_same_bits_however_it_is_cut() {
+        for source_rate in [44_100, 32_000, 96_000] {
+            let source = mono(tone(1_000.0, source_rate, 30_000), source_rate);
+            // Sample zero reads between two frames.
+            let grid = 100.37;
+            let whole = played_on_grid(&source, grid, 0, &[u32::MAX], 0.0);
+            assert!(whole.len() > 9_000);
+            let frames = played_on_grid(&source, grid, 0, &[1_600], 0.0);
+            let uneven = played_on_grid(&source, grid, 0, &[1_601, 1_602, 1, 7, 480, 3_000], 0.0);
+            let late = played_on_grid(&source, grid, 0, &[1_601, 1_602, 1, 7, 480], 0.4);
+            let early = played_on_grid(&source, grid, 0, &[960, 1, 1_602], -0.4);
+            assert_eq!(same(&whole, &frames), None, "{source_rate} Hz");
+            assert_eq!(same(&whole, &uneven), None, "{source_rate} Hz");
+            assert_eq!(same(&whole, &late), None, "{source_rate} Hz");
+            assert_eq!(same(&whole, &early), None, "{source_rate} Hz");
+            // A stream started part way in makes the samples from there.
+            let rest = played_on_grid(&source, grid, 4_321, &[1_600, 3], 0.3);
+            assert_eq!(same(&whole[4_321..], &rest), None, "{source_rate} Hz");
+            // And they are the sound: a sine, not one with steps in it.
+            let off = off_a_sine(&whole[480..whole.len() - 480], 1_000.0, 48_000);
+            assert!(off < -90.0, "{source_rate} Hz: {off:.1} dB off the tone");
+        }
     }
 }

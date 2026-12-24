@@ -208,8 +208,6 @@ pub enum ExportError {
     Wait,
     /// The device or the compositor refused the frame.
     Picture(String),
-    /// A clip's file is there and its sound could not be read.
-    Sound(String),
     /// HDR is not the software RGBA comparison.
     HdrNotThisCase,
     /// The bytes are not tightly packed RGBA.
@@ -255,7 +253,7 @@ impl fmt::Display for ExportError {
             Self::Ass => formatter.write_str("ASS is not written"),
             Self::Truncated => formatter.write_str("caption words are truncated"),
             Self::Wait => formatter.write_str("export did not accept the frame"),
-            Self::Picture(message) | Self::Sound(message) => write!(formatter, "{message}"),
+            Self::Picture(message) => write!(formatter, "{message}"),
             Self::HdrNotThisCase => formatter.write_str("HDR is not the software pixel comparison"),
             Self::NotSoftwareRgba => formatter.write_str("the bytes are not software RGBA"),
             Self::PixelMismatch => formatter.write_str("playback and export pixels differ"),

@@ -10,7 +10,7 @@
 
 use cutlass_agent::{Completion, LocalModel, ToolCall};
 
-use crate::fixture::{DANCE, Project, TALK_WORDS};
+use crate::fixture::{DANCE, Project, TALK_WORDS, drive};
 use crate::look::{Clip, Look, SECOND, rgb, words};
 use crate::run::Outcome;
 
@@ -1116,16 +1116,24 @@ pub fn cases() -> Vec<Case> {
             "add-dance",
             Hard,
             Trip,
-            "Add /Users/ama/Movies/trip/dance.mp4 to the end of the video.",
+            concat!(
+                "Add ",
+                drive!(),
+                "/Users/ama/Movies/trip/dance.mp4 to the end of the video."
+            ),
             ALL_TRIP,
             add_dance,
             &[
                 ("media.probe", DANCE),
                 (
                     "draft.apply",
-                    r#"{"expected_revision":0,"requests":[
-                {"op":"import","medium":{"video":{"id":"mat-7","type":"video","path":"/Users/ama/Movies/trip/dance.mp4","width":1920,"height":1080,"duration":10000000,"has_audio":true}}},
-                {"op":"place","track_id":"main","segment":{"id":"seg-6","material_id":"mat-7","target_timerange":{"start":20000000,"duration":10000000},"source_timerange":{"start":0,"duration":10000000}}}]}"#,
+                    concat!(
+                        r#"{"expected_revision":0,"requests":[
+                {"op":"import","medium":{"video":{"id":"mat-7","type":"video","path":""#,
+                        drive!(),
+                        r#"/Users/ama/Movies/trip/dance.mp4","width":1920,"height":1080,"duration":10000000,"has_audio":true}}},
+                {"op":"place","track_id":"main","segment":{"id":"seg-6","material_id":"mat-7","target_timerange":{"start":20000000,"duration":10000000},"source_timerange":{"start":0,"duration":10000000}}}]}"#
+                    ),
                 ),
             ],
         ),

@@ -315,8 +315,8 @@ pub struct PhoneHost {
     /// Paths in `Resources` the phone was given to write to and has not
     /// imported yet: Clear undo history leaves them.
     awaited: std::collections::HashSet<PathBuf>,
-    /// Paths in `Resources` whose files Clear undo history removed while
-    /// this project was open. The strip keeps a file's pictures and
+    /// Paths of media and of cover pictures whose files Clear undo history
+    /// removed while this project was open. The strip keeps a file's pictures and
     /// waveform by its path until the project closes, so no new media is
     /// given one of these names before then.
     retired: std::collections::HashSet<PathBuf>,

@@ -21,6 +21,9 @@
 //! left alone. The names of the files removed are not given to new media
 //! while the project stays open: the strip's pictures and waveforms are
 //! kept by path until then, and would show the removed file's.
+//!
+//! The pictures kept for the cover, beside the draft, go the same way: each
+//! pick keeps its own, as an undo draws it again.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -31,6 +34,7 @@ use cutlass_session::Draft;
 use serde_json::Value;
 
 use crate::FfiError;
+use crate::cover::COVER_SOURCE;
 
 const RESOURCES: &str = "Resources";
 
@@ -157,19 +161,25 @@ fn slashed(path: &str) -> String {
     path.replace('\\', "/")
 }
 
-/// Remove the files directly in `Resources` of the saved project at `root`
-/// that none of its JSON files names, but the `awaited` ones, which the
-/// phone is still writing. Answers the files that went and their bytes.
-/// When a JSON file cannot be read nothing is removed.
+/// Remove the files directly in `Resources` of the saved project at `root`,
+/// and the pictures kept for its cover, that none of its JSON files names,
+/// but the `awaited` ones, which the phone is still writing. Answers the
+/// files that went and their bytes. When a JSON file cannot be read nothing
+/// is removed.
 pub(crate) fn remove_unnamed(
     root: &Path,
     awaited: &HashSet<PathBuf>,
 ) -> Result<(Vec<PathBuf>, u64), FfiError> {
+    let mut files = kept_covers(root)?;
     let resources = root.join(RESOURCES);
     // A link is not followed out of the project.
-    match fs::symlink_metadata(&resources) {
-        Ok(meta) if meta.is_dir() => {}
-        _ => return Ok((Vec::new(), 0)),
+    if fs::symlink_metadata(&resources).is_ok_and(|meta| meta.is_dir()) {
+        for entry in fs::read_dir(&resources).map_err(|error| io(&resources, error))? {
+            files.push(entry.map_err(|error| io(&resources, error))?);
+        }
+    }
+    if files.is_empty() {
+        return Ok((Vec::new(), 0));
     }
     let mut texts = Vec::new();
     named_in(root, root, &mut texts, 0)?;
@@ -180,8 +190,7 @@ pub(crate) fn remove_unnamed(
         .filter_map(|text| root.join(text).canonicalize().ok())
         .collect();
     let mut gone = (Vec::new(), 0_u64);
-    for entry in fs::read_dir(&resources).map_err(|error| io(&resources, error))? {
-        let entry = entry.map_err(|error| io(&resources, error))?;
+    for entry in files {
         let path = entry.path();
         let meta = entry.metadata().map_err(|error| io(&path, error))?;
         let name = entry.file_name();
@@ -190,7 +199,12 @@ pub(crate) fn remove_unnamed(
         if !meta.is_file() || name.starts_with('.') || awaited.contains(&path) {
             continue;
         }
-        let stored = format!("{RESOURCES}/{name}").to_lowercase();
+        // A cover's picture is named by its whole path.
+        let stored = if path.parent() == Some(root) {
+            format!("/{name}").to_lowercase()
+        } else {
+            format!("{RESOURCES}/{name}").to_lowercase()
+        };
         if named.iter().any(|text| text.contains(&stored))
             || path
                 .canonicalize()
@@ -209,8 +223,24 @@ pub(crate) fn remove_unnamed(
     Ok(gone)
 }
 
-/// Every string naming something in `Resources`, from the JSON files and
-/// their backups under `folder`, outside `Resources`.
+/// The pictures kept for the cover in the project at `root`.
+fn kept_covers(root: &Path) -> Result<Vec<fs::DirEntry>, FfiError> {
+    let mut covers = Vec::new();
+    for entry in fs::read_dir(root).map_err(|error| io(root, error))? {
+        let entry = entry.map_err(|error| io(root, error))?;
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(COVER_SOURCE))
+        {
+            covers.push(entry);
+        }
+    }
+    Ok(covers)
+}
+
+/// Every string naming something in `Resources` or a cover's picture, from
+/// the JSON files and their backups under `folder`, outside `Resources`.
 fn named_in(
     root: &Path,
     folder: &Path,
@@ -240,7 +270,10 @@ fn named_in(
                 counts
                     .into_keys()
                     .map(|text| slashed(&text))
-                    .filter(|text| text.to_lowercase().contains("resources/")),
+                    .filter(|text| {
+                        let text = text.to_lowercase();
+                        text.contains("resources/") || text.contains(COVER_SOURCE)
+                    }),
             );
         }
     }

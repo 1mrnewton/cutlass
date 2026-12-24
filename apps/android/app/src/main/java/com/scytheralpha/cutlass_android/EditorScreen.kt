@@ -1159,11 +1159,16 @@ internal fun importPicked(
  * not be read whole, or the screen left meanwhile, nobody has the folder, so
  * it goes here.
  */
-internal suspend fun copyPicked(context: Context, uri: Uri): Result<File> {
+internal suspend fun copyPicked(
+    context: Context,
+    uri: Uri,
+    ownName: Boolean = false,
+    most: Long = Long.MAX_VALUE,
+): Result<File> {
     val folder = File(context.cacheDir, UUID.randomUUID().toString())
     var handed = false
     try {
-        val copy = withContext(Dispatchers.IO) { runCatching { copyOut(context, uri, folder) } }
+        val copy = withContext(Dispatchers.IO) { runCatching { copyOut(context, uri, folder, ownName, most) } }
         handed = copy.isSuccess
         return copy
     } finally {
@@ -1171,17 +1176,22 @@ internal suspend fun copyPicked(context: Context, uri: Uri): Result<File> {
     }
 }
 
-private fun copyOut(context: Context, uri: Uri, folder: File): File {
+/**
+ * `ownName` keeps the name the provider gives whatever it ends in, for a
+ * file Rust tells by an ending Android has no type for (.lrc). No more
+ * than `most` bytes are written.
+ */
+private fun copyOut(context: Context, uri: Uri, folder: File, ownName: Boolean, most: Long): File {
     val called = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
         ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
     val types = android.webkit.MimeTypeMap.getSingleton()
-    val name = pickedName(called, types::hasExtension) {
+    val name = pickedName(called, { ownName || types.hasExtension(it) }) {
         context.contentResolver.getType(uri)?.let { types.getExtensionFromMimeType(it) }
     }
     val file = File(folder.apply { mkdirs() }, name)
     val input = context.contentResolver.openInputStream(uri)
         ?: throw IllegalStateException("The item could not be read")
-    input.use { source -> file.outputStream().use { pour(source, it) } }
+    input.use { source -> file.outputStream().use { pour(source, it, most) } }
     return file
 }
 

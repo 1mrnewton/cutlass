@@ -47,4 +47,15 @@ class PickedNameTest {
         assertEquals("logo v1.2", named("logo v1.2", null))
         assertEquals("picked", named(null, null))
     }
+
+    @Test
+    fun a_file_told_by_its_own_ending_keeps_its_name_whatever_android_knows() {
+        // As a picked subtitle file is named: every ending counts as known.
+        fun own(name: String?) = pickedName(name, { true }) { "bin" }
+        assertEquals("song.lrc", own("song.lrc"))
+        assertEquals("Film.EN.SRT", own("Film.EN.SRT"))
+        // Without that, a type Android has an ending for is added, and Rust no longer sees .lrc.
+        assertEquals("song.lrc.bin", named("song.lrc", "bin"))
+        assertEquals("picked.bin", own(null))
+    }
 }

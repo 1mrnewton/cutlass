@@ -141,4 +141,15 @@ class ImportOnceTest {
         // One more read finds the end.
         assertEquals(5, reads)
     }
+
+    @Test
+    fun a_pour_with_a_most_stops_there_and_a_shorter_source_is_poured_whole() {
+        val bytes = ByteArray(3 * POUR_BUFFER + 7) { (it % 251).toByte() }
+        for (most in listOf(0L, 1L, 5L, POUR_BUFFER.toLong(), POUR_BUFFER + 1L, bytes.size.toLong(), bytes.size + 9L)) {
+            val kept = ByteArrayOutputStream()
+            val wanted = minOf(most, bytes.size.toLong())
+            assertEquals("most $most", wanted, pour(ByteArrayInputStream(bytes), kept, most))
+            assertArrayEquals("most $most", bytes.copyOf(wanted.toInt()), kept.toByteArray())
+        }
+    }
 }

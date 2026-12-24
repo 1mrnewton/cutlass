@@ -24,8 +24,19 @@ import uniffi.cutlass_ffi_bindings.EditorInterface
 /** Bytes moved per read and write when a picked item is written out: 128 calls a GiB each way, where the 8 KiB default made 131,072. */
 internal const val POUR_BUFFER = 1 shl 20
 
-/** Write all of `source` to `sink`, [POUR_BUFFER] bytes at a time. Returns the bytes written. */
-internal fun pour(source: InputStream, sink: OutputStream): Long = source.copyTo(sink, POUR_BUFFER)
+/** Write all of `source` to `sink`, or its first `most` bytes, [POUR_BUFFER] bytes at a time. Returns the bytes written. */
+internal fun pour(source: InputStream, sink: OutputStream, most: Long = Long.MAX_VALUE): Long {
+    if (most == Long.MAX_VALUE) return source.copyTo(sink, POUR_BUFFER)
+    val buffer = ByteArray(minOf(POUR_BUFFER.toLong(), most.coerceAtLeast(1)).toInt())
+    var written = 0L
+    while (written < most) {
+        val read = source.read(buffer, 0, minOf(buffer.size.toLong(), most - written).toInt())
+        if (read < 0) break
+        sink.write(buffer, 0, read)
+        written += read
+    }
+    return written
+}
 
 /**
  * Import `scratch`, a file made only for this import, by moving it into the

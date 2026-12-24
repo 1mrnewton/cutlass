@@ -2,7 +2,6 @@ package com.scytheralpha.cutlass_android
 
 import android.content.Context
 import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -43,30 +42,31 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.cutlass_ffi_bindings.SpeechStage
 
-/** Bring in an SRT or LRC file as captions; Rust reads it by its name and words. */
-fun EditorModel.importCaptions(context: Context, uri: Uri) {
-    captionScope.launch {
-        val read = withContext(Dispatchers.IO) {
-            runCatching {
-                val name = context.contentResolver
-                    .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                    ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-                    ?: "captions.srt"
-                val text = context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
-                    ?: throw IllegalStateException("The file could not be read")
-                name to text
-            }
-        }
-        read.onSuccess { (name, text) -> edit { it.importSubtitles(name, text) } }.onFailure { show(it) }
-    }
+/**
+ * Bring in an SRT or LRC file as captions. The picked file is copied out
+ * under its own name and Rust reads the copy: it tells the kind by the
+ * name's ending and the way the letters are stored by the bytes, so a file
+ * saved in UTF-16 or Windows-1252 keeps its letters. The copy counts as an
+ * import, so leaving the editor while it is made asks first.
+ */
+fun EditorModel.importCaptions(context: Context, uri: Uri) = importing {
+    copyPicked(context, uri, ownName = true, most = SUBTITLE_MOST).onSuccess { file ->
+        edit { it.importSubtitleFile(file.path) }
+        afterEdits { file.parentFile?.deleteRecursively() }
+    }.onFailure { show(it) }
+    sent()
 }
 
-private val captionScope = MainScope()
+/**
+ * The most of a picked subtitle file that is copied out: one byte past the
+ * 8 MB Rust takes, so a larger file is refused there by its size without
+ * the whole of it being written to the phone first.
+ */
+internal const val SUBTITLE_MOST = 8L * 1024 * 1024 + 1
 
 /**
  * Hear the speech in a clip, or bring in an SRT or LRC file: the question

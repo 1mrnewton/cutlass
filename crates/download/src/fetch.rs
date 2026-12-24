@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -139,13 +139,15 @@ impl PieceMap {
 
     /// Written beside the map and renamed over it, so a crash leaves the old
     /// map or the new one, never half of one.
-    fn save(&self, path: &Path) -> Result<(), String> {
+    fn save(&self, path: &Path) -> io::Result<()> {
         let mut scratch = path.as_os_str().to_owned();
         scratch.push(".new");
         let scratch = PathBuf::from(scratch);
         fs::write(&scratch, self.text())
             .and_then(|()| fs::rename(&scratch, path))
-            .map_err(|error| format!("{}: {error}", path.display()))
+            .inspect_err(|_| {
+                let _ = fs::remove_file(&scratch);
+            })
     }
 }
 
@@ -162,6 +164,8 @@ enum State {
 struct Shared {
     stop: AtomicBool,
     written: AtomicU64,
+    /// A write found no room on the disk.
+    full: AtomicBool,
     state: Mutex<State>,
 }
 
@@ -175,6 +179,14 @@ impl Shared {
 
     fn set(&self, state: State) {
         *self.state.lock().unwrap_or_else(PoisonError::into_inner) = state;
+    }
+
+    /// The message for a write to `path` that failed, noting a full disk.
+    fn unwritten(&self, path: &Path, error: &io::Error) -> String {
+        if error.kind() == io::ErrorKind::StorageFull {
+            self.full.store(true, Ordering::SeqCst);
+        }
+        format!("{}: {error}", path.display())
     }
 
     /// The first failure wins and stops the other connections.
@@ -301,6 +313,18 @@ fn fetch<T: Transport>(
     }
 }
 
+/// The bytes of the file named by `checksum` that are in its partial at
+/// `destination`, and so already take their room.
+#[cfg(feature = "http")]
+pub(crate) fn bytes_kept(destination: &Path, checksum: Checksum) -> u64 {
+    fs::read_to_string(piece_map_path(destination))
+        .ok()
+        .and_then(|text| PieceMap::parse(&text))
+        .filter(|map| map.checksum == Some(checksum))
+        .filter(|map| fs::metadata(destination).is_ok_and(|meta| meta.len() == map.length))
+        .map_or(0, |map| map.bytes_done())
+}
+
 /// Take up the pieces on disk, or start afresh, and fetch what is missing.
 fn attempt<T: Transport>(
     transport: &T,
@@ -356,8 +380,10 @@ fn attempt<T: Transport>(
                     }
                     let file = File::create(&job.destination)
                         .map_err(|error| format!("{}: {error}", job.destination.display()))?;
-                    file.set_len(length).map_err(|error| error.to_string())?;
-                    map.save(&map_path)?;
+                    file.set_len(length)
+                        .map_err(|error| shared.unwritten(&job.destination, &error))?;
+                    map.save(&map_path)
+                        .map_err(|error| shared.unwritten(&map_path, &error))?;
                     map
                 }
                 _ => {
@@ -446,7 +472,7 @@ fn connection<T: Transport>(
                             .and_then(|_| file.write_all(&bytes))
                     };
                     if let Err(error) = written {
-                        shared.fail(format!("{}: {error}", job.destination.display()));
+                        shared.fail(shared.unwritten(&job.destination, &error));
                         return;
                     }
                     fetched = true;
@@ -462,8 +488,8 @@ fn connection<T: Transport>(
         }
         let mut map = map.lock().unwrap_or_else(PoisonError::into_inner);
         map.done[index] = true;
-        if let Err(message) = map.save(map_path) {
-            shared.fail(message);
+        if let Err(error) = map.save(map_path) {
+            shared.fail(shared.unwritten(map_path, &error));
             return;
         }
         shared.written.fetch_add(end - start, Ordering::SeqCst);
@@ -482,7 +508,7 @@ fn whole<T: Transport>(transport: &T, job: &Job, shared: &Shared) -> Result<bool
     let mut failed = None;
     transport.get(&job.url, None, &mut |chunk| {
         if let Err(error) = file.write_all(chunk) {
-            failed = Some(error.to_string());
+            failed = Some(shared.unwritten(&job.destination, &error));
             return false;
         }
         shared
@@ -525,6 +551,7 @@ impl<T: Transport> Downloader for Fetcher<T> {
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
             written: AtomicU64::new(0),
+            full: AtomicBool::new(false),
             state: Mutex::new(State::Running),
         });
         let runner = self.run(job, &shared);
@@ -547,6 +574,9 @@ impl<T: Transport> Downloader for Fetcher<T> {
             State::Paused => Ok(Progress::Paused { bytes_written }),
             State::Cancelled => Ok(Progress::Cancelled { bytes_written }),
             State::Finished => Ok(Progress::Finished { bytes_written }),
+            State::Failed(_) if transfer.shared.full.load(Ordering::SeqCst) => {
+                Err(DownloadError::Full)
+            }
             State::Failed(message) => Err(DownloadError::Failed { message }),
         }
     }
@@ -570,6 +600,7 @@ impl<T: Transport> Downloader for Fetcher<T> {
         let shared = Arc::clone(&transfer.shared);
         let job = transfer.job.clone();
         shared.stop.store(false, Ordering::SeqCst);
+        shared.full.store(false, Ordering::SeqCst);
         shared.set(State::Running);
         let runner = self.run(&job, &shared);
         self.transfer(id)?.runner = Some(runner);

@@ -63,7 +63,25 @@ pub fn fetch_model(
     cancelled: &dyn Fn() -> bool,
     fraction: &dyn Fn(f32),
 ) -> Result<PathBuf, String> {
+    let folder = models.join(model.folder);
+    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    if let Some(why) = no_room(model, &folder, crate::room::free_in(&folder)) {
+        return Err(why);
+    }
     fetch_model_from(model, Some(MIRROR), models, cancelled, fraction)
+}
+
+/// Why the rest of `model` does not fit in `folder` with `free` bytes left
+/// on its disk; `None` when it does, or nobody can tell.
+fn no_room(model: &ModelFile, folder: &Path, free: Option<u64>) -> Option<String> {
+    let checksum = Checksum::parse(model.sha256).ok()?;
+    let kept = crate::fetch::bytes_kept(&partial_of(model, folder), checksum);
+    crate::room::refusal(model.bytes.saturating_sub(kept), free?)
+}
+
+/// Where `model` is written in its `folder` until it is whole.
+fn partial_of(model: &ModelFile, folder: &Path) -> PathBuf {
+    folder.join(format!("{}.partial", model.file))
 }
 
 /// [`fetch_model`] with the mirror at `mirror`, or none.
@@ -98,7 +116,7 @@ fn fetch_from(
     let folder = models.join(model.folder);
     std::fs::create_dir_all(&folder).map_err(|error| failed(error.to_string()))?;
     let target = folder.join(model.file);
-    let partial = folder.join(format!("{}.partial", model.file));
+    let partial = partial_of(model, &folder);
     let checksum = Checksum::parse(model.sha256).map_err(|error| failed(error.to_string()))?;
     let mut fetcher = Fetcher::new(Http::new());
     let id = fetcher
@@ -126,6 +144,12 @@ fn fetch_from(
             Ok(Fetched::Finished { .. }) => break,
             Ok(Fetched::Paused { .. } | Fetched::Cancelled { .. }) => {
                 return Err(Missed::Stopped("the download stopped".to_owned()));
+            }
+            Err(DownloadError::Full) => {
+                // The pieces are what filled the disk, and nothing else in
+                // the app takes them away. Another address needs as much.
+                let _ = fetcher.discard(id);
+                return Err(Missed::Stopped(crate::room::FULL.to_owned()));
             }
             Err(DownloadError::Failed { message }) => return Err(failed(message)),
             Err(error) => return Err(failed(error.to_string())),
@@ -230,6 +254,59 @@ mod tests {
         assert!(error.contains("checksum"), "{error}");
         assert!(!models.join("test-model").join("wrong.nemo").exists());
         let _ = std::fs::remove_dir_all(&models);
+    }
+
+    /// The pieces a stopped download left count as room already taken.
+    #[test]
+    fn a_model_that_does_not_fit_is_refused_by_what_is_still_missing() {
+        let body = body();
+        let url = "https://example.test/model.nemo";
+        let model = model_of(&body, url);
+        let models = scratch("room");
+        let folder = models.join(model.folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let bytes = model.bytes;
+        assert!(super::no_room(&model, &folder, Some(bytes)).is_some());
+        assert_eq!(super::no_room(&model, &folder, Some(bytes * 2)), None);
+        assert_eq!(super::no_room(&model, &folder, None), None);
+
+        // Two of its three pieces are in.
+        let partial = std::fs::File::create(super::partial_of(&model, &folder)).unwrap();
+        partial.set_len(bytes).unwrap();
+        let map = format!(
+            "cutlass pieces 1\n{url}\n{bytes}\n1000000\n110\n{}\n",
+            model.sha256
+        );
+        std::fs::write(folder.join("model.nemo.partial.pieces"), map).unwrap();
+        assert!(super::no_room(&model, &folder, Some(999_999)).is_some());
+        assert_eq!(super::no_room(&model, &folder, Some(1_000_000)), None);
+        // Pieces of another file are none of this one's.
+        let other = ModelFile {
+            sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+            ..model
+        };
+        assert!(super::no_room(&other, &folder, Some(1_000_000)).is_some());
+        let _ = std::fs::remove_dir_all(&models);
+    }
+
+    /// A folder on a small disk that is too full for the model, named by
+    /// `CUTLASS_SMALL_DISK` (`hdiutil create -size 20m -fs APFS ...`).
+    #[test]
+    #[ignore = "needs a small disk"]
+    fn a_disk_that_fills_gets_its_room_back() {
+        let Some(disk) = std::env::var_os("CUTLASS_SMALL_DISK") else {
+            return;
+        };
+        let models = std::path::PathBuf::from(disk).join("models");
+        let body: Vec<u8> = (0..60_000_000_u32).map(|at| (at % 249) as u8).collect();
+        let url: &'static str = Box::leak(serve(body.clone()).into_boxed_str());
+        let model = model_of(&body, url);
+        let error = fetch_model_from(&model, None, &models, &|| false, &|_| {}).unwrap_err();
+        assert_eq!(error, crate::room::FULL);
+        let left: Vec<_> = std::fs::read_dir(models.join(model.folder))
+            .unwrap()
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
     }
 
     /// An address nothing answers.

@@ -62,6 +62,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import java.io.File
+import java.text.BreakIterator
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
@@ -838,10 +840,45 @@ private fun removeExportFolder(folder: File) {
 }
 
 /** A file in `folder` named after the project. */
-private fun exportFileNamed(folder: File, name: String): File {
-    val kept = name.filter { it.isLetterOrDigit() || it == ' ' || it == '-' }.trim()
+internal fun exportFileNamed(folder: File, name: String): File {
     folder.mkdirs()
-    return File(folder, (kept.ifEmpty { "Cutlass" }) + ".mp4")
+    return File(folder, exportStem(name) + ".mp4")
+}
+
+/** What a file name may not hold in Android's shared folders. */
+private const val NOT_IN_A_NAME = "\"*/:<>?\\|"
+
+/**
+ * The most bytes of a movie's name before its ending. Android takes 255 for
+ * a whole file name, and puts words of its own before or after it while the
+ * movie is written and saved.
+ */
+private const val STEM_BYTES = 200
+
+/**
+ * The movie's file name, without its ending, for a project called `name`:
+ * the name as it is written, vowel signs and tone marks with their letters,
+ * but for what a file name may not hold. A name too long for a file ends
+ * after the last whole letter that fits.
+ */
+internal fun exportStem(name: String): String {
+    val kept = StringBuilder()
+    name.codePoints().forEach { letter ->
+        val type = Character.getType(letter)
+        val broken = type == Character.CONTROL.toInt() || type == Character.SURROGATE.toInt() ||
+            type == Character.LINE_SEPARATOR.toInt() || type == Character.PARAGRAPH_SEPARATOR.toInt()
+        if (!broken && (letter > 127 || letter.toChar() !in NOT_IN_A_NAME)) kept.appendCodePoint(letter)
+    }
+    // A name that begins with a dot is a hidden file.
+    val whole = kept.trimStart { it == '.' || it.isWhitespace() }.toString()
+    val letters = BreakIterator.getCharacterInstance(Locale.ROOT).apply { setText(whole) }
+    var end = 0
+    while (true) {
+        val next = letters.next()
+        if (next == BreakIterator.DONE || whole.substring(0, next).toByteArray().size > STEM_BYTES) break
+        end = next
+    }
+    return whole.substring(0, end).trimEnd { it == '.' || it.isWhitespace() }.ifEmpty { "Cutlass" }
 }
 
 /**

@@ -9,6 +9,7 @@ use cutlass_session::{Request, TextPattern};
 use serde_json::{Map, Value, json};
 
 use crate::inspector::text_look;
+use crate::preset_shelf::{Preset, PresetShelf};
 
 /// A saved look: the face, size, color, pattern, alignment and spacing,
 /// and the outline, shadow, box, glow and curve. The words are not part
@@ -400,6 +401,16 @@ pub fn look_line_width(draft: &Draft, look: &SavedLook) -> f64 {
     })
 }
 
+impl Preset for SavedLook {
+    fn read(bytes: &[u8]) -> Vec<Self> {
+        read_looks(bytes)
+    }
+
+    fn write(looks: &[Self]) -> Vec<u8> {
+        write_looks(looks)
+    }
+}
+
 /// The looks kept with "Save as preset", oldest first, and the file they
 /// are kept in under the Cutlass folder. Every shell keeps them here, so a
 /// look saved on one is on the shelf of every other on that machine.
@@ -409,15 +420,7 @@ pub fn look_line_width(draft: &Draft, look: &SavedLook) -> f64 {
 /// is that one look: no look another kept since is written over, and none
 /// it forgot comes back.
 #[derive(Clone, Debug, Default)]
-pub struct LookShelf {
-    file: Option<PathBuf>,
-    /// The looks as the file held them when it was last read or written
-    /// here.
-    looks: Vec<SavedLook>,
-    /// The file was there and did not read, so `looks` is not what it
-    /// holds.
-    unread: bool,
-}
+pub struct LookShelf(PresetShelf<SavedLook>);
 
 impl LookShelf {
     /// The looks in `file`, kept there from now on. A file that is not
@@ -426,47 +429,21 @@ impl LookShelf {
     /// anything is written to it.
     #[must_use]
     pub fn open(file: PathBuf) -> Self {
-        let read = crate::read_preset_file(&file);
-        Self {
-            unread: read.is_err(),
-            looks: read
-                .ok()
-                .flatten()
-                .map(|bytes| read_looks(&bytes))
-                .unwrap_or_default(),
-            file: Some(file),
-        }
+        Self(PresetShelf::open(file))
     }
 
     /// Whether the file was there and could not be read, so the shelf
     /// shows no looks though the file may hold some.
     #[must_use]
     pub fn unread(&self) -> bool {
-        self.unread
-    }
-
-    /// Before a change: put on the shelf what the file holds now, as
-    /// another Cutlass may have kept or forgotten looks since it was read.
-    /// `Err` when it does not read, so that nothing is written over it.
-    fn read_again(&mut self) -> Result<(), String> {
-        let Some(file) = &self.file else {
-            return Ok(());
-        };
-        let bytes = crate::read_preset_file(file).map_err(|error| {
-            format!(
-                "the presets were not saved: the file they are kept in could not be read: {error}"
-            )
-        })?;
-        self.looks = bytes.map(|bytes| read_looks(&bytes)).unwrap_or_default();
-        self.unread = false;
-        Ok(())
+        self.0.unread()
     }
 
     /// The looks, oldest first: what the file held when it was last read
     /// or written here.
     #[must_use]
     pub fn looks(&self) -> &[SavedLook] {
-        &self.looks
+        self.0.kept()
     }
 
     /// Keep the look of text clip `segment_id` with the looks the file
@@ -474,55 +451,22 @@ impl LookShelf {
     /// `Err` names why: the clip is not text, or the file was not read or
     /// not written.
     pub fn keep(&mut self, draft: &Draft, segment_id: &SegmentId) -> Result<String, String> {
-        self.read_again()?;
-        let name = format!("Preset {}", self.looks.len() + 1);
-        let look = draft
-            .tracks
-            .iter()
-            .flat_map(|track| &track.segments)
-            .find(|segment| &segment.id == segment_id)
-            .and_then(|segment| saved_look(draft, segment, &name))
-            .ok_or_else(|| "a preset is saved from text".to_owned())?;
-        let mut looks = self.looks.clone();
-        looks.push(look);
-        self.write(&looks)?;
-        Ok(name)
+        self.0.keep(|name| {
+            draft
+                .tracks
+                .iter()
+                .flat_map(|track| &track.segments)
+                .find(|segment| &segment.id == segment_id)
+                .and_then(|segment| saved_look(draft, segment, name))
+                .ok_or_else(|| "a preset is saved from text".to_owned())
+        })
     }
 
     /// Forget look `index` of the looks shown. It is taken from what the
     /// file holds now, so the looks another Cutlass kept since stay. One
     /// another has forgotten already is gone, which is all that was asked.
     pub fn forget(&mut self, index: usize) -> Result<(), String> {
-        let shown = self.looks.get(index).cloned();
-        self.read_again()?;
-        let Some(shown) = shown else {
-            return Err("no such preset".to_owned());
-        };
-        // It is in its old place, or moved by what another forgot. A look
-        // of its name with other parts is another look.
-        let at = if self.looks.get(index) == Some(&shown) {
-            Some(index)
-        } else {
-            self.looks.iter().position(|look| *look == shown)
-        };
-        let Some(at) = at else {
-            return Ok(());
-        };
-        let mut looks = self.looks.clone();
-        looks.remove(at);
-        self.write(&looks)
-    }
-
-    /// Put `looks` in the file, and then on the shelf as the file holds
-    /// them. A change that was not written is not on the shelf either.
-    fn write(&mut self, looks: &[SavedLook]) -> Result<(), String> {
-        let bytes = write_looks(looks);
-        if let Some(file) = &self.file {
-            crate::write_preset_file(file, &bytes)
-                .map_err(|error| format!("the presets were not saved: {error}"))?;
-        }
-        self.looks = read_looks(&bytes);
-        Ok(())
+        self.0.forget(index)
     }
 }
 

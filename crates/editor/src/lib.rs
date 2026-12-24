@@ -47,6 +47,7 @@ mod multicam;
 mod other_names;
 mod pen;
 mod preset_file;
+mod preset_shelf;
 mod project_choices;
 mod reorder;
 mod replaced;

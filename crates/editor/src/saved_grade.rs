@@ -12,6 +12,8 @@ use cutlass_session::{GradePart, Request, grade_parts};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::preset_shelf::{Preset, PresetShelf};
+
 /// One colour preset.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SavedGrade {
@@ -70,107 +72,69 @@ pub fn write_grades(grades: &[SavedGrade]) -> Vec<u8> {
     serde_json::to_vec_pretty(&file).unwrap_or_default()
 }
 
+impl Preset for SavedGrade {
+    fn read(bytes: &[u8]) -> Vec<Self> {
+        read_grades(bytes)
+    }
+
+    fn write(grades: &[Self]) -> Vec<u8> {
+        write_grades(grades)
+    }
+}
+
 /// The colour presets kept with "Save as preset", oldest first, and the
 /// file they are kept in under the Cutlass folder. Every shell keeps them
 /// here, so a preset saved on one is on the shelf of every other on that
 /// machine.
 ///
-/// It keeps them as the desktop has until now: the file is read once, and
-/// each change writes the whole list the shelf holds.
+/// Another Cutlass may keep or forget a preset in the same file at any
+/// time. So the file is read again before each change made here, and the
+/// change is that one preset: none another kept since is written over, and
+/// none it forgot comes back.
 #[derive(Clone, Debug, Default)]
-pub struct GradeShelf {
-    file: Option<PathBuf>,
-    grades: Vec<SavedGrade>,
-    /// The file was there and did not read, so `grades` is not what it
-    /// holds and must not be written in its place.
-    unread: bool,
-}
+pub struct GradeShelf(PresetShelf<SavedGrade>);
 
 impl GradeShelf {
     /// The presets in `file`, kept there from now on. A file that is not
     /// there yet holds none. One that is there and cannot be read shows
-    /// none either, and is read again before anything is written to it.
+    /// none either. Whatever it shows, the file is read again before
+    /// anything is written to it.
     #[must_use]
     pub fn open(file: PathBuf) -> Self {
-        let read = crate::read_preset_file(&file);
-        Self {
-            unread: read.is_err(),
-            grades: read
-                .ok()
-                .flatten()
-                .map(|bytes| read_grades(&bytes))
-                .unwrap_or_default(),
-            file: Some(file),
-        }
+        Self(PresetShelf::open(file))
     }
 
     /// Whether the file was there and could not be read, so the shelf
     /// shows no presets though the file may hold some.
     #[must_use]
     pub fn unread(&self) -> bool {
-        self.unread
+        self.0.unread()
     }
 
-    /// Before a change: read a file that did not read the last time. `Err`
-    /// when it still does not, so that nothing is written over it.
-    fn read_again(&mut self) -> Result<(), String> {
-        let (true, Some(file)) = (self.unread, &self.file) else {
-            return Ok(());
-        };
-        let bytes = crate::read_preset_file(file).map_err(|error| {
-            format!(
-                "the presets were not saved: the file they are kept in could not be read: {error}"
-            )
-        })?;
-        self.grades = bytes.map(|bytes| read_grades(&bytes)).unwrap_or_default();
-        self.unread = false;
-        Ok(())
-    }
-
-    /// The presets, oldest first.
+    /// The presets, oldest first: what the file held when it was last read
+    /// or written here.
     #[must_use]
     pub fn grades(&self) -> &[SavedGrade] {
-        &self.grades
+        self.0.kept()
     }
 
-    /// Keep the colour work of clip `segment_id`, named after how many
-    /// presets there are, and return its name. `Err` names why: the clip
-    /// has no colour work, or the file was not written.
+    /// Keep the colour work of clip `segment_id` with the presets the file
+    /// holds now, named after how many those are, and return its name.
+    /// `Err` names why: the clip has no colour work, or the file was not
+    /// read or not written.
     pub fn keep(&mut self, draft: &Draft, segment_id: &SegmentId) -> Result<String, String> {
-        self.read_again()?;
-        let name = format!("Preset {}", self.grades.len() + 1);
-        let grade = saved_grade(draft, segment_id, &name)
-            .ok_or_else(|| "the clip has no colour work to keep".to_owned())?;
-        self.grades.push(grade);
-        // A preset that was not written is not on the shelf either.
-        if let Err(error) = self.write() {
-            self.grades.pop();
-            return Err(error);
-        }
-        Ok(name)
+        self.0.keep(|name| {
+            saved_grade(draft, segment_id, name)
+                .ok_or_else(|| "the clip has no colour work to keep".to_owned())
+        })
     }
 
-    /// Forget preset `index`.
+    /// Forget preset `index` of the presets shown. It is taken from what
+    /// the file holds now, so the presets another Cutlass kept since stay.
+    /// One another has forgotten already is gone, which is all that was
+    /// asked.
     pub fn forget(&mut self, index: usize) -> Result<(), String> {
-        self.read_again()?;
-        if index >= self.grades.len() {
-            return Err("no such preset".to_owned());
-        }
-        let grade = self.grades.remove(index);
-        // One that is still in the file stays on the shelf.
-        let written = self.write();
-        if written.is_err() {
-            self.grades.insert(index, grade);
-        }
-        written
-    }
-
-    fn write(&self) -> Result<(), String> {
-        let Some(file) = &self.file else {
-            return Ok(());
-        };
-        crate::write_preset_file(file, &write_grades(&self.grades))
-            .map_err(|error| format!("the presets were not saved: {error}"))
+        self.0.forget(index)
     }
 }
 

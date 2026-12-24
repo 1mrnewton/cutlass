@@ -512,11 +512,16 @@ mod tests {
                         | TransitionKind::Blur
                 );
                 let allowed = if moving { (W * H / 20) as usize } else { 0 };
+                // Each pass of a blur rounds on its own, and a Radeon RX 580
+                // lands two steps off in places.
+                let step = if kind == TransitionKind::Blur { 2 } else { 1 };
                 let off: Vec<usize> = got
                     .chunks(4)
                     .zip(expected.chunks(4))
                     .enumerate()
-                    .filter(|(_, (a, b))| a.iter().zip(b.iter()).any(|(a, b)| a.abs_diff(*b) > 1))
+                    .filter(|(_, (a, b))| {
+                        a.iter().zip(b.iter()).any(|(a, b)| a.abs_diff(*b) > step)
+                    })
                     .map(|(index, _)| index)
                     .collect();
                 assert!(

@@ -59,7 +59,7 @@ Function .onInit
   !else
     !error "ARCH is ${ARCH}, not x86_64 or aarch64"
   !endif
-  ; Cutlass 0.9.1 and earlier hand their folder over as \\?\C:\..., which
+  ; Cutlass 0.9.2 and earlier hand their folder over as \\?\C:\..., which
   ; would go into the shortcut and the registry.
   StrCpy $0 "$INSTDIR" 4
   StrCpy $1 "$INSTDIR" 2 5

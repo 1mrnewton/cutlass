@@ -71,7 +71,7 @@ impl EdgeField {
     fn point(&self, x: f32, y: f32) -> Option<[f32; 2]> {
         let [a, b, c, d, e, f, g, h, i] = self.frame;
         let w = g * x + h * y + i;
-        (w > 0.0).then(|| [(a * x + b * y + c) / w, (d * x + e * y + f) / w])
+        (w > 0.0).then_some([(a * x + b * y + c) / w, (d * x + e * y + f) / w])
     }
 
     /// How much of canvas point `(x, y)`'s pixel is inside the card with

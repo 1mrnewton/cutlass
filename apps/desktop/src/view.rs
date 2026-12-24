@@ -358,7 +358,7 @@ pub struct ViewState {
     projects_root: Option<std::path::PathBuf>,
     /// The app itself asked to quit (to restart after an update), so a
     /// close is not turned back into a return to the projects.
-    quitting: bool,
+    pub(crate) quitting: bool,
     /// The question a quit during an export asks is up.
     asking_quit: bool,
     /// Why the save a quit makes failed, while that question is up.
@@ -4809,6 +4809,7 @@ fn fill_looks(shell: &mut Shell, ctx: &egui::Context, cards: &mut [BinCard]) {
                             ctx.request_repaint_after_secs(step as f32);
                             continue;
                         }
+                        ctx.request_repaint_after_secs(SHADER_WAIT);
                     }
                     let key = cutlass_engine::ThumbKey {
                         path: card.id.clone().into(),
@@ -4841,6 +4842,9 @@ fn fill_looks(shell: &mut Shell, ctx: &egui::Context, cards: &mut [BinCard]) {
                         };
                         let texture = film_texture(ctx, textures, key, &thumb);
                         card.look = CardLook::Picture(Some((texture, [width, height])));
+                    } else {
+                        // Its shaders are being built.
+                        ctx.request_repaint_after_secs(SHADER_WAIT);
                     }
                 }
                 CardLook::Picture(_) if card.id.starts_with(cutlass_editor::FILTER_CARD_PREFIX) => {
@@ -5347,6 +5351,9 @@ fn note_effect_hover(ctx: &egui::Context, hovered: Option<&str>) {
 
 /// Effect stills drawn in one frame at most; the rest follow on the next.
 const EFFECT_STILLS_A_FRAME: usize = 12;
+
+/// Seconds until a card whose shaders are still being built is tried again.
+const SHADER_WAIT: f32 = 0.1;
 
 /// A sticker on a clear card `width` by `height`, as tall as the card and
 /// in the middle, so the card's cover crop keeps all of it.
@@ -16507,6 +16514,7 @@ mod tests {
         let (decoders, encoders) = crate::register_codecs();
         let mut shell = Shell::new(decoders, encoders, Settings::default());
         shell.open_folder(&temp).unwrap();
+        shell.hold_notices_for_test();
         let mut view = ViewState::new();
         let picture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../crates/engine/fixtures/pattern.png");

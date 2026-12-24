@@ -253,7 +253,7 @@ pub(crate) fn gather<'f>(
                         || compose(character, *mark).is_some_and(|both| has(font, both))
                 })
             };
-            let marked = able && !emoji && !chosen.is_some_and(&whole);
+            let marked = able && !emoji && !chosen.is_some_and(whole);
             if !able || (emoji && !in_color) || marked {
                 let mut held = |bytes: &'f [u8]| {
                     let key = (bytes.as_ptr(), bytes.len());
@@ -295,10 +295,10 @@ pub(crate) fn gather<'f>(
                     .iter()
                     .filter_map(|mark| source.fallback(*mark, false).and_then(&mut held))
                     .collect();
-                let covers = |index: &usize| fonts.get(*index).is_some_and(&whole);
+                let covers = |index: &usize| fonts.get(*index).is_some_and(whole);
                 let found = found
-                    .filter(&covers)
-                    .or_else(|| with_marks.into_iter().find(&covers))
+                    .filter(covers)
+                    .or_else(|| with_marks.into_iter().find(covers))
                     // With no face for the whole of it, the letter is
                     // still drawn where it can be.
                     .or(found.filter(|_| !marked));

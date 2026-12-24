@@ -15,6 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::com::{self, Activated, Com, DeviceManager, Hresult};
+use super::turn::Turn;
 use crate::limits::Quiet;
 
 /// Output samples one call may read before the loop gives up on a
@@ -54,6 +55,15 @@ pub struct Transform {
     _activated: Option<Activated>,
     /// Dropped after the transform that holds it.
     _device: Option<DeviceManager>,
+    /// Taken as a hardware encoder is let go and given up last, after the
+    /// driver has closed it.
+    closing: Option<Turn>,
+}
+
+impl Drop for Transform {
+    fn drop(&mut self) {
+        self.closing = self.turn();
+    }
 }
 
 impl Transform {
@@ -74,6 +84,7 @@ impl Transform {
             hardware,
             _activated: None,
             _device: device,
+            closing: None,
         })
     }
 
@@ -91,6 +102,12 @@ impl Transform {
     /// was handed a Direct3D device.
     pub fn hardware(&self) -> bool {
         self.hardware
+    }
+
+    /// A turn to close, for a hardware encoder: the only transform here
+    /// that is asynchronous.
+    fn turn(&self) -> Option<Turn> {
+        self.events.is_some().then(Turn::take)
     }
 
     /// Read the output stream's sample rules after its type is set.

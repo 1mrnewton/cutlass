@@ -222,13 +222,8 @@ fun RemoveBgPanel(model: EditorModel, clip: String, done: () -> Unit) {
     val state = model.removeBgState(clip)
     val picks = model.picks
     val work = picks.work
-    val close = {
-        if (picks.hasPicks) model.clearPickMarks(clip)
-        picks.reset()
-        done()
-    }
     LaunchedEffect(Unit) { model.timeFollowing() }
-    PanelFrame(title = "Remove BG", close = close) {
+    PanelFrame(title = "Remove BG", close = done) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             when {
                 work != null && (work.clip == clip || work.tool == "Download") -> PicksProgress(model, work)
@@ -282,12 +277,7 @@ fun AiRemovePanel(model: EditorModel, clip: String, done: () -> Unit) {
     val state = model.aiRemoveState(clip)
     val picks = model.picks
     val work = picks.work
-    val close = {
-        if (picks.hasPicks) model.clearPickMarks(clip)
-        picks.reset()
-        done()
-    }
-    PanelFrame(title = "AI remove", close = close) {
+    PanelFrame(title = "AI remove", close = done) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             when {
                 work != null && (work.clip == clip || work.tool == "Download") -> PicksProgress(model, work)
@@ -320,10 +310,7 @@ fun TrackingPanel(model: EditorModel, item: String, done: () -> Unit) {
     val picks = model.picks
     val work = picks.work
     LaunchedEffect(item) { model.startTrackBox(item) }
-    PanelFrame(title = "Tracking", close = {
-        picks.reset()
-        done()
-    }) {
+    PanelFrame(title = "Tracking", close = done) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             when {
                 work != null && (work.clip == item || work.tool == "Download") -> PicksProgress(model, work)

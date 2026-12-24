@@ -356,10 +356,7 @@ fun TextToSpeechPanel(model: EditorModel, clip: String, done: () -> Unit) {
     val picked = pick.voice.ifEmpty { voiceList.firstOrNull()?.id.orEmpty() }
     // The screen stays on while the model downloads or speaks.
     KeepScreenOn(work != null)
-    PanelFrame(title = "Text to speech", close = {
-        model.closeVoice()
-        done()
-    }) {
+    PanelFrame(title = "Text to speech", close = done) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             when {
                 refusal.isNotEmpty() -> Text(refusal, fontSize = 13.sp, color = Palette.muted)

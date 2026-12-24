@@ -93,7 +93,15 @@ class PicksState {
     var live by mutableStateOf(emptyList<Offset>())
     var at = 0L
     var selecting by mutableStateOf(false)
-    var selectAgain = false
+
+    /** The clip to select on again once the select under way ends, for the taps made meanwhile. */
+    internal var selectAgain: String? = null
+
+    /** The clip the taps cut to what they are on, until that is added or taken off again. */
+    internal var cut: String? = null
+
+    /** Counts the visits to the picking tools: what a visit left waiting changes nothing in the next. */
+    internal var visit = 0
     var lastSelectMs by mutableStateOf<Long?>(null)
     var box by mutableStateOf<CanvasRect?>(null)
     var finding by mutableStateOf(false)
@@ -114,10 +122,12 @@ class PicksState {
         taps.clear()
         strokes.clear()
         live = emptyList()
-        selecting = false
-        selectAgain = false
+        // A select under way still ends, and takes off what it lands late.
+        selectAgain = null
+        cut = null
         box = null
         finding = false
+        visit += 1
     }
 }
 
@@ -279,7 +289,7 @@ fun EditorModel.setRemoveBgEdge(clip: String, feather: Double, cleanUp: Double) 
 }
 
 fun EditorModel.clearRemoveBg(clip: String) {
-    picks.reset()
+    leavePicking()
     edit { it.clearRemoveBg(clip) }
 }
 
@@ -287,8 +297,12 @@ fun EditorModel.clearRemoveBg(clip: String) {
 
 fun EditorModel.startPicking(target: PickTarget) {
     val feature = if (target == PickTarget.KEEP) PickFeature.CUSTOM_REMOVAL else PickFeature.AI_REMOVE
+    val visit = picks.visit
     withPickModels(feature) {
+        // The panel closed while the models came in.
+        if (picks.visit != visit) return@withPickModels
         pause()
+        picks.cut?.let(::clearPickMarks)
         picks.taps.clear()
         picks.strokes.clear()
         picks.keep = true
@@ -315,8 +329,9 @@ fun EditorModel.pickTap(clip: String, point: Offset) {
 private fun EditorModel.select(clip: String) {
     val editor = offMain ?: return
     val state = picks
+    state.cut = clip
     if (state.selecting) {
-        state.selectAgain = true
+        state.selectAgain = clip
         return
     }
     val taps = state.taps.toList()
@@ -325,14 +340,19 @@ private fun EditorModel.select(clip: String) {
     picksScope.launch {
         val result = withContext(Dispatchers.Default) { runCatching { editor.selectByTaps(clip, at, taps) } }
         state.selecting = false
-        result.onSuccess {
-            state.lastSelectMs = it.toLong()
-            reload()
-        }.onFailure { show(it) }
-        if (state.selectAgain) {
-            state.selectAgain = false
-            if (state.taps.isNotEmpty()) select(clip)
+        val again = state.selectAgain
+        state.selectAgain = null
+        if (state.cut != clip) {
+            // Its marks went while the object was being found: what landed
+            // after them comes off too, and nothing is said of a miss.
+            if (result.isSuccess) edit { it.clearPickSelection(clip) }
+        } else {
+            result.onSuccess {
+                state.lastSelectMs = it.toLong()
+                reload()
+            }.onFailure { show(it) }
         }
+        if (again != null && state.taps.isNotEmpty()) select(again)
     }
 }
 
@@ -361,7 +381,19 @@ fun EditorModel.undoPickMark(clip: String) {
 fun EditorModel.clearPickMarks(clip: String) {
     picks.taps.clear()
     picks.strokes.clear()
+    picks.cut = null
     edit { it.clearPickSelection(clip) }
+}
+
+/**
+ * The picking tool closed, by its check, by Back or for another clip: the
+ * marks not added go, and with them the cut the taps put on their clip, so
+ * it does not stay cut to what was tapped and no other clip gets the marks.
+ */
+internal fun EditorModel.leavePicking() {
+    // Undo or a delete may have taken the clip itself.
+    picks.cut?.takeIf { cut -> lanes.any { lane -> lane.clips.any { it.id == cut } } }?.let(::clearPickMarks)
+    picks.reset()
 }
 
 /** Add the taps and strokes to Custom removal (`KEEP`) or AI remove (`REMOVE`), and follow them. */
@@ -373,10 +405,15 @@ fun EditorModel.applyPicks(clip: String, target: PickTarget) {
     val at = state.at
     val keep = target == PickTarget.KEEP
     // Added to the clip, followed or not: Apply again would add them twice.
+    // Marks made since on another visit are not these.
+    val visit = state.visit
     val added = {
-        state.taps.clear()
-        state.strokes.clear()
-        state.finger = null
+        if (state.visit == visit) {
+            state.taps.clear()
+            state.strokes.clear()
+            state.cut = null
+            state.finger = null
+        }
     }
     runPicks(
         if (keep) "Remove BG" else "AI remove",
@@ -410,7 +447,7 @@ fun EditorModel.setAiRemoveGrow(clip: String, grow: Double) {
 }
 
 fun EditorModel.clearAiRemove(clip: String) {
-    picks.reset()
+    leavePicking()
     edit { it.clearAiRemove(clip) }
 }
 
@@ -420,9 +457,12 @@ fun EditorModel.clearAiRemove(clip: String) {
 fun EditorModel.startTrackBox(item: String) {
     val at = playheadUs
     val state = picks
+    val visit = state.visit
     edit(save = false, then = { rect: CanvasRect? ->
-        state.box = rect
-        if (rect != null && state.finger == null) state.finger = PickFinger.BOX
+        if (state.visit == visit) {
+            state.box = rect
+            if (rect != null && state.finger == null) state.finger = PickFinger.BOX
+        }
     }) { editor ->
         runCatching { editor.trackStart(item, at) }.onFailure { picksScope.launch { show(it) } }.getOrNull()
     }

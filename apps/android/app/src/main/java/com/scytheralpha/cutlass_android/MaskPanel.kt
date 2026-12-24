@@ -71,6 +71,12 @@ import uniffi.cutlass_ffi_bindings.MaskHandles
 /** What a finger on the preview does while the Mask panel is open. */
 enum class MaskTool { HANDLES, PAINT, ERASE, PEN }
 
+/** The Mask panel closed: the handles are back in hand and an outline not finished goes. */
+internal fun EditorModel.leaveMask() {
+    maskTool = MaskTool.HANDLES
+    penPoints = emptyList()
+}
+
 /**
  * The selected clip's masks: a tile per shape adds one, a chip per mask
  * takes it in hand, and the rows under them change the mask in hand. Rust
@@ -83,12 +89,7 @@ fun MaskPanel(model: EditorModel, done: () -> Unit) {
         model.maskTool = MaskTool.HANDLES
         model.penPoints = emptyList()
     }
-    val close = {
-        model.maskTool = MaskTool.HANDLES
-        model.penPoints = emptyList()
-        done()
-    }
-    PanelFrame(title = "Mask", close = close) {
+    PanelFrame(title = "Mask", close = done) {
         Row(
             Modifier
                 .fillMaxWidth()

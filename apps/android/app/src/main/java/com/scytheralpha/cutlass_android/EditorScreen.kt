@@ -95,6 +95,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -175,15 +176,39 @@ enum class Pick { OVERLAY, SOUND, REPLACE, REPLACE_SOUND, EXTRACT_SOUND }
  * time and by the canvas ([LeftToRight]).
  */
 @Composable
-fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
-    LeftToRight { EditorScreenLaidOut(project, home) }
+fun EditorScreen(project: ProjectSummary, home: () -> Unit) =
+    EditorScreen(project, { EditorModel(project.path, it) }, home)
+
+/** [EditorScreen] over the editor `open` makes, for a test to hold. */
+@Composable
+internal fun EditorScreen(project: ProjectSummary, open: (CoroutineScope) -> EditorModel, home: () -> Unit) {
+    LeftToRight { EditorScreenLaidOut(project, open, home) }
+}
+
+/**
+ * What a tool panel sets up only while it is open ends with it, whatever
+ * closed it: its check, system Back, another clip tapped or the editor
+ * left. Kept with the screen, not in the panel: the panel's page stays for
+ * the length of its fade, when the next one may be open already, and is
+ * made anew when the phone is turned.
+ */
+@Composable
+private fun PanelEnds(model: EditorModel, panel: Panel?) {
+    if (panel.picks || panel == Panel.Mask) {
+        DisposableEffect(panel, model.selectedClip) {
+            onDispose { if (panel == Panel.Mask) model.leaveMask() else model.leavePicking() }
+        }
+    }
+    if (panel == Panel.TextToSpeech) {
+        DisposableEffect(model) { onDispose { model.closeVoice() } }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun EditorScreenLaidOut(project: ProjectSummary, home: () -> Unit) {
+private fun EditorScreenLaidOut(project: ProjectSummary, open: (CoroutineScope) -> EditorModel, home: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val model = remember(project.path) { EditorModel(project.path, scope) }
+    val model = remember(project.path) { open(scope) }
     // Where the playhead was, kept across Android ending the process in the
     // background. The project reopens there with nothing selected.
     var keptPlayhead by rememberSaveable(project.path) { mutableLongStateOf(0L) }
@@ -230,6 +255,8 @@ private fun EditorScreenLaidOut(project: ProjectSummary, home: () -> Unit) {
     }
 
     DisposableEffect(model) { onDispose { model.close() } }
+    // After the line above, so that it ends first, with the project still open.
+    PanelEnds(model, panel)
     // Home, another app or a call over the editor stops play: the playhead
     // would go on moving unseen and the sound play over whatever is in
     // front. An export is not play, and goes on.
@@ -330,6 +357,8 @@ private fun EditorScreenLaidOut(project: ProjectSummary, home: () -> Unit) {
                             .background(Palette.button, CircleShape)
                             .clickable(role = Role.Button, enabled = enabled) {
                                 model.pause()
+                                // A clip cut only to show what was tapped is not for the movie.
+                                if (model.picks.cut != null) panel = null
                                 exporting = true
                             }
                             .wrapContentHeight()

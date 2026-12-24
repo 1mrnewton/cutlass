@@ -964,9 +964,11 @@ impl Shell {
         setting: KeyedSetting,
         values: Vec<f64>,
     ) -> Option<Request> {
+        // Keys a split or trim left outside the clip play over a stored
+        // value as those on it do.
         let keys = self
             .setting_keys(setting)
-            .filter(|keys| !keys.times.is_empty())?;
+            .filter(cutlass_editor::ClipKeys::is_keyed)?;
         let offset = keys.offset_at(self.playhead)?;
         Some(Request::KeyValues {
             segment_id: self.selected()?.clone(),

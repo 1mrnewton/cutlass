@@ -18466,6 +18466,90 @@ mod tests {
         assert_eq!((color(&desktop).as_str(), keys(&desktop)), ("#808000", 2));
     }
 
+    /// A split moves the right half's keys before its start, where they
+    /// still play over what is stored. A change to the setting there is
+    /// keyed as it is on a clip whose keys are on it.
+    #[test]
+    fn a_setting_whose_keys_a_split_left_outside_the_clip_still_takes_a_change() {
+        use super::KeyedSetting;
+        let temp = Temp::new();
+        Folder::new(Draft::empty("draft")).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.add_shape("shape:Rectangle").unwrap();
+        desktop.set_shape_fill("#ff0000", 1.0).unwrap();
+        let whole = desktop.selected().unwrap().clone();
+        let start = desktop.selected_segment().unwrap().target.start.0;
+        let length = desktop.selected_segment().unwrap().target.duration.0;
+        assert!(length >= 2_000_000, "the shape is long enough to split");
+        // Red to green and solid to half over the first quarter.
+        let quarter = length / 4;
+        for (at, rgb, alpha) in [(0, [1.0, 0.0, 0.0], 1.0), (quarter, [0.0, 1.0, 0.0], 0.5)] {
+            let mut values: Vec<(String, f64)> = cutlass_model::SHAPE_FILL_COLOR_KEYS
+                .iter()
+                .zip(rgb)
+                .map(|(name, value)| ((*name).to_owned(), value))
+                .collect();
+            values.push((cutlass_model::ALPHA_KEY.to_owned(), alpha));
+            desktop
+                .apply(cutlass_session::Request::KeyValues {
+                    segment_id: whole.clone(),
+                    offset: Micros(at),
+                    values,
+                })
+                .unwrap();
+        }
+        desktop.seek(Micros(start + length / 2));
+        desktop.split_selected().unwrap();
+        let right = desktop
+            .draft()
+            .unwrap()
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.target.start.0 == start + length / 2)
+            .unwrap()
+            .id
+            .clone();
+        desktop.select(Some(right));
+        let late = Micros(start + length / 2 + quarter);
+        desktop.seek(late);
+        let color = |desktop: &Shell| desktop.shape().unwrap().color;
+        let opacity = |desktop: &Shell| desktop.inspection().unwrap().opacity;
+        // Every key is before the half's start: none is marked on it, and
+        // the last still holds.
+        for setting in [KeyedSetting::ShapeFillColor, KeyedSetting::Opacity] {
+            let keys = desktop.setting_keys(setting).unwrap();
+            assert!(keys.times.is_empty() && keys.is_keyed());
+        }
+        assert_eq!(
+            (color(&desktop).as_str(), opacity(&desktop)),
+            ("#00ff00", 0.5)
+        );
+
+        desktop.set_shape_fill("#0000ff", 1.0).unwrap();
+        assert_eq!(color(&desktop), "#0000ff");
+        assert_eq!(
+            desktop
+                .setting_keys(KeyedSetting::ShapeFillColor)
+                .unwrap()
+                .times,
+            [late]
+        );
+        desktop.undo().unwrap();
+        assert_eq!(color(&desktop), "#00ff00", "one undo step");
+
+        desktop.toggle_shape_glass().unwrap();
+        assert_eq!(color(&desktop), super::shape::GLASS_TINT.0);
+        desktop.undo().unwrap();
+        assert_eq!(color(&desktop), "#00ff00");
+
+        desktop.set_opacity(0.25).unwrap();
+        assert_eq!(opacity(&desktop), 0.25);
+        desktop.undo().unwrap();
+        assert_eq!(opacity(&desktop), 0.5);
+    }
+
     #[test]
     fn a_curve_on_one_pose_part_leaves_the_others_straight() {
         let temp = Temp::new();

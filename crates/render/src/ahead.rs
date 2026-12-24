@@ -8,9 +8,10 @@
 //! [`Renderer::build_ahead`], a draw made through [`Renderer::draw_now`]
 //! leaves out what is not built yet, asks this thread for it, and says that
 //! it did, so its caller draws again shortly. Every other draw, such as an
-//! export's, still waits and leaves nothing out.
+//! export's, still waits and leaves nothing out: a shader the driver
+//! refuses is an error to it, where the window goes on without the effect.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Weak};
 
@@ -22,6 +23,9 @@ thread_local! {
     static NOW: Cell<bool> = const { Cell::new(false) };
     /// How many things this thread's draws left out.
     static LEFT_OUT: Cell<u64> = const { Cell::new(0) };
+    /// How many times a draw of this thread's that waits wanted a shader
+    /// the driver refused, and why the latest was.
+    static REFUSED: RefCell<(u64, String)> = const { RefCell::new((0, String::new())) };
 }
 
 /// Whether the draw under way must not wait for a build.
@@ -37,6 +41,26 @@ pub(crate) fn leave_out() {
 /// How many things this thread's draws have left out so far.
 pub(crate) fn left_out() -> u64 {
     LEFT_OUT.get()
+}
+
+/// The draw under way waits for all it needs, and the driver refused a
+/// shader of it for `reason`: the draw is not the picture asked for.
+pub(crate) fn refuse(reason: &str) {
+    REFUSED.with_borrow_mut(|(count, latest)| {
+        *count += 1;
+        reason.clone_into(latest);
+    });
+}
+
+/// How many refusals this thread's draws have met so far.
+pub(crate) fn refusals() -> u64 {
+    REFUSED.with_borrow(|(count, _)| *count)
+}
+
+/// Why this thread's draws were refused a shader since `before`, a count
+/// from [`refusals`]; `None` when they were not.
+pub(crate) fn refused_since(before: u64) -> Option<String> {
+    REFUSED.with_borrow(|(count, latest)| (*count != before).then(|| latest.clone()))
 }
 
 /// Puts the thread's mode back when a draw ends, however it ends.

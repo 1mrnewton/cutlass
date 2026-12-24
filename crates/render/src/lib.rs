@@ -1295,7 +1295,8 @@ impl Renderer {
     /// Run `work` and give what the GPU refused in it as an error. Nobody
     /// would hear of it otherwise: wgpu hands it to the device's handler,
     /// which ends the program or logs it, and an export would go on with a
-    /// broken picture.
+    /// broken picture. So it is with an effect whose shader the driver
+    /// refused when it was built, which a draw that waits is drawn without.
     pub(crate) fn watched<T>(
         &self,
         work: impl FnOnce() -> Result<T, RenderError>,
@@ -1306,6 +1307,7 @@ impl Renderer {
             wgpu::ErrorFilter::Internal,
         ]
         .map(|filter| self.device.push_error_scope(filter));
+        let before = ahead::refusals();
         let done = work();
         let mut refused = None;
         for scope in scopes.into_iter().rev() {
@@ -1313,7 +1315,10 @@ impl Renderer {
         }
         match refused {
             Some(error) => Err(RenderError::Refused(error.to_string())),
-            None => done,
+            None => match ahead::refused_since(before) {
+                Some(reason) => Err(RenderError::Refused(reason)),
+                None => done,
+            },
         }
     }
 

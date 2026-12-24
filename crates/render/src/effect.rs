@@ -814,7 +814,16 @@ pub(crate) type Wanted = (u32, Stage);
 
 /// A kernel's pipeline, or the place it goes. One is built with the map
 /// unlocked, so only a draw that needs it waits.
-type Slot = std::sync::Arc<std::sync::OnceLock<wgpu::RenderPipeline>>;
+type Slot = std::sync::Arc<std::sync::OnceLock<Built>>;
+
+/// What a kernel's slot holds once built.
+struct Built {
+    /// The kernel's own pipeline, or in its place the one that hands the
+    /// picture on as it is, when the driver refused the kernel's shader.
+    pipeline: wgpu::RenderPipeline,
+    /// Why the driver refused the kernel's shader, when it did.
+    refused: Option<String>,
+}
 
 /// The code of no kernel, whose shader hands the picture on as it is.
 const NO_KERNEL: u32 = u32::MAX;
@@ -1040,20 +1049,31 @@ impl Effects {
 
     /// `kernel`'s pipeline for `stage`, built now if no draw has used it.
     /// `None` when the draw must not wait for it: it is asked for.
+    ///
+    /// A kernel whose shader the driver refused gives the pipeline that
+    /// hands the picture on as it is. The window draws with it and shows
+    /// the clip without the effect. A draw that waits, such as an export's,
+    /// is told, and [`crate::Renderer::watched`] makes it an error: a file
+    /// written without the effect would look finished and be wrong.
     fn pipeline(&self, kernel: u32, stage: Stage) -> Option<wgpu::RenderPipeline> {
         let wanted = (kernel, stage);
         let (slot, new) = self.slot(wanted);
-        if let Some(pipeline) = slot.get() {
-            return Some(pipeline.clone());
-        }
-        if crate::ahead::must_not_wait() {
-            if new {
-                crate::Renderer::ask(&self.asks, wanted);
+        let waits = !crate::ahead::must_not_wait();
+        let built = match slot.get() {
+            Some(built) => built,
+            None if waits => slot.get_or_init(|| self.compile(wanted)),
+            None => {
+                if new {
+                    crate::Renderer::ask(&self.asks, wanted);
+                }
+                crate::ahead::leave_out();
+                return None;
             }
-            crate::ahead::leave_out();
-            return None;
+        };
+        if waits && let Some(reason) = &built.refused {
+            crate::ahead::refuse(reason);
         }
-        Some(slot.get_or_init(|| self.compile(wanted)).clone())
+        Some(built.pipeline.clone())
     }
 
     /// Build `wanted`'s pipeline unless it is built, or being built.
@@ -1062,9 +1082,9 @@ impl Effects {
     }
 
     /// Compile `kernel`'s shader for `stage`. One the driver refuses is
-    /// logged and hands the picture on as it is: the error would otherwise
-    /// end the program.
-    fn compile(&self, (kernel, stage): Wanted) -> wgpu::RenderPipeline {
+    /// logged and hands the picture on as it is, with why: the error would
+    /// otherwise end the program.
+    fn compile(&self, (kernel, stage): Wanted) -> Built {
         let started = std::time::Instant::now();
         let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
         let refused = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -1091,9 +1111,15 @@ impl Effects {
         match refused.or(internal) {
             Some(error) if kernel != NO_KERNEL => {
                 cutlass_logger::error!("effect shader {kernel} {stage:?} was refused: {error}");
-                self.compile((NO_KERNEL, stage))
+                Built {
+                    pipeline: self.compile((NO_KERNEL, stage)).pipeline,
+                    refused: Some(format!("effect shader {kernel} {stage:?}: {error}")),
+                }
             }
-            _ => pipeline,
+            _ => Built {
+                pipeline,
+                refused: None,
+            },
         }
     }
 
@@ -1598,6 +1624,60 @@ mod tests {
         for code in [4, 9_999] {
             assert_eq!(windows.source(code), kernels.source(code));
         }
+    }
+
+    /// A kernel the shader compiler refuses: a draw that waits, as an
+    /// export's does, is an error and not a picture without the effect,
+    /// and the window's draw goes on without the effect and says nothing.
+    #[test]
+    fn a_refused_shader_is_an_error_to_a_draw_that_waits_and_not_to_the_window() {
+        use super::Stage;
+        use crate::RenderError;
+
+        const BROKEN: u32 = 77_777;
+        let Some(renderer) = renderer() else {
+            return;
+        };
+        let renderer = std::sync::Arc::new(renderer);
+        let mut effects = super::Effects::new(
+            renderer.device(),
+            std::sync::Arc::new(crate::pool::Pool::new()),
+            std::sync::Arc::new(std::sync::OnceLock::new()),
+        );
+        effects
+            .kernels
+            .cases
+            .insert(BROKEN, "this is not a shader".to_owned());
+        let draw =
+            |kernel, stage| renderer.watched(|| Ok(effects.pipeline(kernel, stage).is_some()));
+
+        // The draw that builds it, and each one after, is refused, by name.
+        for _ in 0..2 {
+            match draw(BROKEN, Stage::Plain) {
+                Err(RenderError::Refused(reason)) => {
+                    assert!(reason.contains("effect shader 77777"), "{reason}");
+                }
+                other => panic!("a draw that waits went on: {other:?}"),
+            }
+        }
+        // A kernel the compiler takes is drawn as before, on the same thread.
+        assert!(matches!(draw(super::NO_KERNEL, Stage::Plain), Ok(true)));
+
+        // The window leaves out what is not built, as with any kernel.
+        renderer.build_ahead();
+        let (drawn, missing) = renderer.draw_now(|| draw(BROKEN, Stage::LastLight));
+        assert!(matches!(drawn, Ok(false)) && missing, "{drawn:?} {missing}");
+        // Once built, it draws with the stand-in and says nothing.
+        effects.build((BROKEN, Stage::LastLight));
+        for stage in [Stage::LastLight, Stage::Plain] {
+            let (drawn, missing) = renderer.draw_now(|| draw(BROKEN, stage));
+            assert!(matches!(drawn, Ok(true)) && !missing, "{drawn:?} {missing}");
+        }
+        // What the window's thread built is refused to a draw that waits.
+        assert!(matches!(
+            draw(BROKEN, Stage::LastLight),
+            Err(RenderError::Refused(_))
+        ));
     }
 
     #[test]

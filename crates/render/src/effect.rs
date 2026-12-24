@@ -1468,6 +1468,8 @@ mod look_tests;
 #[cfg(test)]
 mod noise_tests;
 #[cfg(test)]
+mod size_tests;
+#[cfg(test)]
 mod soft_tests;
 
 #[cfg(test)]

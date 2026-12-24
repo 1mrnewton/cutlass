@@ -1,6 +1,4 @@
-use std::collections::{HashMap, HashSet};
-
-use cutlass_model::{Draft, MaterialId, MaterialRef, MaterialTransition, Micros, SegmentId};
+use cutlass_model::{Draft, MaterialId, MaterialRef, MaterialTransition, SegmentId};
 
 use super::locate;
 use super::{EditError, ensure_unlocked};
@@ -86,24 +84,13 @@ pub(super) fn on_cuts(draft: &Draft) -> Vec<SegmentId> {
     if draft.materials.transitions.is_empty() {
         return Vec::new();
     }
-    let materials = draft.materials.by_id();
     let mut found = Vec::new();
-    for track in &draft.tracks {
-        let mut starts: HashMap<Micros, usize> = HashMap::new();
-        for segment in &track.segments {
-            *starts.entry(segment.target.start).or_default() += 1;
-        }
-        for segment in &track.segments {
-            let end = segment.target.end();
-            // A clip with no length starts where it ends, and is not its
-            // own next.
-            let own = usize::from(segment.target.start == end);
-            if starts.get(&end).is_some_and(|count| *count > own)
-                && segment.extra_material_refs.iter().any(|id| {
-                    matches!(materials.get(id.as_str()), Some(MaterialRef::Transition(_)))
-                })
+    for (track_index, track) in draft.tracks.iter().enumerate() {
+        for segment_index in 0..track.segments.len() {
+            if transition_on_segment(draft, track_index, segment_index).is_some()
+                && meets_next(track, segment_index)
             {
-                found.push(segment.id.clone());
+                found.push(track.segments[segment_index].id.clone());
             }
         }
     }
@@ -114,11 +101,7 @@ pub(super) fn on_cuts(draft: &Draft) -> Vec<SegmentId> {
 /// at its end: the two clips were pulled apart, or the incoming one went.
 /// A blend that sat on no cut before the edit is left as it was stored.
 pub(super) fn drop_parted(draft: &mut Draft, were: &[SegmentId]) {
-    if were.is_empty() {
-        return;
-    }
-    let still: HashSet<SegmentId> = on_cuts(draft).into_iter().collect();
-    for segment_id in were.iter().filter(|id| !still.contains(*id)) {
+    for segment_id in were {
         let Ok((track_index, segment_index)) = locate(draft, segment_id) else {
             continue;
         };

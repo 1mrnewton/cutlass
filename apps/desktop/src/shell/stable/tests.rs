@@ -214,7 +214,7 @@ fn a_clip_that_failed_stays_told_while_the_next_clip_is_measured() {
             width: 320,
             height: 180,
             duration: Micros(2_000_000),
-            path: format!("{name}.mp4").into(),
+            path: format!("{name}.mp4"),
             stable: Some(VideoStable {
                 level: VideoStable::RECOMMENDED,
                 ..VideoStable::default()

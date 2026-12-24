@@ -41,11 +41,12 @@ fn inhibitor(label: &str) -> std::process::Command {
 }
 
 /// A command that runs until its input closes: when this is dropped, or
-/// when Cutlass ends in any way.
-#[cfg(any(test, not(any(target_os = "macos", target_os = "windows"))))]
+/// when Cutlass ends in any way. Built for the tests only where they use
+/// it, as Windows has no test of it and would find it unused.
+#[cfg(any(all(test, unix), not(any(target_os = "macos", target_os = "windows"))))]
 struct Held(std::process::Child);
 
-#[cfg(any(test, not(any(target_os = "macos", target_os = "windows"))))]
+#[cfg(any(all(test, unix), not(any(target_os = "macos", target_os = "windows"))))]
 impl Held {
     fn start(mut command: std::process::Command) -> Option<Self> {
         use std::process::Stdio;
@@ -59,7 +60,7 @@ impl Held {
     }
 }
 
-#[cfg(any(test, not(any(target_os = "macos", target_os = "windows"))))]
+#[cfg(any(all(test, unix), not(any(target_os = "macos", target_os = "windows"))))]
 impl Drop for Held {
     fn drop(&mut self) {
         drop(self.0.stdin.take());

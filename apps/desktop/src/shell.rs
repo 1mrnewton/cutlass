@@ -1800,7 +1800,8 @@ impl Shell {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(failed)?;
         }
-        cutlass_agent::write_private(path, notes).map_err(failed)
+        // The only copy, so it is replaced in one step and never cut short.
+        cutlass_agent::replace_private(path, notes).map_err(failed)
     }
 
     /// The looks saved with "Save as preset", oldest first.
@@ -20345,6 +20346,18 @@ mod tests {
         desktop.keep_notes_file(file.clone());
         desktop.set_assistant_notes("call the client Ama").unwrap();
         assert_eq!(desktop.assistant_notes(), "call the client Ama");
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        // New notes never write into the old file, the only copy: a
+        // second name for it still holds all it held.
+        let old = file.with_file_name("old");
+        std::fs::hard_link(&file, &old).unwrap();
+        desktop.set_assistant_notes("call the client Efua").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&old).unwrap(),
+            "call the client Ama"
+        );
+        assert_eq!(desktop.assistant_notes(), "call the client Efua");
         let mode = std::fs::metadata(&file).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
     }

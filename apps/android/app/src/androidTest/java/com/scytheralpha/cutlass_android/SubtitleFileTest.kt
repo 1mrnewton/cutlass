@@ -74,6 +74,20 @@ class SubtitleFileTest {
         val uri: Uri = FileProvider.getUriForFile(target, "${target.packageName}.files", file)
         onMain { model.importCaptions(target, uri) }
         waitFor("the file is taken in") { !read { model.isImporting } }
+        waitFor("the captions are in, or a reason is said") {
+            read { model.notice != null || model.lanes.any { it.clips.isNotEmpty() } }
+        }
+    }
+
+    /** Undo, and wait for it. */
+    private fun undo() {
+        var done = false
+        onMain {
+            model.undo()
+            model.afterSent { done = true }
+        }
+        waitFor("the undo lands") { read { done } }
+        assertEquals(emptyList<String>(), captions())
     }
 
     /** What the captions in the project say. */
@@ -102,7 +116,7 @@ class SubtitleFileTest {
         pick("wide.srt", byteArrayOf(0xff.toByte(), 0xfe.toByte()) + srt.toByteArray(Charsets.UTF_16LE))
         assertEquals(null, read { model.notice?.text })
         assertEquals(said, captions())
-        onMain { model.undo() }
+        undo()
         pick("wide-be.srt", srt.toByteArray(Charsets.UTF_16BE))
         assertEquals(null, read { model.notice?.text })
         assertEquals(said, captions())
@@ -112,7 +126,7 @@ class SubtitleFileTest {
     fun a_utf_8_file_reads_as_before_and_a_lyrics_file_is_told_by_its_ending() {
         pick("new.srt", srt.toByteArray(Charsets.UTF_8))
         assertEquals(said, captions())
-        onMain { model.undo() }
+        undo()
         // Android has no type for .lrc: the copy must keep the name, or Rust cannot tell what it is.
         pick("song.lrc", "[00:01.00]\u00dcber uns\n[00:03.00]Fin\n".toByteArray(Charset.forName("windows-1252")))
         assertEquals(null, read { model.notice?.text })

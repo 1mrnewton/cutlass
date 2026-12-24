@@ -360,6 +360,15 @@ pub fn template_inside(template: &Path, project: &Path) -> Result<TemplateInside
         // So do the videos AI remove filled, or what was taken out of its
         // clips is back in them.
         copied.extend(crate::removed::carry_removed(template, project)?);
+        // And what else was made for its clips' files: the camera paths
+        // Stabilize steadies by, the subjects Auto reframe follows, the
+        // faces Retouch found and the copies Enhance, Remove flicker and
+        // the like play. Without them a clip kept as the template has it
+        // is drawn plain, with nothing to say so.
+        copied.extend(crate::stable::carry_camera_paths(template, project)?);
+        copied.extend(crate::reframe::carry_subject_paths(template, project)?);
+        copied.extend(crate::faces::carry_faces(template, project)?);
+        copied.extend(crate::enhance::carry_copies(template, project)?);
         Ok(())
     })();
     if let Err(error) = carried {

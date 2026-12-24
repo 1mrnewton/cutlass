@@ -190,6 +190,14 @@ pub fn load_camera_path(project: &Path, key: &StableKey) -> Option<CameraPath> {
         .find_map(|file| load_from(&project, file, key, &identity))
 }
 
+/// Copy the camera paths of the project or template at `from` into the
+/// project at `to`, as mattes are copied (`matte.rs`), and return the
+/// copies. A path is read in `to` when its source went there under the
+/// same path from the project's folder with its time kept.
+pub(crate) fn carry_camera_paths(from: &Path, to: &Path) -> Result<Vec<PathBuf>, StoreError> {
+    crate::matte::carry_made_as(from, to, STABLE_DIR, "json")
+}
+
 /// The path kept in `file` for `key`, whose source is `identity` on disk,
 /// as [`load_camera_path`] reads it.
 fn load_from(

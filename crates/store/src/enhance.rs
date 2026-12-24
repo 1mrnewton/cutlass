@@ -142,6 +142,32 @@ pub fn find_enhanced(
     find_copy(project, &key.stems(project).ok()?, key.folder(), range)
 }
 
+/// Copy the finished copies of the project or template at `from`, of every
+/// kind, into the project at `to`, as mattes are copied (`matte.rs`), and
+/// return what was copied. When one cannot be copied, those copied so far
+/// are removed with it.
+pub(crate) fn carry_copies(from: &Path, to: &Path) -> Result<Vec<PathBuf>, StoreError> {
+    let mut copied = Vec::new();
+    for folder in [
+        ENHANCE_DIR,
+        DENOISE_DIR,
+        DEFLICKER_DIR,
+        INTERPOLATE_DIR,
+        MOTION_BLUR_DIR,
+    ] {
+        match crate::matte::carry_made(from, to, folder) {
+            Ok(more) => copied.extend(more),
+            Err(error) => {
+                for copy in copied {
+                    let _ = fs::remove_file(copy);
+                }
+                return Err(error);
+            }
+        }
+    }
+    Ok(copied)
+}
+
 /// Where a file named the first of `stems` holding `range` goes in
 /// `folder` of the project's resources. The folder is made; the file is
 /// not.

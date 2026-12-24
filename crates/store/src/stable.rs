@@ -351,6 +351,118 @@ mod tests {
         assert_eq!(back.moves[5], path.moves[5]);
     }
 
+    /// A saved project with a movie in its `Resources`.
+    fn project_with_a_movie() -> (Temp, PathBuf) {
+        let temp = Temp::new();
+        let project = temp.0.join("Trip");
+        let resources = project.join(RESOURCES_DIR);
+        fs::create_dir_all(&resources).unwrap();
+        fs::write(resources.join("walk.mp4"), b"not really a movie").unwrap();
+        let mut draft = cutlass_model::Draft::empty("trip");
+        draft.name = "Trip".to_owned();
+        crate::Folder::new(draft).save(&project).unwrap();
+        (temp, project)
+    }
+
+    /// What the movie of the project at `project` is measured as.
+    fn key_in(project: &Path) -> StableKey {
+        StableKey {
+            source: project.join(RESOURCES_DIR).join("walk.mp4"),
+            start: Micros(0),
+            duration: Micros(4_000_000),
+            rate: 30.0,
+        }
+    }
+
+    #[test]
+    fn a_project_keeps_its_camera_paths_when_its_folder_moves() {
+        let (temp, project) = project_with_a_movie();
+        save_camera_path(&project, &key_in(&project), &camera_path()).unwrap();
+        // As an iPhone moves an app's folder when the app is updated.
+        let moved = temp.0.join("moved").join("Trip");
+        fs::create_dir_all(temp.0.join("moved")).unwrap();
+        fs::rename(&project, &moved).unwrap();
+        assert!(has_camera_path(&moved, &key_in(&moved)));
+        assert_eq!(
+            load_camera_path(&moved, &key_in(&moved)),
+            Some(camera_path())
+        );
+    }
+
+    #[test]
+    fn a_duplicated_project_keeps_its_camera_paths() {
+        let (_temp, project) = project_with_a_movie();
+        save_camera_path(&project, &key_in(&project), &camera_path()).unwrap();
+        let copy = crate::duplicate_project(&project).unwrap();
+        assert!(has_camera_path(&copy, &key_in(&copy)));
+        assert_eq!(load_camera_path(&copy, &key_in(&copy)), Some(camera_path()));
+        // The project copied from still has its own.
+        assert_eq!(
+            load_camera_path(&project, &key_in(&project)),
+            Some(camera_path())
+        );
+    }
+
+    /// Keep `path` for `key` in `project` as it was kept before a path was
+    /// named by its source's place in the project: in a file named by the
+    /// source's whole path, which the file says too. The file is returned.
+    fn keep_as_before(project: &Path, key: &StableKey, path: &CameraPath) -> PathBuf {
+        let meta = fs::metadata(&key.source).unwrap();
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .and_then(|since| i64::try_from(since.as_millis()).ok());
+        let source = key.source.to_string_lossy().into_owned();
+        let mut named = source.as_bytes().to_vec();
+        named.push(0);
+        named.extend_from_slice(&meta.len().to_le_bytes());
+        named.extend_from_slice(&modified.unwrap_or(i64::MIN).to_le_bytes());
+        named.extend_from_slice(&key.start.0.to_le_bytes());
+        named.extend_from_slice(&key.duration.0.to_le_bytes());
+        named.extend_from_slice(&key.rate.to_bits().to_le_bytes());
+        let hash = named.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        });
+        let moves: Vec<[f64; 5]> = path
+            .moves
+            .iter()
+            .map(|m| [m.dx, m.dy, m.turn, m.scale, f64::from(m.confidence)])
+            .collect();
+        let words = serde_json::json!({
+            "version": 1,
+            "identity": {
+                "source": source,
+                "size": meta.len(),
+                "modified": modified,
+                "start": key.start.0,
+                "duration": key.duration.0,
+                "rate": key.rate,
+            },
+            "width": path.width,
+            "height": path.height,
+            "moves": moves,
+        });
+        let folder = project.join(RESOURCES_DIR).join(STABLE_DIR);
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(format!("{hash:016x}.json"));
+        fs::write(&file, serde_json::to_vec(&words).unwrap()).unwrap();
+        file
+    }
+
+    #[test]
+    fn a_path_kept_under_the_whole_path_is_still_read() {
+        // A source in the project, and one beside it.
+        let (_inside, project) = project_with_a_movie();
+        let (_beside, other, beside) = setup();
+        for (project, key) in [(project.clone(), key_in(&project)), (other, beside)] {
+            assert!(!has_camera_path(&project, &key));
+            keep_as_before(&project, &key, &camera_path());
+            assert!(has_camera_path(&project, &key));
+            assert_eq!(load_camera_path(&project, &key), Some(camera_path()));
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_resources_folder_that_leads_outside_is_refused() {

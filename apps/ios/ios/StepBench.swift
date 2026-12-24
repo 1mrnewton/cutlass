@@ -12,6 +12,8 @@ enum Built {
     static var templates = 0
     /// The clips each row of the strip was last built with.
     static var clips: [String: Int] = [:]
+    /// The spans the thin line of each kind was last built with.
+    static var spans: [RowGroup: Int] = [:]
     /// Where parts of the editor were last laid out, on the screen.
     static var frames: [String: CGRect] = [:]
     #endif
@@ -24,7 +26,7 @@ enum Built {
     }
 
     /// Launched with `-cutlassEveryClip`, a Debug build's strip builds the
-    /// clips out of sight too, to compare.
+    /// clips and the thin lines out of sight too, to compare.
     static let everyClip: Bool = {
         #if DEBUG
         ProcessInfo.processInfo.arguments.contains("-cutlassEveryClip")
@@ -37,6 +39,13 @@ enum Built {
     @inline(__always) static func row(_ lane: String, clips count: Int) {
         #if DEBUG
         clips[lane] = count
+        #endif
+    }
+
+    /// `KindLines` built the line of `group` with `count` spans.
+    @inline(__always) static func line(_ group: RowGroup, spans count: Int) {
+        #if DEBUG
+        spans[group] = count
         #endif
     }
 
@@ -82,8 +91,8 @@ import Darwin
 /// time; then `BENCH steps PASS` or `FAIL`, and quits. Only the clock, the
 /// ruler and the views that slide the rows may follow the playhead: a
 /// screen or a timeline built on each step fails, and so does a timeline
-/// that builds clips more than two screens away. `-cutlassEveryClip` makes
-/// it do that.
+/// that builds clips, or spans of the thin lines, more than two screens
+/// away. `-cutlassEveryClip` makes it do that.
 @MainActor
 enum StepBench {
     nonisolated static let project: String? = {
@@ -141,6 +150,26 @@ enum StepBench {
         }
         print("BENCH steps: \(held) clips built at once, \(near) within three screens")
         if held > near + 1 { passed = false }
+        // The thin lines, drawn while one kind is open: none of them is an
+        // effect's here, so every other kind of the project has one.
+        model.rowFocus = .effects
+        Built.spans = [:]
+        var spans = 0
+        var spansNear = 0
+        for _ in 0..<100 {
+            time += 33_333
+            model.seek(time)
+            try? await Task.sleep(for: .milliseconds(16))
+            spans = max(spans, Built.spans.values.reduce(0, +))
+            let reach = Int64(6 * model.lastHalfWidth / model.pixelSize)
+            spansNear = max(spansNear, model.lines.flatMap(\.spans).filter {
+                $0.startUs <= model.playheadUs + reach && $0.endUs >= model.playheadUs - reach
+            }.count)
+        }
+        print(
+            "BENCH steps: \(spans) spans of lines built at once, \(spansNear) within three screens, "
+                + "of \(model.lines.reduce(0) { $0 + $1.spans.count })")
+        if spans > spansNear + 1 { passed = false }
         print(passed ? "BENCH steps PASS" : "BENCH steps FAIL")
         print("BENCH DONE")
         exit(passed ? 0 : 1)

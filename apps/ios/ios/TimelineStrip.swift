@@ -394,7 +394,9 @@ struct TimelineStrip: View {
                 }
             }
             if lane.main {
-                kindLines(height: height)
+                KindLines(
+                    lines: model.lines, window: Built.everyClip ? nil : model.clipWindow,
+                    pixelSize: model.pixelSize, height: height)
             }
             if lane.main && !lane.clips.isEmpty {
                 let lead = leadingPull(in: lane)
@@ -440,33 +442,6 @@ struct TimelineStrip: View {
     private func held(_ id: String) -> Bool {
         id == model.selectedClip || id == moving?.id || id == trimming?.id
             || id == slipping?.id || id == reordering?.id
-    }
-
-    /// The kinds not open while one is, each a thin line by main where its
-    /// clips are, as Rust lays them out: the picture kinds above main, the
-    /// last nearest it, audio below.
-    private func kindLines(height: CGFloat) -> some View {
-        let above = model.lines.filter(\.above)
-        let below = model.lines.filter { !$0.above }
-        return ZStack(alignment: .topLeading) {
-            ForEach(Array(above.enumerated()), id: \.offset) { place, line in
-                let fromMain = CGFloat(above.count - 1 - place)
-                spans(line, y: -KindLine.aboveGap - KindLine.thickness - fromMain * KindLine.step)
-            }
-            ForEach(Array(below.enumerated()), id: \.offset) { place, line in
-                spans(line, y: height + KindLine.belowGap + CGFloat(place) * KindLine.step)
-            }
-        }
-        .allowsHitTesting(false)
-    }
-
-    private func spans(_ line: TimelineLine, y: CGFloat) -> some View {
-        ForEach(Array(line.spans.enumerated()), id: \.offset) { _, span in
-            Capsule()
-                .fill(KindLine.color(line.group))
-                .frame(width: max(x(span.endUs - span.startUs), KindLine.thickness), height: KindLine.thickness)
-                .offset(x: x(span.startUs), y: y)
-        }
     }
 
     private func clipView(
@@ -1297,26 +1272,6 @@ struct StrikeThrough: View {
             }
         }
         .allowsHitTesting(false)
-    }
-}
-
-/// How the line of a kind not open is drawn by main.
-enum KindLine {
-    static let thickness: CGFloat = 1
-    /// From one line to the next.
-    static let step: CGFloat = 2.75
-    /// Between main and the line above it nearest it, and the one below.
-    static let aboveGap: CGFloat = 3
-    static let belowGap: CGFloat = 3
-
-    /// Each kind's colour, brighter than its clips' so a thin line shows.
-    static func color(_ group: RowGroup) -> Color {
-        switch group {
-        case .overlays: Color(red: 70 / 255, green: 170 / 255, blue: 180 / 255)
-        case .audio: Color(red: 80 / 255, green: 140 / 255, blue: 230 / 255)
-        case .textAndStickers: Color(red: 215 / 255, green: 140 / 255, blue: 55 / 255)
-        case .effects: Color(white: 0.6)
-        }
     }
 }
 

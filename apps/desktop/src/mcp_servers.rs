@@ -929,6 +929,12 @@ done
                 };
                 let _ = stream.read(&mut [0_u8; 4096]);
                 let _ = stream.write_all(reply.as_bytes());
+                // Take the rest of the request until the caller closes.
+                // Closing with part of it unread resets the connection, and
+                // the caller is then told of the reset and not the reply.
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                while stream.read(&mut [0_u8; 4096]).is_ok_and(|read| read > 0) {}
             }
         });
         port

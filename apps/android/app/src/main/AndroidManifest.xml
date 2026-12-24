@@ -25,9 +25,12 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.Cutlassandroid">
+        <!-- The window is kept through every change of the phone's look, as an
+             export and the long jobs live in it. assetsPaths is the system's
+             colours, which follow the wallpaper. -->
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode|fontScale|locale|layoutDirection"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode|fontScale|fontWeightAdjustment|locale|layoutDirection|colorMode|grammaticalGender|assetsPaths"
             android:exported="true"
             android:label="@string/app_name"
             android:theme="@style/Theme.Cutlassandroid">

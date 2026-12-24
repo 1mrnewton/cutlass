@@ -19,6 +19,7 @@
 
 #![forbid(unsafe_code)]
 
+mod adapters;
 mod ahead;
 mod blur;
 mod body;
@@ -53,6 +54,7 @@ mod target;
 mod transition;
 mod vector;
 
+pub use adapters::{adapters_held, hold_adapters};
 pub use card::{CardScene, draw_effect_card, draw_transition_card, middle_square};
 pub use clock::GpuClock;
 pub use cut::Selected;

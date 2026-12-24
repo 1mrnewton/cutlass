@@ -67,6 +67,9 @@ pub(crate) struct Preview {
 
 impl Preview {
     pub(crate) fn new(state: &egui_wgpu::RenderState) -> Self {
+        // Before any shader is built: closing one of these while one
+        // compiles can hang the driver.
+        cutlass_render::hold_adapters(&state.available_adapters);
         Self {
             renderer: Arc::new(platform_renderer(state.device.clone(), state.queue.clone())),
             warming: None,

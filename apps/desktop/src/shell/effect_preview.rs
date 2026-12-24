@@ -258,6 +258,107 @@ mod tests {
         assert!(waited > 0, "nothing was left out");
     }
 
+    /// A pipeline no driver has seen: `round` is written into its shader.
+    fn new_pipeline(device: &eframe::wgpu::Device, round: u32) -> eframe::wgpu::RenderPipeline {
+        use eframe::wgpu;
+        let source = format!(
+            "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {{ \
+             return vec4<f32>(f32(i) * {round}.0, 0.0, 0.0, 1.0); }} \
+             @fragment fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {{ \
+             return vec4<f32>(sin(at.x * {round}.5), cos(at.y), 0.0, 1.0); }}"
+        );
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    /// A window closed soon after it opens closes while a shader is still
+    /// being built. On a PC that lists its NVIDIA card twice the driver hung
+    /// there, until the adapters were held open: see
+    /// `cutlass_render::hold_adapters`.
+    #[test]
+    fn a_window_closes_while_a_shader_is_still_being_built() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        let instance = crate::window::test_instance();
+        let Ok(state) = pollster::block_on(eframe::egui_wgpu::RenderState::create(
+            &eframe::egui_wgpu::WgpuConfiguration::default(),
+            &instance,
+            None,
+            eframe::egui_wgpu::RendererOptions::default(),
+        )) else {
+            eprintln!("skipped: no GPU");
+            return;
+        };
+        let mut window = shell();
+        window.attach_gpu(&state);
+        assert_eq!(cutlass_render::adapters_held(), cfg!(target_os = "windows"));
+
+        // One shader after another on the window's device, as its own thread
+        // builds them, on a few threads so that one is always in the driver.
+        let stop = Arc::new(AtomicBool::new(false));
+        let built = Arc::new(AtomicUsize::new(0));
+        let builders: Vec<_> = (0..4_u32)
+            .map(|builder| {
+                let (stop, built, device) = (stop.clone(), built.clone(), state.device.clone());
+                std::thread::spawn(move || {
+                    let mut round = builder * 1_000_000;
+                    while !stop.load(Ordering::Relaxed) {
+                        round += 1;
+                        let _pipeline = new_pipeline(&device, round);
+                        built.fetch_add(1, Ordering::Relaxed);
+                    }
+                })
+            })
+            .collect();
+        let until = Instant::now() + Duration::from_secs(60);
+        while built.load(Ordering::Relaxed) < builders.len() {
+            assert!(Instant::now() < until, "no shader was built");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // The window goes, and then what eframe opened for it, adapters and
+        // all. On a thread of its own, so a close that hangs fails the test
+        // instead of holding it.
+        drop(window);
+        let (closed, wait) = std::sync::mpsc::channel();
+        let closer = std::thread::spawn(move || {
+            drop(state);
+            let _ = closed.send(());
+        });
+        let ended = wait.recv_timeout(Duration::from_secs(60)).is_ok();
+        stop.store(true, Ordering::Relaxed);
+        assert!(ended, "the graphics state never finished closing");
+        closer.join().unwrap();
+        for builder in builders {
+            builder.join().unwrap();
+        }
+    }
+
     /// How long the window is held while the Transitions tab fills in,
     /// waiting for each shader, as it did up to 0.9.1. Run each of these
     /// two by name, in a process of its own: a second device in the same

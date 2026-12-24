@@ -22,6 +22,9 @@ import UIKit
 ///   stay in sight beside every tool panel, and its Done can be reached.
 ///   Over the keyboard only the picture has to.
 ///   The heights upright are printed, to compare builds.
+/// - `enlarged`: with the picture dragged as large as the grip lets it, a
+///   tool panel leaves the timeline in sight and is wholly on the screen,
+///   and the picture is as large again once the panel is closed.
 /// - `access`: what VoiceOver is given for the strip: every clip, selected
 ///   by its action, moved, and trimmed by its grips, and the playhead.
 /// - `notice`: what the editor says is handed to VoiceOver too.
@@ -252,6 +255,7 @@ enum ScreenBench {
             case "replace": await replace(model, hands)
             case "export": await export(hands)
             case "panels": await panels(model, hands)
+            case "enlarged": await enlarged(model, hands)
             case "access": await access(model)
             case "notice": await notice(model)
             case "importing": await importing(model, hands)
@@ -1578,6 +1582,43 @@ enum ScreenBench {
             hands.panel(nil)
             model.selectedClip = nil
             await nap(0.5)
+        }
+    }
+
+    private static func enlarged(_ model: EditorModel, _ hands: Hands) async {
+        let usual = hands.heights()
+        // The grip's own action, which goes the way a drag does.
+        for _ in 0..<12 {
+            find { $0.accessibilityLabel == "Timeline height" }?.accessibilityDecrement()
+            await nap(0.1)
+        }
+        await nap(0.5)
+        let large = hands.heights()
+        say("usual \(Int(usual.preview)) and \(Int(usual.strip)), enlarged \(Int(large.preview)) and \(Int(large.strip))")
+        expect(large.preview > usual.preview + 100 && large.strip > 119, "the picture is larger and the strip at its least")
+        await picture("enlarged-none")
+        let clip = clips(model)[1].id
+        let open: [(String, EditorScreen.Panel, String?)] = [
+            ("basic", .basic, clip), ("chroma key", .chromaKey, clip), ("effects", .effects, nil),
+            ("stickers", .stickers, nil), ("text", .text(nil), nil),
+        ]
+        for (name, panel, chosen) in open {
+            model.selectedClip = chosen
+            await nap(0.4)
+            hands.panel(panel)
+            await nap(1.5)
+            let now = hands.heights()
+            // Over the keyboard the two share what is left.
+            let least: CGFloat = name == "text" ? 60 : 119
+            expect(now.strip >= least && now.preview >= least,
+                   "\(name): picture \(Int(now.preview)), strip \(Int(now.strip))")
+            expect(inside("Done"), "\(name): Done shows")
+            await picture("enlarged-\(name)")
+            hands.panel(nil)
+            model.selectedClip = nil
+            await nap(1)
+            let after = hands.heights()
+            expect(abs(after.preview - large.preview) < 1, "\(name) closed: the picture is \(Int(after.preview)) again")
         }
     }
 

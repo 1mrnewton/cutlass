@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// What a view of the editor is, for [`SideLayout`].
+/// What a view of the editor is, for [`SideLayout`] and [`UprightLayout`].
 enum EditorPart {
     /// The picture, which takes what height the others leave.
     case preview
@@ -71,6 +71,54 @@ struct SideLayout: Layout {
             }
             view.place(
                 at: CGPoint(x: bounds.minX, y: top), proposal: ProposedViewSize(width: width, height: height))
+            top += height
+        }
+    }
+}
+
+/// The editor on a phone held upright once the grip has set the picture's
+/// height: the views under one another, the picture as high as was asked
+/// for where there is room. A tool's panel is much higher than the bar the
+/// height was chosen over, so with one open the picture gives way until the
+/// panel is gone. As a fixed height it left the strip none and pushed the
+/// panel off the screen's foot.
+struct UprightLayout: Layout {
+    /// The picture's height as asked for.
+    let picture: CGFloat
+    /// The least the strip keeps.
+    let stripLeast: CGFloat
+
+    /// The picture's share of the `room` it has with the strip: what was
+    /// asked for, less what the strip needs. Where there is not enough for
+    /// both, as over the keyboard, each has half, as at the usual size.
+    static func picture(_ asked: CGFloat, in room: CGFloat, stripLeast: CGFloat) -> CGFloat {
+        max(min(asked, max(room - stripLeast, room / 2)), 0)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let own = ProposedViewSize(width: bounds.width, height: nil)
+        let heights = subviews.map { view -> CGFloat in
+            switch view[EditorPartKey.self] {
+            case .preview, .strip: 0
+            case .row, .bar, .panel: view.sizeThatFits(own).height
+            }
+        }
+        let room = max(bounds.height - heights.reduce(0, +), 0)
+        let preview = Self.picture(picture, in: room, stripLeast: stripLeast)
+        var top = bounds.minY
+        for (view, own) in zip(subviews, heights) {
+            let height = switch view[EditorPartKey.self] {
+            case .preview: preview
+            case .strip: room - preview
+            case .row, .bar, .panel: own
+            }
+            view.place(
+                at: CGPoint(x: bounds.midX, y: top), anchor: .top,
+                proposal: ProposedViewSize(width: bounds.width, height: height))
             top += height
         }
     }

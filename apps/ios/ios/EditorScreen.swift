@@ -362,7 +362,13 @@ struct EditorScreen: View {
     private var timeline: some View {
         // One layout or the other of the same views, so turning the phone
         // keeps what a panel holds.
-        let layout = low ? AnyLayout(SideLayout()) : AnyLayout(VStackLayout(spacing: 0))
+        let layout = if low {
+            AnyLayout(SideLayout())
+        } else if let previewHeight {
+            AnyLayout(UprightLayout(picture: previewHeight, stripLeast: Self.timelineMin))
+        } else {
+            AnyLayout(VStackLayout(spacing: 0))
+        }
         return layout {
             preview.editorPart(.preview)
             transport.editorPart(.row)
@@ -439,7 +445,7 @@ struct EditorScreen: View {
             WaitSpinner(busy: model.isOpening || model.isImporting)
         }
         .frame(maxWidth: .infinity)
-        .modifier(PreviewBox(height: previewHeight, fills: low))
+        .modifier(PreviewBox(fills: low || previewHeight != nil))
         // A box larger than the preview stays inside it.
         .clipped()
         .onGeometryChange(for: CGSize.self, of: \.size) { size in
@@ -953,15 +959,14 @@ struct EditorScreen: View {
     }
 }
 
-/// The preview's box: the usual 16:10, or the height the grip set; all the
-/// room it is given where it `fills`.
+/// The preview's box: the usual 16:10, or all the room it is given where
+/// it `fills`, on its side and at the height the grip set.
 private struct PreviewBox: ViewModifier {
-    let height: CGFloat?
     let fills: Bool
 
     func body(content: Content) -> some View {
-        if fills || height != nil {
-            content.frame(height: fills ? nil : height)
+        if fills {
+            content
         } else {
             content.aspectRatio(16 / 10, contentMode: .fit)
         }

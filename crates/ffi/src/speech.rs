@@ -60,6 +60,9 @@ pub fn download_speech_model(
 ///
 /// [`FfiError::Refused`] when it is not on the phone or does not load.
 pub fn load_speech_model(home: &Home) -> Result<ParakeetUnified, FfiError> {
+    // A load packs Parakeet when only its download is there, and asks
+    // first whether the phone has the room.
+    crate::home::measure_free_room();
     let dir = cutlass_speech::model::folder(&home.models());
     if !cutlass_speech::model::has_model(&dir) {
         return Err(refused("the speech model is not on this phone"));
@@ -223,6 +226,7 @@ pub fn load_speech(
     language: &str,
     first_time: &dyn Fn(),
 ) -> Result<Speech, FfiError> {
+    crate::home::measure_free_room();
     let model = model_of(id)?;
     let dir = model.folder(&home.models());
     if !model.present(&dir) {

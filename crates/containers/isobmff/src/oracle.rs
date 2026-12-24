@@ -741,13 +741,20 @@ fn local_files_open_when_the_folder_is_present() {
         eprintln!("not available: {}", root.display());
         return;
     }
-    let mut opened = 0u32;
-    for name in [
+    let names = [
         "16929689_1920_1080_30fps.mp4",
         "IMG_8146.MP4",
         "IMG_9197.mov",
         "Expo - You Don't Need a Mac to Build iOS Apps Anymore.m4a",
-    ] {
+    ];
+    // A folder of that name with none of these in it is another machine's,
+    // kept for other things.
+    if !names.iter().any(|name| root.join(name).is_file()) {
+        eprintln!("not available: the files in {}", root.display());
+        return;
+    }
+    let mut opened = 0u32;
+    for name in names {
         let path = root.join(name);
         if !path.is_file() {
             eprintln!("not available: {}", path.display());

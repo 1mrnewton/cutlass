@@ -12,7 +12,7 @@ use crate::{Job, JobId};
 /// unless the state is discarded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Progress {
-    /// Bytes are still arriving.
+    /// Bytes are still arriving, or the file waits its turn to start.
     Partial { bytes_written: u64 },
     /// The sockets are stopped. The partial is kept.
     Paused { bytes_written: u64 },

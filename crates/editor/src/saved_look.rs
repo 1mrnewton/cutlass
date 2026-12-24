@@ -473,7 +473,11 @@ impl LookShelf {
             .and_then(|segment| saved_look(draft, segment, &name))
             .ok_or_else(|| "a preset is saved from text".to_owned())?;
         self.looks.push(look);
-        self.write()?;
+        // A look that was not written is not on the shelf either.
+        if let Err(error) = self.write() {
+            self.looks.pop();
+            return Err(error);
+        }
         Ok(name)
     }
 
@@ -483,8 +487,13 @@ impl LookShelf {
         if index >= self.looks.len() {
             return Err("no such preset".to_owned());
         }
-        self.looks.remove(index);
-        self.write()
+        let look = self.looks.remove(index);
+        // One that is still in the file stays on the shelf.
+        let written = self.write();
+        if written.is_err() {
+            self.looks.insert(index, look);
+        }
+        written
     }
 
     fn write(&self) -> Result<(), String> {
@@ -705,6 +714,35 @@ mod tests {
         assert!(!shelf.unread());
         assert_eq!(super::LookShelf::open(file.clone()).looks().len(), 3);
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_change_that_was_not_written_is_not_on_the_shelf() {
+        let folder = std::env::temp_dir().join(format!("cutlass-unkept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let (draft, title) = titled();
+        let file = folder.join("text.json");
+        let mut shelf = super::LookShelf::open(file.clone());
+        shelf.keep(&draft, &title).unwrap();
+        let held = std::fs::read(&file).unwrap();
+
+        // The file reads, and nothing can be written beside it: the name
+        // the new file is written under is taken by a folder.
+        let taken = folder.join(".text.json.saving");
+        std::fs::create_dir_all(&taken).unwrap();
+        let refused = shelf.keep(&draft, &title).unwrap_err();
+        assert!(refused.contains("were not saved"), "{refused}");
+        assert_eq!(shelf.looks().len(), 1, "a look not saved is shown");
+        assert!(shelf.forget(0).is_err());
+        assert_eq!(shelf.looks().len(), 1, "a look still kept is hidden");
+        assert_eq!(std::fs::read(&file).unwrap(), held);
+
+        // The next save is named for what the file holds.
+        std::fs::remove_dir(&taken).unwrap();
+        assert_eq!(shelf.keep(&draft, &title).as_deref(), Ok("Preset 2"));
+        assert_eq!(super::LookShelf::open(file).looks().len(), 2);
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

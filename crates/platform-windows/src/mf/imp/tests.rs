@@ -587,6 +587,6 @@ fn the_program_starts_without_media_foundation() {
 
 #[test]
 fn a_library_this_windows_lacks_is_none() {
-    assert!(super::com::system_library("cutlass-no-such-library").is_none());
-    assert!(super::com::system_library("kernel32").is_some());
+    assert!(com::system_library("cutlass-no-such-library").is_none());
+    assert!(com::system_library("kernel32").is_some());
 }

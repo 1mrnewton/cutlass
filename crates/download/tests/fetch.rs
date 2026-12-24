@@ -15,13 +15,15 @@ use cutlass_download::{
 };
 
 /// A server for one file. It counts the bytes it sends, can refuse ranges,
-/// and can break any request that starts at or past `break_from`.
+/// can break any request that starts at or past `break_from`, and can answer
+/// its next `whole_first` ranges with the whole file.
 struct Server {
     url: String,
     served: Arc<AtomicU64>,
     requests: Arc<AtomicUsize>,
     break_from: Arc<AtomicU64>,
     most_live: Arc<AtomicUsize>,
+    whole_first: Arc<AtomicUsize>,
 }
 
 fn serve(body: Vec<u8>, ranges: bool) -> Server {
@@ -31,6 +33,7 @@ fn serve(body: Vec<u8>, ranges: bool) -> Server {
     let served = Arc::new(AtomicU64::new(0));
     let requests = Arc::new(AtomicUsize::new(0));
     let break_from = Arc::new(AtomicU64::new(u64::MAX));
+    let whole_first = Arc::new(AtomicUsize::new(0));
     let live = Arc::new(AtomicUsize::new(0));
     let most_live = Arc::new(AtomicUsize::new(0));
     let server = Server {
@@ -39,6 +42,7 @@ fn serve(body: Vec<u8>, ranges: bool) -> Server {
         requests: Arc::clone(&requests),
         break_from: Arc::clone(&break_from),
         most_live: Arc::clone(&most_live),
+        whole_first: Arc::clone(&whole_first),
     };
     thread::spawn(move || {
         for stream in listener.incoming() {
@@ -49,6 +53,7 @@ fn serve(body: Vec<u8>, ranges: bool) -> Server {
             let break_from = Arc::clone(&break_from);
             let live = Arc::clone(&live);
             let most_live = Arc::clone(&most_live);
+            let whole_first = Arc::clone(&whole_first);
             thread::spawn(move || {
                 let now = live.fetch_add(1, Ordering::SeqCst) + 1;
                 most_live.fetch_max(now, Ordering::SeqCst);
@@ -84,8 +89,14 @@ fn serve(body: Vec<u8>, ranges: bool) -> Server {
                     // Give the other connections time to overlap.
                     thread::sleep(Duration::from_millis(5));
                     let total = body.len() as u64;
+                    let ignored = range.is_some()
+                        && whole_first
+                            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                                left.checked_sub(1)
+                            })
+                            .is_ok();
                     let (status, start, end) = match range {
-                        Some((start, end)) if ranges => (206, start, end.min(total)),
+                        Some((start, end)) if ranges && !ignored => (206, start, end.min(total)),
                         _ => (200, 0, total),
                     };
                     if start > 0 && start >= break_from.load(Ordering::SeqCst) {
@@ -100,6 +111,9 @@ fn serve(body: Vec<u8>, ranges: bool) -> Server {
                         },
                         end - start
                     );
+                    if ranges {
+                        head.push_str("Accept-Ranges: bytes\r\n");
+                    }
                     if status == 206 {
                         head.push_str(&format!(
                             "Content-Range: bytes {start}-{}/{total}\r\n",
@@ -273,6 +287,45 @@ fn a_server_without_ranges_sends_the_whole_file_on_one_connection() {
     );
     assert_eq!(std::fs::read(&destination).expect("read"), bytes);
     assert!(!piece_map_path(&destination).exists());
+}
+
+/// As the server of Whisper's faster encoder does for a file its cache has
+/// not seen: the first range is answered with the whole file.
+#[test]
+fn a_first_range_answered_with_the_whole_file_still_leaves_pieces_to_go_on_from() {
+    let bytes = body(50_000);
+    let server = serve(bytes.clone(), true);
+    server.whole_first.store(1, Ordering::SeqCst);
+    let temp = Temp::new("first-whole");
+    let destination = temp.0.join("file.bin");
+    broken(&server, 30_000, &destination, &bytes);
+    let map = std::fs::read_to_string(piece_map_path(&destination)).expect("map kept");
+    assert!(map.contains("\n11100\n"), "{map}");
+    let before = server.served.load(Ordering::SeqCst);
+    let mut fetcher = Fetcher::with(Http::new(), 1, 10_000);
+    let id = fetcher
+        .start(&job(&server.url, &destination, Some(Checksum::of(&bytes))))
+        .expect("start");
+    wait(&mut fetcher, id).expect("finished");
+    assert_eq!(std::fs::read(&destination).expect("read"), bytes);
+    assert_eq!(server.served.load(Ordering::SeqCst) - before, 20_000);
+}
+
+#[test]
+fn a_server_that_says_it_serves_ranges_and_does_not_is_asked_twice_and_no_more() {
+    let bytes = body(30_000);
+    let server = serve(bytes.clone(), true);
+    server.whole_first.store(usize::MAX, Ordering::SeqCst);
+    let temp = Temp::new("never-ranges");
+    let destination = temp.0.join("file.bin");
+    let mut fetcher = Fetcher::with(Http::new(), 4, 4_000);
+    let id = fetcher
+        .start(&job(&server.url, &destination, Some(Checksum::of(&bytes))))
+        .expect("start");
+    wait(&mut fetcher, id).expect("finished");
+    assert_eq!(std::fs::read(&destination).expect("read"), bytes);
+    // Two probes, then the whole file.
+    assert_eq!(server.requests.load(Ordering::SeqCst), 3);
 }
 
 #[test]

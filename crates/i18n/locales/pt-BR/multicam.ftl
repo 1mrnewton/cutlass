@@ -142,3 +142,60 @@ multicam-flatten-tip = Transformar os cortes em clipes comuns, com o som em uma 
 
 # en: d5940ccd
 multicam-no-preprocess = Pré-processar fica desativado em um clipe multicâmera: cada corte mostra o próprio ângulo, então um único arquivo não pode substituir todos.
+
+# en: 4e5b45b0
+multicam-viewer-empty = Mova o cursor de reprodução para um clipe multicâmera
+
+# en: e46a366d
+multicam-cell-sound-only = Só som
+
+# en: c61101d3
+multicam-cell-no-picture = Sem imagem
+
+# en: 51c5bc7d
+multicam-cell = Ângulo { $number }, { $name }
+
+# en: 634148ff
+multicam-cell-heard = Ângulo { $number }, { $name }, sendo ouvido
+
+# en: 7477df03
+multicam-cell-trouble = Ângulo { $number }, { $name }, { $trouble }
+
+# en: a004900d
+multicam-cell-heard-trouble = Ângulo { $number }, { $name }, sendo ouvido, { $trouble }
+
+# en: b55115d5
+multicam-recorder = { $name }, só som
+
+# en: cd49d787
+multicam-recorder-heard = { $name }, só som, sendo ouvido
+
+# en: 61c6932b
+multicam-recorder-trouble = { $name }, só som, { $trouble }
+
+# en: 49f24de5
+multicam-recorder-heard-trouble = { $name }, só som, sendo ouvido, { $trouble }
+
+# en: adc2d38e
+multicam-cell-tip = Clique para mudar para { $name }. Segure { $hold } e clique para ouvir esse ângulo
+
+# en: ce8cffd7
+multicam-cell-tip-keys = Clique, ou pressione { $keys }, para mudar para { $name }. Segure { $hold } e clique para ouvir esse ângulo
+
+# en: a6b4576b
+multicam-recorder-tip = Segure { $hold } e clique para ouvir { $name }
+
+# en: 739bfeaa
+multicam-pages = Ângulos: { $page } de { $pages }
+
+# en: e802c6d9
+multicam-pages-previous = Ângulos anteriores
+
+# en: 00fe2af5
+multicam-pages-more = Mais ângulos
+
+# en: ccafe0a0
+multicam-round-open = Abrir o visualizador de ângulos
+
+# en: 20d0959c
+multicam-round-close = Fechar o visualizador de ângulos

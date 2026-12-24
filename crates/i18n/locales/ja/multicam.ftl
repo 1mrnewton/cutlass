@@ -141,3 +141,60 @@ multicam-flatten-tip = カットを通常のクリップに変換し、オーデ
 
 # en: d5940ccd
 multicam-no-preprocess = マルチカメラクリップでは事前処理はオフです。カットごとにアングルが異なるため、1つのファイルで代用できません。
+
+# en: 4e5b45b0
+multicam-viewer-empty = 再生ヘッドをマルチカメラクリップの上に移動してください
+
+# en: e46a366d
+multicam-cell-sound-only = オーディオのみ
+
+# en: c61101d3
+multicam-cell-no-picture = 映像なし
+
+# en: 51c5bc7d
+multicam-cell = アングル{ $number }、{ $name }
+
+# en: 634148ff
+multicam-cell-heard = アングル{ $number }、{ $name }、オーディオ再生中
+
+# en: 7477df03
+multicam-cell-trouble = アングル{ $number }、{ $name }、{ $trouble }
+
+# en: a004900d
+multicam-cell-heard-trouble = アングル{ $number }、{ $name }、オーディオ再生中、{ $trouble }
+
+# en: b55115d5
+multicam-recorder = { $name }、オーディオのみ
+
+# en: cd49d787
+multicam-recorder-heard = { $name }、オーディオのみ、オーディオ再生中
+
+# en: 61c6932b
+multicam-recorder-trouble = { $name }、オーディオのみ、{ $trouble }
+
+# en: 49f24de5
+multicam-recorder-heard-trouble = { $name }、オーディオのみ、オーディオ再生中、{ $trouble }
+
+# en: adc2d38e
+multicam-cell-tip = クリックで{ $name }に切り替え。{ $hold }キーを押しながらクリックすると、そのオーディオを再生
+
+# en: ce8cffd7
+multicam-cell-tip-keys = クリックするか{ $keys }を押すと{ $name }に切り替え。{ $hold }キーを押しながらクリックすると、そのオーディオを再生
+
+# en: a6b4576b
+multicam-recorder-tip = { $hold }キーを押しながらクリックすると、{ $name }のオーディオを再生
+
+# en: 739bfeaa
+multicam-pages = アングル { $page }/{ $pages }
+
+# en: e802c6d9
+multicam-pages-previous = 前のアングル
+
+# en: 00fe2af5
+multicam-pages-more = 次のアングル
+
+# en: ccafe0a0
+multicam-round-open = アングルビューアを開く
+
+# en: 20d0959c
+multicam-round-close = アングルビューアを閉じる

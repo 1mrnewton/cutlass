@@ -142,3 +142,60 @@ multicam-flatten-tip = कट को सामान्य क्लिप म�
 
 # en: d5940ccd
 multicam-no-preprocess = मल्टी-कैमरा क्लिप के लिए “पहले से प्रोसेस करें” बंद है: हर कट अपना एंगल दिखाता है, इसलिए एक फ़ाइल उन सबकी जगह नहीं ले सकती।
+
+# en: 4e5b45b0
+multicam-viewer-empty = प्लेहेड को किसी मल्टी-कैमरा क्लिप पर ले जाएँ
+
+# en: e46a366d
+multicam-cell-sound-only = केवल आवाज़
+
+# en: c61101d3
+multicam-cell-no-picture = तस्वीर नहीं
+
+# en: 51c5bc7d
+multicam-cell = एंगल { $number }, { $name }
+
+# en: 634148ff
+multicam-cell-heard = एंगल { $number }, { $name }, सुनाई दे रहा है
+
+# en: 7477df03
+multicam-cell-trouble = एंगल { $number }, { $name }, { $trouble }
+
+# en: a004900d
+multicam-cell-heard-trouble = एंगल { $number }, { $name }, सुनाई दे रहा है, { $trouble }
+
+# en: b55115d5
+multicam-recorder = { $name }, केवल आवाज़
+
+# en: cd49d787
+multicam-recorder-heard = { $name }, केवल आवाज़, सुनाई दे रहा है
+
+# en: 61c6932b
+multicam-recorder-trouble = { $name }, केवल आवाज़, { $trouble }
+
+# en: 49f24de5
+multicam-recorder-heard-trouble = { $name }, केवल आवाज़, सुनाई दे रहा है, { $trouble }
+
+# en: adc2d38e
+multicam-cell-tip = { $name } पर स्विच करने के लिए क्लिक करें। उसे सुनने के लिए { $hold } दबाकर क्लिक करें
+
+# en: ce8cffd7
+multicam-cell-tip-keys = { $name } पर स्विच करने के लिए क्लिक करें या { $keys } दबाएँ। उसे सुनने के लिए { $hold } दबाकर क्लिक करें
+
+# en: a6b4576b
+multicam-recorder-tip = { $name } को सुनने के लिए { $hold } दबाकर क्लिक करें
+
+# en: 739bfeaa
+multicam-pages = एंगल { $page }/{ $pages }
+
+# en: e802c6d9
+multicam-pages-previous = पिछले एंगल
+
+# en: 00fe2af5
+multicam-pages-more = और एंगल
+
+# en: ccafe0a0
+multicam-round-open = एंगल व्यूअर खोलें
+
+# en: 20d0959c
+multicam-round-close = एंगल व्यूअर बंद करें

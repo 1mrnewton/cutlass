@@ -141,3 +141,60 @@ multicam-flatten-tip = 將各分段轉為一般片段，聲音放在獨立的軌
 
 # en: d5940ccd
 multicam-no-preprocess = 多機位片段無法使用「預先處理」：每個分段顯示各自的機位，無法用單一檔案代替全部。
+
+# en: 4e5b45b0
+multicam-viewer-empty = 請將播放磁頭移到多機位片段上
+
+# en: e46a366d
+multicam-cell-sound-only = 僅聲音
+
+# en: c61101d3
+multicam-cell-no-picture = 沒有畫面
+
+# en: 51c5bc7d
+multicam-cell = 機位 { $number }，{ $name }
+
+# en: 634148ff
+multicam-cell-heard = 機位 { $number }，{ $name }，聆聽中
+
+# en: 7477df03
+multicam-cell-trouble = 機位 { $number }，{ $name }，{ $trouble }
+
+# en: a004900d
+multicam-cell-heard-trouble = 機位 { $number }，{ $name }，聆聽中，{ $trouble }
+
+# en: b55115d5
+multicam-recorder = { $name }，僅聲音
+
+# en: cd49d787
+multicam-recorder-heard = { $name }，僅聲音，聆聽中
+
+# en: 61c6932b
+multicam-recorder-trouble = { $name }，僅聲音，{ $trouble }
+
+# en: 49f24de5
+multicam-recorder-heard-trouble = { $name }，僅聲音，聆聽中，{ $trouble }
+
+# en: adc2d38e
+multicam-cell-tip = 按一下可切換到「{ $name }」。按住 { $hold } 再按一下可聆聽它的聲音
+
+# en: ce8cffd7
+multicam-cell-tip-keys = 按一下或按 { $keys } 可切換到「{ $name }」。按住 { $hold } 再按一下可聆聽它的聲音
+
+# en: a6b4576b
+multicam-recorder-tip = 按住 { $hold } 再按一下可聆聽「{ $name }」
+
+# en: 739bfeaa
+multicam-pages = 機位 { $page }/{ $pages }
+
+# en: e802c6d9
+multicam-pages-previous = 上一頁機位
+
+# en: 00fe2af5
+multicam-pages-more = 更多機位
+
+# en: ccafe0a0
+multicam-round-open = 打開機位檢視器
+
+# en: 20d0959c
+multicam-round-close = 關閉機位檢視器

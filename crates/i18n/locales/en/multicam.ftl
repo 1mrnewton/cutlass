@@ -183,3 +183,86 @@ multicam-flatten-tip = Turn the cuts into plain clips, with the sound on its own
 # use its word. See also menu-no-preprocess. "Cut" is a noun: a piece of the clip. There
 # is room.
 multicam-no-preprocess = Pre-process is off for a multi-camera clip: each cut shows its own angle, so one file cannot stand in for them all.
+
+## The angle viewer: a grid of cells beside the picture, one for each angle, to click while the film plays
+
+# In the middle of the empty angle viewer, when the playhead (glossary "playhead") is not
+# on a multi-camera clip (glossary "multi-camera clip"). A command. It wraps; there is
+# room.
+multicam-viewer-empty = Move the playhead onto a multi-camera clip
+# In the middle of the cell of an angle (glossary "angle") that is a sound recorder and
+# has no picture. Two short words: a cell can be small, and words that do not fit are left
+# out.
+multicam-cell-sound-only = Sound only
+# In the middle of a cell whose camera was not recording at this moment. Two short words:
+# a cell can be small, and words that do not fit are left out.
+multicam-cell-no-picture = No picture
+
+## What a screen reader says of a cell of the angle viewer
+
+# What a screen reader calls the cell of a camera. $number is the number on the cell, 1 to
+# 9, which is also the key that shows it; $name is the angle's name, which the user can
+# change, such as Camera 1. "Angle" is the glossary term "angle": use the word of
+# menu-angle.
+multicam-cell = Angle { $number }, { $name }
+# The same as multicam-cell for the angle whose sound the film plays now. "Heard": it is
+# the one being heard.
+multicam-cell-heard = Angle { $number }, { $name }, heard
+# The same as multicam-cell for an angle whose file cannot play. $trouble says in two
+# words what is wrong, such as "file missing".
+multicam-cell-trouble = Angle { $number }, { $name }, { $trouble }
+# The same as multicam-cell-heard for an angle whose file cannot play. $trouble says in
+# two words what is wrong, such as "file missing".
+multicam-cell-heard-trouble = Angle { $number }, { $name }, heard, { $trouble }
+# What a screen reader calls the cell of a sound recorder, an angle with no picture and no
+# number. $name is the angle's name, such as Recorder 1. Use the words of
+# multicam-cell-sound-only.
+multicam-recorder = { $name }, sound only
+# The same as multicam-recorder for the recorder whose sound the film plays now. "Heard":
+# it is the one being heard.
+multicam-recorder-heard = { $name }, sound only, heard
+# The same as multicam-recorder for a recorder whose file cannot play. $trouble says in
+# two words what is wrong, such as "file missing".
+multicam-recorder-trouble = { $name }, sound only, { $trouble }
+# The same as multicam-recorder-heard for a recorder whose file cannot play. $trouble says
+# in two words what is wrong, such as "file missing".
+multicam-recorder-heard-trouble = { $name }, sound only, heard, { $trouble }
+
+## The tip over a cell of the angle viewer
+
+# Tip over the cell of a camera when no keys are set for it. To switch to an angle is to
+# make the film show it from this moment on; to hear it is to make the film play its sound
+# and keep the picture. $name is the angle's name, such as Camera 2; $hold is the name of
+# the key to hold down: Alt, or Option on a Mac. Tips have room.
+multicam-cell-tip = Click to switch to { $name }. Hold { $hold } and click to hear it
+# The same as multicam-cell-tip when keys are set for the angle. $keys is that shortcut,
+# such as 2 or Ctrl+2; $name is the angle's name; $hold is the name of the key to hold
+# down: Alt, or Option on a Mac.
+multicam-cell-tip-keys = Click, or press { $keys }, to switch to { $name }. Hold { $hold } and click to hear it
+# Tip over the cell of a sound recorder, which has no picture to switch to. To hear it is
+# to make the film play its sound. $hold is the name of the key to hold down: Alt, or
+# Option on a Mac; $name is the angle's name, such as Recorder 1.
+multicam-recorder-tip = Hold { $hold } and click to hear { $name }
+
+## The line under the cells that turns the pages, when there are more angles than fit in one grid
+
+# In the middle of the line under the cells: which page of angles is on show. $page is the
+# number of the page shown, from 1; $pages is how many pages there are, 2 or more. It
+# counts pages, not angles. Keep it short: a button stands close on each side.
+multicam-pages = Angles { $page } of { $pages }
+# Tip and screen reader's name of the button "<" at the left of multicam-pages: shows the
+# page of angles before this one.
+multicam-pages-previous = Previous angles
+# Tip and screen reader's name of the button ">" at the right of multicam-pages: shows the
+# next page of angles.
+multicam-pages-more = More angles
+
+## The round button under the picture that opens the angle viewer
+
+# Tip and screen reader's name of a round button under the picture, among those of
+# viewer-play: shows the angle viewer beside the picture. A command. Use the words of
+# menu-angle-viewer.
+multicam-round-open = Open the angle viewer
+# The same button while the angle viewer is open. A command. Use the words of
+# menu-angle-viewer.
+multicam-round-close = Close the angle viewer

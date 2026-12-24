@@ -2,6 +2,7 @@
 //! number and name, a border on the one the program shows and a mark on the
 //! one it sounds like. A press on a cell switches to it.
 
+use cutlass_i18n::t;
 use egui::{
     Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
@@ -52,7 +53,7 @@ pub(super) fn show(shell: &mut Shell, ui: &mut Ui, area: Rect) {
         return;
     }
     let Some(wall) = shell.angle_wall() else {
-        line(ui, area, "Move the playhead onto a multi-camera clip");
+        line(ui, area, t!("multicam-viewer-empty"));
         return;
     };
     let room = if wall.pages > 1 {
@@ -137,9 +138,9 @@ fn picture(ui: &Ui, wall: &AngleWallView, place: usize, cell: &AngleCell, rect: 
     let words = if let Some(trouble) = cell.trouble {
         Some(trouble.short())
     } else if cell.key.is_none() {
-        Some("Sound only")
+        Some(t!("multicam-cell-sound-only"))
     } else if !cell.running {
-        Some("No picture")
+        Some(t!("multicam-cell-no-picture"))
     } else {
         None
     };
@@ -226,17 +227,34 @@ fn mark(ui: &Ui, cell: &AngleCell, rect: Rect, playing: bool, hovered: bool) {
 
 /// What a screen reader says of the cell.
 fn said(cell: &AngleCell) -> String {
-    let mut said = match cell.key {
-        Some(key) => format!("Angle {key}, {}", cell.name),
-        None => format!("{}, sound only", cell.name),
-    };
-    if cell.heard {
-        said.push_str(", heard");
+    let name = cell.name.as_str();
+    let trouble = cell.trouble.map(|trouble| trouble.short().to_lowercase());
+    match (cell.key, cell.heard, trouble) {
+        (Some(key), false, None) => t!("multicam-cell", number = key, name = name),
+        (Some(key), true, None) => t!("multicam-cell-heard", number = key, name = name),
+        (Some(key), false, Some(trouble)) => t!(
+            "multicam-cell-trouble",
+            number = key,
+            name = name,
+            trouble = trouble
+        ),
+        (Some(key), true, Some(trouble)) => t!(
+            "multicam-cell-heard-trouble",
+            number = key,
+            name = name,
+            trouble = trouble
+        ),
+        (None, false, None) => t!("multicam-recorder", name = name),
+        (None, true, None) => t!("multicam-recorder-heard", name = name),
+        (None, false, Some(trouble)) => {
+            t!("multicam-recorder-trouble", name = name, trouble = trouble)
+        }
+        (None, true, Some(trouble)) => t!(
+            "multicam-recorder-heard-trouble",
+            name = name,
+            trouble = trouble
+        ),
     }
-    if let Some(trouble) = cell.trouble {
-        said.push_str(&format!(", {}", trouble.short().to_lowercase()));
-    }
-    said
 }
 
 fn tip(shell: &Shell, cell: &AngleCell) -> String {
@@ -244,26 +262,30 @@ fn tip(shell: &Shell, cell: &AngleCell) -> String {
         return trouble.help(&cell.name);
     }
     let hold = if cfg!(target_os = "macos") {
+        // i18n: not shown: a key's name, the same in every language.
         "Option"
     } else {
+        // i18n: not shown: a key's name, the same in every language.
         "Alt"
     };
+    let name = cell.name.as_str();
     let Some(key) = cell.key else {
-        return format!("Hold {hold} and click to hear {}", cell.name);
+        return t!("multicam-recorder-tip", hold = hold, name = name);
     };
     let keys = cutlass_settings::keys_words(
         shell.settings().keys_for(&format!("angle_{key}")),
         cfg!(target_os = "macos"),
     );
-    let press = if keys.is_empty() {
-        String::new()
+    if keys.is_empty() {
+        t!("multicam-cell-tip", name = name, hold = hold)
     } else {
-        format!(", or press {keys},")
-    };
-    format!(
-        "Click{press} to switch to {}. Hold {hold} and click to hear it",
-        cell.name
-    )
+        t!(
+            "multicam-cell-tip-keys",
+            keys = keys,
+            name = name,
+            hold = hold
+        )
+    }
 }
 
 /// The page on show and the way to the others.
@@ -271,11 +293,14 @@ fn pages(shell: &mut Shell, ui: &mut Ui, wall: &AngleWallView, rect: Rect) {
     ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
-        format!("Angles {} of {}", wall.page + 1, wall.pages),
+        t!("multicam-pages", page = wall.page + 1, pages = wall.pages),
         FontId::proportional(12.0),
         tokens::MUTED,
     );
-    for (step, turn, name) in [(-1.0, "<", "Previous angles"), (1.0, ">", "More angles")] {
+    for (step, turn, name) in [
+        (-1.0, "<", t!("multicam-pages-previous")),
+        (1.0, ">", t!("multicam-pages-more")),
+    ] {
         let next = if step < 0.0 {
             wall.page.checked_sub(1)
         } else {
@@ -324,9 +349,9 @@ fn line(ui: &Ui, area: Rect, words: &str) {
 pub(super) fn button(shell: &mut Shell, ui: &Ui, rect: Rect) {
     let on = shell.angle_viewer_showing();
     let tip = if on {
-        "Close the angle viewer"
+        t!("multicam-round-close")
     } else {
-        "Open the angle viewer"
+        t!("multicam-round-open")
     };
     let response = super::round_button(ui, rect, "angle-viewer", tip, on);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));

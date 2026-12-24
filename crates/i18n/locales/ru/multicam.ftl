@@ -144,3 +144,60 @@ multicam-flatten-tip = Превратить фрагменты в обычные
 
 # en: d5940ccd
 multicam-no-preprocess = Команда «Подготовить» для многокамерного клипа выключена: у каждого фрагмента свой ракурс, и один файл не может заменить их все.
+
+# en: 4e5b45b0
+multicam-viewer-empty = Переместите курсор воспроизведения на многокамерный клип
+
+# en: e46a366d
+multicam-cell-sound-only = Только звук
+
+# en: c61101d3
+multicam-cell-no-picture = Нет видео
+
+# en: 51c5bc7d
+multicam-cell = Ракурс { $number }, { $name }
+
+# en: 634148ff
+multicam-cell-heard = Ракурс { $number }, { $name }, звучит
+
+# en: 7477df03
+multicam-cell-trouble = Ракурс { $number }, { $name }, { $trouble }
+
+# en: a004900d
+multicam-cell-heard-trouble = Ракурс { $number }, { $name }, звучит, { $trouble }
+
+# en: b55115d5
+multicam-recorder = { $name }, только звук
+
+# en: cd49d787
+multicam-recorder-heard = { $name }, только звук, звучит
+
+# en: 61c6932b
+multicam-recorder-trouble = { $name }, только звук, { $trouble }
+
+# en: 49f24de5
+multicam-recorder-heard-trouble = { $name }, только звук, звучит, { $trouble }
+
+# en: adc2d38e
+multicam-cell-tip = Щёлкните, чтобы переключиться на «{ $name }». Щёлкните, удерживая { $hold }, чтобы слышать этот ракурс
+
+# en: ce8cffd7
+multicam-cell-tip-keys = Щёлкните или нажмите { $keys }, чтобы переключиться на «{ $name }». Щёлкните, удерживая { $hold }, чтобы слышать этот ракурс
+
+# en: a6b4576b
+multicam-recorder-tip = Щёлкните, удерживая { $hold }, чтобы слышать «{ $name }»
+
+# en: 739bfeaa
+multicam-pages = Ракурсы: { $page } из { $pages }
+
+# en: e802c6d9
+multicam-pages-previous = Предыдущие ракурсы
+
+# en: 00fe2af5
+multicam-pages-more = Следующие ракурсы
+
+# en: ccafe0a0
+multicam-round-open = Открыть окно ракурсов
+
+# en: 20d0959c
+multicam-round-close = Закрыть окно ракурсов

@@ -146,3 +146,60 @@ multicam-flatten-tip = تحويل القطوع إلى مقاطع عادية، م
 
 # en: d5940ccd
 multicam-no-preprocess = المعالجة المسبقة متوقفة للمقطع المتعدد الكاميرات: فكل قطع يعرض زاويته، ولا يمكن أن ينوب ملف واحد عنها كلها.
+
+# en: 4e5b45b0
+multicam-viewer-empty = انقل رأس التشغيل إلى مقطع متعدد الكاميرات
+
+# en: e46a366d
+multicam-cell-sound-only = صوت فقط
+
+# en: c61101d3
+multicam-cell-no-picture = لا صورة
+
+# en: 51c5bc7d
+multicam-cell = الزاوية { $number }، { $name }
+
+# en: 634148ff
+multicam-cell-heard = الزاوية { $number }، { $name }، مسموعة
+
+# en: 7477df03
+multicam-cell-trouble = الزاوية { $number }، { $name }، { $trouble }
+
+# en: a004900d
+multicam-cell-heard-trouble = الزاوية { $number }، { $name }، مسموعة، { $trouble }
+
+# en: b55115d5
+multicam-recorder = { $name }، صوت فقط
+
+# en: cd49d787
+multicam-recorder-heard = { $name }، صوت فقط، مسموع
+
+# en: 61c6932b
+multicam-recorder-trouble = { $name }، صوت فقط، { $trouble }
+
+# en: 49f24de5
+multicam-recorder-heard-trouble = { $name }، صوت فقط، مسموع، { $trouble }
+
+# en: adc2d38e
+multicam-cell-tip = انقر للتبديل إلى { $name }. اضغط مع الاستمرار على { $hold } وانقر لسماعها
+
+# en: ce8cffd7
+multicam-cell-tip-keys = انقر، أو اضغط { $keys }، للتبديل إلى { $name }. اضغط مع الاستمرار على { $hold } وانقر لسماعها
+
+# en: a6b4576b
+multicam-recorder-tip = اضغط مع الاستمرار على { $hold } وانقر لسماع { $name }
+
+# en: 739bfeaa
+multicam-pages = الزوايا { $page } من { $pages }
+
+# en: e802c6d9
+multicam-pages-previous = الزوايا السابقة
+
+# en: 00fe2af5
+multicam-pages-more = المزيد من الزوايا
+
+# en: ccafe0a0
+multicam-round-open = فتح عارض الزوايا
+
+# en: 20d0959c
+multicam-round-close = إغلاق عارض الزوايا

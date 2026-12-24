@@ -142,3 +142,60 @@ multicam-flatten-tip = Trasforma i tagli in clip normali, con l’audio su una t
 
 # en: d5940ccd
 multicam-no-preprocess = Pre-elabora non è attivo per una clip multicamera: ogni taglio mostra il proprio angolo, quindi un solo file non può sostituirli tutti.
+
+# en: 4e5b45b0
+multicam-viewer-empty = Porta l’indicatore di riproduzione su una clip multicamera
+
+# en: e46a366d
+multicam-cell-sound-only = Solo audio
+
+# en: c61101d3
+multicam-cell-no-picture = Nessuna immagine
+
+# en: 51c5bc7d
+multicam-cell = Angolo { $number }, { $name }
+
+# en: 634148ff
+multicam-cell-heard = Angolo { $number }, { $name }, in ascolto
+
+# en: 7477df03
+multicam-cell-trouble = Angolo { $number }, { $name }, { $trouble }
+
+# en: a004900d
+multicam-cell-heard-trouble = Angolo { $number }, { $name }, in ascolto, { $trouble }
+
+# en: b55115d5
+multicam-recorder = { $name }, solo audio
+
+# en: cd49d787
+multicam-recorder-heard = { $name }, solo audio, in ascolto
+
+# en: 61c6932b
+multicam-recorder-trouble = { $name }, solo audio, { $trouble }
+
+# en: 49f24de5
+multicam-recorder-heard-trouble = { $name }, solo audio, in ascolto, { $trouble }
+
+# en: adc2d38e
+multicam-cell-tip = Fai clic per passare a { $name }. Tieni premuto { $hold } e fai clic per sentirne l’audio
+
+# en: ce8cffd7
+multicam-cell-tip-keys = Fai clic, o premi { $keys }, per passare a { $name }. Tieni premuto { $hold } e fai clic per sentirne l’audio
+
+# en: a6b4576b
+multicam-recorder-tip = Tieni premuto { $hold } e fai clic per sentire { $name }
+
+# en: 739bfeaa
+multicam-pages = Angoli { $page } di { $pages }
+
+# en: e802c6d9
+multicam-pages-previous = Angoli precedenti
+
+# en: 00fe2af5
+multicam-pages-more = Altri angoli
+
+# en: ccafe0a0
+multicam-round-open = Apri il visore angoli
+
+# en: 20d0959c
+multicam-round-close = Chiudi il visore angoli

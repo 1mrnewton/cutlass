@@ -142,3 +142,60 @@ multicam-flatten-tip = Die Schnitte in normale Clips umwandeln, mit dem Ton auf 
 
 # en: d5940ccd
 multicam-no-preprocess = „Vorab rendern“ ist für einen Multikamera-Clip aus: Jeder Schnitt zeigt seinen eigenen Kamerawinkel, daher kann nicht eine Datei für alle stehen.
+
+# en: 4e5b45b0
+multicam-viewer-empty = Bewege den Abspielkopf auf einen Multikamera-Clip
+
+# en: e46a366d
+multicam-cell-sound-only = Nur Ton
+
+# en: c61101d3
+multicam-cell-no-picture = Kein Bild
+
+# en: 51c5bc7d
+multicam-cell = Kamerawinkel { $number }, { $name }
+
+# en: 634148ff
+multicam-cell-heard = Kamerawinkel { $number }, { $name }, zu hören
+
+# en: 7477df03
+multicam-cell-trouble = Kamerawinkel { $number }, { $name }, { $trouble }
+
+# en: a004900d
+multicam-cell-heard-trouble = Kamerawinkel { $number }, { $name }, zu hören, { $trouble }
+
+# en: b55115d5
+multicam-recorder = { $name }, nur Ton
+
+# en: cd49d787
+multicam-recorder-heard = { $name }, nur Ton, zu hören
+
+# en: 61c6932b
+multicam-recorder-trouble = { $name }, nur Ton, { $trouble }
+
+# en: 49f24de5
+multicam-recorder-heard-trouble = { $name }, nur Ton, zu hören, { $trouble }
+
+# en: adc2d38e
+multicam-cell-tip = Klicke, um zu { $name } zu wechseln. Halte { $hold } gedrückt und klicke, um nur den Ton zu hören
+
+# en: ce8cffd7
+multicam-cell-tip-keys = Klicke oder drücke { $keys }, um zu { $name } zu wechseln. Halte { $hold } gedrückt und klicke, um nur den Ton zu hören
+
+# en: a6b4576b
+multicam-recorder-tip = Halte { $hold } gedrückt und klicke, um { $name } zu hören
+
+# en: 739bfeaa
+multicam-pages = Seite { $page } von { $pages }
+
+# en: e802c6d9
+multicam-pages-previous = Vorherige Kamerawinkel
+
+# en: 00fe2af5
+multicam-pages-more = Weitere Kamerawinkel
+
+# en: ccafe0a0
+multicam-round-open = Winkelansicht öffnen
+
+# en: 20d0959c
+multicam-round-close = Winkelansicht schließen

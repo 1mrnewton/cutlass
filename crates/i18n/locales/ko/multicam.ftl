@@ -141,3 +141,60 @@ multicam-flatten-tip = 컷을 일반 클립으로 바꾸고 오디오는 별도�
 
 # en: d5940ccd
 multicam-no-preprocess = 멀티캠 클립에서는 미리 처리가 꺼져 있습니다. 컷마다 앵글이 달라 파일 하나로 모두를 대신할 수 없습니다.
+
+# en: 4e5b45b0
+multicam-viewer-empty = 재생 헤드를 멀티캠 클립 위로 옮기십시오
+
+# en: e46a366d
+multicam-cell-sound-only = 오디오만
+
+# en: c61101d3
+multicam-cell-no-picture = 화면 없음
+
+# en: 51c5bc7d
+multicam-cell = 앵글 { $number }, { $name }
+
+# en: 634148ff
+multicam-cell-heard = 앵글 { $number }, { $name }, 오디오 재생 중
+
+# en: 7477df03
+multicam-cell-trouble = 앵글 { $number }, { $name }, { $trouble }
+
+# en: a004900d
+multicam-cell-heard-trouble = 앵글 { $number }, { $name }, 오디오 재생 중, { $trouble }
+
+# en: b55115d5
+multicam-recorder = { $name }, 오디오만
+
+# en: cd49d787
+multicam-recorder-heard = { $name }, 오디오만, 오디오 재생 중
+
+# en: 61c6932b
+multicam-recorder-trouble = { $name }, 오디오만, { $trouble }
+
+# en: 49f24de5
+multicam-recorder-heard-trouble = { $name }, 오디오만, 오디오 재생 중, { $trouble }
+
+# en: adc2d38e
+multicam-cell-tip = 클릭하여 ‘{ $name }’ 앵글로 전환, { $hold } 키를 누른 채 클릭하여 오디오 듣기
+
+# en: ce8cffd7
+multicam-cell-tip-keys = 클릭하거나 { $keys } 키를 눌러 ‘{ $name }’ 앵글로 전환, { $hold } 키를 누른 채 클릭하여 오디오 듣기
+
+# en: a6b4576b
+multicam-recorder-tip = { $hold } 키를 누른 채 클릭하여 ‘{ $name }’의 오디오 듣기
+
+# en: 739bfeaa
+multicam-pages = 앵글 { $page }/{ $pages }
+
+# en: e802c6d9
+multicam-pages-previous = 이전 앵글
+
+# en: 00fe2af5
+multicam-pages-more = 다음 앵글
+
+# en: ccafe0a0
+multicam-round-open = 앵글 뷰어 열기
+
+# en: 20d0959c
+multicam-round-close = 앵글 뷰어 닫기

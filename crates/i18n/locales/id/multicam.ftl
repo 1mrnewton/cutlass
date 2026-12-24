@@ -141,3 +141,60 @@ multicam-flatten-tip = Ubah potongan-potongan menjadi klip biasa, dengan suara d
 
 # en: d5940ccd
 multicam-no-preprocess = Praproses nonaktif untuk klip multikamera: setiap potongan menampilkan sudutnya sendiri, jadi satu file tidak dapat mewakili semuanya.
+
+# en: 4e5b45b0
+multicam-viewer-empty = Pindahkan playhead ke klip multikamera
+
+# en: e46a366d
+multicam-cell-sound-only = Hanya suara
+
+# en: c61101d3
+multicam-cell-no-picture = Tanpa gambar
+
+# en: 51c5bc7d
+multicam-cell = Sudut { $number }, { $name }
+
+# en: 634148ff
+multicam-cell-heard = Sudut { $number }, { $name }, terdengar
+
+# en: 7477df03
+multicam-cell-trouble = Sudut { $number }, { $name }, { $trouble }
+
+# en: a004900d
+multicam-cell-heard-trouble = Sudut { $number }, { $name }, terdengar, { $trouble }
+
+# en: b55115d5
+multicam-recorder = { $name }, hanya suara
+
+# en: cd49d787
+multicam-recorder-heard = { $name }, hanya suara, terdengar
+
+# en: 61c6932b
+multicam-recorder-trouble = { $name }, hanya suara, { $trouble }
+
+# en: 49f24de5
+multicam-recorder-heard-trouble = { $name }, hanya suara, terdengar, { $trouble }
+
+# en: adc2d38e
+multicam-cell-tip = Klik untuk beralih ke { $name }. Tahan { $hold } dan klik untuk mendengarkannya
+
+# en: ce8cffd7
+multicam-cell-tip-keys = Klik, atau tekan { $keys }, untuk beralih ke { $name }. Tahan { $hold } dan klik untuk mendengarkannya
+
+# en: a6b4576b
+multicam-recorder-tip = Tahan { $hold } dan klik untuk mendengarkan { $name }
+
+# en: 739bfeaa
+multicam-pages = Hal. { $page } dari { $pages }
+
+# en: e802c6d9
+multicam-pages-previous = Sudut sebelumnya
+
+# en: 00fe2af5
+multicam-pages-more = Sudut lainnya
+
+# en: ccafe0a0
+multicam-round-open = Buka penampil sudut
+
+# en: 20d0959c
+multicam-round-close = Tutup penampil sudut

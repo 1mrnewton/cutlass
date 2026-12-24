@@ -141,3 +141,60 @@ multicam-flatten-tip = 将各分段转为普通片段，声音放在单独的轨
 
 # en: d5940ccd
 multicam-no-preprocess = 多机位片段的“预处理”已关闭：每个分段显示各自的机位，一个文件无法代替它们全部。
+
+# en: 4e5b45b0
+multicam-viewer-empty = 请将播放头移到多机位片段上
+
+# en: e46a366d
+multicam-cell-sound-only = 仅声音
+
+# en: c61101d3
+multicam-cell-no-picture = 无画面
+
+# en: 51c5bc7d
+multicam-cell = 机位 { $number }，{ $name }
+
+# en: 634148ff
+multicam-cell-heard = 机位 { $number }，{ $name }，正在收听
+
+# en: 7477df03
+multicam-cell-trouble = 机位 { $number }，{ $name }，{ $trouble }
+
+# en: a004900d
+multicam-cell-heard-trouble = 机位 { $number }，{ $name }，正在收听，{ $trouble }
+
+# en: b55115d5
+multicam-recorder = { $name }，仅声音
+
+# en: cd49d787
+multicam-recorder-heard = { $name }，仅声音，正在收听
+
+# en: 61c6932b
+multicam-recorder-trouble = { $name }，仅声音，{ $trouble }
+
+# en: 49f24de5
+multicam-recorder-heard-trouble = { $name }，仅声音，正在收听，{ $trouble }
+
+# en: adc2d38e
+multicam-cell-tip = 点按可切换到 { $name }。按住 { $hold } 点按可收听它的声音
+
+# en: ce8cffd7
+multicam-cell-tip-keys = 点按或按 { $keys } 可切换到 { $name }。按住 { $hold } 点按可收听它的声音
+
+# en: a6b4576b
+multicam-recorder-tip = 按住 { $hold } 点按可收听 { $name }
+
+# en: 739bfeaa
+multicam-pages = 机位 { $page }/{ $pages }
+
+# en: e802c6d9
+multicam-pages-previous = 上一页机位
+
+# en: 00fe2af5
+multicam-pages-more = 更多机位
+
+# en: ccafe0a0
+multicam-round-open = 打开机位查看器
+
+# en: 20d0959c
+multicam-round-close = 关闭机位查看器

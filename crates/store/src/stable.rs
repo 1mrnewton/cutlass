@@ -10,9 +10,12 @@
 //! (`enhance.rs`), so the project keeps its paths when it is duplicated or
 //! its folder moves: an iPhone moves an app's folder when the app is
 //! updated. Files named by the whole path, as they were before, are still
-//! read. A file that no longer matches (the source changed, or two keys
-//! share a name) reads as missing, so the clip is measured again. So does
-//! a file that is not one this build wrote.
+//! read. Such a file's name no longer finds it once its project has moved
+//! or been copied, but the file says where its source was, which ends in
+//! the source's place in the project: it is found by that, and given the
+//! name it is found by from then on. A file that no longer matches (the
+//! source changed, or two keys share a name) reads as missing, so the clip
+//! is measured again. So does a file that is not one this build wrote.
 
 use std::fs::{self, File};
 use std::io::Read;
@@ -24,7 +27,7 @@ use cutlass_motion::{Move, Path as CameraPath};
 use serde::{Deserialize, Serialize};
 
 use crate::StoreError;
-use crate::enhance::source_stems;
+use crate::enhance::{path_inside, source_stems};
 use crate::folder::{RESOURCES_DIR, io_error, stay_inside, write_bytes};
 
 const STABLE_DIR: &str = "video_stable";
@@ -37,6 +40,13 @@ const MAX_BYTES: u64 = 96 * 1024 * 1024;
 
 /// The most frames a kept path may hold.
 const MAX_MOVES: usize = 1_000_000;
+
+/// How much of a file is read for what it says it holds, which comes before
+/// its moves: room for the longest path a system gives a file.
+const HEAD_BYTES: u64 = 16 * 1024;
+
+/// The most files looked through for a path its name no longer finds.
+const MAX_LOOKED: usize = 1024;
 
 /// What was measured: a stretch of one source file at a frame rate.
 #[derive(Clone, Debug, PartialEq)]
@@ -76,6 +86,13 @@ struct Stored {
     moves: Vec<[f64; 5]>,
 }
 
+/// The start of a [`Stored`] file: what it says it holds, before its moves.
+#[derive(Deserialize)]
+struct Head {
+    version: u32,
+    identity: Identity,
+}
+
 impl StableKey {
     /// The source as it is on disk now, and what this key measures of it.
     fn identity(&self) -> Result<Identity, StoreError> {
@@ -112,16 +129,102 @@ impl StableKey {
     }
 
     /// Whether a file that says it holds `kept` holds what this key
-    /// measures of its source, which is `now` on disk. A file kept before
-    /// also says where its source was, which must be where this key's is.
-    fn fits(&self, now: &Identity, kept: &Identity) -> bool {
-        let place = kept.source.is_empty() || kept.source == self.source.to_string_lossy();
-        let rest = Identity {
-            source: String::new(),
-            ..kept.clone()
-        };
-        place && rest == *now
+    /// measures of its source, which is `now` on disk, in the project at
+    /// `project`. A file kept before also says where its source was: where
+    /// this key's is, or at the same place in the project when the project
+    /// has moved or been copied since ([`ends_in`]).
+    fn fits(&self, project: &Path, now: &Identity, kept: &Identity) -> bool {
+        same_but_place(now, kept)
+            && (kept.source.is_empty()
+                || kept.source == self.source.to_string_lossy()
+                || path_inside(project, &self.source)
+                    .is_some_and(|inside| ends_in(&kept.source, &inside)))
     }
+
+    /// Find this key's path in the project at `project` where no name of
+    /// `files` does: in a file kept before paths were named by the source's
+    /// place in the project, when the project's folder has moved or the
+    /// project was copied since. Its name was made from where the project
+    /// was then, which nothing says now, so each file's start is read for
+    /// what it holds. The file is given the first of `files`, the name it
+    /// is found by from then on, and returned; one that cannot be renamed
+    /// is returned as it is. `now` is the source on disk.
+    fn adopt(&self, project: &Path, files: &[PathBuf], now: &Identity) -> Option<PathBuf> {
+        let inside = path_inside(project, &self.source)?;
+        let named = files.first()?;
+        let folder = project.join(RESOURCES_DIR).join(STABLE_DIR);
+        stay_inside(project, &folder).ok()?;
+        let kept = fs::read_dir(&folder)
+            .ok()?
+            .take(MAX_LOOKED)
+            .flatten()
+            // Never through a link, which could lead out of the project.
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .map(|entry| entry.path())
+            .filter(|file| file.extension().is_some_and(|extension| extension == "json"))
+            .find(|file| {
+                head_of(file).is_some_and(|head| {
+                    head.version == VERSION
+                        && same_but_place(now, &head.identity)
+                        && ends_in(&head.identity.source, &inside)
+                })
+            })?;
+        Some(if fs::rename(&kept, named).is_ok() {
+            named.clone()
+        } else {
+            kept
+        })
+    }
+}
+
+/// Whether `kept` is `now` but for where the source was.
+fn same_but_place(now: &Identity, kept: &Identity) -> bool {
+    let rest = Identity {
+        source: String::new(),
+        ..kept.clone()
+    };
+    rest == *now
+}
+
+/// Whether `was`, where a file kept before says its source was, ends in
+/// `inside`, a source's path from its project's folder: the same file of
+/// the project, wherever the project's folder was then. Either slash parts
+/// the folders, as a file kept on Windows has the other one.
+fn ends_in(was: &str, inside: &str) -> bool {
+    let slashed = |path: &str| path.replace('\\', "/");
+    !inside.is_empty() && slashed(was).ends_with(&format!("/{}", slashed(inside)))
+}
+
+/// What the file at `file` says it holds, from its start alone: its moves,
+/// which may be many, come after and are not read. `None` for a file that
+/// does not start as a kept path does.
+fn head_of(file: &Path) -> Option<Head> {
+    let mut bytes = Vec::new();
+    File::open(file)
+        .ok()?
+        .take(HEAD_BYTES)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    // What it holds is the first thing closed outside quoted words. With
+    // the file closed after it, that much is read as the whole file is.
+    let (mut quoted, mut escaped) = (false, false);
+    let end = bytes.iter().position(|&byte| {
+        if !quoted {
+            quoted = byte == b'"';
+            return byte == b'}';
+        }
+        if escaped {
+            escaped = false;
+        } else if byte == b'\\' {
+            escaped = true;
+        } else if byte == b'"' {
+            quoted = false;
+        }
+        false
+    })?;
+    bytes.truncate(end + 1);
+    bytes.push(b'}');
+    serde_json::from_slice(&bytes).ok()
 }
 
 /// Keep `path`, measured as `key` says, in the project at `project`. A
@@ -166,28 +269,52 @@ pub fn save_camera_path(
     write_bytes(&project, &file, &bytes)
 }
 
-/// Whether the project at `project` keeps a file for `key`, unread: enough
-/// for a look after every edit, where reading a long clip's path is not.
+/// Whether the project at `project` keeps a file for `key`, its moves
+/// unread: enough for a look after every edit, where reading a long clip's
+/// path is not. A file kept before under a name that no longer finds it is
+/// found by its start and renamed, as [`load_camera_path`] does.
 #[must_use]
 pub fn has_camera_path(project: &Path, key: &StableKey) -> bool {
-    project
-        .canonicalize()
-        .ok()
-        .and_then(|project| key.files(&project).ok())
-        .is_some_and(|files| files.iter().any(|file| file.is_file()))
+    let Ok(project) = project.canonicalize() else {
+        return false;
+    };
+    let Ok(files) = key.files(&project) else {
+        return false;
+    };
+    let named = || files.iter().any(|file| file.is_file());
+    named()
+        || key
+            .identity()
+            .is_ok_and(|identity| key.adopt(&project, &files, &identity).is_some())
+        // Another look may have renamed the file in between.
+        || named()
 }
 
 /// The path kept for `key` in the project at `project`, or `None` when
 /// there is none, the source changed since, or the file is not one this
 /// build reads.
+///
+/// A path kept before paths were named by the source's place in the
+/// project is not found by its name once the project's folder has moved or
+/// the project was copied. It is found then by what the file says of its
+/// source, and given the name it is found by from then on.
 #[must_use]
 pub fn load_camera_path(project: &Path, key: &StableKey) -> Option<CameraPath> {
     let identity = key.identity().ok()?;
     let project = project.canonicalize().ok()?;
-    key.files(&project)
-        .ok()?
-        .iter()
-        .find_map(|file| load_from(&project, file, key, &identity))
+    let files = key.files(&project).ok()?;
+    let named = || {
+        files
+            .iter()
+            .find_map(|file| load_from(&project, file, key, &identity))
+    };
+    named()
+        .or_else(|| {
+            let kept = key.adopt(&project, &files, &identity)?;
+            load_from(&project, &kept, key, &identity)
+        })
+        // Another look may have renamed the file in between.
+        .or_else(named)
 }
 
 /// Copy the camera paths of the project or template at `from` into the
@@ -218,7 +345,7 @@ fn load_from(
     }
     let stored: Stored = serde_json::from_slice(&bytes).ok()?;
     if stored.version != VERSION
-        || !key.fits(identity, &stored.identity)
+        || !key.fits(project, identity, &stored.identity)
         || stored.width == 0
         || stored.height == 0
         || stored.moves.len() > MAX_MOVES

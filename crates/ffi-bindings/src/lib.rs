@@ -4982,23 +4982,12 @@ mod tests {
     }
 
     #[test]
-    fn launching_clears_a_copy_the_app_was_ended_in_the_middle_of() {
-        let temp = Temp::new();
-        let projects = PathBuf::from(temp.root()).join("Projects");
-        let left = projects.join(".copying/1");
-        std::fs::create_dir_all(left.join("project/Resources")).unwrap();
-        std::fs::write(left.join(".locked"), b"{\"open\":true}").unwrap();
-        super::start(temp.root()).unwrap();
-        let begun = std::time::Instant::now();
-        while left.exists() && begun.elapsed() < std::time::Duration::from_secs(20) {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert!(!left.exists());
-    }
-
-    #[test]
     fn start_lays_out_the_root_and_writes_the_log_there() {
         let temp = Temp::new();
+        // A copy of a project that the app was ended in the middle of.
+        let left = temp.0.join("Cutlass/Projects/.copying/1");
+        std::fs::create_dir_all(left.join("project/Resources")).unwrap();
+        std::fs::write(left.join(".locked"), b"{\"open\":true}").unwrap();
         start(temp.root()).unwrap();
         for folder in [
             "Projects",
@@ -5011,6 +5000,11 @@ mod tests {
             assert!(temp.0.join("Cutlass").join(folder).is_dir(), "{folder}");
         }
         assert!(temp.0.join("Cutlass/Logs/cutlass.log").is_file());
+        let begun = std::time::Instant::now();
+        while left.exists() && begun.elapsed() < std::time::Duration::from_secs(20) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!left.exists(), "the stopped copy still takes the space");
         start(temp.root()).unwrap();
     }
 

@@ -379,7 +379,7 @@ fn attempt<T: Transport>(
                         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
                     }
                     let file = File::create(&job.destination)
-                        .map_err(|error| format!("{}: {error}", job.destination.display()))?;
+                        .map_err(|error| shared.unwritten(&job.destination, &error))?;
                     file.set_len(length)
                         .map_err(|error| shared.unwritten(&job.destination, &error))?;
                     map.save(&map_path)
@@ -503,7 +503,7 @@ fn whole<T: Transport>(transport: &T, job: &Job, shared: &Shared) -> Result<bool
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
     let mut file = File::create(&job.destination)
-        .map_err(|error| format!("{}: {error}", job.destination.display()))?;
+        .map_err(|error| shared.unwritten(&job.destination, &error))?;
     shared.written.store(0, Ordering::SeqCst);
     let mut failed = None;
     transport.get(&job.url, None, &mut |chunk| {

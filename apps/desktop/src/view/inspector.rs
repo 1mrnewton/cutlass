@@ -2948,7 +2948,10 @@ fn caption_paragraphs(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState
             .fields
             .entry(format!("paragraph {index}"))
             .or_default();
-        let response = ui::Field::new(text).show(ui).response;
+        let response = ui::Field::new(text)
+            .name(format!("Paragraph {}", index + 1))
+            .show(ui)
+            .response;
         if super::commits(ui, &response) && *text != paragraph.text {
             edited = Some((index, text.clone()));
         } else if !response.has_focus() {
@@ -3018,7 +3021,11 @@ fn caption_words(
                         "Start a new line here"
                     })
                     .clicked();
-                let response = ui::Field::new(text).show(ui).response;
+                #[allow(clippy::cast_precision_loss)]
+                let response = ui::Field::new(text)
+                    .name(format!("Word at {:.2} s", start as f64 / 1000.0))
+                    .show(ui)
+                    .response;
                 if super::commits(ui, &response) && text != word {
                     edited = Some(text.clone());
                 }

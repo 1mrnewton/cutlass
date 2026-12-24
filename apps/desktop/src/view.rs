@@ -4428,6 +4428,7 @@ fn folder_name_field(
         Vec2::new(rect.width(), CARD_LABEL - 2.0),
     );
     let field = ui::Field::new(&mut *typed)
+        .name("Folder name")
         .text_size(12.0)
         .focus()
         .show_in(ui, label);
@@ -8961,6 +8962,7 @@ fn lane_head(
         && track_id == &lane.track_id
     {
         let field = ui::Field::new(&mut *typed)
+            .name("Track name")
             .text_size(12.0)
             .focus()
             .show_in(ui, label);

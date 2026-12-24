@@ -167,37 +167,133 @@ fn every_control_in_the_inspector_has_a_name() {
     ];
     for (clip, pick) in cards {
         pick(&mut window.state_mut().0);
-        window.run_steps(2);
-        let shell = &window.state().0;
-        let tabs = shell
-            .panel()
-            .map_or(1, |panel| inspector::tab_labels(panel).len());
-        for tab in 0..tabs {
-            for page in 0..4 {
-                let inspector = &mut window.state_mut().1.inspector;
-                (inspector.tab, inspector.page) = (tab, page);
+        walk_inspector(&mut window, clip, &mut bad);
+    }
+    assert_named(&mut bad);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Walk every tab and page of the inspector for the selected clip, its
+/// folds opened, and note the controls with no name.
+fn walk_inspector(window: &mut Window<'_>, clip: &str, bad: &mut Vec<String>) {
+    window.run_steps(2);
+    let shell = &window.state().0;
+    let tabs = shell
+        .panel()
+        .map_or(1, |panel| inspector::tab_labels(panel).len());
+    for tab in 0..tabs {
+        for page in 0..4 {
+            let inspector = &mut window.state_mut().1.inspector;
+            (inspector.tab, inspector.page) = (tab, page);
+            window.run_steps(2);
+            // Unfold what is folded, by the names of the folds.
+            for _ in 0..30 {
+                let Some(fold) = window
+                    .query_all(by().predicate(|node| {
+                        node.label().is_some_and(|name| name.starts_with("Show "))
+                            && node.data().supports_action(Action::Click)
+                            && node
+                                .bounding_box()
+                                .is_some_and(|at| at.x0 > 1000.0 && at.width() < 14.0)
+                    }))
+                    .next()
+                else {
+                    break;
+                };
+                fold.click_accesskit();
                 window.run_steps(2);
-                // Unfold what is folded, by the names of the folds.
-                for _ in 0..30 {
-                    let Some(fold) = window
-                        .query_all(by().predicate(|node| {
-                            node.label().is_some_and(|name| name.starts_with("Show "))
-                                && node.data().supports_action(Action::Click)
-                                && node
-                                    .bounding_box()
-                                    .is_some_and(|at| at.x0 > 1000.0 && at.width() < 14.0)
-                        }))
-                        .next()
-                    else {
-                        break;
-                    };
-                    fold.click_accesskit();
-                    window.run_steps(2);
-                }
-                unnamed(&mut window, &format!("{clip} {tab} {page}"), &mut bad);
             }
+            unnamed(window, &format!("{clip} {tab} {page}"), bad);
         }
     }
+}
+
+/// The text boxes shown, by name.
+fn text_boxes(window: &Window<'_>) -> Vec<String> {
+    window
+        .query_all(by().predicate(|node| {
+            matches!(
+                node.role(),
+                egui::accesskit::Role::TextInput | egui::accesskit::Role::MultilineTextInput
+            )
+        }))
+        .map(|node| node.accesskit_node().label().unwrap_or_default())
+        .collect()
+}
+
+#[test]
+fn every_text_box_of_a_caption_and_of_a_rename_has_a_name() {
+    let (mut window, root) = window("typing");
+    let mut bad = Vec::new();
+
+    // A caption read from a file: one box per paragraph and, under Words,
+    // one per word.
+    let file = root.join("said.srt");
+    std::fs::write(&file, "1\n00:00:00,500 --> 00:00:02,000\nHello there\n").unwrap();
+    let (shell, _) = window.state_mut();
+    shell.import_captions(&file).unwrap();
+    let caption = shell
+        .draft()
+        .and_then(|draft| {
+            draft
+                .tracks
+                .iter()
+                .filter(|track| track.kind == TrackType::Text)
+                .flat_map(|track| &track.segments)
+                .next()
+                .map(|segment| segment.id.clone())
+        })
+        .expect("the caption");
+    shell.select(Some(caption));
+    walk_inspector(&mut window, "caption", &mut bad);
+    // Its Text tab, after the list of captions.
+    let inspector = &mut window.state_mut().1.inspector;
+    (inspector.tab, inspector.page) = (1, 0);
+    window.run_steps(2);
+    assert!(
+        text_boxes(&window).contains(&"Paragraph 1".to_owned()),
+        "{:?}",
+        text_boxes(&window)
+    );
+    window
+        .query_all(by().predicate(|node| {
+            node.label().is_some_and(|name| name == "Words")
+                && node.data().supports_action(Action::Click)
+        }))
+        .next()
+        .expect("the Words fold")
+        .click_accesskit();
+    unnamed(&mut window, "caption words", &mut bad);
+    let words = text_boxes(&window)
+        .iter()
+        .filter(|name| name.starts_with("Word at "))
+        .count();
+    assert_eq!(words, 2, "{:?}", text_boxes(&window));
+
+    // A track's name as it is typed over.
+    let (shell, view) = window.state_mut();
+    shell.select(None);
+    let track = shell.lanes()[0].track_id.clone();
+    view.renaming = Some((track, "Shots".to_owned()));
+    unnamed(&mut window, "track name", &mut bad);
+    assert!(
+        text_boxes(&window).contains(&"Track name".to_owned()),
+        "{:?}",
+        text_boxes(&window)
+    );
+
+    // A media folder's name as it is typed over.
+    let (shell, view) = window.state_mut();
+    view.renaming = None;
+    view.library_shelf = Shelf::Media;
+    let folder = shell.new_library_folder("", &[]).unwrap();
+    view.library_renaming = Some((folder, "Takes".to_owned()));
+    unnamed(&mut window, "folder name", &mut bad);
+    assert!(
+        text_boxes(&window).contains(&"Folder name".to_owned()),
+        "{:?}",
+        text_boxes(&window)
+    );
     assert_named(&mut bad);
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -329,3 +329,92 @@ fn many_lost_files_name_the_first_few_and_count_the_rest() {
     );
     let _ = std::fs::remove_dir_all(&temp);
 }
+
+/// A WAV of the whole project's sound.
+fn wav(root: &Path, name: &str) -> ExportRequest {
+    ExportRequest {
+        path: root.join(name),
+        picture: false,
+        sound: true,
+        audio: crate::shell::SoundFormat {
+            codec: cutlass_codec::CodecId::Pcm,
+            ..crate::shell::SoundFormat::default()
+        },
+        span: ExportSpan::Whole,
+        ..ExportRequest::default()
+    }
+}
+
+/// A third of a second of a 16-bit mono wave at 48 kHz, every sample 8000.
+fn write_song(path: &Path) {
+    let payload: Vec<u8> = std::iter::repeat_n(8_000_i16.to_le_bytes(), 14_400)
+        .flatten()
+        .collect();
+    let data = u32::try_from(payload.len()).unwrap();
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16_u32.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes());
+    bytes.extend_from_slice(&48_000_u32.to_le_bytes());
+    bytes.extend_from_slice(&96_000_u32.to_le_bytes());
+    bytes.extend_from_slice(&2_u16.to_le_bytes());
+    bytes.extend_from_slice(&16_u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data.to_le_bytes());
+    bytes.extend_from_slice(&payload);
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// A song whose file is there and is no sound, or may not be opened, was
+/// written as silence and the export said "Exported": the file being
+/// there, nothing named it. The export fails now and says which clip and
+/// which file, and writes no file.
+#[test]
+fn a_sound_export_of_a_song_that_cannot_be_read_fails_and_names_it() {
+    // The song's file is written once the project is open.
+    let (mut shell, temp) = open_grouped_with("media-unread", lost_song);
+    write_song(&temp.join("song.wav"));
+    let request = wav(&temp, "good.wav");
+    shell.export(request.clone()).unwrap();
+    land_job(&mut shell);
+    assert_eq!(shell.notice(), "Exported good.wav");
+    assert!(request.path.is_file());
+
+    std::fs::write(temp.join("song.wav"), [0x5a_u8; 1_000]).unwrap();
+    let request = wav(&temp, "junk.wav");
+    shell.export(request.clone()).unwrap();
+    land_job(&mut shell);
+    let notice = shell.notice().to_owned();
+    assert!(
+        notice.contains("song could not read the sound of"),
+        "{notice}"
+    );
+    assert!(notice.contains("song.wav"), "{notice}");
+    assert!(!request.path.exists(), "no silent file is left");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        write_song(&temp.join("song.wav"));
+        let locked = std::fs::Permissions::from_mode(0o000);
+        std::fs::set_permissions(temp.join("song.wav"), locked).unwrap();
+        // Whoever may read any file, as root may, has nothing locked.
+        if std::fs::File::open(temp.join("song.wav")).is_err() {
+            let request = wav(&temp, "locked.wav");
+            shell.export(request.clone()).unwrap();
+            land_job(&mut shell);
+            let notice = shell.notice().to_owned();
+            assert!(
+                notice.contains("song could not read the sound of"),
+                "{notice}"
+            );
+            assert!(!request.path.exists(), "no silent file is left");
+        }
+        let open = std::fs::Permissions::from_mode(0o600);
+        let _ = std::fs::set_permissions(temp.join("song.wav"), open);
+    }
+    let _ = std::fs::remove_dir_all(&temp);
+}

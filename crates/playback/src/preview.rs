@@ -348,19 +348,22 @@ pub(crate) mod tests {
         let played = {
             let mut heard = cutlass_eval::Heard::new();
             let mut left = Vec::new();
-            for buffer in 0..50 {
+            // Buffers of a thousand frames, which the tone's turns do not
+            // fit a whole number of times: a stretch started again at a
+            // buffer would not fall back in step with the one before.
+            for buffer in 0..48 {
                 let bytes = window_bytes(
                     PreviewMix {
                         draft: &outer,
                         revision: 1,
-                        time: Micros(buffer * 20_000),
-                        frames: 960,
+                        time: Micros(buffer * 1_000 * 1_000_000 / 48_000),
+                        frames: 1_000,
                         readers: &readers,
                         heard: &mut heard,
                         root: None,
                         mastering: crate::PlayMastering::NONE,
                     },
-                    960,
+                    1_000,
                 );
                 left.extend(samples(&bytes).chunks(2).map(|frame| frame[0]));
             }

@@ -393,7 +393,7 @@ fn a_light_that_is_the_same_all_round_says_so_in_place_of_its_dials() {
         }
         let labels = labels(&harness);
         let even = light.id == "flat";
-        assert_eq!(has(&labels, EVEN), even, "{}", light.name);
+        assert_eq!(has(&labels, t!("model-light-even")), even, "{}", light.name);
         for dial in ["Light angle", "Light height"] {
             assert_eq!(has(&labels, dial), !even, "{dial} under {}", light.name);
         }

@@ -560,19 +560,24 @@ impl OpenClips {
     /// relative path stays inside the project folder. A file past
     /// [`cutlass_lottie::limits::MAX_BYTES`], unreadable or not an animation
     /// is `None`.
+    /// Where the file `stored` names is: an absolute path as it is, and a
+    /// relative one inside the project, as a clip's media is found. `None`
+    /// for a relative path that leaves the project.
+    fn own_file(&self, stored: &str) -> Option<std::path::PathBuf> {
+        if Path::new(stored).is_absolute() {
+            return Some(std::path::PathBuf::from(stored));
+        }
+        match &self.root {
+            Some(root) => cutlass_engine::media_in_project(root, stored),
+            None => Some(std::path::PathBuf::from(stored)),
+        }
+    }
+
     pub(crate) fn lottie(&mut self, stored: &str) -> Option<Arc<cutlass_lottie::Animation>> {
         if let Some(known) = self.lotties.get(stored) {
             return known.clone();
         }
-        let path = if Path::new(stored).is_absolute() {
-            Some(std::path::PathBuf::from(stored))
-        } else {
-            match &self.root {
-                Some(root) => cutlass_engine::media_in_project(root, stored),
-                None => Some(std::path::PathBuf::from(stored)),
-            }
-        };
-        let read = path.and_then(|path| {
+        let read = self.own_file(stored).and_then(|path| {
             let size = std::fs::metadata(&path).ok()?.len();
             if size > cutlass_lottie::limits::MAX_BYTES as u64 {
                 return None;
@@ -1843,7 +1848,9 @@ fn canvas_image(
     let decoded = if let Some(cached) = clips.images.get(path) {
         cached.clone()
     } else {
-        let decoded = decode_canvas_image(media, path)?;
+        // A template carries its background beside its media, named from
+        // the project's folder as they are.
+        let decoded = decode_canvas_image(media, &clips.own_file(path)?)?;
         clips.images.insert(path.to_owned(), decoded.clone());
         decoded
     };
@@ -1887,8 +1894,8 @@ fn canvas_pattern(
     Some(drawn)
 }
 
-fn decode_canvas_image(media: &ReaderFactory, path: &str) -> Option<CpuBytes> {
-    let mut opened = media.open(Path::new(path)).ok()?;
+fn decode_canvas_image(media: &ReaderFactory, path: &Path) -> Option<CpuBytes> {
+    let mut opened = media.open(path).ok()?;
     let display = opened.info().display;
     let held = opened.decode_at(Micros(0), &TimeRange::new(0, 1)).ok()?;
     let Picture::Cpu(bytes) = decoded_picture(&held.frame).ok()? else {

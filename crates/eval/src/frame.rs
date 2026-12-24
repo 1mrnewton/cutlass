@@ -3264,6 +3264,65 @@ mod tests {
         assert_eq!(row(&cpu, 16, 0), row(covered.rgba(), 16, 0));
     }
 
+    /// A template carries its background picture in its own folder and
+    /// names it from there, as it names its videos.
+    #[test]
+    fn a_background_picture_named_from_the_project_folder_is_drawn() {
+        let fixture =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../engine/fixtures/pattern.png");
+        let picture = still_frame(&fixture, 16, 16, Crop::default(), "free");
+        let covered =
+            crate::canvas::cover(&CpuBytes::new(16, 16, picture).expect("picture"), 16, 18)
+                .expect("cover");
+        let root = std::env::temp_dir().join(format!("cutlass-eval-wall-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project = root.join("project");
+        std::fs::create_dir_all(project.join("Resources")).expect("folder");
+        std::fs::copy(&fixture, project.join("Resources/wall.png")).expect("copy");
+        std::fs::copy(&fixture, root.join("outside.png")).expect("copy");
+        let draw = |image: &str, folder: Option<&Path>| {
+            let mut draft = Draft::empty("draft");
+            draft.canvas_config.width = 16;
+            draft.canvas_config.height = 18;
+            let mut video = MaterialVideo::new("still");
+            video.path = fixture.display().to_string();
+            draft.materials.videos.push(video);
+            let mut segment = Segment::new("still", "still", TimeRange::new(0, 1_000_000));
+            segment.source_range = Some(TimeRange::new(0, 1_000_000));
+            let canvas = canvas("canvas_image", "#00FF00", 0.0, image);
+            segment.extra_material_refs.push(canvas.id.clone());
+            draft.materials.canvases.push(canvas);
+            draft.tracks[0].segments.push(segment);
+            let mut device = SoftwareDevice::new();
+            let mut clips = OpenClips::new();
+            frame_in(
+                &Snapshot::new(&draft),
+                Micros(0),
+                &mut device,
+                &stills(),
+                &mut clips,
+                0,
+                folder,
+            )
+            .expect("frame")
+            .rgba
+        };
+        let wall = row(covered.rgba(), 16, 0).to_vec();
+        let color = [0, 255, 0, 255].repeat(16);
+        let carried = draw("Resources/wall.png", Some(&project));
+        assert_eq!(row(&carried, 16, 0), wall, "the carried picture is drawn");
+        // An absolute path is opened as it always was.
+        let absolute = project.join("Resources/wall.png");
+        let elsewhere = draw(absolute.to_str().expect("path"), Some(&project));
+        assert_eq!(row(&elsewhere, 16, 0), wall);
+        // A name that leaves the folder, or is not in it, draws the color.
+        let outside = draw("../outside.png", Some(&project));
+        assert_eq!(row(&outside, 16, 0), color, "a path out of the project");
+        let gone = draw("Resources/gone.png", Some(&project));
+        assert_eq!(row(&gone, 16, 0), color);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     fn canvas(kind: &str, color: &str, blur: f64, image: &str) -> MaterialCanvas {
         MaterialCanvas {
             id: "canvas".into(),

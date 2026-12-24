@@ -403,19 +403,27 @@ pub fn look_line_width(draft: &Draft, look: &SavedLook) -> f64 {
 /// The looks kept with "Save as preset", oldest first, and the file they
 /// are kept in under the Cutlass folder. Every shell keeps them here, so a
 /// look saved on one is on the shelf of every other on that machine.
+///
+/// Another Cutlass may keep or forget a look in the same file at any time.
+/// So the file is read again before each change made here, and the change
+/// is that one look: no look another kept since is written over, and none
+/// it forgot comes back.
 #[derive(Clone, Debug, Default)]
 pub struct LookShelf {
     file: Option<PathBuf>,
+    /// The looks as the file held them when it was last read or written
+    /// here.
     looks: Vec<SavedLook>,
     /// The file was there and did not read, so `looks` is not what it
-    /// holds and must not be written in its place.
+    /// holds.
     unread: bool,
 }
 
 impl LookShelf {
     /// The looks in `file`, kept there from now on. A file that is not
     /// there yet holds none. One that is there and cannot be read shows
-    /// none either, and is read again before anything is written to it.
+    /// none either. Whatever it shows, the file is read again before
+    /// anything is written to it.
     #[must_use]
     pub fn open(file: PathBuf) -> Self {
         let read = crate::read_preset_file(&file);
@@ -437,10 +445,11 @@ impl LookShelf {
         self.unread
     }
 
-    /// Before a change: read a file that did not read the last time. `Err`
-    /// when it still does not, so that nothing is written over it.
+    /// Before a change: put on the shelf what the file holds now, as
+    /// another Cutlass may have kept or forgotten looks since it was read.
+    /// `Err` when it does not read, so that nothing is written over it.
     fn read_again(&mut self) -> Result<(), String> {
-        let (true, Some(file)) = (self.unread, &self.file) else {
+        let Some(file) = &self.file else {
             return Ok(());
         };
         let bytes = crate::read_preset_file(file).map_err(|error| {
@@ -453,15 +462,17 @@ impl LookShelf {
         Ok(())
     }
 
-    /// The looks, oldest first.
+    /// The looks, oldest first: what the file held when it was last read
+    /// or written here.
     #[must_use]
     pub fn looks(&self) -> &[SavedLook] {
         &self.looks
     }
 
-    /// Keep the look of text clip `segment_id`, named after how many there
-    /// are, and return its name. `Err` names why: the clip is not text, or
-    /// the file was not written.
+    /// Keep the look of text clip `segment_id` with the looks the file
+    /// holds now, named after how many those are, and return its name.
+    /// `Err` names why: the clip is not text, or the file was not read or
+    /// not written.
     pub fn keep(&mut self, draft: &Draft, segment_id: &SegmentId) -> Result<String, String> {
         self.read_again()?;
         let name = format!("Preset {}", self.looks.len() + 1);
@@ -472,36 +483,46 @@ impl LookShelf {
             .find(|segment| &segment.id == segment_id)
             .and_then(|segment| saved_look(draft, segment, &name))
             .ok_or_else(|| "a preset is saved from text".to_owned())?;
-        self.looks.push(look);
-        // A look that was not written is not on the shelf either.
-        if let Err(error) = self.write() {
-            self.looks.pop();
-            return Err(error);
-        }
+        let mut looks = self.looks.clone();
+        looks.push(look);
+        self.write(&looks)?;
         Ok(name)
     }
 
-    /// Forget look `index`.
+    /// Forget look `index` of the looks shown. It is taken from what the
+    /// file holds now, so the looks another Cutlass kept since stay. One
+    /// another has forgotten already is gone, which is all that was asked.
     pub fn forget(&mut self, index: usize) -> Result<(), String> {
+        let shown = self.looks.get(index).cloned();
         self.read_again()?;
-        if index >= self.looks.len() {
+        let Some(shown) = shown else {
             return Err("no such preset".to_owned());
-        }
-        let look = self.looks.remove(index);
-        // One that is still in the file stays on the shelf.
-        let written = self.write();
-        if written.is_err() {
-            self.looks.insert(index, look);
-        }
-        written
-    }
-
-    fn write(&self) -> Result<(), String> {
-        let Some(file) = &self.file else {
+        };
+        // It is in its old place, or moved by what another forgot. A look
+        // of its name with other parts is another look.
+        let at = if self.looks.get(index) == Some(&shown) {
+            Some(index)
+        } else {
+            self.looks.iter().position(|look| *look == shown)
+        };
+        let Some(at) = at else {
             return Ok(());
         };
-        crate::write_preset_file(file, &write_looks(&self.looks))
-            .map_err(|error| format!("the presets were not saved: {error}"))
+        let mut looks = self.looks.clone();
+        looks.remove(at);
+        self.write(&looks)
+    }
+
+    /// Put `looks` in the file, and then on the shelf as the file holds
+    /// them. A change that was not written is not on the shelf either.
+    fn write(&mut self, looks: &[SavedLook]) -> Result<(), String> {
+        let bytes = write_looks(looks);
+        if let Some(file) = &self.file {
+            crate::write_preset_file(file, &bytes)
+                .map_err(|error| format!("the presets were not saved: {error}"))?;
+        }
+        self.looks = read_looks(&bytes);
+        Ok(())
     }
 }
 
@@ -749,6 +770,24 @@ mod tests {
         assert_eq!(shelf.keep(&draft, &title).as_deref(), Ok("Preset 2"));
         assert_eq!(super::LookShelf::open(file).looks().len(), 2);
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_looks_numbers_read_back_as_they_were_written() {
+        // A shelf finds the look it shows in a file another window wrote by
+        // every part being the same, so no number may come back a hair off.
+        for size in [0.1 + 0.2, 1.0 / 3.0, 2.0_f64.sqrt() * 1e-7, 1e22 / 3.0] {
+            let one = SavedLook {
+                font_size: size,
+                letter_spacing: -size,
+                curve: Some((true, size * 7.0)),
+                ..look()
+            };
+            let written = vec![one];
+            let read = read_looks(&write_looks(&written));
+            assert_eq!(read, written, "{size:e}");
+            assert_eq!(read_looks(&write_looks(&read)), written, "{size:e} again");
+        }
     }
 
     /// The names of the looks `file` holds, oldest first.

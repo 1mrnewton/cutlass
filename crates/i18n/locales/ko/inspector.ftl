@@ -1005,3 +1005,42 @@ inspector-voice-model-downloading = 모델 다운로드 중 { $percent }%
 
 # en: aab2c6ae
 inspector-voice-wait = 진행 중인 작업이 끝날 때까지 기다리십시오.
+
+# en: eb3e8267
+inspector-reframe = 자동 리프레임
+
+# en: 470119b7
+inspector-reframe-progress = 피사체 찾는 중 { $percent }%
+
+# en: c219e68d
+inspector-reframe-ratio = 화면 비율
+
+# en: 9798e1a1
+inspector-reframe-original = 원본
+
+# en: 3737fd5c
+inspector-reframe-stability = 화면 안정화
+
+# en: a5a23cb5
+inspector-reframe-flexible = 유연
+
+# en: 31b39217
+inspector-reframe-stability-default = 기본
+
+# en: 38f45cdd
+inspector-reframe-stable = 안정
+
+# en: 72a6b4fa
+inspector-reframe-speed = 카메라 속도
+
+# en: b254f9d0
+inspector-reframe-fast = 빠름
+
+# en: 31b39217
+inspector-reframe-speed-default = 기본
+
+# en: 51bcfa3b
+inspector-reframe-slow = 느림
+
+# en: ae5cf112
+inspector-reframe-apply-tip = 피사체를 중심으로 클립을 이 화면 비율에 맞게 자르기

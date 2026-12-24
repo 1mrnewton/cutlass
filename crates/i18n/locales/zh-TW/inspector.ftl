@@ -1005,3 +1005,42 @@ inspector-voice-model-downloading = 正在下載模型 { $percent }%
 
 # en: aab2c6ae
 inspector-voice-wait = 請等待目前的工作完成。
+
+# en: eb3e8267
+inspector-reframe = 自動重新構圖
+
+# en: 470119b7
+inspector-reframe-progress = 正在尋找主體 { $percent }%
+
+# en: c219e68d
+inspector-reframe-ratio = 畫面比例
+
+# en: 9798e1a1
+inspector-reframe-original = 原始
+
+# en: 3737fd5c
+inspector-reframe-stability = 畫面穩定度
+
+# en: a5a23cb5
+inspector-reframe-flexible = 靈活
+
+# en: 31b39217
+inspector-reframe-stability-default = 預設
+
+# en: 38f45cdd
+inspector-reframe-stable = 穩定
+
+# en: 72a6b4fa
+inspector-reframe-speed = 鏡頭移動速度
+
+# en: b254f9d0
+inspector-reframe-fast = 快
+
+# en: 31b39217
+inspector-reframe-speed-default = 預設
+
+# en: 51bcfa3b
+inspector-reframe-slow = 慢
+
+# en: ae5cf112
+inspector-reframe-apply-tip = 以主體為中心，將片段裁切成此比例

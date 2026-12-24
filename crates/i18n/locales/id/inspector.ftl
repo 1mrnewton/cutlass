@@ -1008,3 +1008,42 @@ inspector-voice-model-downloading = Mengunduh model { $percent }%
 
 # en: aab2c6ae
 inspector-voice-wait = Tunggu pekerjaan yang sedang berjalan.
+
+# en: eb3e8267
+inspector-reframe = Bingkai ulang otomatis
+
+# en: 470119b7
+inspector-reframe-progress = Mencari subjek { $percent }%
+
+# en: c219e68d
+inspector-reframe-ratio = Rasio aspek
+
+# en: 9798e1a1
+inspector-reframe-original = Asli
+
+# en: 3737fd5c
+inspector-reframe-stability = Stabilitas
+
+# en: a5a23cb5
+inspector-reframe-flexible = Fleksibel
+
+# en: 31b39217
+inspector-reframe-stability-default = Default
+
+# en: 38f45cdd
+inspector-reframe-stable = Stabil
+
+# en: 72a6b4fa
+inspector-reframe-speed = Laju kamera
+
+# en: b254f9d0
+inspector-reframe-fast = Cepat
+
+# en: 31b39217
+inspector-reframe-speed-default = Default
+
+# en: 51bcfa3b
+inspector-reframe-slow = Lambat
+
+# en: ae5cf112
+inspector-reframe-apply-tip = Crop klip ke bentuk ini di sekitar subjeknya

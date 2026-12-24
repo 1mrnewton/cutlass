@@ -840,3 +840,55 @@ inspector-voice-model-downloading = Downloading the model { $percent }%
 # Tip over the greyed button common-download: the app does one job at a time. A command.
 # There is room.
 inspector-voice-wait = Wait for the job that is running.
+
+## Auto reframe: fits a video into another aspect ratio and keeps its subject in view
+
+# The name of a part of the panel, beside a box to tick that turns it on: cuts a video to
+# another shape around its subject, the person or thing it shows. Use the words
+# refusal-reframe has for it; glossary term "reframe".
+inspector-reframe = Auto reframe
+# In that part, while the app searches the video for its subject, the person or thing to
+# keep in view. $percent is a number such as 42.5. Write the percent sign as your language
+# does.
+inspector-reframe-progress = Finding the subject { $percent }%
+# A row's name, beside a list of shapes such as 16:9 and 9:16; also what a screen reader
+# calls that list. Glossary term "aspect ratio". The names of rows have room for about 14
+# letters.
+inspector-reframe-ratio = Aspect ratio
+# The first choice in that list: the shape the project has, in place of numbers such as
+# 16:9. One word. May be the word of project-ratio-original.
+inspector-reframe-original = Original
+# A row's name, beside a list of three levels; also what a screen reader calls that list.
+# How still the cut-out holds while the subject moves. A noun; not the switch
+# inspector-stabilize, which steadies a shaky video. The names of rows have room for about
+# 14 letters and what is longer is cut off, so keep it as short as the language allows.
+inspector-reframe-stability = Image stabilization
+# A level of inspector-reframe-stability: the cut-out follows the subject closely. An
+# adjective, one word.
+inspector-reframe-flexible = Flexible
+# A level of inspector-reframe-stability: the middle one, between
+# inspector-reframe-flexible and inspector-reframe-stable, and the one a clip starts with.
+# One word.
+inspector-reframe-stability-default = Default
+# A level of inspector-reframe-stability: the cut-out holds still longest. An adjective,
+# one word.
+inspector-reframe-stable = Stable
+# A row's name, beside a list of three speeds; also what a screen reader calls that list.
+# How fast the cut-out moves after the subject, as a camera that pans. The names of rows
+# have room for about 14 letters and what is longer is cut off, so keep it as short as the
+# language allows.
+inspector-reframe-speed = Camera moving speed
+# A speed of inspector-reframe-speed: the cut-out follows the subject quickest. An
+# adjective, one word.
+inspector-reframe-fast = Fast
+# A speed of inspector-reframe-speed: the middle one, between inspector-reframe-fast and
+# inspector-reframe-slow, and the one a clip starts with. One word.
+inspector-reframe-speed-default = Default
+# A speed of inspector-reframe-speed: the cut-out follows the subject slowest. An
+# adjective, one word.
+inspector-reframe-slow = Slow
+# Over the button inspector-apply at the foot of the Auto reframe part, when the mouse
+# rests on it. A command. Cut means to cut the picture down to the chosen shape, not to
+# split the clip in time; the subject is the person or thing the video shows. There is
+# room.
+inspector-reframe-apply-tip = Cut the clip to this shape around its subject

@@ -1014,3 +1014,42 @@ inspector-voice-model-downloading = Скачивание модели: { $percen
 
 # en: aab2c6ae
 inspector-voice-wait = Дождитесь конца текущей задачи.
+
+# en: eb3e8267
+inspector-reframe = Автокадрирование
+
+# en: 470119b7
+inspector-reframe-progress = Поиск объекта: { $percent } %
+
+# en: c219e68d
+inspector-reframe-ratio = Соотношение
+
+# en: 9798e1a1
+inspector-reframe-original = Исходное
+
+# en: 3737fd5c
+inspector-reframe-stability = Стабильн.
+
+# en: a5a23cb5
+inspector-reframe-flexible = Гибкая
+
+# en: 31b39217
+inspector-reframe-stability-default = Обычная
+
+# en: 38f45cdd
+inspector-reframe-stable = Устойчивая
+
+# en: 72a6b4fa
+inspector-reframe-speed = Скорость
+
+# en: b254f9d0
+inspector-reframe-fast = Быстрая
+
+# en: 31b39217
+inspector-reframe-speed-default = Обычная
+
+# en: 51bcfa3b
+inspector-reframe-slow = Медленная
+
+# en: ae5cf112
+inspector-reframe-apply-tip = Кадрировать клип до этого соотношения сторон, удерживая объект в кадре

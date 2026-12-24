@@ -1012,3 +1012,42 @@ inspector-voice-model-downloading = मॉडल डाउनलोड हो �
 
 # en: aab2c6ae
 inspector-voice-wait = चल रहा काम पूरा होने तक रुकें।
+
+# en: eb3e8267
+inspector-reframe = ऑटो रीफ़्रेम
+
+# en: 470119b7
+inspector-reframe-progress = सब्जेक्ट खोजा जा रहा है { $percent }%
+
+# en: c219e68d
+inspector-reframe-ratio = आस्पेक्ट रेशियो
+
+# en: 9798e1a1
+inspector-reframe-original = मूल
+
+# en: 3737fd5c
+inspector-reframe-stability = स्थिरता
+
+# en: a5a23cb5
+inspector-reframe-flexible = लचीला
+
+# en: 31b39217
+inspector-reframe-stability-default = डिफ़ॉल्ट
+
+# en: 38f45cdd
+inspector-reframe-stable = स्थिर
+
+# en: 72a6b4fa
+inspector-reframe-speed = कैमरा स्पीड
+
+# en: b254f9d0
+inspector-reframe-fast = तेज़
+
+# en: 31b39217
+inspector-reframe-speed-default = डिफ़ॉल्ट
+
+# en: 51bcfa3b
+inspector-reframe-slow = धीमा
+
+# en: ae5cf112
+inspector-reframe-apply-tip = क्लिप की तस्वीर को उसके सब्जेक्ट के इर्द-गिर्द इस आकार में काटें

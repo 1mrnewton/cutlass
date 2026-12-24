@@ -1008,3 +1008,42 @@ inspector-voice-model-downloading = Téléchargement du modèle : { $percent } %
 
 # en: aab2c6ae
 inspector-voice-wait = Attendez la fin de la tâche en cours.
+
+# en: eb3e8267
+inspector-reframe = Recadrage automatique
+
+# en: 470119b7
+inspector-reframe-progress = Recherche du sujet : { $percent } %
+
+# en: c219e68d
+inspector-reframe-ratio = Format d’image
+
+# en: 9798e1a1
+inspector-reframe-original = Original
+
+# en: 3737fd5c
+inspector-reframe-stability = Stabilité
+
+# en: a5a23cb5
+inspector-reframe-flexible = Souple
+
+# en: 31b39217
+inspector-reframe-stability-default = Standard
+
+# en: 38f45cdd
+inspector-reframe-stable = Stable
+
+# en: 72a6b4fa
+inspector-reframe-speed = Vitesse caméra
+
+# en: b254f9d0
+inspector-reframe-fast = Rapide
+
+# en: 31b39217
+inspector-reframe-speed-default = Standard
+
+# en: 51bcfa3b
+inspector-reframe-slow = Lente
+
+# en: ae5cf112
+inspector-reframe-apply-tip = Recadrer le clip à ce format autour de son sujet

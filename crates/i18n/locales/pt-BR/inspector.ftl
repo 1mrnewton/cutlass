@@ -1008,3 +1008,42 @@ inspector-voice-model-downloading = Baixando o modelo: { $percent }%
 
 # en: aab2c6ae
 inspector-voice-wait = Aguarde a operação em andamento terminar.
+
+# en: eb3e8267
+inspector-reframe = Reenquadramento automático
+
+# en: 470119b7
+inspector-reframe-progress = Procurando o assunto: { $percent }%
+
+# en: c219e68d
+inspector-reframe-ratio = Proporção
+
+# en: 9798e1a1
+inspector-reframe-original = Original
+
+# en: 3737fd5c
+inspector-reframe-stability = Estabilidade
+
+# en: a5a23cb5
+inspector-reframe-flexible = Flexível
+
+# en: 31b39217
+inspector-reframe-stability-default = Padrão
+
+# en: 38f45cdd
+inspector-reframe-stable = Estável
+
+# en: 72a6b4fa
+inspector-reframe-speed = Vel. da câmera
+
+# en: b254f9d0
+inspector-reframe-fast = Rápida
+
+# en: 31b39217
+inspector-reframe-speed-default = Padrão
+
+# en: 51bcfa3b
+inspector-reframe-slow = Lenta
+
+# en: ae5cf112
+inspector-reframe-apply-tip = Cortar o clipe nesta proporção em torno do assunto

@@ -1005,3 +1005,42 @@ inspector-voice-model-downloading = モデルをダウンロード中 { $percent
 
 # en: aab2c6ae
 inspector-voice-wait = 実行中の処理が終わるまでお待ちください。
+
+# en: eb3e8267
+inspector-reframe = 自動リフレーム
+
+# en: 470119b7
+inspector-reframe-progress = 被写体を検出中 { $percent }%
+
+# en: c219e68d
+inspector-reframe-ratio = アスペクト比
+
+# en: 9798e1a1
+inspector-reframe-original = オリジナル
+
+# en: 3737fd5c
+inspector-reframe-stability = 安定度
+
+# en: a5a23cb5
+inspector-reframe-flexible = 柔軟
+
+# en: 31b39217
+inspector-reframe-stability-default = 標準
+
+# en: 38f45cdd
+inspector-reframe-stable = 安定
+
+# en: 72a6b4fa
+inspector-reframe-speed = カメラ速度
+
+# en: b254f9d0
+inspector-reframe-fast = 速い
+
+# en: 31b39217
+inspector-reframe-speed-default = 標準
+
+# en: 51bcfa3b
+inspector-reframe-slow = 遅い
+
+# en: ae5cf112
+inspector-reframe-apply-tip = 被写体を中心に、クリップをこのアスペクト比で切り出す

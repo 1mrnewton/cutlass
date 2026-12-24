@@ -1008,3 +1008,42 @@ inspector-voice-model-downloading = Descargando el modelo: { $percent } %
 
 # en: aab2c6ae
 inspector-voice-wait = Espera a que termine la tarea en curso.
+
+# en: eb3e8267
+inspector-reframe = Reencuadre automático
+
+# en: 470119b7
+inspector-reframe-progress = Buscando el sujeto: { $percent } %
+
+# en: c219e68d
+inspector-reframe-ratio = Rel. de aspecto
+
+# en: 9798e1a1
+inspector-reframe-original = Original
+
+# en: 3737fd5c
+inspector-reframe-stability = Estabilidad
+
+# en: a5a23cb5
+inspector-reframe-flexible = Flexible
+
+# en: 31b39217
+inspector-reframe-stability-default = Predeterminada
+
+# en: 38f45cdd
+inspector-reframe-stable = Estable
+
+# en: 72a6b4fa
+inspector-reframe-speed = Vel. de cámara
+
+# en: b254f9d0
+inspector-reframe-fast = Rápida
+
+# en: 31b39217
+inspector-reframe-speed-default = Predeterminada
+
+# en: 51bcfa3b
+inspector-reframe-slow = Lenta
+
+# en: ae5cf112
+inspector-reframe-apply-tip = Reencuadrar el clip con esta forma en torno a su sujeto

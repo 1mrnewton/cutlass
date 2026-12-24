@@ -1008,3 +1008,42 @@ inspector-voice-model-downloading = Download del modello: { $percent }%
 
 # en: aab2c6ae
 inspector-voice-wait = Attendi la fine dell’operazione in corso.
+
+# en: eb3e8267
+inspector-reframe = Reinquadramento automatico
+
+# en: 470119b7
+inspector-reframe-progress = Ricerca del soggetto: { $percent }%
+
+# en: c219e68d
+inspector-reframe-ratio = Proporzioni
+
+# en: 9798e1a1
+inspector-reframe-original = Originali
+
+# en: 3737fd5c
+inspector-reframe-stability = Stabilità
+
+# en: a5a23cb5
+inspector-reframe-flexible = Flessibile
+
+# en: 31b39217
+inspector-reframe-stability-default = Predefinita
+
+# en: 38f45cdd
+inspector-reframe-stable = Stabile
+
+# en: 72a6b4fa
+inspector-reframe-speed = Vel. camera
+
+# en: b254f9d0
+inspector-reframe-fast = Veloce
+
+# en: 31b39217
+inspector-reframe-speed-default = Predefinita
+
+# en: 51bcfa3b
+inspector-reframe-slow = Lenta
+
+# en: ae5cf112
+inspector-reframe-apply-tip = Ritaglia la clip in queste proporzioni attorno al soggetto

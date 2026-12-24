@@ -1028,3 +1028,42 @@ inspector-voice-model-downloading = جارٍ تنزيل النموذج { $percen
 
 # en: aab2c6ae
 inspector-voice-wait = انتظر انتهاء العملية الجارية.
+
+# en: eb3e8267
+inspector-reframe = إعادة التأطير التلقائية
+
+# en: 470119b7
+inspector-reframe-progress = جارٍ البحث عن الهدف { $percent }%
+
+# en: c219e68d
+inspector-reframe-ratio = النسبة
+
+# en: 9798e1a1
+inspector-reframe-original = الأصلية
+
+# en: 3737fd5c
+inspector-reframe-stability = ثبات الصورة
+
+# en: a5a23cb5
+inspector-reframe-flexible = مرن
+
+# en: 31b39217
+inspector-reframe-stability-default = افتراضي
+
+# en: 38f45cdd
+inspector-reframe-stable = ثابت
+
+# en: 72a6b4fa
+inspector-reframe-speed = سرعة الكاميرا
+
+# en: b254f9d0
+inspector-reframe-fast = سريعة
+
+# en: 31b39217
+inspector-reframe-speed-default = افتراضية
+
+# en: 51bcfa3b
+inspector-reframe-slow = بطيئة
+
+# en: ae5cf112
+inspector-reframe-apply-tip = اقتصاص المقطع إلى هذا الشكل حول هدفه

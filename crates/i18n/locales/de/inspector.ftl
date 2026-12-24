@@ -1008,3 +1008,42 @@ inspector-voice-model-downloading = Modell wird geladen: { $percent } %
 
 # en: aab2c6ae
 inspector-voice-wait = Warte, bis der laufende Vorgang fertig ist.
+
+# en: eb3e8267
+inspector-reframe = Bildausschnitt automatisch anpassen
+
+# en: 470119b7
+inspector-reframe-progress = Motiv wird gesucht: { $percent } %
+
+# en: c219e68d
+inspector-reframe-ratio = Seitenverhältnis
+
+# en: 9798e1a1
+inspector-reframe-original = Original
+
+# en: 3737fd5c
+inspector-reframe-stability = Stabilität
+
+# en: a5a23cb5
+inspector-reframe-flexible = Flexibel
+
+# en: 31b39217
+inspector-reframe-stability-default = Standard
+
+# en: 38f45cdd
+inspector-reframe-stable = Stabil
+
+# en: 72a6b4fa
+inspector-reframe-speed = Kameratempo
+
+# en: b254f9d0
+inspector-reframe-fast = Schnell
+
+# en: 31b39217
+inspector-reframe-speed-default = Standard
+
+# en: 51bcfa3b
+inspector-reframe-slow = Langsam
+
+# en: ae5cf112
+inspector-reframe-apply-tip = Den Clip um sein Motiv herum auf dieses Format zuschneiden

@@ -645,11 +645,14 @@ enum Count {
 
 impl Count {
     fn of(segment: &Segment, at: &SourceAt, take: &Take<'_>, rate: u32, keep_pitch: bool) -> Self {
-        let resampled = !take.backward
-            && at.steady
-            && segment.voice.is_none()
-            && rate != take.rate
-            && (at.speed == 1.0 || !keep_pitch);
+        // At its own speed a clip is resampled from another rate; at any
+        // other, when its pitch follows, from any rate.
+        let only_resampled = if at.speed == 1.0 {
+            rate != take.rate
+        } else {
+            !keep_pitch
+        };
+        let resampled = !take.backward && at.steady && segment.voice.is_none() && only_resampled;
         match at.read {
             Read::Forward if resampled => Self::File,
             Read::Backward(_) if resampled => Self::FileBackward,

@@ -1,5 +1,6 @@
-//! A sound that is not at the mix's rate, cut into pieces: the pieces are
-//! the uncut sound, sample for sample.
+//! A sound that is not at the mix's rate, or is played at a speed its pitch
+//! follows, cut into pieces: the pieces are the uncut sound, sample for
+//! sample.
 //!
 //! Such a sound was resampled a clip at a time, each piece from its own
 //! first whole frame, counting its samples from its own first window, and
@@ -216,9 +217,25 @@ fn a_reversed_sound_at_another_rate_split_is_the_uncut_one_and_the_file_backward
 /// were 0.28 off the uncut sound and more at every one of these speeds.
 #[test]
 fn a_split_sound_at_a_speed_its_pitch_follows_is_the_uncut_sound() {
-    for (speed, target) in [(2.0, 1_100_000_i64), (0.75, 2_200_000), (1.3, 1_600_000)] {
+    let speeds = [(2.0, 1_100_000), (0.75, 2_200_000), (1.3, 1_600_000)];
+    assert_cuts_at_speeds("cut-speed", 44_100, &speeds);
+}
+
+/// A sound at the mix's rate is resampled too when its speed is not 1 and
+/// its pitch follows: its pieces were 0.54 off the uncut sound.
+#[test]
+fn a_split_sound_at_the_mix_rate_and_a_speed_its_pitch_follows_is_the_uncut_sound() {
+    let speeds = [(2.0, 1_100_000), (0.75, 2_200_000), (1.3, 1_600_000)];
+    assert_cuts_at_speeds("cut-speed-mix", 48_000, &speeds);
+}
+
+/// A sound at `rate` played at each speed for each length on the timeline,
+/// its pitch following, forward and backward: split at [`CUTS`] it is the
+/// uncut sound.
+fn assert_cuts_at_speeds(name: &str, rate: u32, speeds: &[(f64, i64)]) {
+    for (speed, target) in speeds.iter().copied() {
         let source = (target as f64 * speed) as i64;
-        let (path, mut uncut) = rich_sound("cut-speed", 44_100, source);
+        let (path, mut uncut) = rich_sound(name, rate, source);
         uncut.duration = Micros(target);
         {
             let segment = &mut uncut.tracks[0].segments[0];
@@ -236,7 +253,7 @@ fn a_split_sound_at_a_speed_its_pitch_follows_is_the_uncut_sound() {
                 let (sample, off) = furthest(&whole, &pieces);
                 assert!(
                     off < 2.0e-5,
-                    "{speed}x, backward {reverse}, windows of {edges}: sample {sample} is {off} off",
+                    "{rate} Hz at {speed}x, backward {reverse}, windows of {edges}: sample {sample} is {off} off",
                 );
             }
         }

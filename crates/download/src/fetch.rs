@@ -60,9 +60,16 @@ impl PieceMap {
     /// Whether the pieces are part of the file `job` asks for: they came
     /// from its address, or belong to a file with its checksum.
     fn serves(&self, job: &Job) -> bool {
-        match (self.checksum, job.checksum) {
+        self.of(&job.url, job.checksum)
+    }
+
+    /// [`Self::serves`], by the address and checksum asked for. A map from
+    /// before the checksum was kept (0.9.1 and older) is known only by its
+    /// address.
+    fn of(&self, url: &str, checksum: Option<Checksum>) -> bool {
+        match (self.checksum, checksum) {
             (Some(ours), Some(wanted)) => ours == wanted,
-            _ => self.url == job.url,
+            _ => self.url == url,
         }
     }
 
@@ -314,13 +321,14 @@ fn fetch<T: Transport>(
 }
 
 /// The bytes of the file named by `checksum` that are in its partial at
-/// `destination`, and so already take their room.
+/// `destination`, and so already take their room: the pieces a download
+/// that asks `url` first takes up, by the rule it takes them up by.
 #[cfg(feature = "http")]
-pub(crate) fn bytes_kept(destination: &Path, checksum: Checksum) -> u64 {
+pub(crate) fn bytes_kept(destination: &Path, url: &str, checksum: Checksum) -> u64 {
     fs::read_to_string(piece_map_path(destination))
         .ok()
         .and_then(|text| PieceMap::parse(&text))
-        .filter(|map| map.checksum == Some(checksum))
+        .filter(|map| map.of(url, Some(checksum)))
         .filter(|map| fs::metadata(destination).is_ok_and(|meta| meta.len() == map.length))
         .map_or(0, |map| map.bytes_done())
 }

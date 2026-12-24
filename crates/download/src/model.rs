@@ -65,7 +65,7 @@ pub fn fetch_model(
 ) -> Result<PathBuf, String> {
     let folder = models.join(model.folder);
     std::fs::create_dir_all(&folder).map_err(|error| crate::room::unmade(&error))?;
-    if let Some(why) = no_room(model, &folder, crate::room::free_in(&folder)) {
+    if let Some(why) = no_room(model, Some(MIRROR), &folder, crate::room::free_in(&folder)) {
         return Err(why);
     }
     fetch_model_from(model, Some(MIRROR), models, cancelled, fraction)
@@ -86,36 +86,47 @@ pub fn room_for<'a>(
 ) -> Result<(), String> {
     // A folder that is there is what a shell can measure the disk of.
     std::fs::create_dir_all(models).map_err(|error| crate::room::unmade(&error))?;
-    no_room_for(files, models, crate::room::free_in(models)).map_or(Ok(()), Err)
+    no_room_for(files, Some(MIRROR), models, crate::room::free_in(models)).map_or(Ok(()), Err)
 }
 
 /// Why the rest of `files` does not fit in `models` with `free` bytes left
 /// on its disk; `None` when it does, or nobody can tell. The room to spare
-/// is asked once, for all of them.
+/// is asked once, for all of them. `mirror` is the one their download asks
+/// first, as [`fetch_model_from`] takes it.
 fn no_room_for<'a>(
     files: impl IntoIterator<Item = &'a ModelFile>,
+    mirror: Option<&str>,
     models: &Path,
     free: Option<u64>,
 ) -> Option<String> {
     let free = free?;
     let missing = files
         .into_iter()
-        .map(|file| missing_of(file, &models.join(file.folder)))
+        .map(|file| missing_of(file, mirror, &models.join(file.folder)))
         .fold(0_u64, u64::saturating_add);
     crate::room::refusal(missing, free)
 }
 
 /// Why the rest of `model` cannot be written in `folder` with `free` bytes
 /// left on its disk; `None` when it can, or nobody can tell.
-fn no_room(model: &ModelFile, folder: &Path, free: Option<u64>) -> Option<String> {
-    crate::room::refusal_of_file(missing_of(model, folder), free?)
+fn no_room(
+    model: &ModelFile,
+    mirror: Option<&str>,
+    folder: &Path,
+    free: Option<u64>,
+) -> Option<String> {
+    crate::room::refusal_of_file(missing_of(model, mirror, folder), free?)
 }
 
 /// The bytes of `model` still to come into `folder`: all but the pieces a
-/// stopped download left there.
-fn missing_of(model: &ModelFile, folder: &Path) -> u64 {
+/// stopped download left there, where its download takes them up. That is
+/// decided by the first address it asks, the mirror's when there is one:
+/// pieces the released app left carry only the address they came from, and
+/// counted as none, a download with 0.17 GB to go was refused for 2.47 GB.
+fn missing_of(model: &ModelFile, mirror: Option<&str>, folder: &Path) -> u64 {
+    let first = mirror.map_or_else(|| model.url.to_owned(), |base| model.mirrored(base));
     let kept = Checksum::parse(model.sha256).map_or(0, |checksum| {
-        crate::fetch::bytes_kept(&partial_of(model, folder), checksum)
+        crate::fetch::bytes_kept(&partial_of(model, folder), &first, checksum)
     });
     model.bytes.saturating_sub(kept)
 }
@@ -307,14 +318,14 @@ mod tests {
         let folder = models.join(model.folder);
         std::fs::create_dir_all(&folder).unwrap();
         let bytes = model.bytes;
-        let no_room = |model: &ModelFile, free| super::no_room_for([model], &models, free);
+        let no_room = |model: &ModelFile, free| super::no_room_for([model], None, &models, free);
         assert!(no_room(&model, Some(bytes * 2 - 1)).is_some());
         assert_eq!(no_room(&model, Some(bytes * 2)), None);
         assert_eq!(no_room(&model, None), None);
         // Once the model was let in, the file asks only for its own size.
-        assert!(super::no_room(&model, &folder, Some(bytes - 1)).is_some());
-        assert_eq!(super::no_room(&model, &folder, Some(bytes)), None);
-        assert_eq!(super::no_room(&model, &folder, None), None);
+        assert!(super::no_room(&model, None, &folder, Some(bytes - 1)).is_some());
+        assert_eq!(super::no_room(&model, None, &folder, Some(bytes)), None);
+        assert_eq!(super::no_room(&model, None, &folder, None), None);
 
         // Two of its three pieces are in.
         let partial = std::fs::File::create(super::partial_of(&model, &folder)).unwrap();
@@ -326,14 +337,69 @@ mod tests {
         std::fs::write(folder.join("model.nemo.partial.pieces"), map).unwrap();
         assert!(no_room(&model, Some(999_999)).is_some());
         assert_eq!(no_room(&model, Some(1_000_000)), None);
-        assert!(super::no_room(&model, &folder, Some(499_999)).is_some());
-        assert_eq!(super::no_room(&model, &folder, Some(500_000)), None);
+        assert!(super::no_room(&model, None, &folder, Some(499_999)).is_some());
+        assert_eq!(super::no_room(&model, None, &folder, Some(500_000)), None);
         // Pieces of another file are none of this one's.
         let other = ModelFile {
             sha256: "0000000000000000000000000000000000000000000000000000000000000000",
             ..model
         };
         assert!(no_room(&other, Some(1_000_000)).is_some());
+        let _ = std::fs::remove_dir_all(&models);
+    }
+
+    /// What 0.9.1 left of a download that was stopped or filled the disk:
+    /// the partial, and a map of five lines that ends at its marks, with no
+    /// checksum. The download takes those pieces up, so the room asked for
+    /// is that of the rest alone. Parakeet with 2.3 of its 2.47 GB in and
+    /// 1 GB free was refused for 3.47 GB, and its pieces stayed for good.
+    #[test]
+    fn pieces_the_released_app_left_count_as_the_download_takes_them_up() {
+        let body = body();
+        let bytes = body.len() as u64;
+        // The mirror has the file's last piece only: the first two can
+        // come from nowhere but the disk.
+        let mut served = body.clone();
+        served[..2_000_000].fill(0);
+        let mirror = serve(served);
+        let base = mirror.trim_end_matches("/model.nemo");
+        let model = model_of(&body, nowhere());
+        let models = scratch("released");
+        let folder = models.join(model.folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let partial = super::partial_of(&model, &folder);
+        let mut kept = body.clone();
+        kept[2_000_000..].fill(0);
+        std::fs::write(&partial, &kept).unwrap();
+        let map_path = folder.join("model.nemo.partial.pieces");
+        let old_map = |url: &str| format!("cutlass pieces 1\n{url}\n{bytes}\n1000000\n110\n");
+        let from_mirror = old_map(&model.mirrored(base));
+        assert_eq!(from_mirror.lines().count(), 5);
+        std::fs::write(&map_path, &from_mirror).unwrap();
+
+        // Half a megabyte is missing: it and as much again is asked.
+        let room = |mirror, free| super::no_room_for([&model], mirror, &models, Some(free));
+        assert!(room(Some(base), 999_999).is_some());
+        assert_eq!(room(Some(base), 1_000_000), None);
+        assert!(super::no_room(&model, Some(base), &folder, Some(499_999)).is_some());
+        assert_eq!(
+            super::no_room(&model, Some(base), &folder, Some(500_000)),
+            None
+        );
+        // A download that asks another address first starts afresh, so
+        // there the pieces count for nothing.
+        assert!(room(None, bytes * 2 - 1).is_some());
+        assert!(room(Some("http://127.0.0.1:1/other"), bytes * 2 - 1).is_some());
+        // Nor do pieces 0.9.1 took from the author when the mirror is asked
+        // first, as it is.
+        std::fs::write(&map_path, old_map(model.url)).unwrap();
+        assert!(room(Some(base), bytes * 2 - 1).is_some());
+        assert_eq!(room(None, 1_000_000), None);
+
+        // And the download does take them up: it ends whole.
+        std::fs::write(&map_path, &from_mirror).unwrap();
+        let path = fetch_model_from(&model, Some(base), &models, &|| false, &|_| {}).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), body);
         let _ = std::fs::remove_dir_all(&models);
     }
 
@@ -374,24 +440,24 @@ mod tests {
         let all: u64 = WHISPER_SIZES.iter().sum();
         assert_eq!(all, 2_898_211_486);
         assert_eq!(
-            super::no_room_for(&files, &models, Some(3_500_000_000)).as_deref(),
+            super::no_room_for(&files, None, &models, Some(3_500_000_000)).as_deref(),
             Some("there is not enough free space: the download needs 3.89 GB and 3.50 GB is free")
         );
         // From what the largest file alone needs up to all of them and the
         // room to spare, nothing is let in.
         for free in [2_617_824_864, 2_898_211_486, all + 999_999_999] {
-            assert!(super::no_room_for(&files, &models, Some(free)).is_some());
+            assert!(super::no_room_for(&files, None, &models, Some(free)).is_some());
         }
         assert_eq!(
-            super::no_room_for(&files, &models, Some(all + 1_000_000_000)),
+            super::no_room_for(&files, None, &models, Some(all + 1_000_000_000)),
             None
         );
-        assert_eq!(super::no_room_for(&files, &models, None), None);
+        assert_eq!(super::no_room_for(&files, None, &models, None), None);
         // The files already in place are not the caller's to pass: with only
         // the last still wanted, it and its room to spare are what is asked.
         let last = &files[7..];
-        assert!(super::no_room_for(last, &models, Some(2_273_974_399)).is_some());
-        assert_eq!(super::no_room_for(last, &models, Some(2_273_974_400)), None);
+        assert!(super::no_room_for(last, None, &models, Some(2_273_974_399)).is_some());
+        assert_eq!(super::no_room_for(last, None, &models, Some(2_273_974_400)), None);
     }
 
     /// A model let in with just enough room keeps coming in: each later
@@ -402,12 +468,12 @@ mod tests {
         let models = scratch("later");
         let all: u64 = WHISPER_SIZES.iter().sum();
         let mut free = all + 1_000_000_000;
-        assert_eq!(super::no_room_for(&files, &models, Some(free)), None);
+        assert_eq!(super::no_room_for(&files, None, &models, Some(free)), None);
         for file in &files {
             // Even were half of the room to spare taken by something else.
             let folder = models.join(file.folder);
             assert_eq!(
-                super::no_room(file, &folder, Some(free - 500_000_000)),
+                super::no_room(file, None, &folder, Some(free - 500_000_000)),
                 None,
                 "{} with {free} free",
                 file.file
@@ -455,7 +521,7 @@ mod tests {
         let fetch = |model: &ModelFile| {
             let folder = models.join(model.folder);
             std::fs::create_dir_all(&folder).unwrap();
-            match super::no_room(model, &folder, crate::room::free_in(&folder)) {
+            match super::no_room(model, None, &folder, crate::room::free_in(&folder)) {
                 Some(why) => Err(why),
                 None => fetch_model_from(model, None, &models, &|| false, &|_| {}),
             }

@@ -472,13 +472,19 @@ mod tests {
     /// named by its source's place in the project: in a file named by the
     /// source's whole path, which the file says too. The file is returned.
     fn keep_as_before(project: &Path, key: &StableKey, path: &CameraPath) -> PathBuf {
+        keep_as_before_at(project, key, path, &key.source.to_string_lossy())
+    }
+
+    /// As [`keep_as_before`], for a source that was at `was` when its path
+    /// was kept: in another folder, or on another system.
+    fn keep_as_before_at(project: &Path, key: &StableKey, path: &CameraPath, was: &str) -> PathBuf {
         let meta = fs::metadata(&key.source).unwrap();
         let modified = meta
             .modified()
             .ok()
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
             .and_then(|since| i64::try_from(since.as_millis()).ok());
-        let source = key.source.to_string_lossy().into_owned();
+        let source = was.to_owned();
         let mut named = source.as_bytes().to_vec();
         named.push(0);
         named.extend_from_slice(&meta.len().to_le_bytes());
@@ -494,24 +500,27 @@ mod tests {
             .iter()
             .map(|m| [m.dx, m.dy, m.turn, m.scale, f64::from(m.confidence)])
             .collect();
-        let words = serde_json::json!({
-            "version": 1,
-            "identity": {
-                "source": source,
-                "size": meta.len(),
-                "modified": modified,
-                "start": key.start.0,
-                "duration": key.duration.0,
-                "rate": key.rate,
+        // Written as it was then: what the file holds first, its moves last.
+        let words = Stored {
+            version: 1,
+            identity: Identity {
+                source,
+                size: meta.len(),
+                modified,
+                start: key.start.0,
+                duration: key.duration.0,
+                rate: key.rate,
             },
-            "width": path.width,
-            "height": path.height,
-            "moves": moves,
-        });
+            width: path.width,
+            height: path.height,
+            moves,
+        };
         let folder = project.join(RESOURCES_DIR).join(STABLE_DIR);
         fs::create_dir_all(&folder).unwrap();
         let file = folder.join(format!("{hash:016x}.json"));
-        fs::write(&file, serde_json::to_vec(&words).unwrap()).unwrap();
+        let bytes = serde_json::to_vec(&words).unwrap();
+        assert!(bytes.starts_with(b"{\"version\":1,\"identity\":{\"source\":\""));
+        fs::write(&file, bytes).unwrap();
         file
     }
 
@@ -627,6 +636,40 @@ mod tests {
             load_camera_path(&moved, &beside(&walk)),
             Some(camera_path())
         );
+    }
+
+    #[test]
+    fn a_path_kept_before_on_another_system_is_found_by_either_slash() {
+        // A project's folder copied from a Windows PC, and from a Mac.
+        for was in [
+            r"C:\Users\me\Videos\Trip\Resources\walk.mp4",
+            "/Users/me/Movies/Trip/Resources/walk.mp4",
+        ] {
+            let (_temp, project) = project_with_a_movie();
+            let key = key_in(&project);
+            keep_as_before_at(&project, &key, &camera_path(), was);
+            assert!(has_camera_path(&project, &key), "{was}");
+            assert_eq!(
+                load_camera_path(&project, &key),
+                Some(camera_path()),
+                "{was}"
+            );
+        }
+        // Not a source that was somewhere else in its project, or one whose
+        // name only ends in the same letters.
+        for was in [
+            "/Users/me/Movies/Trip/Resources/old/walk.mp4",
+            "/Users/me/Movies/Trip/walk.mp4",
+            "/Users/me/Movies/Trip/Resources/sidewalk.mp4",
+            r"C:\Users\me\Videos\Trip\MoreResources\walk.mp4",
+            "Resources/walk.mp4/",
+        ] {
+            let (_temp, project) = project_with_a_movie();
+            let key = key_in(&project);
+            keep_as_before_at(&project, &key, &camera_path(), was);
+            assert!(!has_camera_path(&project, &key), "{was}");
+            assert_eq!(load_camera_path(&project, &key), None, "{was}");
+        }
     }
 
     #[test]

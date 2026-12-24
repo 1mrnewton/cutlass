@@ -8,7 +8,9 @@
 //! [`egui::Sense::CLICK`] without being focusable: Tab would stop there
 //! with nothing for a key to press.
 
-use egui::{Context, CornerRadius, FocusDirection, Id, Key, Response, Stroke, StrokeKind, Ui};
+use egui::{
+    Context, CornerRadius, FocusDirection, Id, Key, Modifiers, Response, Stroke, StrokeKind, Ui,
+};
 
 use crate::tokens;
 
@@ -21,24 +23,19 @@ fn control(ctx: &Context) -> Option<Response> {
     ctx.read_response(id)
 }
 
-/// Whether a key press belongs to the control the keyboard is on, and so is
-/// no shortcut: Space presses it, and the bare arrows go to its neighbours.
-pub fn holds_key(ctx: &Context) -> bool {
+/// Whether a press of `key` with `modifiers` held belongs to the control
+/// the keyboard is on, and so is no shortcut: Space presses it, and the bare
+/// arrows go to its neighbours. The modifiers are those of the press, as
+/// they can be let go again in the frame that pressed the key.
+pub fn takes_key(ctx: &Context, key: Key, modifiers: Modifiers) -> bool {
     let Some(control) = control(ctx) else {
         return false;
     };
-    ctx.input(|input| {
-        let arrow = [
-            Key::ArrowLeft,
-            Key::ArrowRight,
-            Key::ArrowUp,
-            Key::ArrowDown,
-        ]
-        .iter()
-        .any(|key| input.key_pressed(*key));
-        (arrow && !input.modifiers.any())
-            || (control.sense.senses_click() && input.key_pressed(Key::Space))
-    })
+    match key {
+        Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown => !modifiers.any(),
+        Key::Space => control.sense.senses_click(),
+        _ => false,
+    }
 }
 
 /// Draw the ring round the control the keyboard is on, whichever it is. Run
@@ -220,6 +217,41 @@ mod tests {
                 "control {index}"
             );
         }
+    }
+
+    #[test]
+    fn a_key_is_the_controls_by_the_modifiers_held_as_it_was_pressed() {
+        let ctx = Context::default();
+        let add = |ui: &mut Ui| {
+            ui.add(ui::Button::new("Undo"));
+        };
+        frame(&ctx, vec![], add);
+        // No control has the keyboard: every key is free.
+        assert!(!takes_key(&ctx, Key::Space, Modifiers::NONE));
+        assert!(!takes_key(&ctx, Key::ArrowRight, Modifiers::NONE));
+        assert!(frame(&ctx, tab(), add).is_some(), "Undo has the keyboard");
+        // Shift and an arrow pressed and let go within one frame: nothing
+        // is held when the frame is read, and the arrow is still no bare one.
+        frame(
+            &ctx,
+            vec![
+                key(Key::ArrowRight, Modifiers::SHIFT),
+                Event::Key {
+                    key: Key::ArrowRight,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers: Modifiers::SHIFT,
+                },
+                Event::ModifiersChanged(Modifiers::NONE),
+            ],
+            add,
+        );
+        assert!(!takes_key(&ctx, Key::ArrowRight, Modifiers::SHIFT));
+        assert!(takes_key(&ctx, Key::ArrowRight, Modifiers::NONE));
+        assert!(takes_key(&ctx, Key::ArrowUp, Modifiers::NONE));
+        assert!(takes_key(&ctx, Key::Space, Modifiers::NONE));
+        assert!(!takes_key(&ctx, Key::S, Modifiers::NONE));
     }
 
     #[test]

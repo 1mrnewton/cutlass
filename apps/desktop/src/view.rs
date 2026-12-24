@@ -235,6 +235,11 @@ pub struct ViewState {
     settings_tab: SettingsTab,
     /// The action whose new keys the settings window waits for.
     recording: Option<&'static str>,
+    /// A text field had the keyboard when this frame began. Its keys are
+    /// its own for the whole frame, also when one of them ends the typing.
+    typing: bool,
+    /// A text field had the keyboard as the last frame ended.
+    typing_last: bool,
     /// Each server's arguments as typed, by row, while the window is open.
     server_args: std::collections::HashMap<usize, String>,
     /// The assistant's notes as typed, while the settings window is open.
@@ -404,6 +409,8 @@ impl Default for ViewState {
             settings_open: false,
             settings_tab: SettingsTab::General,
             recording: None,
+            typing: false,
+            typing_last: false,
             server_args: std::collections::HashMap::new(),
             notes: None,
             cloud_key: None,
@@ -482,6 +489,14 @@ impl ViewState {
 }
 
 pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option<&eframe::Frame>) {
+    // Whether a text field had the keyboard as the last frame ended, which
+    // is before this frame's keys were read: Escape takes the keyboard from
+    // a field before anything here is drawn. A frame drawn again after a
+    // discard reads the same keys once more, and keeps its first answer.
+    if ui.ctx().current_pass_index() == 0 {
+        view.typing = view.typing_last;
+    }
+    view.typing |= ui.ctx().text_edit_focused();
     if let Some(finished) = view.dialogs.poll(ui.ctx()) {
         apply_dialog(shell, view, finished);
     }
@@ -661,6 +676,7 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
     let templates = template::templates_root(&projects_root(view));
     dropped_files(shell, ui, &templates);
     ui::focus::paint_ring(ui.ctx());
+    view.typing_last = ui.ctx().text_edit_focused();
 }
 
 /// Files dragged over the window are named on a scrim; dropped, a project
@@ -2113,7 +2129,7 @@ fn font_credits(ui: &mut Ui, shown: &mut bool) {
 /// window, and while a shortcut is being changed the next chord is its new
 /// keys. Escape stops the change.
 fn settings_keys(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
-    if ui.ctx().text_edit_focused() {
+    if typing(ui, view) {
         return;
     }
     if let Some(action) = view.recording {
@@ -12573,13 +12589,19 @@ fn shortcuts(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
     if under_dialog(shell, view) || widgets::dialog_drawn(ui.ctx()) {
         return;
     }
+    // Read from the press, as the shortcuts below are: Cmd or Ctrl may be
+    // let go again in the frame that pressed J.
     if shell.draft().is_some()
-        && ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::J))
+        && ui.input(|input| {
+            presses(input)
+                .iter()
+                .any(|(key, modifiers)| *key == egui::Key::J && modifiers.command)
+        })
     {
         view.assistant.open = !view.assistant.open;
         return;
     }
-    if ui.ctx().text_edit_focused() {
+    if typing(ui, view) {
         return;
     }
     if shell.pen().is_some() && pen_keys(shell, ui) {
@@ -12589,11 +12611,13 @@ fn shortcuts(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
         shell.stop_drawing();
         return;
     }
-    if ui::focus::holds_key(ui.ctx()) {
-        return;
-    }
-    for chord in ui.input(pressed_chords) {
-        if let Err(error) = shell.run_shortcut(&chord)
+    for (key, modifiers) in ui.input(presses) {
+        // A key for the control the keyboard is on is not also a shortcut.
+        if ui::focus::takes_key(ui.ctx(), key, modifiers) {
+            continue;
+        }
+        if let Some(chord) = chord_of(key, modifiers)
+            && let Err(error) = shell.run_shortcut(&chord)
             && !error.to_string().contains("not available")
         {
             shell.notice_error(&error);
@@ -12601,12 +12625,21 @@ fn shortcuts(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
     }
 }
 
-/// The chords this frame's key presses make, in the order they were
-/// pressed. Read from the presses and not from the keys still down, as a key
-/// can be let go in the frame that pressed it. A key held through a slow
-/// frame counts once in it.
-fn pressed_chords(input: &egui::InputState) -> Vec<String> {
-    let mut chords = Vec::new();
+/// Whether this frame's keys are a text field's: one has the keyboard, or
+/// had it when the frame began. A field lets go of the keyboard as soon as
+/// it takes Enter or Escape, and the keys typed into it in that same frame
+/// are still in the frame's events: read after it, a letter typed before
+/// Enter was also a shortcut.
+fn typing(ui: &Ui, view: &ViewState) -> bool {
+    view.typing || ui.ctx().text_edit_focused()
+}
+
+/// This frame's key presses with the modifiers held at each, in the order
+/// they were pressed. Read from the presses and not from the keys still
+/// down, as a key can be let go in the frame that pressed it. A key held
+/// through a slow frame counts once in it.
+fn presses(input: &egui::InputState) -> Vec<(egui::Key, egui::Modifiers)> {
+    let mut presses = Vec::new();
     for event in &input.events {
         if let egui::Event::Key {
             key,
@@ -12615,9 +12648,20 @@ fn pressed_chords(input: &egui::InputState) -> Vec<String> {
             modifiers,
             ..
         } = event
-            && let Some(chord) = chord_of(*key, *modifiers)
-            && !(*repeat && chords.contains(&chord))
+            && !(*repeat && presses.contains(&(*key, *modifiers)))
         {
+            presses.push((*key, *modifiers));
+        }
+    }
+    presses
+}
+
+/// The chords this frame's key presses make, in the order they were
+/// pressed; a press that makes none is left out.
+fn pressed_chords(input: &egui::InputState) -> Vec<String> {
+    let mut chords = Vec::new();
+    for (key, modifiers) in presses(input) {
+        if let Some(chord) = chord_of(key, modifiers) {
             chords.push(chord);
         }
     }
@@ -19025,6 +19069,128 @@ mod tests {
         let whole = press(&mut shell, &[(Key::Num0, Modifiers::COMMAND)]);
         assert_eq!(whole, fitted);
         assert_eq!(press(&mut shell, &[]), fitted);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn keys_typed_into_a_field_are_not_shortcuts_in_the_frame_that_ends_the_typing() {
+        let (mut shell, temp) = open_span("typed-keys", 1_000_000);
+        shell.seek(Micros(500_000));
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+        };
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let clips = |shell: &Shell| {
+            shell
+                .draft()
+                .map_or(0, |draft| draft.tracks[0].segments.len())
+        };
+        let track = shell.lanes()[0].track_id.clone();
+        // A word and the key that ends the typing, all within one slow
+        // frame or from a tool that types in a burst: S splits, Q and W
+        // delete a side of the clip, and none of them is asked for here.
+        for end in [egui::Key::Enter, egui::Key::Escape] {
+            // A frame for the field before to be gone in.
+            frame(&mut shell, &mut view, Vec::new());
+            view.renaming = Some((track.clone(), "Shots".to_owned()));
+            frame(&mut shell, &mut view, Vec::new());
+            frame(&mut shell, &mut view, Vec::new());
+            assert!(ctx.text_edit_focused(), "the name is being typed");
+            let mut typed = Vec::new();
+            for letter in [egui::Key::S, egui::Key::W, egui::Key::Q] {
+                typed.push(key(letter, true));
+                typed.push(egui::Event::Text(letter.name().to_lowercase()));
+                typed.push(key(letter, false));
+            }
+            typed.extend([key(end, true), key(end, false)]);
+            frame(&mut shell, &mut view, typed);
+            assert!(view.renaming.is_none(), "{end:?} ended the typing");
+            assert!(!ctx.text_edit_focused());
+            assert_eq!(clips(&shell), 1, "{end:?}: the letters were typed");
+            let whole = shell
+                .draft()
+                .map(|draft| draft.tracks[0].segments[0].target.clone());
+            assert_eq!(
+                whole,
+                Some(cutlass_model::TimeRange::new(0, 1_000_000)),
+                "{end:?}"
+            );
+        }
+        // With no field, the same key in one frame is the shortcut.
+        frame(&mut shell, &mut view, Vec::new());
+        frame(
+            &mut shell,
+            &mut view,
+            vec![key(egui::Key::S, true), key(egui::Key::S, false)],
+        );
+        assert_eq!(clips(&shell), 2, "S splits at the playhead");
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn the_assistant_key_let_go_within_one_frame_still_opens_it() {
+        let (mut shell, temp) = open_span("one-frame-assistant", 1_000_000);
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+        };
+        let command = egui::Modifiers::COMMAND;
+        let j = |pressed, modifiers| egui::Event::Key {
+            key: egui::Key::J,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        frame(&mut shell, &mut view, Vec::new());
+        assert!(!view.assistant.open);
+        // Cmd or Ctrl down, J down and up, Cmd or Ctrl up: nothing is held
+        // when the frame is read.
+        let tap = vec![
+            egui::Event::ModifiersChanged(command),
+            j(true, command),
+            j(false, command),
+            egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+        ];
+        frame(&mut shell, &mut view, tap.clone());
+        assert!(view.assistant.open, "the tap opens the assistant");
+        frame(&mut shell, &mut view, tap);
+        assert!(!view.assistant.open, "and closes it");
+        // J alone is the shuttle, not the assistant.
+        frame(
+            &mut shell,
+            &mut view,
+            vec![
+                j(true, egui::Modifiers::NONE),
+                j(false, egui::Modifiers::NONE),
+            ],
+        );
+        assert!(!view.assistant.open);
         let _ = std::fs::remove_dir_all(&temp);
     }
 

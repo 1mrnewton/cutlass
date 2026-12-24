@@ -37,9 +37,10 @@ const MAX_DEPTH: usize = 64;
 /// caller removes those once the folder is saved, so a failure before
 /// then leaves every file where it was.
 ///
-/// A material is kept when its id is written anywhere else in its draft:
-/// by a clip, or by anything this build does not know that names it, as
-/// long as that is not itself taken out.
+/// A material is kept when its id is written anywhere else in its own
+/// draft: by a clip, or by anything this build does not know that names
+/// it, as long as that is not itself taken out. The id of another record,
+/// and anything in the draft inside a compound clip, is no use of it.
 pub(crate) fn leave_out_unplayed(
     folder: &mut Folder,
     target: &Path,
@@ -102,41 +103,100 @@ struct Gone {
 /// none is left: each pass ends at least one material, so it ends.
 fn prune_draft(draft: &mut Draft, gone: &mut Gone) -> Result<(), StoreError> {
     loop {
-        let whole: Value =
+        let mut whole: Value =
             serde_json::from_slice(&write_draft(draft)?).map_err(|error| StoreError::Json {
                 path: PathBuf::from("draft_info.json"),
                 message: error.to_string(),
             })?;
-        let mut named = HashMap::new();
-        count_strings(&whole, &mut named);
+        let names = names_of(&mut whole, 0);
         let before = gone.taken;
-        prune_named(draft, &named, gone, 0);
+        prune_named(draft, &names, gone, 0);
         if gone.taken == before {
             return Ok(());
         }
     }
 }
 
-fn prune_named(draft: &mut Draft, named: &HashMap<String, usize>, gone: &mut Gone, depth: usize) {
+/// What one draft names, and what each compound clip in it names inside.
+///
+/// A clip plays a material of its own draft, so use is counted draft by
+/// draft: making a compound clip copies the materials of its clips into
+/// the draft inside and leaves the project's own records, with the same
+/// ids, where they were. Counted over the whole file those two records
+/// would name each other for ever, with no clip left on either.
+struct Names {
+    /// How often each string is written in this draft, outside the
+    /// drafts inside it and outside the id each video, sound and compound
+    /// record is known by.
+    named: HashMap<String, usize>,
+    /// The same for the draft inside each compound record, in order.
+    inside: Vec<Option<Names>>,
+}
+
+/// The pools of a draft's materials that are pruned.
+const POOLS: [&str; 3] = ["videos", "audios", "drafts"];
+
+/// Count what the draft written as `scope` names, taking it apart.
+fn names_of(scope: &mut Value, depth: usize) -> Names {
+    let mut inside = Vec::new();
+    for pool in POOLS {
+        let records = scope
+            .get_mut("materials")
+            .and_then(|materials| materials.get_mut(pool))
+            .and_then(Value::as_array_mut);
+        for record in records.into_iter().flatten() {
+            let child = unown(record, pool == "drafts");
+            if pool == "drafts" {
+                inside.push(match child {
+                    Some(mut child) if depth < MAX_DEPTH => Some(names_of(&mut child, depth + 1)),
+                    _ => None,
+                });
+            }
+        }
+    }
+    let mut named = HashMap::new();
+    count_strings(scope, &mut named);
+    Names { named, inside }
+}
+
+/// Take from a material `record` the id it is known by, which is no use
+/// of it, and, of a compound, the draft inside, which is returned.
+fn unown(record: &mut Value, compound: bool) -> Option<Value> {
+    let record = record.as_object_mut()?;
+    record.remove("id");
+    if compound {
+        record.remove("draft")
+    } else {
+        None
+    }
+}
+
+fn prune_named(draft: &mut Draft, names: &Names, gone: &mut Gone, depth: usize) {
     if depth > MAX_DEPTH {
         return;
     }
+    let named = &names.named;
     let materials = &mut draft.materials;
     // First the compound clips no clip plays: the clips inside one name
     // media as much as any, and play nothing.
+    let mut place = 0;
+    let mut inside = Vec::new();
     materials.drafts.retain(|compound| {
-        let keep = is_named(compound.id.as_str(), compound, named);
-        if !keep {
+        let keep = is_named(compound.id.as_str(), compound, named, true);
+        if keep {
+            inside.push(names.inside.get(place).and_then(Option::as_ref));
+        } else {
             gone.taken += 1;
             gone.ids.insert(compound.id.as_str().to_owned());
             if let Some(inner) = compound.draft.as_deref() {
                 kept_media(inner, depth + 1, &mut gone.ids, &mut gone.paths);
             }
         }
+        place += 1;
         keep
     });
     materials.videos.retain(|video| {
-        let keep = is_named(video.id.as_str(), video, named);
+        let keep = is_named(video.id.as_str(), video, named, false);
         if !keep {
             gone.taken += 1;
             gone.ids.insert(video.id.as_str().to_owned());
@@ -148,7 +208,7 @@ fn prune_named(draft: &mut Draft, named: &HashMap<String, usize>, gone: &mut Gon
         keep
     });
     materials.audios.retain(|audio| {
-        let keep = is_named(audio.id.as_str(), audio, named);
+        let keep = is_named(audio.id.as_str(), audio, named, false);
         if !keep {
             gone.taken += 1;
             gone.ids.insert(audio.id.as_str().to_owned());
@@ -156,22 +216,30 @@ fn prune_named(draft: &mut Draft, named: &HashMap<String, usize>, gone: &mut Gon
         }
         keep
     });
-    for compound in &mut materials.drafts {
-        if let Some(inner) = compound.draft.as_deref_mut() {
-            prune_named(inner, named, gone, depth + 1);
+    for (compound, names) in materials.drafts.iter_mut().zip(inside) {
+        // A draft inside that was not counted is left as it is.
+        if let (Some(inner), Some(names)) = (compound.draft.as_deref_mut(), names) {
+            prune_named(inner, names, gone, depth + 1);
         }
     }
 }
 
-/// Whether `id` is written in the draft outside `material`, its own
-/// record. A material that cannot be read as JSON is kept.
-fn is_named<T: serde::Serialize>(id: &str, material: &T, named: &HashMap<String, usize>) -> bool {
+/// Whether `id` is written in its draft outside `material`, its own
+/// record, and outside the id of another record of the same name. A
+/// material that cannot be read as JSON is kept.
+fn is_named<T: serde::Serialize>(
+    id: &str,
+    material: &T,
+    named: &HashMap<String, usize>,
+    compound: bool,
+) -> bool {
     if id.is_empty() {
         return true;
     }
-    let Ok(own) = serde_json::to_value(material) else {
+    let Ok(mut own) = serde_json::to_value(material) else {
         return true;
     };
+    unown(&mut own, compound);
     let mut inside = HashMap::new();
     count_strings(&own, &mut inside);
     let all = named.get(id).copied().unwrap_or(0);

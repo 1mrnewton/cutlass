@@ -48,6 +48,12 @@ pub struct BundleInfo {
 /// `Resources` no draft names stay out of it. The template's own folder
 /// is not changed.
 pub fn export_template(template: &Path, file: &Path) -> Result<(), StoreError> {
+    export_template_at(template, file, SystemTime::now())
+}
+
+/// [`export_template`] at the time `now`, by which a sharing copy left
+/// behind is told from one in use.
+fn export_template_at(template: &Path, file: &Path, now: SystemTime) -> Result<(), StoreError> {
     let listed = listed_template(template).ok_or_else(|| StoreError::Io {
         path: template.to_path_buf(),
         message: "the folder is not a template".to_owned(),
@@ -61,7 +67,7 @@ pub fn export_template(template: &Path, file: &Path) -> Result<(), StoreError> {
         path: template.to_path_buf(),
         message: "the template has no folder above it".to_owned(),
     })?;
-    sweep_left_behind(root, SystemTime::now());
+    sweep_left_behind(root, now);
     let (_, shared) = claim_folder(root, |index| {
         format!("{SHARING}{}-{index}", std::process::id())
     })?;
@@ -558,6 +564,11 @@ mod tests {
             .filter(|name| name.starts_with(".sharing-") && name != ".sharing-notes.txt")
             .collect();
         assert_eq!(hidden, [".sharing-4242-0"], "a fresh copy is not swept");
+        // A day on, the export itself removes it.
+        let later = now + Duration::from_secs(25 * 60 * 60);
+        super::export_template_at(&made, &temp.path.join("Later.cutlassb"), later).unwrap();
+        assert!(!left.exists(), "an export sweeps what was left behind");
+        assert!(made.is_dir());
     }
 
     /// A template that was saved whole and damaged since, by a sync or by

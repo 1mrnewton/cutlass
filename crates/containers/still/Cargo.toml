@@ -7,8 +7,8 @@ license.workspace = true
 description = "Demux and mux for still."
 
 [dependencies]
-cutlass-codec = { path = "../../codec", version = "0.9.1" }
-cutlass-container = { path = "../../container", version = "0.9.1" }
+cutlass-codec = { path = "../../codec", version = "0.9.2" }
+cutlass-container = { path = "../../container", version = "0.9.2" }
 
 [lints]
 workspace = true

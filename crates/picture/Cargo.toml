@@ -7,8 +7,8 @@ license.workspace = true
 description = "A picture and the PictureSource trait."
 
 [dependencies]
-cutlass-model = { path = "../model", version = "0.9.1" }
-cutlass-gpu = { path = "../gpu", version = "0.9.1" }
+cutlass-model = { path = "../model", version = "0.9.2" }
+cutlass-gpu = { path = "../gpu", version = "0.9.2" }
 
 [lints]
 workspace = true

@@ -7,18 +7,18 @@ license.workspace = true
 description = "The sticker catalog: Cutlass's drawn stickers and the sets downloaded into the Cutlass folder."
 
 [dependencies]
-cutlass-container = { path = "../container", version = "0.9.1" }
-cutlass-decode = { path = "../decode", version = "0.9.1" }
-cutlass-encode = { path = "../encode", version = "0.9.1" }
-cutlass-lottie = { path = "../lottie", version = "0.9.1" }
-cutlass-png = { path = "../codecs/png", version = "0.9.1" }
-cutlass-still = { path = "../containers/still", version = "0.9.1" }
-cutlass-webp = { path = "../codecs/webp", version = "0.9.1" }
+cutlass-container = { path = "../container", version = "0.9.2" }
+cutlass-decode = { path = "../decode", version = "0.9.2" }
+cutlass-encode = { path = "../encode", version = "0.9.2" }
+cutlass-lottie = { path = "../lottie", version = "0.9.2" }
+cutlass-png = { path = "../codecs/png", version = "0.9.2" }
+cutlass-still = { path = "../containers/still", version = "0.9.2" }
+cutlass-webp = { path = "../codecs/webp", version = "0.9.2" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 
 [dev-dependencies]
-cutlass-gif = { path = "../codecs/gif", version = "0.9.1" }
+cutlass-gif = { path = "../codecs/gif", version = "0.9.2" }
 
 [lints]
 workspace = true

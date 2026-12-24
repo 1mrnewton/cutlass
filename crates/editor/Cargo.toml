@@ -7,17 +7,17 @@ license.workspace = true
 description = "Timeline geometry and gestures that become requests."
 
 [dependencies]
-cutlass-captions = { path = "../captions", version = "0.9.1" }
-cutlass-effects = { path = "../effects", version = "0.9.1" }
-cutlass-model = { path = "../model", version = "0.9.1" }
-cutlass-session = { path = "../session", version = "0.9.1" }
-cutlass-store = { path = "../store", version = "0.9.1" }
-cutlass-logger = { path = "../logger", version = "0.9.1" }
+cutlass-captions = { path = "../captions", version = "0.9.2" }
+cutlass-effects = { path = "../effects", version = "0.9.2" }
+cutlass-model = { path = "../model", version = "0.9.2" }
+cutlass-session = { path = "../session", version = "0.9.2" }
+cutlass-store = { path = "../store", version = "0.9.2" }
+cutlass-logger = { path = "../logger", version = "0.9.2" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 
 [dev-dependencies]
-cutlass-fonts = { path = "../fonts", version = "0.9.1" }
+cutlass-fonts = { path = "../fonts", version = "0.9.2" }
 
 [lints]
 workspace = true

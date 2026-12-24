@@ -18,9 +18,9 @@ crate-type = ["lib", "staticlib", "cdylib"]
 ai-test-levels = ["cutlass-ffi/ai-test-levels"]
 
 [dependencies]
-cutlass-ffi = { path = "../ffi", version = "0.9.1" }
-cutlass-theme = { path = "../theme", version = "0.9.1" }
-cutlass-logger = { path = "../logger", version = "0.9.1" }
+cutlass-ffi = { path = "../ffi", version = "0.9.2" }
+cutlass-theme = { path = "../theme", version = "0.9.2" }
+cutlass-logger = { path = "../logger", version = "0.9.2" }
 uniffi = { version = "0.32.2", default-features = false }
 
 [lints]

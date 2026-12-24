@@ -7,14 +7,14 @@ license.workspace = true
 description = "Canvas backgrounds drawn from numbers alone, as still pictures: one recipe per preset."
 
 [dependencies]
-cutlass-model = { path = "../model", version = "0.9.1" }
+cutlass-model = { path = "../model", version = "0.9.2" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 
 [dev-dependencies]
-cutlass-decode = { path = "../decode", version = "0.9.1" }
-cutlass-encode = { path = "../encode", version = "0.9.1" }
-cutlass-png = { path = "../codecs/png", version = "0.9.1" }
+cutlass-decode = { path = "../decode", version = "0.9.2" }
+cutlass-encode = { path = "../encode", version = "0.9.2" }
+cutlass-png = { path = "../codecs/png", version = "0.9.2" }
 
 [lints]
 workspace = true

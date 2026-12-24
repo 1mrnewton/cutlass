@@ -7,15 +7,15 @@ license.workspace = true
 description = "Apple ProRes decode and encode, per SMPTE RDD 36."
 
 [dependencies]
-cutlass-decode = { path = "../../decode", version = "0.9.1" }
-cutlass-encode = { path = "../../encode", version = "0.9.1" }
-cutlass-pool = { path = "../../pool", version = "0.9.1" }
-cutlass-simd = { path = "../../simd", version = "0.9.1" }
+cutlass-decode = { path = "../../decode", version = "0.9.2" }
+cutlass-encode = { path = "../../encode", version = "0.9.2" }
+cutlass-pool = { path = "../../pool", version = "0.9.2" }
+cutlass-simd = { path = "../../simd", version = "0.9.2" }
 
 [dev-dependencies]
-cutlass-codec = { path = "../../codec", version = "0.9.1" }
-cutlass-container = { path = "../../container", version = "0.9.1" }
-cutlass-isobmff = { path = "../../containers/isobmff", version = "0.9.1" }
+cutlass-codec = { path = "../../codec", version = "0.9.2" }
+cutlass-container = { path = "../../container", version = "0.9.2" }
+cutlass-isobmff = { path = "../../containers/isobmff", version = "0.9.2" }
 
 [[bench]]
 name = "throughput"

@@ -56,6 +56,11 @@ impl<T> OnUse<T> {
         let Some(decided) = &self.guarded else {
             return Some(self.get());
         };
+        if crate::ahead::must_not_wait() && decided.get() != Some(&false) {
+            // The thread that builds ahead has it on its list.
+            crate::ahead::leave_out();
+            return None;
+        }
         let allowed = *decided.get_or_init(|| crate::guard::Guard::new(self.name).allows());
         if !allowed {
             return None;

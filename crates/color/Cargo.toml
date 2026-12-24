@@ -7,7 +7,7 @@ license.workspace = true
 description = "Pixel-format conversion and LUTs."
 
 [dependencies]
-cutlass-codec = { path = "../codec", version = "0.9.1" }
+cutlass-codec = { path = "../codec", version = "0.9.2" }
 
 [lints]
 workspace = true

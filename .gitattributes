@@ -1,0 +1,3 @@
+# The renderer cuts its shaders by line, and what ships is built on Windows
+# too, where Git otherwise writes its own line ends.
+*.wgsl text eol=lf

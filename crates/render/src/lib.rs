@@ -19,6 +19,7 @@
 
 #![forbid(unsafe_code)]
 
+mod ahead;
 mod blur;
 mod body;
 mod card;
@@ -99,6 +100,8 @@ pub enum RenderError {
     Bytes { expected: usize, actual: usize },
     /// The canvas could not be read back.
     Readback(String),
+    /// The GPU refused part of a frame, as when its memory is full.
+    Refused(String),
 }
 
 impl fmt::Display for RenderError {
@@ -112,11 +115,23 @@ impl fmt::Display for RenderError {
                 write!(formatter, "layer has {actual} bytes, expected {expected}")
             }
             Self::Readback(reason) => write!(formatter, "could not read the canvas: {reason}"),
+            Self::Refused(reason) => write!(formatter, "the GPU refused the frame: {reason}"),
         }
     }
 }
 
 impl std::error::Error for RenderError {}
+
+/// The graphics systems to open a device on: `chosen` when `WGPU_BACKEND`
+/// names some, else only Direct3D 12 on Windows, as the window does, since
+/// Vulkan crashed some Intel drivers, and any elsewhere.
+fn backends(chosen: Option<wgpu::Backends>) -> wgpu::Backends {
+    match chosen {
+        Some(chosen) => chosen,
+        None if cfg!(target_os = "windows") => wgpu::Backends::DX12,
+        None => wgpu::Backends::all(),
+    }
+}
 
 /// Pipelines and a sampler on one device.
 pub struct Renderer {
@@ -154,6 +169,9 @@ pub struct Renderer {
     /// last effect writes straight into the canvas, instead of copying in
     /// and out. Off only in tests, to check both draw the same.
     shortcuts: bool,
+    /// Where a draw that must not wait asks for what is not built, once
+    /// [`Renderer::build_ahead`] started the thread that builds it.
+    asks: std::sync::Arc<std::sync::OnceLock<std::sync::mpsc::Sender<effect::Wanted>>>,
 }
 
 /// Imports a platform surface on `device` as two textures the layer shader
@@ -171,6 +189,7 @@ impl Renderer {
     #[must_use]
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
         let pool = std::sync::Arc::new(pool::Pool::new());
+        let asks = std::sync::Arc::new(std::sync::OnceLock::new());
         let layers = {
             let device = device.clone();
             on_use::OnUse::new("layers", move || layer::Pipelines::new(&device))
@@ -183,8 +202,13 @@ impl Renderer {
         };
         let effects = {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
+            let asks = std::sync::Arc::clone(&asks);
             on_use::OnUse::guarded("effects", move || {
-                effect::Effects::new(&device, std::sync::Arc::clone(&pool))
+                effect::Effects::new(
+                    &device,
+                    std::sync::Arc::clone(&pool),
+                    std::sync::Arc::clone(&asks),
+                )
             })
         };
         let colours = {
@@ -288,6 +312,7 @@ impl Renderer {
             submitting: std::sync::Mutex::new(()),
             framing: std::sync::Mutex::new(()),
             shortcuts: true,
+            asks,
         }
     }
 
@@ -296,22 +321,34 @@ impl Renderer {
     /// draws; a frame that needs a group while it builds waits for that
     /// group only.
     pub fn warm(&self) {
-        let _ = self.layers.ready();
-        let _ = self.colours.ready();
-        let _ = self.mix.ready();
-        let _ = self.cross.ready();
-        let _ = self.cuts.ready();
-        let _ = self.edges.ready();
-        let _ = self.keep.ready();
-        let _ = self.glass.ready();
-        let _ = self.blurs.ready();
-        let _ = self.vector.ready();
-        let _ = self.transition.ready();
-        let _ = self.relights.ready();
-        let _ = self.retouches.ready();
-        let _ = self.packages.ready();
-        let _ = self.effects.ready();
-        let _ = self.show.ready();
+        for group in 0..Self::GROUPS {
+            self.build_group(group);
+        }
+    }
+
+    /// How many pipeline groups there are.
+    pub(crate) const GROUPS: usize = 16;
+
+    /// Build one pipeline group, numbered in the order they are wanted.
+    pub(crate) fn build_group(&self, group: usize) {
+        match group {
+            0 => drop(self.layers.ready()),
+            1 => drop(self.colours.ready()),
+            2 => drop(self.effects.ready()),
+            3 => drop(self.cross.ready()),
+            4 => drop(self.transition.ready()),
+            5 => drop(self.mix.ready()),
+            6 => drop(self.cuts.ready()),
+            7 => drop(self.edges.ready()),
+            8 => drop(self.keep.ready()),
+            9 => drop(self.blurs.ready()),
+            10 => drop(self.vector.ready()),
+            11 => drop(self.glass.ready()),
+            12 => drop(self.relights.ready()),
+            13 => drop(self.retouches.ready()),
+            14 => drop(self.packages.ready()),
+            _ => drop(self.show.ready()),
+        }
     }
 
     /// Each pipeline group built so far and how long its build took.
@@ -347,12 +384,19 @@ impl Renderer {
 
     /// A renderer on its own device, for export and tests.
     pub fn headless() -> Result<Self, RenderError> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            ..wgpu::RequestAdapterOptions::default()
-        }))
-        .map_err(|error| RenderError::NoDevice(error.to_string()))?;
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: backends(wgpu::Backends::from_env()),
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter =
+            pollster::block_on(
+                instance.request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::from_env()
+                        .unwrap_or(wgpu::PowerPreference::HighPerformance),
+                    ..wgpu::RequestAdapterOptions::default()
+                }),
+            )
+            .map_err(|error| RenderError::NoDevice(error.to_string()))?;
         able(
             adapter.get_downlevel_capabilities().flags,
             &adapter.limits(),
@@ -433,16 +477,18 @@ impl Renderer {
         full: (u32, u32),
     ) -> Result<(), RenderError> {
         let _frame = self.frame();
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("cutlass-render scaled frame"),
-            });
-        self.pool.begin();
-        self.draw_into(&mut encoder, canvas.view(), canvas.size(), layers, full)?;
-        self.submit(encoder.finish());
-        self.pool.recycle();
-        Ok(())
+        self.watched(|| {
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("cutlass-render scaled frame"),
+                });
+            self.pool.begin();
+            self.draw_into(&mut encoder, canvas.view(), canvas.size(), layers, full)?;
+            self.submit(encoder.finish());
+            self.pool.recycle();
+            Ok(())
+        })
     }
 
     /// Clear `target` and draw `layers` into it. A nested layer is drawn
@@ -1234,7 +1280,7 @@ impl Renderer {
 
     /// The canvas as premultiplied RGBA bytes, row by row with no padding.
     pub fn read(&self, canvas: &Canvas) -> Result<Vec<u8>, RenderError> {
-        canvas.read(&self.device, &|commands| self.submit(commands))
+        self.watched(|| canvas.read(&self.device, &|commands| self.submit(commands)))
     }
 
     /// Every one of `canvases` as [`Renderer::read`] gives it, copied in one
@@ -1243,7 +1289,32 @@ impl Renderer {
     /// # Errors
     /// When the GPU fails a copy or a buffer cannot be mapped.
     pub fn read_all(&self, canvases: &[&Canvas]) -> Result<Vec<Vec<u8>>, RenderError> {
-        target::read_all(&self.device, &|commands| self.submit(commands), canvases)
+        self.watched(|| target::read_all(&self.device, &|commands| self.submit(commands), canvases))
+    }
+
+    /// Run `work` and give what the GPU refused in it as an error. Nobody
+    /// would hear of it otherwise: wgpu hands it to the device's handler,
+    /// which ends the program or logs it, and an export would go on with a
+    /// broken picture.
+    pub(crate) fn watched<T>(
+        &self,
+        work: impl FnOnce() -> Result<T, RenderError>,
+    ) -> Result<T, RenderError> {
+        let scopes = [
+            wgpu::ErrorFilter::Validation,
+            wgpu::ErrorFilter::OutOfMemory,
+            wgpu::ErrorFilter::Internal,
+        ]
+        .map(|filter| self.device.push_error_scope(filter));
+        let done = work();
+        let mut refused = None;
+        for scope in scopes.into_iter().rev() {
+            refused = pollster::block_on(scope.pop()).or(refused);
+        }
+        match refused {
+            Some(error) => Err(RenderError::Refused(error.to_string())),
+            None => done,
+        }
     }
 
     /// Hold the frame lock: one frame draws at a time.

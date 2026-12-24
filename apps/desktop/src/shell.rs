@@ -1024,6 +1024,10 @@ pub struct Shell {
     notice: String,
     /// When the notice was set; it fades out [`NOTICE_SHOWN`] later.
     notice_since: Instant,
+    /// Set by a test that reads a notice off the window, so a slow machine
+    /// does not fade it out first.
+    #[cfg(test)]
+    notice_held: bool,
     /// The preview canvas shows black under the picture, or nothing.
     preview_black: bool,
     /// A look or place change on a caption on a subtitle row styles every
@@ -1235,6 +1239,8 @@ impl Shell {
             gap_lane: None,
             notice: String::new(),
             notice_since: Instant::now(),
+            #[cfg(test)]
+            notice_held: false,
             preview_black: true,
             saved: None,
             all_captions: true,
@@ -9037,7 +9043,17 @@ impl Shell {
 
     /// How long the notice has shown.
     pub fn notice_age(&self) -> Duration {
+        #[cfg(test)]
+        if self.notice_held {
+            return NOTICE_SHOWN / 2;
+        }
         self.notice_since.elapsed()
+    }
+
+    /// Keeps each notice fully shown, however long the test takes to draw.
+    #[cfg(test)]
+    pub fn hold_notices_for_test(&mut self) {
+        self.notice_held = true;
     }
 
     /// Drop the notice once it has faded out.

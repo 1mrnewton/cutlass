@@ -11354,9 +11354,7 @@ mod tests {
 
     #[test]
     fn a_lower_preview_quality_draws_a_smaller_frame_laid_out_the_same() {
-        let instance = eframe::wgpu::Instance::new(
-            eframe::wgpu::InstanceDescriptor::new_without_display_handle(),
-        );
+        let instance = crate::window::test_instance();
         let Ok(state) = pollster::block_on(eframe::egui_wgpu::RenderState::create(
             &eframe::egui_wgpu::WgpuConfiguration::default(),
             &instance,
@@ -11413,9 +11411,7 @@ mod tests {
             eprintln!("skipped: the 4K60 HDR movie is missing");
             return;
         }
-        let instance = eframe::wgpu::Instance::new(
-            eframe::wgpu::InstanceDescriptor::new_without_display_handle(),
-        );
+        let instance = crate::window::test_instance();
         let Ok(state) = pollster::block_on(eframe::egui_wgpu::RenderState::create(
             &eframe::egui_wgpu::WgpuConfiguration::default(),
             &instance,
@@ -12161,9 +12157,7 @@ mod tests {
             eprintln!("skipped: the 4K movie is missing");
             return;
         }
-        let instance = eframe::wgpu::Instance::new(
-            eframe::wgpu::InstanceDescriptor::new_without_display_handle(),
-        );
+        let instance = crate::window::test_instance();
         let Ok(state) = pollster::block_on(eframe::egui_wgpu::RenderState::create(
             &eframe::egui_wgpu::WgpuConfiguration::default(),
             &instance,
@@ -12236,9 +12230,7 @@ mod tests {
             eprintln!("skipped: the 4K movie is missing");
             return;
         }
-        let instance = eframe::wgpu::Instance::new(
-            eframe::wgpu::InstanceDescriptor::new_without_display_handle(),
-        );
+        let instance = crate::window::test_instance();
         let Ok(state) = pollster::block_on(eframe::egui_wgpu::RenderState::create(
             &eframe::egui_wgpu::WgpuConfiguration::default(),
             &instance,
@@ -12360,9 +12352,7 @@ mod tests {
             eprintln!("skipped: ../local-files/IMG_8143.MP4 is missing");
             return;
         }
-        let instance = eframe::wgpu::Instance::new(
-            eframe::wgpu::InstanceDescriptor::new_without_display_handle(),
-        );
+        let instance = crate::window::test_instance();
         let state = match pollster::block_on(eframe::egui_wgpu::RenderState::create(
             &eframe::egui_wgpu::WgpuConfiguration::default(),
             &instance,
@@ -14854,9 +14844,7 @@ mod tests {
 
     #[test]
     fn a_job_that_lands_draws_the_preview_again() {
-        let instance = eframe::wgpu::Instance::new(
-            eframe::wgpu::InstanceDescriptor::new_without_display_handle(),
-        );
+        let instance = crate::window::test_instance();
         let Ok(state) = pollster::block_on(eframe::egui_wgpu::RenderState::create(
             &eframe::egui_wgpu::WgpuConfiguration::default(),
             &instance,
@@ -22048,9 +22036,7 @@ mod tests {
     /// first frame: with eframe's GPU the corners are darker than the middle.
     #[test]
     fn an_export_draws_an_effect_clip_through_the_preview_gpu() {
-        let instance = eframe::wgpu::Instance::new(
-            eframe::wgpu::InstanceDescriptor::new_without_display_handle(),
-        );
+        let instance = crate::window::test_instance();
         let state = match pollster::block_on(eframe::egui_wgpu::RenderState::create(
             &eframe::egui_wgpu::WgpuConfiguration::default(),
             &instance,

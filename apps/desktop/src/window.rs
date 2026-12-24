@@ -34,6 +34,15 @@ fn backends(
     }
 }
 
+/// A graphics instance for a test, on the backend the window draws on: on
+/// Windows the Vulkan driver the window avoids ends the tests too.
+#[cfg(test)]
+pub(crate) fn test_instance() -> eframe::wgpu::Instance {
+    let mut on = eframe::wgpu::InstanceDescriptor::new_without_display_handle();
+    on.backends = backends(eframe::wgpu::Backends::from_env(), on.backends);
+    eframe::wgpu::Instance::new(on)
+}
+
 /// Open the window on the projects, or on what the command line names.
 pub fn run() -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()

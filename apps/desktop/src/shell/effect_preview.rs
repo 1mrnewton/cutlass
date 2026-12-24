@@ -113,9 +113,7 @@ mod tests {
         assert!(desktop.effect_frame(&card, Micros(0)).is_none());
         assert!(desktop.effect_still("effect:recipe/none").is_none());
 
-        let instance = eframe::wgpu::Instance::new(
-            eframe::wgpu::InstanceDescriptor::new_without_display_handle(),
-        );
+        let instance = crate::window::test_instance();
         let Ok(state) = pollster::block_on(eframe::egui_wgpu::RenderState::create(
             &eframe::egui_wgpu::WgpuConfiguration::default(),
             &instance,
@@ -140,9 +138,7 @@ mod tests {
     #[test]
     fn a_body_effect_card_lights_the_person_in_its_scene() {
         let mut desktop = shell();
-        let instance = eframe::wgpu::Instance::new(
-            eframe::wgpu::InstanceDescriptor::new_without_display_handle(),
-        );
+        let instance = crate::window::test_instance();
         let Ok(state) = pollster::block_on(eframe::egui_wgpu::RenderState::create(
             &eframe::egui_wgpu::WgpuConfiguration::default(),
             &instance,
@@ -199,9 +195,7 @@ mod tests {
         assert!(desktop.transition_frame(&card, Micros(0)).is_none());
         assert!(desktop.transition_still("transition:none").is_none());
 
-        let instance = eframe::wgpu::Instance::new(
-            eframe::wgpu::InstanceDescriptor::new_without_display_handle(),
-        );
+        let instance = crate::window::test_instance();
         let Ok(state) = pollster::block_on(eframe::egui_wgpu::RenderState::create(
             &eframe::egui_wgpu::WgpuConfiguration::default(),
             &instance,
@@ -226,9 +220,7 @@ mod tests {
     /// then the one a job that waits for them draws.
     #[test]
     fn a_window_that_does_not_wait_gets_the_same_cards_a_little_later() {
-        let instance = eframe::wgpu::Instance::new(
-            eframe::wgpu::InstanceDescriptor::new_without_display_handle(),
-        );
+        let instance = crate::window::test_instance();
         let Ok(state) = pollster::block_on(eframe::egui_wgpu::RenderState::create(
             &eframe::egui_wgpu::WgpuConfiguration::default(),
             &instance,

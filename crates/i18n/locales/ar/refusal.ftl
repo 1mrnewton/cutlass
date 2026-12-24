@@ -555,3 +555,6 @@ refusal-edit = رُفض التعديل ({ $error })
 
 # en: 394e727b
 refusal-bitrate-typed = اكتب معدل البت بوحدة ميغابت/ث، مثل 16
+
+# en: eef9fe0e
+refusal-mask-face = لا يوجد خط يمكنه رسم النص

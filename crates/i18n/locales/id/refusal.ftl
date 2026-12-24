@@ -555,3 +555,6 @@ refusal-edit = Suntingan ditolak ({ $error })
 
 # en: 394e727b
 refusal-bitrate-typed = Ketik bitrate dalam Mbps, misalnya 16
+
+# en: eef9fe0e
+refusal-mask-face = Tidak ada font yang dapat menampilkan teks ini

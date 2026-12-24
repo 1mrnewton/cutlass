@@ -555,3 +555,6 @@ refusal-edit = 편집을 적용할 수 없습니다({ $error })
 
 # en: 394e727b
 refusal-bitrate-typed = 비트레이트를 Mbps 단위로 입력하십시오(예: 16)
+
+# en: eef9fe0e
+refusal-mask-face = 텍스트를 표시할 수 있는 서체가 없습니다

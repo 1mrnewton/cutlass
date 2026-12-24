@@ -555,3 +555,6 @@ refusal-edit = Die Änderung wurde abgelehnt ({ $error })
 
 # en: 394e727b
 refusal-bitrate-typed = Gib die Bitrate in Mbit/s ein, zum Beispiel 16
+
+# en: eef9fe0e
+refusal-mask-face = Keine Schrift kann den Text darstellen

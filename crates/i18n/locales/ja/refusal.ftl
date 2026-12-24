@@ -555,3 +555,6 @@ refusal-edit = 編集を適用できませんでした ({ $error })
 
 # en: 394e727b
 refusal-bitrate-typed = ビットレートはMbps単位で入力してください (例: 16)
+
+# en: eef9fe0e
+refusal-mask-face = テキストを表示できるフォントがありません

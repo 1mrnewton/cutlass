@@ -555,3 +555,6 @@ refusal-edit = Правка отклонена ({ $error })
 
 # en: 394e727b
 refusal-bitrate-typed = Введите битрейт в Мбит/с, например 16
+
+# en: eef9fe0e
+refusal-mask-face = Ни один шрифт не может отобразить этот текст

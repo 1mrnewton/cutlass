@@ -555,3 +555,6 @@ refusal-edit = 無法套用此編輯（{ $error }）
 
 # en: 394e727b
 refusal-bitrate-typed = 請輸入以 Mbps 為單位的位元率，例如 16
+
+# en: eef9fe0e
+refusal-mask-face = 沒有字體能顯示此文字

@@ -555,3 +555,6 @@ refusal-edit = A edição foi recusada ({ $error })
 
 # en: 394e727b
 refusal-bitrate-typed = Digite a taxa de bits em Mbps, por exemplo 16
+
+# en: eef9fe0e
+refusal-mask-face = Nenhuma fonte consegue desenhar o texto

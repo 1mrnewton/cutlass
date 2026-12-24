@@ -413,3 +413,7 @@ refusal-edit = the edit was refused ({ $error })
 # What was typed for an export's bitrate is no number. Mbps is megabits a second: write the
 # unit as in export-mbps.
 refusal-bitrate-typed = type the bitrate in Mbps, like 16
+# A face is a font. Said when the Text shape of a mask is picked and no font on this
+# computer can draw its words. To set is to draw words in a font. Lower case and no full
+# stop, as the other refusals.
+refusal-mask-face = no face can set the text

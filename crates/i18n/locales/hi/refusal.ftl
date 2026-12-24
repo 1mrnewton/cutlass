@@ -555,3 +555,6 @@ refusal-edit = बदलाव स्वीकार नहीं हुआ ({ $
 
 # en: 394e727b
 refusal-bitrate-typed = बिटरेट Mbps में लिखें, जैसे 16
+
+# en: eef9fe0e
+refusal-mask-face = किसी भी फ़ॉन्ट में इस टेक्स्ट के अक्षर नहीं हैं

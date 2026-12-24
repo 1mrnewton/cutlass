@@ -35,6 +35,14 @@ fn near(got: [u8; 3], want: [u8; 3]) -> bool {
         .all(|(got, want)| got.abs_diff(want) <= 8)
 }
 
+/// The colour of the background picture a test puts behind a clip.
+const WALL: [u8; 3] = [200, 30, 30];
+
+/// The picture's pixel near its top left corner.
+fn corner(file: &Path) -> [u8; 3] {
+    image::open(file).unwrap().to_rgb8().get_pixel(2, 2).0
+}
+
 /// Save the project at `dir` again with its colour clip in `color`.
 fn recolor(dir: &Path, color: &str) {
     let mut folder = Folder::read(dir).unwrap();
@@ -174,9 +182,13 @@ fn a_template_saved_with_a_backward_file_and_a_background_elsewhere_gets_its_car
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates/engine/fixtures/pattern.png");
     let elsewhere = temp.path.join("elsewhere");
     std::fs::create_dir_all(&elsewhere).unwrap();
-    for name in ["forward.png", "backward.png", "wall.png"] {
+    for name in ["forward.png", "backward.png"] {
         std::fs::copy(&pattern, elsewhere.join(name)).unwrap();
     }
+    // The background is one colour, so it is known where it shows.
+    image::RgbImage::from_pixel(64, 32, image::Rgb(WALL))
+        .save(elsewhere.join("wall.png"))
+        .unwrap();
     let mut folder = Folder::read(&project).unwrap();
     let mut photo = cutlass_model::MaterialVideo::new("photo");
     photo.kind = "photo".to_owned();
@@ -188,6 +200,7 @@ fn a_template_saved_with_a_backward_file_and_a_background_elsewhere_gets_its_car
     folder.draft.materials.videos.push(photo);
     let wall = cutlass_model::MaterialCanvas {
         id: "wall".into(),
+        kind: "canvas_image".to_owned(),
         image: elsewhere.join("wall.png").display().to_string(),
         ..Default::default()
     };
@@ -197,11 +210,20 @@ fn a_template_saved_with_a_backward_file_and_a_background_elsewhere_gets_its_car
     first.reverse = true;
     first.extra_material_refs.push("wall".into());
     first.source_range = Some(cutlass_model::TimeRange::new(0, 1_000_000));
+    // The clip is half the canvas, so the background shows around it.
+    first.clip.scale = cutlass_model::Point {
+        x: 0.5,
+        y: 0.5,
+        ..Default::default()
+    };
     first.template_mark = Some(cutlass_model::TemplateMark::slot(
         cutlass_model::SlotTakes::Either,
     ));
     folder.save(&project).unwrap();
     let mut desktop = shell();
+    // In the project the background is drawn from where it was put.
+    let drawn = settled(&mut desktop, &project).expect("the project's card");
+    assert!(near(corner(&drawn), WALL), "{:?}", corner(&drawn));
     desktop.open_folder(&project).unwrap();
     let template = desktop
         .save_as_template_with(
@@ -223,11 +245,30 @@ fn a_template_saved_with_a_backward_file_and_a_background_elsewhere_gets_its_car
     assert!(template.join("Resources/backward.png").is_file());
     assert!(template.join("Resources/wall.png").is_file());
 
+    assert_eq!(saved.materials.canvases[0].image, "Resources/wall.png");
+
+    // The background is in the template's card and in every preview frame
+    // of its clip, the first half; the second clip fills the canvas.
     let file = settled(&mut desktop, &template).expect("a card picture");
     assert_eq!(read(&file).0, (64, 32));
-    assert_eq!(Shell::template_preview(&template).len(), 8);
+    assert!(near(corner(&file), WALL), "{:?}", corner(&file));
+    let preview = Shell::template_preview(&template);
+    assert_eq!(preview.len(), 8);
+    for (index, frame) in preview.iter().enumerate() {
+        let got = corner(frame);
+        assert_eq!(near(got, WALL), index < 4, "frame {index}: {got:?}");
+    }
+    // And in a project made from the template, from its own copy.
     let used = cutlass_store::use_template(&template, &temp.path.join("Used")).unwrap();
     assert!(used.join("Resources/backward.png").is_file());
+    std::fs::remove_dir_all(&template).unwrap();
+    // The template is one closed clip there, and the background is in it.
+    let made = Folder::read(&used).unwrap().draft;
+    let inside = made.materials.drafts[0].draft.as_ref().unwrap();
+    assert_eq!(inside.materials.canvases[0].image, "Resources/wall.png");
+    assert!(used.join("Resources/wall.png").is_file());
+    let card = settled(&mut desktop, &used).expect("the made project's card");
+    assert!(near(corner(&card), WALL), "{:?}", corner(&card));
 }
 
 /// A template that got into the folder some other way than a bundle, or

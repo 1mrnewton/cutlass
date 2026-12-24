@@ -587,6 +587,575 @@ fn the_program_starts_without_media_foundation() {
 
 #[test]
 fn a_library_this_windows_lacks_is_none() {
-    assert!(super::com::system_library("cutlass-no-such-library").is_none());
-    assert!(super::com::system_library("kernel32").is_some());
+    assert!(com::system_library("cutlass-no-such-library").is_none());
+    assert!(com::system_library("kernel32").is_some());
+}
+
+/// A picture that differs from row to row, from column to column and from
+/// frame to frame, so a row read at the wrong step, or a plane read from
+/// the wrong place, shows.
+fn patterned(width: u32, height: u32, pts: i64) -> FrameInput {
+    let mut bytes = Vec::with_capacity(width as usize * height as usize * 4);
+    for y in 0..height {
+        for x in 0..width {
+            let moving = (x + y * 3 + pts as u32 * 16) % 256;
+            bytes.extend_from_slice(&[
+                (x * 255 / width) as u8,
+                (y * 255 / height) as u8,
+                moving as u8,
+                255,
+            ]);
+        }
+    }
+    FrameInput::Cpu(
+        CpuFrame::new(
+            width,
+            height,
+            PixelFormat::Rgba8,
+            bytes,
+            FrameTime::new(pts, 1, 30).expect("time"),
+        )
+        .expect("frame"),
+    )
+}
+
+/// On a decoder that leaves its pictures on textures, each picture read
+/// from its texture is, byte for byte, the one its buffer's lock gives. One
+/// size is a multiple of sixteen in neither direction, so the texture is
+/// larger than the picture.
+#[test]
+fn a_picture_read_from_its_texture_is_the_one_its_buffer_gives() {
+    let read_here = || com::TEXTURE_READS.with(std::cell::Cell::get);
+    for (width, height) in [(200, 120), (1920, 1080)] {
+        let mut encoder = open_encoder(&video_params(width, height)).expect("encode open");
+        let mut packets = Vec::new();
+        for pts in 0..6 {
+            packets.extend(
+                encoder
+                    .push_frame(&patterned(width, height, pts))
+                    .expect("encode"),
+            );
+        }
+        packets.extend(encoder.drain().expect("drain"));
+        for pixel in [PixelFormat::Rgba8, PixelFormat::Yuv420p] {
+            let mut params = CodecParams::with_format(CodecId::H264, width, height, pixel);
+            params.extra = config(&packets);
+            let before = read_here();
+            let mut reading = open_decoder_on(&params, true).expect("decode open");
+            let from_textures = decode_all(&mut reading, &packets);
+            let read = read_here() - before;
+            if read == 0 {
+                eprintln!(
+                    "skipped: the decoder (on a device: {}) left no NV12 texture to read",
+                    reading.hardware()
+                );
+                return;
+            }
+            assert_eq!(read, from_textures.len() as u64, "every picture");
+            let mut locking = open_decoder_on(&params, true).expect("decode open");
+            locking.lock_pictures();
+            let from_locks = decode_all(&mut locking, &packets);
+            assert_eq!(read_here() - before, read, "a lock reads no texture");
+            assert_eq!(from_textures.len(), 6);
+            assert_eq!(from_locks.len(), 6);
+            for (read, locked) in from_textures.iter().zip(&from_locks) {
+                assert_eq!(read.pts(), locked.pts());
+                assert_eq!(read.info().pixel, pixel);
+                let (PictureSamples::Cpu(read), PictureSamples::Cpu(locked)) =
+                    (read.samples(), locked.samples())
+                else {
+                    panic!("cpu");
+                };
+                // Compared as a whole: a failure would print megabytes.
+                assert!(
+                    read == locked,
+                    "{width}x{height} {pixel:?}: the two reads differ"
+                );
+                let flat = read.iter().all(|&byte| byte == read[0]);
+                assert!(!flat, "the picture has something in it to compare");
+            }
+        }
+    }
+}
+
+/// Stand-ins for what a decoded picture is read through, each writing down
+/// what is called on it: the sample with its one buffer, the texture that
+/// buffer is on, and the device with its context and the staging texture it
+/// makes. They stand for a graphics card, which a test machine may lack.
+mod gpu {
+    use std::cell::{Cell, RefCell};
+    use std::ffi::c_void;
+    use std::mem::transmute;
+    use std::ptr;
+
+    use super::com::{self, Com, MappedRows, TextureDesc};
+
+    /// The last slot called is `CopySubresourceRegion`, 46.
+    type Table = [com::Slot; 47];
+
+    #[repr(C)]
+    pub struct Object {
+        table: *const Table,
+        world: *const World,
+        name: &'static str,
+    }
+
+    /// What the stand-ins answer with, and what was asked of them.
+    pub struct World {
+        pub calls: RefCell<Vec<String>>,
+        /// References handed out and not yet released.
+        pub held: Cell<i64>,
+        pub buffers: Cell<u32>,
+        pub on_texture: Cell<bool>,
+        pub slice: Cell<u32>,
+        pub desc: Cell<TextureDesc>,
+        pub pitch: Cell<u32>,
+        pub map: Cell<i32>,
+        pub make: Cell<i32>,
+        /// What a mapped staging texture holds.
+        pub bytes: Vec<u8>,
+        /// The device the decoder's texture says it is on.
+        owner: Cell<*mut c_void>,
+        texture: Cell<*mut c_void>,
+        staging: Cell<*mut c_void>,
+        context: Cell<*mut c_void>,
+    }
+
+    /// `DXGI_FORMAT_NV12`, and one that is not: `DXGI_FORMAT_P010`.
+    pub const NV12: u32 = 103;
+    pub const P010: u32 = 104;
+    const E_NOINTERFACE: i32 = 0x8000_4002_u32 as i32;
+
+    pub fn desc(width: u32, height: u32, format: u32) -> TextureDesc {
+        TextureDesc {
+            width,
+            height,
+            mips: 1,
+            slices: 4,
+            format,
+            samples: 1,
+            ..TextureDesc::default()
+        }
+    }
+
+    fn world<'a>(this: *mut c_void) -> (&'a World, &'static str) {
+        // SAFETY: a test passes only its own `Object`s, which with their
+        // `World` outlive every call and are used on one thread.
+        unsafe {
+            let object = &*this.cast::<Object>();
+            (&*object.world, object.name)
+        }
+    }
+
+    /// Hand `object` out through `out`, as one more reference.
+    fn give(world: &World, out: *mut *mut c_void, object: *mut c_void) {
+        world.held.set(world.held.get() + 1);
+        // SAFETY: the code under test passes a local to receive the pointer.
+        unsafe { *out = object };
+    }
+
+    extern "system" fn query(this: *mut c_void, _: *const c_void, out: *mut *mut c_void) -> i32 {
+        let (world, name) = world(this);
+        if name == "sample" && !world.on_texture.get() {
+            return E_NOINTERFACE;
+        }
+        give(world, out, this);
+        0
+    }
+    extern "system" fn add_ref(this: *mut c_void) -> i32 {
+        let (world, _) = world(this);
+        world.held.set(world.held.get() + 1);
+        0
+    }
+    extern "system" fn release(this: *mut c_void) -> i32 {
+        let (world, _) = world(this);
+        world.held.set(world.held.get() - 1);
+        0
+    }
+    extern "system" fn stray(this: *mut c_void) -> i32 {
+        let (world, name) = world(this);
+        world
+            .calls
+            .borrow_mut()
+            .push(format!("stray call on {name}"));
+        0
+    }
+    extern "system" fn buffer_count(this: *mut c_void, count: *mut u32) -> i32 {
+        let (world, _) = world(this);
+        // SAFETY: the code under test passes a local to receive the count.
+        unsafe { *count = world.buffers.get() };
+        0
+    }
+    extern "system" fn buffer_at(this: *mut c_void, _: u32, out: *mut *mut c_void) -> i32 {
+        give(world(this).0, out, this);
+        0
+    }
+    extern "system" fn resource(this: *mut c_void, _: *const c_void, out: *mut *mut c_void) -> i32 {
+        let (world, _) = world(this);
+        give(world, out, world.texture.get());
+        0
+    }
+    extern "system" fn slice(this: *mut c_void, slice: *mut u32) -> i32 {
+        let (world, _) = world(this);
+        // SAFETY: the code under test passes a local to receive the index.
+        unsafe { *slice = world.slice.get() };
+        0
+    }
+    extern "system" fn device_of(this: *mut c_void, out: *mut *mut c_void) {
+        let (world, _) = world(this);
+        give(world, out, world.owner.get());
+    }
+    extern "system" fn describe(this: *mut c_void, out: *mut TextureDesc) {
+        let (world, _) = world(this);
+        // SAFETY: the code under test passes a local to receive the size.
+        unsafe { *out = world.desc.get() };
+    }
+    extern "system" fn make_texture(
+        this: *mut c_void,
+        want: *const TextureDesc,
+        first: *const c_void,
+        out: *mut *mut c_void,
+    ) -> i32 {
+        let (world, name) = world(this);
+        // SAFETY: the code under test passes a borrow of its own request.
+        let want = unsafe { *want };
+        // One NV12 picture, for the processor to read and nothing else.
+        let staging = (want.mips, want.slices, want.format, want.samples) == (1, 1, NV12, 1)
+            && (want.usage, want.bind, want.cpu_access, want.misc) == (3, 0, 0x2_0000, 0)
+            && first.is_null();
+        world.calls.borrow_mut().push(format!(
+            "{name} makes a {}x{} {}",
+            want.width,
+            want.height,
+            if staging {
+                "staging texture"
+            } else {
+                "texture of another kind"
+            }
+        ));
+        if world.make.get() < 0 {
+            return world.make.get();
+        }
+        give(world, out, world.staging.get());
+        0
+    }
+    extern "system" fn context_of(this: *mut c_void, out: *mut *mut c_void) {
+        let (world, _) = world(this);
+        give(world, out, world.context.get());
+    }
+    #[allow(clippy::too_many_arguments)]
+    extern "system" fn copy(
+        this: *mut c_void,
+        to: *mut c_void,
+        to_slice: u32,
+        x: u32,
+        y: u32,
+        z: u32,
+        from: *mut c_void,
+        from_slice: u32,
+        part: *const c_void,
+    ) {
+        let (world, _) = world(this);
+        let whole = (to_slice, x, y, z) == (0, 0, 0, 0) && part.is_null();
+        world.calls.borrow_mut().push(format!(
+            "copy {} of {} slice {from_slice} to {}",
+            if whole { "all" } else { "part" },
+            self::world(from).1,
+            self::world(to).1
+        ));
+    }
+    extern "system" fn map(
+        this: *mut c_void,
+        texture: *mut c_void,
+        slice: u32,
+        how: u32,
+        flags: u32,
+        out: *mut MappedRows,
+    ) -> i32 {
+        let (world, _) = world(this);
+        let reading = (slice, how, flags) == (0, 1, 0);
+        if world.map.get() < 0 {
+            world.calls.borrow_mut().push("a map that fails".to_owned());
+            return world.map.get();
+        }
+        world.calls.borrow_mut().push(format!(
+            "map {} {}",
+            self::world(texture).1,
+            if reading { "to read" } else { "some other way" }
+        ));
+        // SAFETY: the code under test passes a local to receive the rows.
+        unsafe {
+            (*out).data = world.bytes.as_ptr().cast_mut();
+            (*out).row_pitch = world.pitch.get();
+        }
+        0
+    }
+    extern "system" fn unmap(this: *mut c_void, texture: *mut c_void, _: u32) {
+        let (world, _) = world(this);
+        world
+            .calls
+            .borrow_mut()
+            .push(format!("unmap {}", self::world(texture).1));
+    }
+
+    /// The slots of every stand-in. No two interfaces that one of them
+    /// plays use the same slot.
+    pub fn tables() -> (Table, Table, Table) {
+        // SAFETY: each slot is a function pointer that is called only
+        // through the signature it was written with, as `com!` and
+        // `com_void!` name them at that slot.
+        unsafe {
+            type Out = extern "system" fn(*mut c_void, *mut *mut c_void);
+            type Asked = extern "system" fn(*mut c_void, *const c_void, *mut *mut c_void) -> i32;
+            let plain =
+                |call: extern "system" fn(*mut c_void) -> i32| -> com::Slot { transmute(call) };
+            let mut base = [plain(stray); 47];
+            base[0] = transmute::<Asked, com::Slot>(query);
+            (base[1], base[2]) = (plain(add_ref), plain(release));
+            // `IMFSample`, its buffer, and that buffer's `IMFDXGIBuffer`.
+            let mut sample = base;
+            sample[3] = transmute::<Asked, com::Slot>(resource);
+            sample[4] =
+                transmute::<extern "system" fn(*mut c_void, *mut u32) -> i32, com::Slot>(slice);
+            sample[39] = transmute::<extern "system" fn(*mut c_void, *mut u32) -> i32, com::Slot>(
+                buffer_count,
+            );
+            sample[40] = transmute::<
+                extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32,
+                com::Slot,
+            >(buffer_at);
+            // `ID3D11Texture2D` and `ID3D11DeviceContext`.
+            let mut gpu = base;
+            gpu[3] = transmute::<Out, com::Slot>(device_of);
+            gpu[10] =
+                transmute::<extern "system" fn(*mut c_void, *mut TextureDesc), com::Slot>(describe);
+            gpu[14] = transmute::<
+                extern "system" fn(*mut c_void, *mut c_void, u32, u32, u32, *mut MappedRows) -> i32,
+                com::Slot,
+            >(map);
+            gpu[15] =
+                transmute::<extern "system" fn(*mut c_void, *mut c_void, u32), com::Slot>(unmap);
+            gpu[46] = transmute::<
+                extern "system" fn(
+                    *mut c_void,
+                    *mut c_void,
+                    u32,
+                    u32,
+                    u32,
+                    u32,
+                    *mut c_void,
+                    u32,
+                    *const c_void,
+                ),
+                com::Slot,
+            >(copy);
+            // `ID3D11Device`.
+            let mut device = base;
+            device[5] = transmute::<
+                extern "system" fn(
+                    *mut c_void,
+                    *const TextureDesc,
+                    *const c_void,
+                    *mut *mut c_void,
+                ) -> i32,
+                com::Slot,
+            >(make_texture);
+            device[40] = transmute::<Out, com::Slot>(context_of);
+            (sample, gpu, device)
+        }
+    }
+
+    /// A world that answers as a decoder with a device does: one buffer, on
+    /// slice 3 of an 8 by 4 NV12 texture whose rows map 16 bytes apart.
+    pub fn new_world() -> World {
+        World {
+            calls: RefCell::default(),
+            held: Cell::new(0),
+            buffers: Cell::new(1),
+            on_texture: Cell::new(true),
+            slice: Cell::new(3),
+            desc: Cell::new(desc(8, 4, NV12)),
+            pitch: Cell::new(16),
+            map: Cell::new(0),
+            make: Cell::new(0),
+            bytes: (0..=255).collect(),
+            owner: Cell::new(ptr::null_mut()),
+            texture: Cell::new(ptr::null_mut()),
+            staging: Cell::new(ptr::null_mut()),
+            context: Cell::new(ptr::null_mut()),
+        }
+    }
+
+    pub fn object(world: &World, table: &Table, name: &'static str) -> Object {
+        Object { table, world, name }
+    }
+
+    /// The objects the answers name. `owner` is the device the decoder's
+    /// texture says it is on.
+    pub fn wire(
+        world: &World,
+        owner: &Object,
+        texture: &Object,
+        staging: &Object,
+        context: &Object,
+    ) {
+        let raw = |object: &Object| ptr::from_ref(object).cast_mut().cast::<c_void>();
+        world.owner.set(raw(owner));
+        world.texture.set(raw(texture));
+        world.staging.set(raw(staging));
+        world.context.set(raw(context));
+    }
+
+    /// One reference to `object`, as a caller holds it.
+    pub fn hold(world: &World, object: &Object) -> Com {
+        assert!(!object.table.is_null());
+        world.held.set(world.held.get() + 1);
+        Com::from_raw(ptr::from_ref(object).cast_mut().cast()).expect("object")
+    }
+}
+
+/// The picture is copied from its slice of the decoder's texture to one
+/// staging texture, made once and kept, and read from the rows that
+/// texture maps: the row pitch times the height and a half, with no lock
+/// of the buffer. A picture of another size has a staging texture of its
+/// own.
+#[test]
+fn a_picture_on_a_texture_is_read_from_a_copy_of_it() {
+    let (sample_slots, gpu_slots, device_slots) = gpu::tables();
+    let world = gpu::new_world();
+    let sample = gpu::object(&world, &sample_slots, "sample");
+    let texture = gpu::object(&world, &gpu_slots, "texture");
+    let staging = gpu::object(&world, &gpu_slots, "staging");
+    let context = gpu::object(&world, &gpu_slots, "context");
+    let device = gpu::object(&world, &device_slots, "device");
+    gpu::wire(&world, &device, &texture, &staging, &context);
+    {
+        let (held, ours) = (gpu::hold(&world, &sample), gpu::hold(&world, &device));
+        let mut reader = com::TextureReader::default();
+        let mut read = || reader.read(&ours, &held, |bytes, rows| (bytes.to_vec(), rows));
+        let small = com::TextureRows {
+            stride: 16,
+            rows: 4,
+        };
+        for _ in 0..2 {
+            let (bytes, rows) = read().expect("read");
+            assert_eq!(rows, small);
+            assert_eq!(bytes, world.bytes[..16 * 6]);
+        }
+        world.desc.set(gpu::desc(16, 8, gpu::NV12));
+        let (bytes, rows) = read().expect("read");
+        assert_eq!(
+            rows,
+            com::TextureRows {
+                stride: 16,
+                rows: 8
+            }
+        );
+        assert_eq!(bytes, world.bytes[..16 * 12]);
+    }
+    let one = [
+        "copy all of texture slice 3 to staging",
+        "map staging to read",
+        "unmap staging",
+    ];
+    let mut expected = vec!["device makes a 8x4 staging texture"];
+    expected.extend(one);
+    expected.extend(one);
+    expected.push("device makes a 16x8 staging texture");
+    expected.extend(one);
+    assert_eq!(*world.calls.borrow(), expected);
+    assert_eq!(world.held.get(), 0, "every reference was released");
+}
+
+/// What is not one buffer on an NV12 texture of the decoder's own device is
+/// left for the buffer's lock, with nothing copied or mapped, and does not
+/// stop a later picture from being read.
+#[test]
+fn a_buffer_that_is_not_an_nv12_texture_of_the_device_is_left_to_its_lock() {
+    let (sample_slots, gpu_slots, device_slots) = gpu::tables();
+    let world = gpu::new_world();
+    let sample = gpu::object(&world, &sample_slots, "sample");
+    let texture = gpu::object(&world, &gpu_slots, "texture");
+    let staging = gpu::object(&world, &gpu_slots, "staging");
+    let context = gpu::object(&world, &gpu_slots, "context");
+    let device = gpu::object(&world, &device_slots, "device");
+    let another = gpu::object(&world, &device_slots, "another device");
+    gpu::wire(&world, &device, &texture, &staging, &context);
+    {
+        let (held, ours) = (gpu::hold(&world, &sample), gpu::hold(&world, &device));
+        let mut reader = com::TextureReader::default();
+        let mut read = || reader.read(&ours, &held, |bytes, _| bytes.len());
+
+        // A software decoder's buffer is memory.
+        world.on_texture.set(false);
+        assert_eq!(read(), None);
+        world.on_texture.set(true);
+        world.buffers.set(2);
+        assert_eq!(read(), None);
+        world.buffers.set(1);
+        // A 10-bit picture, an odd size, and a slice the texture lacks.
+        for unread in [gpu::desc(8, 4, gpu::P010), gpu::desc(8, 3, gpu::NV12)] {
+            world.desc.set(unread);
+            assert_eq!(read(), None);
+        }
+        world.desc.set(gpu::desc(8, 4, gpu::NV12));
+        world.slice.set(4);
+        assert_eq!(read(), None);
+        world.slice.set(3);
+        // The context of a device that was not set up here is not used.
+        gpu::wire(&world, &another, &texture, &staging, &context);
+        assert_eq!(read(), None);
+        assert_eq!(*world.calls.borrow(), [""; 0]);
+
+        gpu::wire(&world, &device, &texture, &staging, &context);
+        assert_eq!(read(), Some(16 * 6));
+    }
+    assert_eq!(world.held.get(), 0, "every reference was released");
+}
+
+/// A texture that cannot be copied out is not tried again: each later
+/// picture goes to its buffer's lock without another call to the device.
+#[test]
+fn a_texture_that_cannot_be_read_is_not_tried_again() {
+    const E_FAIL: i32 = 0x8000_4005_u32 as i32;
+    let (sample_slots, gpu_slots, device_slots) = gpu::tables();
+    for failing in ["make", "map", "pitch"] {
+        let world = gpu::new_world();
+        let sample = gpu::object(&world, &sample_slots, "sample");
+        let texture = gpu::object(&world, &gpu_slots, "texture");
+        let staging = gpu::object(&world, &gpu_slots, "staging");
+        let context = gpu::object(&world, &gpu_slots, "context");
+        let device = gpu::object(&world, &device_slots, "device");
+        gpu::wire(&world, &device, &texture, &staging, &context);
+        match failing {
+            "make" => world.make.set(E_FAIL),
+            "map" => world.map.set(E_FAIL),
+            // Rows that are closer together than the picture is wide.
+            _ => world.pitch.set(4),
+        }
+        {
+            let (held, ours) = (gpu::hold(&world, &sample), gpu::hold(&world, &device));
+            let mut reader = com::TextureReader::default();
+            let mut read = || reader.read(&ours, &held, |bytes, _| bytes.len());
+            assert_eq!(read(), None, "{failing}");
+            let asked = world.calls.borrow().len();
+            assert!(asked > 0, "{failing}");
+            world.make.set(0);
+            world.map.set(0);
+            world.pitch.set(16);
+            assert_eq!(read(), None, "{failing}");
+            assert_eq!(world.calls.borrow().len(), asked, "{failing}");
+            // What was mapped was unmapped.
+            let count = |call: &str| {
+                let calls = world.calls.borrow();
+                calls.iter().filter(|made| made.starts_with(call)).count()
+            };
+            assert_eq!(count("map staging to read"), count("unmap"), "{failing}");
+        }
+        assert_eq!(
+            world.held.get(),
+            0,
+            "{failing}: every reference was released"
+        );
+    }
 }

@@ -37,7 +37,7 @@ use cutlass_decode::{
 };
 use cutlass_encode::{AudioInput, Encoder, FrameInput, FrameTime, PictureInput};
 
-use super::com::{self, Com, DeviceManager, Hresult};
+use super::com::{self, Com, DeviceManager, Hresult, TextureReader, TextureRows};
 use super::transform::{Taken, Transform};
 use crate::format::Guid;
 use crate::limits::{self, even_picture};
@@ -275,6 +275,8 @@ pub struct VideoDecoder {
     sets: Vec<Vec<u8>>,
     send_sets: bool,
     transform: Transform,
+    /// Reads the pictures a decoder with a device leaves on its textures.
+    reader: TextureReader,
     picture: PictureSlot,
     timescale: u32,
     /// Whether a picture has come out yet. Until one has, a hardware
@@ -351,6 +353,7 @@ pub fn open_decoder_on(params: &CodecParams, hardware: bool) -> Result<VideoDeco
         send_sets: !sets.is_empty(),
         sets,
         transform,
+        reader: TextureReader::default(),
         picture,
         timescale: 30,
         produced: false,
@@ -399,6 +402,12 @@ impl VideoDecoder {
     /// As if the GPU had failed in the middle of the stream.
     pub fn fail(&mut self) {
         self.failed = true;
+    }
+
+    /// As if no texture could be read: each picture comes through its
+    /// buffer's lock.
+    pub fn lock_pictures(&mut self) {
+        self.reader.refuse();
     }
 }
 
@@ -513,6 +522,8 @@ impl VideoDecoder {
             .iter()
             .find_map(|candidate| build_decoder(self.kind, candidate, &mut picture).ok())
             .ok_or_else(malformed)?;
+        // The staging texture belonged to the device that went.
+        self.reader = TextureReader::default();
         self.picture = picture;
         self.send_sets = !self.sets.is_empty();
         Ok(())
@@ -559,17 +570,33 @@ impl VideoDecoder {
         Ok(out)
     }
 
-    fn picture(&self, sample: &Com, slot: PictureSlot) -> Result<PictureOutput, CodecError> {
+    fn picture(&mut self, sample: &Com, slot: PictureSlot) -> Result<PictureOutput, CodecError> {
         let planar = self.planar;
-        let bytes = com::with_sample_bytes(sample, |bytes| {
-            let layout = slot.layout(bytes.len())?;
+        let convert = |layout: Layout, bytes: &[u8]| {
             if planar {
                 nv12::to_planar(layout, bytes)
             } else {
                 nv12::to_rgba(layout, bytes)
             }
-        })
-        .map_err(|_| malformed())??;
+        };
+        // A decoder with a device leaves the picture on a texture, and
+        // reading that is several times quicker than locking its buffer.
+        let mapped = self.transform.device().and_then(|device| {
+            self.reader.read(device, sample, |bytes, rows| {
+                convert(slot.on_texture(rows), bytes)
+            })
+        });
+        let bytes = match mapped {
+            Some(Ok(bytes)) => bytes,
+            unread => {
+                if unread.is_some() {
+                    // The texture is not laid out as the output type says.
+                    self.reader.refuse();
+                }
+                com::with_sample_bytes(sample, |bytes| convert(slot.layout(bytes.len())?, bytes))
+                    .map_err(|_| malformed())??
+            }
+        };
         let pts = com::sample_time(sample).map_or(0, |time| from_hns(time, self.timescale));
         let info = PictureInfo::new(
             slot.width & !1,
@@ -587,6 +614,17 @@ impl VideoDecoder {
 }
 
 impl PictureSlot {
+    /// The layout of the picture in rows mapped from its texture, where it
+    /// is the top left as it is in a buffer.
+    fn on_texture(self, mapped: TextureRows) -> Layout {
+        Layout {
+            width: self.width & !1,
+            height: self.height & !1,
+            stride: mapped.stride,
+            rows: mapped.rows,
+        }
+    }
+
     /// The layout of a buffer `len` bytes long. The software decoder pads
     /// its rows to the default stride. A Direct3D surface copies out with
     /// rows as wide as the frame. Whichever stride fills the buffer exactly

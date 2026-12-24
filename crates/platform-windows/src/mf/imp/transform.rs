@@ -53,7 +53,7 @@ pub struct Transform {
     /// Shuts the transform down, for one an `IMFActivate` made.
     _activated: Option<Activated>,
     /// Dropped after the transform that holds it.
-    _device: Option<DeviceManager>,
+    device: Option<DeviceManager>,
 }
 
 impl Transform {
@@ -73,7 +73,7 @@ impl Transform {
             size: 0,
             hardware,
             _activated: None,
-            _device: device,
+            device,
         })
     }
 
@@ -91,6 +91,12 @@ impl Transform {
     /// was handed a Direct3D device.
     pub fn hardware(&self) -> bool {
         self.hardware
+    }
+
+    /// The Direct3D device a decoder was handed, whose textures hold its
+    /// pictures.
+    pub fn device(&self) -> Option<&Com> {
+        self.device.as_ref().map(DeviceManager::device)
     }
 
     /// Read the output stream's sample rules after its type is set.

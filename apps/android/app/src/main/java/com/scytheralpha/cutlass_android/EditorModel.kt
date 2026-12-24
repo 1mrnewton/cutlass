@@ -22,6 +22,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.util.UUID
 import kotlin.coroutines.resume
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -275,6 +276,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     /** The editor without the debug watch, handed to an export. */
     private var raw: Editor? = null
 
+    /** Done once the project has opened, or has failed to: [isOpening] for those who wait. */
+    private val openEnded = CompletableDeferred<Unit>()
+
     /** The editor from the moment it opens until [close] takes it to close it. */
     private val held = Held<Editor>()
 
@@ -422,7 +426,10 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
                     editor to runCatching { editor.fonts() }.getOrDefault(emptyList())
                 }
             }
-            if (closed) return@launch
+            if (closed) {
+                openEnded.complete(Unit)
+                return@launch
+            }
             result.onSuccess { (editor, faces) ->
                 raw = editor
                 val watched = RustGuard.watch(editor)
@@ -434,6 +441,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
                 queue?.send({ it.editor.snapshot() }) {
                     applySnapshot(it)
                     isOpening = false
+                    openEnded.complete(Unit)
                 }
                 // A surface laid out while the project opened is shown on now.
                 tellView()
@@ -441,6 +449,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
             }.onFailure {
                 show(it)
                 isOpening = false
+                openEnded.complete(Unit)
             }
         }
     }
@@ -768,6 +777,10 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         beginImport()
         scope.launch {
             try {
+                // A pick can land while the project still opens: Android
+                // ended the app behind the picker and starts it again with
+                // the answer. Its edit would find no project to go into.
+                openEnded.await()
                 work()
             } finally {
                 endImport()
@@ -1591,7 +1604,8 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
      * (the playhead, the selection) into a value before the call. Its answer
      * comes back on the main thread through `then`, once the project is read
      * again, and only when the edit was taken. A refusal shows its reason
-     * and leaves the project as it was. `read` hears, in the same main-thread
+     * and leaves the project as it was. So does an edit asked for while the
+     * project is not open: it is not made, and that is said. `read` hears, in the same main-thread
      * step that redraws the rows, that the project was read again, refused or
      * not. Returns at once.
      *
@@ -1609,7 +1623,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         read: () -> Unit = {},
         change: (EditorInterface) -> T,
     ) {
-        val rust = rust ?: return
+        val rust = rust ?: return notMade()
         rust.send({ queue ->
             val editor = queue.editor
             val done = runCatching { change(editor) }.recoverCatching { throw it.rustError }
@@ -1636,6 +1650,17 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
                 read()
             }
         }
+    }
+
+    /**
+     * An edit was asked for with no project to make it in. Said, as the
+     * screen still shows what was asked for as if it were done. Not once
+     * the screen has left, nor during an export, whose sheet covers the
+     * editor and which waits for the picks itself.
+     */
+    private fun notMade() {
+        if (closed || exporting) return
+        say(if (isOpening) NOT_OPEN_YET else NOT_OPEN)
     }
 
     /** What an [edit] brings back: its answer, the project read again, and whether a save was asked for and what it said. */
@@ -2431,6 +2456,10 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
         /** How many readings are kept, but for those read since the last edit. */
         private const val MOST_READINGS = 400
+
+        /** Said for an edit asked for before the project has opened, and for one after it failed to. */
+        internal const val NOT_OPEN_YET = "The project is still opening, so that was not done. Try again."
+        internal const val NOT_OPEN = "The project did not open, so that was not done."
 
         /** Said by an editor asked to open a project another editor still has open. */
         internal const val ALREADY_OPEN = "This project is already open. Go back to it to keep editing."

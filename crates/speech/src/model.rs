@@ -847,7 +847,7 @@ mod tests {
         assert!(super::room_to_pack(&scratch("pack-unmeasured")));
         // The packed file as it is in the catalogue's mirror of the model,
         // gathered and then copied.
-        assert!(super::PACK_ROOM >= 2 * 650_400_636);
+        const { assert!(super::PACK_ROOM >= 2 * 650_400_636) };
         for name in ["pack-short", "pack-fits", "pack-unmeasured"] {
             let _ = std::fs::remove_dir_all(scratch(name));
         }

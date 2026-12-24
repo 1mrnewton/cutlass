@@ -624,9 +624,13 @@ mod tests {
         let temp = Temp::new();
         let older = create_project(&temp.path).unwrap();
         let newer = create_project(&temp.path).unwrap();
+        // A project dates from its draft file, and Windows opens no folder
+        // as a file.
         let past = SystemTime::now() - Duration::from_secs(3_600);
-        fs::File::open(&older)
-            .and_then(|folder| folder.set_modified(past))
+        fs::File::options()
+            .append(true)
+            .open(older.join(crate::folder::DRAFT_FILE))
+            .and_then(|draft| draft.set_modified(past))
             .unwrap();
         let listed = list_projects(&temp.path);
         assert_eq!(listed[0].path, newer);

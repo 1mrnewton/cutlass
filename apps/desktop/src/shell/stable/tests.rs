@@ -265,7 +265,10 @@ fn a_clip_that_failed_stays_told_while_the_next_clip_is_measured() {
     shell.set_stable(0).unwrap();
     shell.matte_failed.clear();
     shell.set_stable(VideoStable::RECOMMENDED).unwrap();
-    assert_eq!(shell.job().map(|job| job.label), Some(STABILIZE_JOB.to_owned()));
+    assert_eq!(
+        shell.job().map(|job| job.label),
+        Some(STABILIZE_JOB.to_owned())
+    );
     assert_eq!(shell.failed_jobs().count(), 0);
     land(&mut shell);
     let _ = std::fs::remove_dir_all(&temp);

@@ -883,10 +883,7 @@ impl Assistant {
                     let _ = answer.send(outcome);
                 }
                 Event::Finished(result) => {
-                    let sent_from = self
-                        .running
-                        .take()
-                        .map_or(0, |running| running.sent_from);
+                    let sent_from = self.running.take().map_or(0, |running| running.sent_from);
                     match result {
                         Ok((text, messages)) => {
                             if text.is_empty() {
@@ -1711,10 +1708,12 @@ mod tests {
             "{kept:?}"
         );
         // The helper's step is ended in the panel, and so is the hand-off's.
-        assert!(assistant.entries.iter().all(|entry| !matches!(
-            entry,
-            Entry::Step { result: None, .. }
-        )));
+        assert!(
+            assistant
+                .entries
+                .iter()
+                .all(|entry| !matches!(entry, Entry::Step { result: None, .. }))
+        );
         assert!(assistant.entries.iter().any(|entry| matches!(
             entry,
             Entry::Step { tool, result: Some(_), .. } if tool == "sandbox.run"

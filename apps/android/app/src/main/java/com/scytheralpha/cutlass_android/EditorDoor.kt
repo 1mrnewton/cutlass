@@ -25,9 +25,33 @@ class EditorDoor(private val thread: ExecutorService = Executors.newSingleThread
         thread.execute { runCatching(close) }
     }
 
+    /** The projects open through this door. */
+    val projects = OpenProjects()
+
     companion object {
         /** The app's one door. */
         val shared = EditorDoor()
+    }
+}
+
+/**
+ * The projects open now, by folder. Each editor holds the whole project
+ * and saves it whole, so a project open in two editors at once is saved by
+ * each over the other's edits: the second is refused. An editor's close
+ * and the next open are in order on the door's thread, so a project opened
+ * again after its screen left is never refused.
+ */
+class OpenProjects {
+    private val open = HashSet<String>()
+
+    /** Take `project` for an editor. False when one has it: do not open it. */
+    @Synchronized
+    fun take(project: String): Boolean = open.add(project)
+
+    /** The editor that took `project` has closed, or never opened. */
+    @Synchronized
+    fun leave(project: String) {
+        open.remove(project)
     }
 }
 

@@ -102,6 +102,9 @@ import uniffi.cutlass_ffi_bindings.Font as FaceInfo
  * logs any Rust call still made on the main thread ([RustGuard]).
  */
 class EditorModel(project: String, private val scope: CoroutineScope) {
+    /** The project's folder. */
+    private val path = project
+
     var lanes by mutableStateOf(emptyList<Lane>())
         private set
 
@@ -402,13 +405,19 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
             // Through the door: after any project left before has closed.
             val result = withContext(EditorDoor.shared.opens) {
                 runCatching {
-                    val editor = Editor.open(root, bundle, project)
-                    if (!held.keep(editor)) {
-                        // The screen left while the project opened, and
-                        // nothing is left to close it later.
-                        editor.close()
-                        error("the project is closed")
-                    }
+                    // Another editor still showing this project would save
+                    // its older copy over this one's edits.
+                    check(EditorDoor.shared.projects.take(project)) { ALREADY_OPEN }
+                    val editor = runCatching {
+                        Editor.open(root, bundle, project).also {
+                            if (!held.keep(it)) {
+                                // The screen left while the project opened, and
+                                // nothing is left to close it later.
+                                it.close()
+                                error("the project is closed")
+                            }
+                        }
+                    }.onFailure { EditorDoor.shared.projects.leave(project) }.getOrThrow()
                     editor.setFontFolders(Places.fontFolders)
                     editor to runCatching { editor.fonts() }.getOrDefault(emptyList())
                 }
@@ -2249,6 +2258,8 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
             // No save comes after the last one to say that it failed.
             editor?.let { runCatching { it.settle() } }?.onFailure(LostSave::tell)
             editor?.close()
+            // Only an editor that opened took the project.
+            if (editor != null) EditorDoor.shared.projects.leave(path)
         }
     }
 
@@ -2420,6 +2431,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
         /** How many readings are kept, but for those read since the last edit. */
         private const val MOST_READINGS = 400
+
+        /** Said by an editor asked to open a project another editor still has open. */
+        internal const val ALREADY_OPEN = "This project is already open. Go back to it to keep editing."
 
         /** The longest the calls already sent are waited for before a left editor closes. */
         private const val DRAIN_SECONDS = 30L

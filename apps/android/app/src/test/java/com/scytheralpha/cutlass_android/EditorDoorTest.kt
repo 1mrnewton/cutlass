@@ -61,4 +61,16 @@ class EditorDoorTest {
         assertFalse(held.keep("editor"))
         assertNull(held.leave())
     }
+
+    @Test
+    fun a_project_one_editor_has_open_is_refused_to_a_second_until_the_first_closes() {
+        val projects = EditorDoor().projects
+        assertTrue(projects.take("/root/a"))
+        assertFalse(projects.take("/root/a"))
+        // Another project is not held back by it.
+        assertTrue(projects.take("/root/b"))
+        projects.leave("/root/a")
+        assertTrue(projects.take("/root/a"))
+        assertFalse(projects.take("/root/b"))
+    }
 }

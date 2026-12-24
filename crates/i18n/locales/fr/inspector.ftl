@@ -937,6 +937,27 @@ inspector-relight-custom = Personnalisé
 # en: 5dca222b
 inspector-relight-strength = Intensité
 
+# en: 125e5114
+inspector-matte = Cache de piste
+
+# en: d7ff1937
+inspector-matte-note = Affiche ce clip uniquement à l’intérieur d’un autre clip de la timeline.
+
+# en: 22e3382e
+inspector-matte-inside = Dans
+
+# en: 436fd29c
+inspector-matte-keep-by = Garder selon
+
+# en: 2f3b34d2
+inspector-matte-alpha = Alpha
+
+# en: 567328db
+inspector-matte-luma = Luma
+
+# en: d3ad9492
+inspector-matte-invert = Inverser
+
 # en: 983b4088
 inspector-sound-normalize = Normaliser l’intensité sonore
 

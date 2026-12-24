@@ -934,6 +934,27 @@ inspector-relight-custom = 自訂
 # en: 5dca222b
 inspector-relight-strength = 強度
 
+# en: 125e5114
+inspector-matte = 軌道蒙版
+
+# en: d7ff1937
+inspector-matte-note = 只在時間軸上另一個片段的範圍內顯示此片段。
+
+# en: 22e3382e
+inspector-matte-inside = 顯示範圍
+
+# en: 436fd29c
+inspector-matte-keep-by = 保留依據
+
+# en: 2f3b34d2
+inspector-matte-alpha = Alpha
+
+# en: 567328db
+inspector-matte-luma = 亮度
+
+# en: d3ad9492
+inspector-matte-invert = 反轉
+
 # en: 983b4088
 inspector-sound-normalize = 統一響度
 

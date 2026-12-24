@@ -957,6 +957,27 @@ inspector-relight-custom = مخصصة
 # en: 5dca222b
 inspector-relight-strength = الشدة
 
+# en: 125e5114
+inspector-matte = قناع إضاءة المسار
+
+# en: d7ff1937
+inspector-matte-note = إظهار هذا المقطع داخل مقطع آخر على المخطط الزمني فقط.
+
+# en: 22e3382e
+inspector-matte-inside = داخل
+
+# en: 436fd29c
+inspector-matte-keep-by = الإبقاء حسب
+
+# en: 2f3b34d2
+inspector-matte-alpha = ألفا
+
+# en: 567328db
+inspector-matte-luma = لوما
+
+# en: d3ad9492
+inspector-matte-invert = عكس
+
 # en: 983b4088
 inspector-sound-normalize = توحيد جهارة الصوت
 

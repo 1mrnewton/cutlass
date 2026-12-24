@@ -937,6 +937,27 @@ inspector-relight-custom = Manual
 # en: 5dca222b
 inspector-relight-strength = Intensidade
 
+# en: 125e5114
+inspector-matte = Matte de faixa
+
+# en: d7ff1937
+inspector-matte-note = Mostra este clipe só dentro de outro clipe da linha do tempo.
+
+# en: 22e3382e
+inspector-matte-inside = Dentro de
+
+# en: 436fd29c
+inspector-matte-keep-by = Manter por
+
+# en: 2f3b34d2
+inspector-matte-alpha = Alfa
+
+# en: 567328db
+inspector-matte-luma = Luma
+
+# en: d3ad9492
+inspector-matte-invert = Inverter
+
 # en: 983b4088
 inspector-sound-normalize = Normalizar loudness
 

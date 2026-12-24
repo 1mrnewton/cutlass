@@ -758,6 +758,35 @@ inspector-relight-custom = Custom
 # room for about 14 letters.
 inspector-relight-strength = Strength
 
+## Track matte: a clip shows only inside the picture of another clip
+
+# The name of a part of the panel, with a box that switches it on: the clip shows only
+# where another clip of the timeline has its picture. Track is a noun here, the row of the
+# timeline, not the verb to follow; for matte use the word of refusal-matte. Video editors
+# mostly have a fixed name for this: use it.
+inspector-matte = Track matte
+# Under that name, while it is switched off: what it does. A command.
+inspector-matte-note = Show this clip only inside another clip on the timeline.
+# A row's name, before a list of clips: this clip shows only inside the picture of the one
+# chosen there. A preposition, read as "inside" and then the clip's name. Also what a
+# screen reader calls that list. The names of rows have room for about 14 letters.
+inspector-matte-inside = Inside
+# A row's name, before the list of inspector-matte-alpha and inspector-matte-luma: what of
+# the other clip decides which parts of this clip are kept, that is, stay to be seen. Also
+# what a screen reader calls that list. Room for about 14 letters.
+inspector-matte-keep-by = Keep by
+# A choice in that list: this clip is kept where the other clip covers the picture, that
+# is, where it is not see-through. Alpha is the technical name of a picture's coverage;
+# mostly the same in every language.
+inspector-matte-alpha = Alpha
+# The other choice in that list: this clip is kept where the other clip is bright, and cut
+# where it is dark. Luma is the technical name of a picture's brightness; mostly the same
+# in every language.
+inspector-matte-luma = Luma
+# A switch: turns the matte round, so that this clip shows where it was cut and is cut
+# where it showed. A command, a verb.
+inspector-matte-invert = Invert
+
 ## Sound: Normalize loudness and Fill channel, two parts of the page of sound settings
 
 # The name of a part of the panel, beside a box to tick that turns it on: makes the clip

@@ -934,6 +934,27 @@ inspector-relight-custom = 사용자 설정
 # en: 5dca222b
 inspector-relight-strength = 강도
 
+# en: 125e5114
+inspector-matte = 트랙 매트
+
+# en: d7ff1937
+inspector-matte-note = 이 클립을 타임라인의 다른 클립 안쪽에만 표시합니다.
+
+# en: 22e3382e
+inspector-matte-inside = 매트 클립
+
+# en: 436fd29c
+inspector-matte-keep-by = 유지 기준
+
+# en: 2f3b34d2
+inspector-matte-alpha = 알파
+
+# en: 567328db
+inspector-matte-luma = 루마
+
+# en: d3ad9492
+inspector-matte-invert = 반전
+
 # en: 983b4088
 inspector-sound-normalize = 라우드니스 균일화
 

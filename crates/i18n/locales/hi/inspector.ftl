@@ -941,6 +941,27 @@ inspector-relight-custom = कस्टम
 # en: 5dca222b
 inspector-relight-strength = तीव्रता
 
+# en: 125e5114
+inspector-matte = ट्रैक मैट
+
+# en: d7ff1937
+inspector-matte-note = इस क्लिप को टाइमलाइन की किसी दूसरी क्लिप के अंदर ही दिखाएँ।
+
+# en: 22e3382e
+inspector-matte-inside = इसके अंदर
+
+# en: 436fd29c
+inspector-matte-keep-by = आधार
+
+# en: 2f3b34d2
+inspector-matte-alpha = अल्फ़ा
+
+# en: 567328db
+inspector-matte-luma = लूमा
+
+# en: d3ad9492
+inspector-matte-invert = इनवर्ट करें
+
 # en: 983b4088
 inspector-sound-normalize = लाउडनेस एक जैसी करें
 

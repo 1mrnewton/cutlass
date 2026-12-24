@@ -943,6 +943,27 @@ inspector-relight-custom = Свой
 # en: 5dca222b
 inspector-relight-strength = Сила
 
+# en: 125e5114
+inspector-matte = Трек-матт
+
+# en: d7ff1937
+inspector-matte-note = Показывать этот клип только внутри другого клипа на таймлайне.
+
+# en: 22e3382e
+inspector-matte-inside = Внутри
+
+# en: 436fd29c
+inspector-matte-keep-by = Оставить по
+
+# en: 2f3b34d2
+inspector-matte-alpha = Альфа
+
+# en: 567328db
+inspector-matte-luma = Яркость
+
+# en: d3ad9492
+inspector-matte-invert = Инвертировать
+
 # en: 983b4088
 inspector-sound-normalize = Нормализовать громкость
 

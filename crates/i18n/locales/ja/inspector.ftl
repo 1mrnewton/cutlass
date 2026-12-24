@@ -934,6 +934,27 @@ inspector-relight-custom = カスタム
 # en: 5dca222b
 inspector-relight-strength = 強さ
 
+# en: 125e5114
+inspector-matte = トラックマット
+
+# en: d7ff1937
+inspector-matte-note = このクリップを、タイムライン上の別のクリップの内側にだけ表示します。
+
+# en: 22e3382e
+inspector-matte-inside = マットクリップ
+
+# en: 436fd29c
+inspector-matte-keep-by = 基準
+
+# en: 2f3b34d2
+inspector-matte-alpha = アルファ
+
+# en: 567328db
+inspector-matte-luma = ルミナンス
+
+# en: d3ad9492
+inspector-matte-invert = 反転
+
 # en: 983b4088
 inspector-sound-normalize = ラウドネスを均一化
 

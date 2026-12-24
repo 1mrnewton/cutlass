@@ -934,6 +934,27 @@ inspector-relight-custom = 自定义
 # en: 5dca222b
 inspector-relight-strength = 强度
 
+# en: 125e5114
+inspector-matte = 轨道遮罩
+
+# en: d7ff1937
+inspector-matte-note = 仅在时间线上另一个片段的画面范围内显示此片段。
+
+# en: 22e3382e
+inspector-matte-inside = 遮罩来源
+
+# en: 436fd29c
+inspector-matte-keep-by = 保留依据
+
+# en: 2f3b34d2
+inspector-matte-alpha = Alpha
+
+# en: 567328db
+inspector-matte-luma = 亮度
+
+# en: d3ad9492
+inspector-matte-invert = 反转
+
 # en: 983b4088
 inspector-sound-normalize = 统一响度
 

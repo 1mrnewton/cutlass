@@ -42,6 +42,7 @@ use cutlass_picture::{CpuBytes, Picture, PictureSource, Sample, rgba_len};
 
 use crate::canvas::{Backdrop, cover, image_backdrop, over_backdrop, segment_backdrop};
 use crate::gpu::{GpuBackdrop, GpuLayer, GpuSource, YuvSamples};
+use crate::worked::{Work, WorkedPhotos};
 
 pub(crate) mod solid;
 
@@ -193,6 +194,11 @@ pub struct OpenClips {
     reframes: HashMap<SegmentId, Arc<crate::reframe::Reframed>>,
     /// Retouched clips' kept faces, by segment.
     faces: HashMap<SegmentId, Arc<crate::retouch::Faced>>,
+    /// Photos with their own work done, shared with the compounds' clips.
+    worked: Arc<WorkedPhotos>,
+    /// These are a compound's clips: its parent's revisions are the ones
+    /// `worked` follows.
+    nested: bool,
     /// The finder these clips use in place of the process's, if any.
     finder: Option<Arc<dyn crate::subject::SubjectFinder>>,
 }
@@ -222,6 +228,8 @@ impl OpenClips {
             steadies: HashMap::new(),
             reframes: HashMap::new(),
             faces: HashMap::new(),
+            worked: Arc::default(),
+            nested: false,
             finder: None,
         }
     }
@@ -248,6 +256,7 @@ impl OpenClips {
         self.kept.clear();
         self.kept_nests.clear();
         self.nests.clear();
+        self.worked.clear();
     }
 
     /// The longest edge a photo's picture is made at.
@@ -320,6 +329,7 @@ impl OpenClips {
         self.steadies.clear();
         self.reframes.clear();
         self.faces.clear();
+        self.worked.clear();
         self.draft = None;
         self.revision = 0;
         self.bound = false;
@@ -515,6 +525,7 @@ impl OpenClips {
         let root = self.root.clone();
         let patient = self.patient;
         let still_edge = self.still_edge;
+        let worked = Arc::clone(&self.worked);
         if !self.nests.contains_key(id)
             && let Some(kept) = self.kept_nests.remove(id)
         {
@@ -528,6 +539,8 @@ impl OpenClips {
             child.set_patient(patient);
         }
         child.set_still_edge(still_edge);
+        child.nested = true;
+        child.worked = worked;
         child
     }
 
@@ -614,6 +627,9 @@ impl OpenClips {
         self.texts.clear();
         self.captions.clear();
         self.lotties.clear();
+        if !self.nested {
+            self.worked.next_revision();
+        }
         self.draft = Some(draft.id.clone());
         self.revision = revision;
         self.bound = true;
@@ -691,6 +707,9 @@ pub(crate) struct Depth {
     solid: solid::Solid,
     /// The camera it is seen through.
     camera: Camera,
+    /// The lens of a camera of its own, seen through instead: it stands
+    /// where [`Card::of`] finds the clip's pivot.
+    own_lens: Option<f64>,
 }
 
 /// A card's x and y axes in space, turned `spin` (a sine and cosine) in
@@ -727,6 +746,9 @@ pub(crate) struct Camera {
     at: [f64; 3],
     view: [[f64; 3]; 3],
     focal: f64,
+    /// Where it draws what is straight ahead, from the canvas middle, right
+    /// and up: the middle but for a clip's own camera.
+    shift: [f64; 2],
     /// Whether it is the default camera, which leaves a clip at rest flat.
     default: bool,
 }
@@ -763,7 +785,20 @@ impl Camera {
             ],
             view,
             focal: cw * camera.lens / CAMERA_FRAME_MM,
+            shift: [0.0; 2],
             default: camera == CameraAt::DEFAULT,
+        }
+    }
+
+    /// A clip's own camera, with a lens `focal` canvas pixels long: square
+    /// in front of `at` and far enough back to see it at its size.
+    fn own(at: [f64; 3], focal: f64) -> Self {
+        Self {
+            at: [at[0], at[1], at[2] + focal],
+            view: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            focal,
+            shift: [at[0], at[1]],
+            default: true,
         }
     }
 
@@ -834,6 +869,8 @@ pub(crate) struct Placed<'a> {
     /// What finds the clip's subject for the body effects bound to it, and
     /// how it is cut.
     subject: Option<(MatteFrom<'a>, Box<cutlass_effects::Matting>)>,
+    /// Where a photo's worked picture is kept.
+    worked: &'a WorkedPhotos,
 }
 
 /// `camera` is the camera clip seeing the canvas, `None` for the default;
@@ -894,13 +931,14 @@ pub(crate) fn picture_transform(
             hide_back: clip.space.hide_back,
             solid: solid::Solid::of(&clip.space, canvas_w),
             camera: Camera::of(camera, (canvas_w, canvas_h)),
+            own_lens: clip.space.lens(),
         }
     });
     // At depth 0 with no tilt the default camera sees the clip as it is
     // flat, unless it is thick, bent or waved.
     let space = space.filter(|depth| {
         depth.solid.is_solid()
-            || !depth.camera.default
+            || !(depth.camera.default || depth.own_lens.is_some())
             || depth.z != 0.0
             || depth.sin_x != 0.0
             || depth.sin_y != 0.0
@@ -1141,6 +1179,10 @@ impl Defocus {
         if (!segment.clip.space.on && !carded) || segment.frameless {
             return None;
         }
+        // One with a camera of its own is seen sharp by it.
+        if !carded && segment.clip.space.lens().is_some() {
+            return None;
+        }
         let [g, h, i] = drawn.or_else(|| inverse_depth(draft, segment, time, self.canvas))?;
         let (cw, ch) = (f64::from(self.canvas.0), f64::from(self.canvas.1));
         // Nothing for a card whose plane, where it crosses the middle of
@@ -1178,6 +1220,48 @@ pub(crate) fn depth_row(
     transform.space?;
     let [_, _, _, _, _, _, g, h, i] = gpu_place(transform, picture, canvas)?.0;
     Some([g, h, i])
+}
+
+/// A picture `picture` pixels wide and tall placed by `transform`: the
+/// card a clip is drawn as.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CardPlace {
+    pub(crate) transform: PictureTransform,
+    pub(crate) picture: (u32, u32),
+}
+
+impl CardPlace {
+    /// Canvas pixel centre to the card's own pixels from its middle, y
+    /// down, a pixel being one of the canvas's when the clip is at scale
+    /// 1; and half the card's width and height in them.
+    pub(crate) fn frame(self, canvas: (u32, u32)) -> Option<(Projective, [f64; 2])> {
+        let [a, b, c, d, e, f, g, h, i] = gpu_place(self.transform, self.picture, canvas)?.0;
+        let (fw, fh) = self.transform.drawn_size(self.picture, canvas)?;
+        let half = [f64::from(fw) / 2.0, f64::from(fh) / 2.0];
+        let kx = f64::from(fw) / f64::from(self.picture.0);
+        let ky = f64::from(fh) / f64::from(self.picture.1);
+        let frame = Projective([
+            a * kx - g * half[0],
+            b * kx - h * half[0],
+            c * kx - i * half[0],
+            d * ky - g * half[1],
+            e * ky - h * half[1],
+            f * ky - i * half[1],
+            g,
+            h,
+            i,
+        ]);
+        frame
+            .0
+            .iter()
+            .all(|value| value.is_finite())
+            .then_some((frame, half))
+    }
+
+    /// The clip's opacity, 0 to 1, as its picture is faded.
+    pub(crate) fn opacity(self) -> f64 {
+        f64::from(self.transform.opacity) / 255.0
+    }
 }
 
 /// One over the distance from the camera, along its line of sight, of the
@@ -1314,6 +1398,7 @@ pub(crate) fn video_layers<'a>(
                 retouch,
                 matte,
                 subject,
+                worked: &clips.worked,
             },
         });
     }
@@ -1353,6 +1438,18 @@ pub(crate) fn video_side(
 ) -> Option<Vec<GpuLayer>> {
     let placed = placed_alone(draft, segment, media, canvas, time, clips)?;
     placed.gpu(time).or_else(|| placed.on_cpu(time))
+}
+
+/// Where [`video_side`] puts the clip: its card.
+pub(crate) fn video_card(
+    draft: &Draft,
+    segment: &Segment,
+    media: &ReaderFactory,
+    canvas: (u32, u32),
+    time: Micros,
+    clips: &mut OpenClips,
+) -> Option<CardPlace> {
+    placed_alone(draft, segment, media, canvas, time, clips)?.card()
 }
 
 /// One video segment placed on the canvas at `time`, whether or not it
@@ -1405,6 +1502,7 @@ fn placed_alone<'a>(
         retouch,
         matte,
         subject,
+        worked: &clips.worked,
     })
 }
 
@@ -1550,9 +1648,12 @@ impl PictureSource for Placed<'_> {
         };
         match picture {
             Picture::Cpu(bytes) => {
-                let (bytes, display) = self.retouched(bytes);
-                let (bytes, display) = self.relit(bytes, display, time);
-                let (bytes, display) = self.cut_out(bytes, display, time);
+                let still = matches!(self.source.decoded_at(time), Ok(DecodedFrame::Still(_)));
+                let (bytes, display) = if still {
+                    self.worked_photo(bytes, time)
+                } else {
+                    self.worked(bytes, time)
+                };
                 finish_picture(
                     (self.width, self.height),
                     bytes,
@@ -1569,6 +1670,49 @@ impl PictureSource for Placed<'_> {
 }
 
 impl Placed<'_> {
+    /// The decoded `picture` with the clip's own work at `time` done:
+    /// touched up, lit, then cut out. The turn is what is left to turn it
+    /// by, none once any of that is done.
+    fn worked(&self, picture: CpuBytes, time: Micros) -> (CpuBytes, DisplayQuarter) {
+        let (picture, display) = self.retouched(picture);
+        let (picture, display) = self.relit(picture, display, time);
+        self.cut_out(picture, display, time)
+    }
+
+    /// As [`Self::worked`], for a photo's one `picture`: done once and
+    /// kept for as long as the photo, its work, its depth and its matte
+    /// stay what they are.
+    fn worked_photo(&self, picture: CpuBytes, time: Micros) -> (CpuBytes, DisplayQuarter) {
+        let decoded = |video: &VideoSource| {
+            let frame = video.decoded_at(time).ok()?;
+            Some(frame.on_cpu().ok()?.into_owned())
+        };
+        let work = Work {
+            photo: picture.clone(),
+            retouch: self.retouch.clone(),
+            light: self
+                .relight
+                .as_ref()
+                .and_then(|(depth, lit)| Some((decoded(depth)?, lit.clone()))),
+            cut: self.matte.as_ref().and_then(|(matte, matting)| {
+                let frame = match matte {
+                    MatteFrom::Made(video) => decoded(video)?,
+                    MatteFrom::Live(live) => DecodedFrame::Still(live.matte(self.source, time)?),
+                };
+                Some((frame, matting.clone()))
+            }),
+        };
+        let plain = (picture.clone(), self.source.display());
+        if work.is_none() {
+            return plain;
+        }
+        let made = self.worked.picture(work, || {
+            let (made, display) = self.worked(picture, time);
+            orient(made, display)
+        });
+        made.map_or(plain, |made| (made, DisplayQuarter::Zero))
+    }
+
     /// The decoded `picture` and its display turn, or, when the clip is
     /// retouched, the picture turned upright with its faces touched up,
     /// with no turn left.
@@ -1675,13 +1819,14 @@ impl Placed<'_> {
             retouch: None,
             matte: Some((*video, matting.as_ref().clone())),
             subject: None,
+            worked: self.worked,
         };
         cut.decoded_matte(time)?;
         cut.gpu(time).or_else(|| cut.on_cpu(time))
     }
 
     /// This clip drawn on the CPU as one canvas picture, for a clip the
-    /// GPU path does not draw, such as a photo.
+    /// GPU path does not draw; see [`Self::gpu`].
     fn on_cpu(&self, time: Micros) -> Option<Vec<GpuLayer>> {
         match self.sample(time) {
             Sample::Ready(Picture::Cpu(picture)) => Some(vec![GpuLayer::canvas(picture)]),
@@ -1705,6 +1850,7 @@ impl Placed<'_> {
             retouch: None,
             matte: None,
             subject: None,
+            worked: self.worked,
         };
         let layers = whole
             .gpu(time)
@@ -1726,19 +1872,32 @@ impl Placed<'_> {
     /// that is not 8-bit 4:2:0, one whose matrix is not BT.709, BT.601 or
     /// BT.2020, one whose tags the color crate does not map, a crop
     /// quad that is not a parallelogram, an image backdrop, or the blur of
-    /// a relit or cut-out clip. The caller then uses the CPU picture. A
-    /// relit clip whose depth is decoded, or a cut-out clip whose matte is,
+    /// a photo or of a relit or cut-out clip. The caller then uses the CPU
+    /// picture. A photo is drawn with its own work already done. A relit
+    /// clip whose depth is decoded, or a cut-out clip whose matte is,
     /// is drawn upright on its own canvas, lit and cut there.
     /// See [`depth_row`]: the picture as decoded, turned and cropped.
     pub(crate) fn depth_row(&self) -> Option<[f64; 3]> {
+        depth_row(self.transform, self.shown()?, (self.width, self.height))
+    }
+
+    /// Where the clip is drawn, and the size of what is drawn there.
+    pub(crate) fn card(&self) -> Option<CardPlace> {
+        Some(CardPlace {
+            transform: self.transform,
+            picture: self.shown()?,
+        })
+    }
+
+    /// The picture's size as decoded, turned and cropped.
+    fn shown(&self) -> Option<(u32, u32)> {
         let info = self.source.info();
         let (width, height) = (info.width?, info.height?);
         let oriented = match self.source.display() {
             DisplayQuarter::Zero | DisplayQuarter::Half => (width, height),
             DisplayQuarter::Clockwise90 | DisplayQuarter::Clockwise270 => (height, width),
         };
-        let (_, picture) = gpu_crop(self.crop, self.crop_scale, oriented)?;
-        depth_row(self.transform, picture, (self.width, self.height))
+        gpu_crop(self.crop, self.crop_scale, oriented).map(|(_, picture)| picture)
     }
 
     pub(crate) fn gpu(&self, time: Micros) -> Option<Vec<GpuLayer>> {
@@ -1753,27 +1912,21 @@ impl Placed<'_> {
             // under the clip, so a video over it stays on the GPU.
             Backdrop::Image(image) => (Some(GpuLayer::canvas_picture(image.clone())), None),
         };
-        let (source, width, height) = match self.source.decoded_at(time).ok()? {
+        // `done` is whether the clip's own work is already in the picture.
+        let (source, (width, height), display, done) = match self.source.decoded_at(time).ok()? {
             // A still is the RGBA its CPU path draws, converted once and
-            // kept by its source: placed on the GPU, a drag no longer
-            // reads it again for every canvas pixel each frame, up to 64
-            // reads a pixel for a picture larger than the canvas. Its
-            // blurred backdrop, relighting and matte cut stay the CPU's: an
-            // RGBA layer has no backdrop, and the GPU passes are checked
-            // against the CPU for video only.
-            DecodedFrame::Still(_) => {
-                if blur.is_some()
-                    || self.relight.is_some()
-                    || self.retouch.is_some()
-                    || self.matte.is_some()
-                {
+            // kept by its source, or with its touch-up, light and cut done
+            // once and kept: placed on the GPU, a drag no longer reads it
+            // again for every canvas pixel each frame, up to 64 reads a
+            // pixel for a picture larger than the canvas. Its blurred
+            // backdrop stays the CPU's: an RGBA layer has none.
+            DecodedFrame::Still(picture) => {
+                if blur.is_some() {
                     return None;
                 }
-                let Picture::Cpu(picture) = self.source.picture_at(time).ok()? else {
-                    return None;
-                };
-                let (width, height) = (picture.width(), picture.height());
-                (GpuSource::Rgba(picture), width, height)
+                let (picture, display) = self.worked_photo(picture, time);
+                let size = (picture.width(), picture.height());
+                (GpuSource::Rgba(picture), size, display, true)
             }
             frame => {
                 let gpu = gpu_samples(frame)?;
@@ -1788,10 +1941,9 @@ impl Placed<'_> {
                     samples,
                     tone,
                 };
-                (source, width, height)
+                (source, (width, height), self.source.display(), false)
             }
         };
-        let display = self.source.display();
         let oriented = match display {
             DisplayQuarter::Zero | DisplayQuarter::Half => (width, height),
             DisplayQuarter::Clockwise90 | DisplayQuarter::Clockwise270 => (height, width),
@@ -1814,16 +1966,17 @@ impl Placed<'_> {
             opacity: f64::from(self.transform.opacity) / 255.0,
         };
         let mut layers: Vec<GpuLayer> = backdrop.into_iter().collect();
-        let lit = self.lit_depth(time);
-        let matte = self.decoded_matte(time);
-        if lit.is_some() || matte.is_some() || self.retouch.is_some() {
+        let retouch = self.retouch.as_ref().filter(|_| !done);
+        let lit = if done { None } else { self.lit_depth(time) };
+        let matte = if done { None } else { self.decoded_matte(time) };
+        if lit.is_some() || matte.is_some() || retouch.is_some() {
             // A blurred backdrop is a copy of the touched-up, lit or cut
             // picture: the CPU's.
             if blur.is_some() {
                 return None;
             }
             let mut passes = Vec::new();
-            if let Some(retouch) = &self.retouch {
+            if let Some(retouch) = retouch {
                 passes.push(GpuLayer {
                     source: GpuSource::Retouch(Box::new(retouch.clone())),
                     placement: Placement::canvas(oriented.0, oriented.1),
@@ -2178,6 +2331,73 @@ pub(crate) fn camera_stretch(
     most
 }
 
+/// [`camera_stretch`] where it shows: at the canvas's four corners rather
+/// than the picture's own, which may be far off the canvas. `None` when a
+/// corner sees past the card's horizon.
+pub(crate) fn seen_stretch(
+    transform: PictureTransform,
+    base: (u32, u32),
+    canvas: (u32, u32),
+) -> Option<f64> {
+    let map = gpu_place(transform.dense(1.0), base, canvas)?;
+    let (w, h) = (f64::from(canvas.0), f64::from(canvas.1));
+    let mut most = 0.0_f64;
+    for (x, y) in [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)] {
+        let ((j00, j10), (j01, j11)) = map.slopes(x, y)?;
+        // One over the smaller singular value of canvas to picture.
+        let sum = j00 * j00 + j01 * j01 + j10 * j10 + j11 * j11;
+        let det = (j00 * j11 - j01 * j10).abs();
+        let longest = f64::midpoint(sum, (sum * sum - 4.0 * det * det).max(0.0).sqrt()).sqrt();
+        most = most.max(longest / det);
+    }
+    most.is_finite().then_some(most)
+}
+
+/// The part of a picture `size` wide and tall, drawn through `map`, that
+/// the canvas shows: left, top, right and bottom in its pixels. `None` when
+/// it shows none of it, or sees past its horizon.
+pub(crate) fn seen_part(map: Projective, size: (u32, u32), canvas: (u32, u32)) -> Option<[f64; 4]> {
+    let (w, h) = (f64::from(canvas.0), f64::from(canvas.1));
+    let mut seen = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for (x, y) in [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)] {
+        let (u, v) = map.apply(x, y)?;
+        seen = [
+            seen[0].min(u),
+            seen[1].min(v),
+            seen[2].max(u),
+            seen[3].max(v),
+        ];
+    }
+    let seen = [
+        seen[0].max(0.0),
+        seen[1].max(0.0),
+        seen[2].min(f64::from(size.0)),
+        seen[3].min(f64::from(size.1)),
+    ];
+    (seen[0] < seen[2] && seen[1] < seen[3]).then_some(seen)
+}
+
+/// `map`, canvas to a picture's pixels, with those counted from `from`.
+pub(crate) fn counted_from(map: Projective, (u, v): (f64, f64)) -> Projective {
+    let [a, b, c, d, e, f, g, h, i] = map.0;
+    Projective([
+        a - u * g,
+        b - u * h,
+        c - u * i,
+        d - v * g,
+        e - v * h,
+        f - v * i,
+        g,
+        h,
+        i,
+    ])
+}
+
 /// The density a native picture is drawn at so its most enlarged pixel
 /// stays sharp: the `stretch` its camera gives it, up in quarter steps,
 /// when that is more than `wanted`, and at most `most`.
@@ -2216,7 +2436,7 @@ fn space_place(
     canvas: (u32, u32),
 ) -> Option<Projective> {
     let card = Card::of(transform, depth, picture, canvas)?;
-    let camera = depth.camera;
+    let camera = card.camera;
     let a = camera.turned(card.a);
     let b = camera.turned(card.b);
     let t = camera.sees(card.t);
@@ -2286,6 +2506,24 @@ impl Card {
             (-fh / ph, fh / 2.0 - oy)
         };
         let [a, b, t] = transform.card(Some(depth), (ox, oy));
+        // A clip in a compound in 3D is a card of its scene, and is seen
+        // with the rest of it.
+        let own = depth
+            .own_lens
+            .filter(|_| !transform.pose.is_some_and(|pose| pose.in_space));
+        let camera = own.map_or(depth.camera, |lens| {
+            let pivot = [transform.dx + ox, transform.dy + oy, 0.0];
+            let focal = cw * lens / CAMERA_FRAME_MM;
+            match transform.pose {
+                None => Camera::own(pivot, focal),
+                // As large as the compound shows it.
+                Some(pose) => {
+                    let grown = pose.turn([1.0, 0.0, 0.0]).map(|part| part * part);
+                    let grown = grown.iter().sum::<f64>().sqrt();
+                    Camera::own(pose.apply(pivot), focal * grown)
+                }
+            }
+        });
         // In a frameless compound, where the compound puts the card.
         let [a, b, t] = match transform.pose {
             Some(pose) => [pose.turn(a), pose.turn(b), pose.apply(t)],
@@ -2300,7 +2538,7 @@ impl Card {
             b,
             t,
             canvas: (cw, ch),
-            camera: depth.camera,
+            camera,
         })
     }
 
@@ -2308,17 +2546,18 @@ impl Card {
     /// edges `a` and `b`, all in the camera's frame, to the canvas.
     fn seen(&self, a: [f64; 3], b: [f64; 3], t: [f64; 3]) -> Projective {
         // A point the camera sees at q in its own frame is drawn at
-        // (cw/2 + f qx / -qz, ch/2 - f qy / -qz): the point (x, y) is
-        // t + x a + y b.
-        let (cw, ch) = self.canvas;
+        // (cw/2 + sx + f qx / -qz, ch/2 - sy - f qy / -qz), s its shift:
+        // the point (x, y) is t + x a + y b.
+        let [sx, sy] = self.camera.shift;
+        let (mx, my) = (self.canvas.0 / 2.0 + sx, self.canvas.1 / 2.0 - sy);
         let f = self.camera.focal;
         Projective([
-            -cw / 2.0 * a[2] + f * a[0],
-            -cw / 2.0 * b[2] + f * b[0],
-            -cw / 2.0 * t[2] + f * t[0],
-            -ch / 2.0 * a[2] - f * a[1],
-            -ch / 2.0 * b[2] - f * b[1],
-            -ch / 2.0 * t[2] - f * t[1],
+            -mx * a[2] + f * a[0],
+            -mx * b[2] + f * b[0],
+            -mx * t[2] + f * t[0],
+            -my * a[2] - f * a[1],
+            -my * b[2] - f * b[1],
+            -my * t[2] - f * t[1],
             -a[2],
             -b[2],
             -t[2],
@@ -2679,6 +2918,28 @@ impl PictureTransform {
         self
     }
 
+    /// A native picture `picture` wide and tall placed at its size over its
+    /// density as it is, not rounded to whole pixels as [`Self::drawn_size`]
+    /// does: scaled far up, that rounding shows.
+    pub(crate) fn unrounded(mut self, picture: (u32, u32)) -> Self {
+        let own = |edge: u32| {
+            let size = f64::from(edge) / self.density;
+            size / f64::from(round_edge(size).unwrap_or(1).max(1))
+        };
+        let (across, down) = (own(picture.0), own(picture.1));
+        self.scale_x *= across;
+        self.scale_y *= down;
+        self.pivot_x *= across;
+        self.pivot_y *= down;
+        self.geometry_identity = false;
+        self
+    }
+
+    /// Whether it is a card with a thickness, a bend or a wave.
+    pub(crate) fn is_solid(self) -> bool {
+        self.space.is_some_and(|depth| depth.solid.is_solid())
+    }
+
     /// The size the picture is drawn at scale 1. Media fits inside the
     /// canvas, keeping its shape; a native picture keeps its own size.
     fn drawn_size(self, picture: (u32, u32), canvas: (u32, u32)) -> Option<(u32, u32)> {
@@ -2755,6 +3016,7 @@ impl PictureTransform {
                 hide_back: false,
                 solid: solid::Solid::default(),
                 camera,
+                own_lens: None,
             });
         }
         self.pose = Some(pose);
@@ -3209,7 +3471,7 @@ pub(crate) fn mix_channel(channel: u8, opacity: u8) -> u8 {
 /// `picture` drawn on a clear canvas through `map`, canvas to picture, as
 /// the layer shader draws it: a canvas pixel whose point is off the
 /// picture or behind the camera stays clear.
-fn sample_projective(
+pub(crate) fn sample_projective(
     canvas_w: u32,
     canvas_h: u32,
     picture: &CpuBytes,
@@ -3545,6 +3807,13 @@ fn canvas_slot(canvas: &mut [u8], canvas_w: u32, x: u32, y: u32) -> Option<&mut 
     canvas.get_mut(index..index + 4)
 }
 
+/// The size a `src_w` by `src_h` picture is drawn to fit inside the canvas,
+/// keeping its shape.
+///
+/// A picture within a hair of the canvas's own shape fills it: a photo a
+/// pixel or two off, or a fill's crop, whose size is rounded to whole
+/// pixels, would else stop a pixel short and leave a thin line of what is
+/// behind it down one edge. See [`reaches`].
 fn contain_size(src_w: u32, src_h: u32, canvas_w: u32, canvas_h: u32) -> Option<(u32, u32)> {
     if src_w == 0 || src_h == 0 || canvas_w == 0 || canvas_h == 0 {
         return None;
@@ -3552,17 +3821,28 @@ fn contain_size(src_w: u32, src_h: u32, canvas_w: u32, canvas_h: u32) -> Option<
     let by_width = u64::from(canvas_w).checked_mul(u64::from(src_h))?;
     let by_height = u64::from(canvas_h).checked_mul(u64::from(src_w))?;
     if by_width <= by_height {
-        let draw_h = u64::from(src_h)
-            .checked_mul(u64::from(canvas_w))?
-            .checked_div(u64::from(src_w))?;
+        let draw_h = by_width.checked_div(u64::from(src_w))?;
         let draw_h = u32::try_from(draw_h).ok()?.clamp(1, canvas_h);
-        Some((canvas_w, draw_h))
+        Some((canvas_w, reaches(draw_h, src_h, canvas_h)))
     } else {
-        let draw_w = u64::from(src_w)
-            .checked_mul(u64::from(canvas_h))?
-            .checked_div(u64::from(src_h))?;
+        let draw_w = by_height.checked_div(u64::from(src_h))?;
         let draw_w = u32::try_from(draw_w).ok()?.clamp(1, canvas_w);
-        Some((draw_w, canvas_h))
+        Some((reaches(draw_w, src_w, canvas_w), canvas_h))
+    }
+}
+
+/// `drawn`, an edge a `source`-pixel side is fitted to, or the whole
+/// `canvas` edge when it all but reaches it: short by no more than one
+/// canvas pixel at each end, or by one of the picture's own pixels, and
+/// never by more than a hundredth of the edge, so nothing is seen to
+/// stretch.
+fn reaches(drawn: u32, source: u32, canvas: u32) -> u32 {
+    let short = canvas.saturating_sub(drawn);
+    let own_pixel = canvas.div_ceil(source.max(1));
+    if short <= own_pixel.max(2).min(canvas / 100) {
+        canvas
+    } else {
+        drawn
     }
 }
 
@@ -4212,6 +4492,7 @@ mod tests {
             hide_back: false,
             solid: solid::Solid::default(),
             camera: Camera::of(None, canvas),
+            own_lens: None,
         };
         let seen = space_place(at_rest, still, picture, canvas).expect("seen");
         let affine = Projective::from(flat);
@@ -4546,6 +4827,109 @@ mod tests {
     /// A camera clip that has not moved is the default camera, and leaves a
     /// clip in 3D at rest drawn flat.
     #[test]
+    fn a_clip_with_its_own_camera_looks_the_same_wherever_it_sits() {
+        let (canvas, picture) = ((1920_u32, 1080_u32), (600_u32, 200_u32));
+        let placed = |x: f64, y: f64, lens: f64, bend: f64, pose: Option<GroupPose>| {
+            let mut clip = in_space(0.0, 10.0, 40.0);
+            clip.transform = Point::new(x, y);
+            clip.pivot = Point::default();
+            clip.space.own_lens = lens;
+            clip.space.bend = bend;
+            // A camera of the scene off to one side.
+            let scene = CameraAt {
+                x: 0.4,
+                pan: 20.0,
+                ..CameraAt::DEFAULT
+            };
+            let transform = picture_transform(
+                &clip,
+                &UniformScale::default(),
+                canvas.0,
+                canvas.1,
+                Some(scene),
+            )
+            .expect("transform")
+            .native();
+            match pose {
+                Some(pose) => transform.posed(pose, Camera::of(None, canvas)),
+                None => transform,
+            }
+        };
+        // Where canvas point `(x, y)`, from the clip's middle, is in its
+        // picture.
+        let at = |place: Projective, middle: (f64, f64), (x, y): (f64, f64)| {
+            place.apply(middle.0 + x, middle.1 + y).expect("ahead")
+        };
+        let near = |a: (f64, f64), b: (f64, f64)| {
+            assert!(
+                (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6,
+                "{a:?} {b:?}"
+            );
+        };
+        let points = [(0.0, 0.0), (-150.0, 40.0), (120.0, -60.0)];
+        let place = |transform| gpu_place(transform, picture, canvas).expect("place");
+        let middle = place(placed(0.0, 0.0, 20.0, 0.0, None));
+        let corner = place(placed(0.6, -0.5, 20.0, 0.0, None));
+        let scene = [
+            place(placed(0.0, 0.0, 0.0, 0.0, None)),
+            place(placed(0.6, -0.5, 0.0, 0.0, None)),
+        ];
+        let mut apart = 0.0_f64;
+        for point in points {
+            let (a, b) = ((960.0, 540.0), (960.0 + 576.0, 540.0 + 270.0));
+            near(at(middle, a, point), at(corner, b, point));
+            if let (Some(a), Some(b)) = (
+                scene[0].apply(a.0 + point.0, a.1 + point.1),
+                scene[1].apply(b.0 + point.0, b.1 + point.1),
+            ) {
+                apart = apart.max((a.0 - b.0).abs());
+            }
+        }
+        assert!(apart > 10.0, "the canvas's camera sees it differently");
+        // Its middle is where it is put, and a longer lens bends it less.
+        near(at(middle, (960.0, 540.0), (0.0, 0.0)), (300.0, 100.0));
+        // Bent, each strip of it is the same too.
+        let strips = |x: f64, y: f64| {
+            solid::facets(placed(x, y, 20.0, 90.0, None), picture, canvas).expect("solid")
+        };
+        let (a, b) = (strips(0.0, 0.0), strips(0.6, -0.5));
+        assert_eq!(a.len(), b.len());
+        for (a, b) in a.iter().zip(&b) {
+            let (solid::Facet::Picture { map: a, .. }, solid::Facet::Picture { map: b, .. }) =
+                (a, b)
+            else {
+                panic!("strips of the picture");
+            };
+            near(
+                at(*a, (960.0, 540.0), (30.0, 10.0)),
+                at(*b, (1536.0, 810.0), (30.0, 10.0)),
+            );
+        }
+        // In a compound half the size, it is the same at half the size.
+        let half = GroupPose {
+            linear: [[0.5, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.5]],
+            offset: [100.0, 50.0, 0.0],
+            in_space: false,
+        };
+        let small = place(placed(0.6, -0.5, 20.0, 0.0, Some(half)));
+        for point in points {
+            near(
+                at(middle, (960.0, 540.0), point),
+                at(
+                    small,
+                    (960.0 + 288.0 + 100.0, 540.0 + 135.0 - 50.0),
+                    (point.0 / 2.0, point.1 / 2.0),
+                ),
+            );
+        }
+        // With no depth or tilt it is drawn flat, whatever its lens.
+        let mut flat = in_space(0.0, 0.0, 0.0);
+        flat.space.own_lens = 20.0;
+        let flat = picture_transform(&flat, &UniformScale::default(), 1920, 1080, None);
+        assert!(flat.expect("flat").space.is_none());
+    }
+
+    #[test]
     fn a_camera_at_rest_is_the_default_camera() {
         assert_eq!(
             Camera::of(Some(CameraAt::DEFAULT), (160, 90)),
@@ -4748,6 +5132,27 @@ mod tests {
         }
         // And the flat box is somewhere else: the camera moved it.
         assert!((stage.corners()[0].0 - corners[0].0).abs() > 10.0);
+    }
+
+    #[test]
+    fn a_picture_a_hair_off_the_canvas_shape_reaches_every_edge() {
+        use super::contain_size;
+        let whole = Some((1080, 1440));
+        // A fill's crop of a 791 by 1054 photo, rounded down to 790.
+        assert_eq!(contain_size(790, 1054, 1080, 1440), whole);
+        // Photos a pixel or two off, either way, small and large.
+        for off in 0..=2 {
+            assert_eq!(contain_size(1080 - off, 1440, 1080, 1440), whole);
+            assert_eq!(contain_size(1080, 1440 - off, 1080, 1440), whole);
+            assert_eq!(contain_size(3024 - off, 4032, 1080, 1440), whole);
+            assert_eq!(contain_size(3024, 4032 - off, 1080, 1440), whole);
+        }
+        assert_eq!(contain_size(299, 400, 1080, 1440), whole);
+        // One that is really another shape keeps it.
+        assert_eq!(contain_size(1070, 1440, 1080, 1440), Some((1070, 1440)));
+        assert_eq!(contain_size(1920, 1080, 1080, 1920), Some((1080, 607)));
+        assert_eq!(contain_size(3, 4, 4, 4), Some((3, 4)));
+        assert_eq!(contain_size(0, 4, 4, 4), None);
     }
 
     #[test]
@@ -5192,9 +5597,9 @@ mod tests {
     }
 
     mod kept {
+        use std::cell::Cell;
         use std::fs::File;
         use std::path::{Path, PathBuf};
-        use std::sync::atomic::{AtomicU32, Ordering};
 
         use cutlass_codec::CodecId;
         use cutlass_codec::access::CodecParams;
@@ -5207,14 +5612,18 @@ mod tests {
 
         use super::super::OpenClips;
 
-        static OPENS: AtomicU32 = AtomicU32::new(0);
+        thread_local! {
+            /// The files this test opened. Each test runs on a thread of
+            /// its own, so another opening a clip meanwhile is not counted.
+            static OPENS: Cell<u32> = const { Cell::new(0) };
+        }
 
         fn probe_still(header: &[u8]) -> ProbeResult {
             StillProbe.probe(header)
         }
 
         fn open_counted(path: &Path) -> Result<Box<dyn Demux>, OpenError> {
-            OPENS.fetch_add(1, Ordering::SeqCst);
+            OPENS.set(OPENS.get() + 1);
             let file = File::open(path).map_err(|error| OpenError::Source {
                 message: error.to_string(),
             })?;
@@ -5236,7 +5645,7 @@ mod tests {
         }
 
         fn opens() -> u32 {
-            OPENS.swap(0, Ordering::SeqCst)
+            OPENS.replace(0)
         }
 
         #[test]

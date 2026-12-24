@@ -5,7 +5,8 @@
   "category": "Blur",
   "preview": "dancer",
   "controls": [
-    {"id": "blur", "name": "Blur", "default": 1, "min": 0, "max": 3, "unit": "percent", "scale": [[0, "length"]]}
+    {"id": "blur", "name": "Blur", "default": 1, "min": 0, "max": 3, "unit": "percent", "scale": [[0, "length"]]},
+    {"id": "angle", "name": "Angle", "default": 0, "min": -180, "max": 180, "unit": "degrees", "set": [[0, "angle"]]}
   ],
   "passes": [
     { "block": "motion_blur", "params": {"length": 0.04} }

@@ -624,6 +624,8 @@ mod tests {
             ("animate a lower third", "Motion graphics"),
             ("a parallax camera move", "Motion graphics"),
             ("pull focus in 3D", "Motion graphics"),
+            ("a cube turn", "Motion graphics"),
+            ("turn the months as a wheel", "Motion graphics"),
         ] {
             assert_eq!(found(ask), Some(title), "{ask}");
         }

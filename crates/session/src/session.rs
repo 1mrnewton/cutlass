@@ -107,6 +107,21 @@ impl Session {
         Ok(next)
     }
 
+    /// The first of `requests` that would leave the clip it places with a
+    /// source range too short for the clip's length, and the refusal that
+    /// says so. Such a clip turns black and silent part of the way. A host
+    /// that takes requests from outside asks before it applies them; a clip
+    /// copied within the app is pasted as it is, even one saved like that.
+    /// `None` too when `requests` do not apply, as [`Self::apply`] says why.
+    #[must_use]
+    pub fn short_source(&self, requests: &[Request]) -> Option<(usize, EditError)> {
+        if !requests.iter().any(crate::edit::may_run_short) {
+            return None;
+        }
+        let done = self.preview(requests).ok()?;
+        crate::edit::short_source(&done, requests)
+    }
+
     /// Apply every request into the last undo step instead of a new one, so
     /// a gesture that changes the draft many times undoes in one go. Redo
     /// is cleared and the revision advances, as for [`Self::apply`]. With no
@@ -1729,7 +1744,12 @@ mod tests {
                 ],
             )
             .unwrap_err();
-        assert_eq!(error, EditError::MissingTrack);
+        assert_eq!(
+            error,
+            EditError::MissingTrack {
+                id: "missing".into()
+            }
+        );
         assert_eq!(session.draft(), &before);
         let error = session
             .apply(

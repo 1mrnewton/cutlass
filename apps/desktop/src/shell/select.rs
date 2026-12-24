@@ -260,6 +260,77 @@ impl Shell {
 }
 
 impl Shell {
+    /// Where a crop of `segment_id` that fills the canvas of `draft` should
+    /// have its middle to keep the clip's faces in view, as fractions of
+    /// the picture from its top left; `None` when it shows none. A few
+    /// frames of the part the clip plays are read, none new after `until`.
+    pub fn find_clip_faces(
+        &self,
+        draft: &cutlass_model::Draft,
+        segment_id: &SegmentId,
+        until: std::time::Instant,
+    ) -> Result<Option<(f64, f64)>, ShellError> {
+        let refused = |why: &str| ShellError::Unavailable(why.to_owned());
+        let (segment, _) = super::placed(draft, segment_id)
+            .ok_or_else(|| refused("the clip is not on the timeline"))?;
+        let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str())
+        else {
+            return Err(refused("faces are looked for in a video or a photo"));
+        };
+        let size = |(width, height): (i64, i64)| {
+            Some((
+                f64::from(u32::try_from(width).ok()?),
+                f64::from(u32::try_from(height).ok()?),
+            ))
+        };
+        let canvas = &draft.canvas_config;
+        let window = size((i64::from(canvas.width), i64::from(canvas.height)))
+            .zip(size((i64::from(video.width), i64::from(video.height))))
+            .and_then(|(canvas, media)| cutlass_model::Crop::window(canvas, media, (0.0, 0.0)))
+            .map(|crop| (crop.upper_right_x, crop.lower_left_y))
+            .ok_or_else(|| refused("the clip has no size"))?;
+        let path = self
+            .media_file(cutlass_engine::media_path(draft, segment))
+            .ok_or_else(|| refused("the clip has no media file"))?;
+        if !detector_here(Part::Face) {
+            return Err(refused("the face model is not on this machine"));
+        }
+        let detector = load_detector(Part::Face)?;
+        let still = video.kind == "photo";
+        let range = segment
+            .source_range
+            .clone()
+            .filter(|range| !still && range.duration.0 > 0 && range.start.0 >= 0)
+            .unwrap_or_else(|| {
+                cutlass_model::TimeRange::new(0, if still { 1 } else { segment.target.duration.0 })
+            });
+        Ok(cutlass_picks::select::face_focus(
+            &range,
+            still,
+            window,
+            until,
+            &mut |source| {
+                let path = path.clone();
+                let key = FrameKey { path, source };
+                let (found, width, height) = find_parts(&detector, &self.readers, &key).ok()?;
+                let (w, h) = (f64::from(width.max(1)), f64::from(height.max(1)));
+                Some(
+                    found
+                        .iter()
+                        .map(|face| {
+                            [
+                                f64::from(face.x0) / w,
+                                f64::from(face.y0) / h,
+                                f64::from(face.x1) / w,
+                                f64::from(face.y1) / h,
+                            ]
+                        })
+                        .collect(),
+                )
+            },
+        ))
+    }
+
     /// The selection taps and a box make on `segment_id`'s frame at
     /// timeline `time` (its first frame when `None`), for an agent: the
     /// model downloads first when it is not on this machine, and is kept
@@ -271,7 +342,7 @@ impl Shell {
         clicks: &[ClipClick],
         area: Option<cutlass_picks::select::ClipBox>,
         snap: bool,
-    ) -> Result<cutlass_effects::Selection, ShellError> {
+    ) -> Result<cutlass_agent::Selected, ShellError> {
         if !vision_model_here() {
             let model = &cutlass_picks::models::SELECT_DOWNLOAD;
             let root = Shell::home().models();
@@ -302,9 +373,10 @@ impl Shell {
                 keep: click.keep,
             })
             .collect();
-        let area = area.map(|(low, high)| {
-            let (a, b) = (whole(low), whole(high));
-            ((a.0.min(b.0), a.1.max(b.1)), (a.0.max(b.0), a.1.min(b.1)))
+        let area = area.map(|(low, high)| boxed(whole(low), whole(high)));
+        let cropped = [(-1.0, 1.0), (1.0, -1.0)].into_iter().any(|(x, y)| {
+            let (u, v) = whole((x, y));
+            (u - x).abs().max((v - y).abs()) > 1e-6
         });
         let picking = self.picking_of(segment_id.clone(), time.unwrap_or(start))?;
         let mut model = match self.vision.take() {
@@ -313,7 +385,27 @@ impl Shell {
         };
         let found = model.select_in(&self.readers, &frame_key(&picking), &clicks, area, snap);
         self.vision = Some(model);
-        found.map_err(|refused| ShellError::Unavailable(refused.0))
+        let selection = found.map_err(|refused| ShellError::Unavailable(refused.0))?;
+        let draft = self.session_draft()?;
+        let found = selection
+            .alpha()
+            .and_then(|alpha| {
+                cutlass_picks::select::alpha_bounds(selection.width, selection.height, &alpha)
+            })
+            .zip(super::placed(draft, segment_id))
+            .and_then(|((low, high), (segment, _))| {
+                let own = |point| cutlass_eval::own_picture_point(draft, segment, point);
+                Some(boxed(own(low)?, own(high)?))
+            });
+        Ok(cutlass_agent::Selected {
+            selection,
+            found,
+            on_file: area.filter(|_| cropped),
+            taps: clicks
+                .iter()
+                .map(|click| (click.clip, click.keep))
+                .collect(),
+        })
     }
 }
 
@@ -401,6 +493,11 @@ impl Shell {
             landing
         })
     }
+}
+
+/// The box two opposite corners make: its left top, then its right bottom.
+fn boxed(a: (f64, f64), b: (f64, f64)) -> cutlass_picks::select::ClipBox {
+    ((a.0.min(b.0), a.1.max(b.1)), (a.0.max(b.0), a.1.min(b.1)))
 }
 
 /// The folder inside `Models` that holds the face, body and hand detectors.

@@ -16,8 +16,9 @@
 //! them.
 //!
 //! A glow is the clip's `bloom` effect: its `strength` from 0 to 1 is how
-//! bright it is, and its `range` from 0 to 1 how far it spreads, up to
-//! [`GLOW_REACH`] ems. A glow with `rays` also streams out of the letters
+//! bright it is, and its `range` how far it spreads, [`GLOW_REACH`] ems
+//! at 1 and up to [`MAX_GLOW_RANGE`] times that. An `even` one is as
+//! bright round thin letters as round heavy ones. A glow with `rays` also streams out of the letters
 //! as rays of light, from a point behind their middle: the rays reach
 //! from 0.15 of the way past the letters to 0.6 with the range, and
 //! lean right and up by `lean_x` and `lean_y`, the point moving the
@@ -27,7 +28,7 @@
 //! An outline is grown from the glyph distance field, so it reaches at most
 //! the field's spread beyond each letter; a wider one is drawn that wide.
 
-use cutlass_model::{BloomParams, Bubble, MAX_GLOW_LEAN, MaterialText};
+use cutlass_model::{BloomParams, Bubble, MAX_GLOW_LEAN, MAX_GLOW_RANGE, MaterialText};
 
 use cutlass_picture::blur::{blur_mask as blur, larger, smaller};
 
@@ -43,7 +44,7 @@ pub(crate) struct Style {
     pub(crate) background: Option<Background>,
 }
 
-/// How far a full-range glow spreads, in ems.
+/// How far a glow with a range of 1 spreads, in ems.
 pub const GLOW_REACH: f64 = 0.3;
 
 /// How far rays reach at no range and at full range, as a share of each
@@ -57,6 +58,8 @@ pub(crate) struct Glow {
     pub(crate) color: [u8; 4],
     pub(crate) blur: f32,
     pub(crate) strength: f32,
+    /// As bright round thin letters as round heavy ones.
+    pub(crate) even: bool,
     pub(crate) rays: Option<Rays>,
 }
 
@@ -237,7 +240,11 @@ impl Style {
                 let color = color(&bloom.color, global)?;
                 #[allow(clippy::cast_possible_truncation)]
                 let strength = unit(bloom.strength) as f32;
-                let range = unit(bloom.range);
+                let range = if bloom.range.is_finite() {
+                    bloom.range.clamp(0.0, MAX_GLOW_RANGE)
+                } else {
+                    0.0
+                };
                 let lean = |degrees: f64| {
                     #[allow(clippy::cast_possible_truncation)]
                     let lean = if degrees.is_finite() {
@@ -252,13 +259,14 @@ impl Style {
                 let spread = if bloom.rays { 0.5 } else { 1.0 };
                 #[allow(clippy::cast_possible_truncation)]
                 let rays = bloom.rays.then(|| Rays {
-                    reach: (RAYS_SHORTEST + range * (RAYS_LONGEST - RAYS_SHORTEST)) as f32,
+                    reach: (RAYS_SHORTEST + range.min(1.0) * (RAYS_LONGEST - RAYS_SHORTEST)) as f32,
                     lean: (lean(bloom.lean_x), -lean(bloom.lean_y)),
                 });
                 (color[3] > 0 && strength > 0.0).then(|| Glow {
                     color,
                     blur: em(range * GLOW_REACH * spread, font_size).max(1.0),
                     strength,
+                    even: bloom.even,
                     rays,
                 })
             }
@@ -494,15 +502,20 @@ pub(crate) fn compose(layers: &Layers<'_>, rgba: &mut [u8]) {
                 |cover| (cover * RAYS_GAIN).min(1.0).powf(1.5) * glow.strength,
             );
         }
-        // Doubled so the glow stays bright at the letters' edges, where the
-        // blur would leave only half.
-        let blurred = blur(shape, width, height, glow.blur);
-        over_each(
-            rgba,
-            &blurred,
-            |_| glow.color,
-            |cover| (cover * 2.0).min(1.0) * glow.strength,
-        );
+        if glow.even {
+            let lit = crate::even::even_glow(shape, width, height, glow.blur);
+            over_each(rgba, &lit, |_| glow.color, |cover| cover * glow.strength);
+        } else {
+            // Doubled so the glow stays bright at the letters' edges, where
+            // the blur would leave only half.
+            let blurred = blur(shape, width, height, glow.blur);
+            over_each(
+                rgba,
+                &blurred,
+                |_| glow.color,
+                |cover| (cover * 2.0).min(1.0) * glow.strength,
+            );
+        }
     }
     if let Some(grown) = grown {
         let covers = grown.get(..rings.len()).unwrap_or(grown);

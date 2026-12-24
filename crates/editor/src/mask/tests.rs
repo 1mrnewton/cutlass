@@ -59,7 +59,7 @@ fn a_clip_frame_goes_both_ways() {
 /// canvas is past what the camera sees of it.
 fn seen() -> ClipFrame {
     let [a, b, c, d, e, f, ..] = frame().0;
-    ClipFrame([a, b, c, d, e, f, 0.002, 0.0, 0.8])
+    ClipFrame([a, b, c, d, e, f, 0.002, 0.0, 0.8], frame().1)
 }
 
 #[test]
@@ -74,7 +74,7 @@ fn a_clip_frame_seen_in_3d_goes_both_ways_and_stops_at_the_horizon() {
     let (u, _) = frame.clip(150.0, 50.0).unwrap();
     assert!(!close(u, 0.5), "{u}");
     // Any multiple is the same map, however small.
-    let small = ClipFrame(frame.0.map(|value| value * 1e-5));
+    let small = ClipFrame(frame.0.map(|value| value * 1e-5), frame.1);
     let (x, y) = small.canvas(0.25, -0.5).unwrap();
     let (bx, by) = frame.canvas(0.25, -0.5).unwrap();
     assert!(close(x, bx) && close(y, by));
@@ -151,6 +151,67 @@ fn handles_sit_on_the_box_and_a_press_finds_them() {
     );
     assert_eq!(pick(125.0, 45.0), Some(MaskHandle::Move));
     assert_eq!(pick(10.0, 10.0), None);
+}
+
+/// A turned box's handles make a box with square corners on a clip that is
+/// not square, they sit on the edge the mask cuts, and a corner dragged to
+/// where it is leaves the size alone. One measured the old way has its
+/// handles on its own skewed edge.
+#[test]
+fn a_turned_masks_handles_sit_on_its_own_edge() {
+    let frame = frame();
+    for true_shape in [true, false] {
+        let mask = Mask {
+            x: 0.1,
+            width: 0.3,
+            height: 0.4,
+            rotation: 30.0,
+            true_shape,
+            ..Mask::new(MaskShape::Rectangle)
+        };
+        let handles = mask_handles(&mask, &frame).unwrap();
+        let [a, b, c, _] = handles.corners;
+        let across = (b.0 - a.0, b.1 - a.1);
+        let down = (c.0 - b.0, c.1 - b.1);
+        let lean = across.0 * down.0 + across.1 * down.1;
+        assert_eq!(lean.abs() < 1e-3, true_shape, "{lean}");
+        // Halfway along the top edge, a pixel in is kept and one out not.
+        let middle = handles.middle;
+        let top = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+        let cover = |part: f64| {
+            let (x, y) = (
+                middle.0 + (top.0 - middle.0) * part,
+                middle.1 + (top.1 - middle.1) * part,
+            );
+            let (u, v) = frame.clip(x, y).unwrap();
+            mask.coverage(u as f32, v as f32, frame.1)
+        };
+        assert!(cover(0.95) > 0.99 && cover(1.05) < 0.01);
+        let draft = draft_with(mask);
+        let corner = MaskHandle::Corner {
+            right: true,
+            up: true,
+        };
+        let place = (0, false);
+        let drag = MaskGesture::begin(&draft, &"a".into(), place, frame, Micros(0), corner, b)
+            .unwrap()
+            .step(b.0, b.1);
+        assert!(close(f64::from(drag.width), 0.3) && close(f64::from(drag.height), 0.4));
+        // A finger carried a quarter turn round the middle turns it that.
+        let (dx, dy) = (handles.turn.0 - middle.0, handles.turn.1 - middle.1);
+        let turned = MaskGesture::begin(
+            &draft,
+            &"a".into(),
+            place,
+            frame,
+            Micros(0),
+            MaskHandle::Turn,
+            handles.turn,
+        )
+        .unwrap()
+        .step(middle.0 + dy, middle.1 - dx);
+        assert_eq!(close(f64::from(turned.rotation), 120.0), true_shape);
+    }
 }
 
 #[test]

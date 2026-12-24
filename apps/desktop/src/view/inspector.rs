@@ -69,6 +69,8 @@ pub(super) struct InspectorState {
     pub(super) chips: HashMap<&'static str, usize>,
     /// The LUT file picker was asked for; the view opens it.
     pub(super) wants_lut: bool,
+    /// Ask for a font file to add.
+    pub(super) wants_font: bool,
     /// The pictures drawn for the Presets, Bubble and Effects tiles, by
     /// item id. They outlast a pick of another clip.
     pub(super) tiles: HashMap<String, egui::TextureHandle>,
@@ -981,6 +983,15 @@ fn recipe_pages(
                 }
                 continue;
             }
+            if control.unit == cutlass_effects::ControlUnit::Switch {
+                let on = *value > 0.5;
+                if switch_row(ui, &control.name, on, true).clicked() {
+                    let id = control.id.clone();
+                    let next = if on { 0.0 } else { 1.0 };
+                    send(shell, move |shell| shell.set_effect_control(&id, next));
+                }
+                continue;
+            }
             // A speed control is not keyed; it has no buttons.
             let setting = shell.effect_control_setting(&control.id);
             let moved = match setting {
@@ -1243,6 +1254,7 @@ fn flat_placement(
         ) {
             send(shell, |shell| shell.set_move_blur(value / 100.0));
         }
+        super::clip_edge::edge_rows(shell, ui, state);
         if rotate_label == Some("Rotate") {
             use cutlass_editor::StageAlign;
             let aims = [
@@ -2637,6 +2649,7 @@ fn text_basic(
             send(shell, |shell| shell.set_text_size(value));
         }
         pattern_row(shell, ui, state, inspection);
+        slant_row(shell, ui, state);
         label_row(ui, "Case", |ui| {
             for (label, tip, case) in [
                 ("TT", "Upper case", LetterCase::Upper),
@@ -2980,6 +2993,27 @@ fn pattern_row(
     }
 }
 
+/// How far the letters lean, on top of italic: a slider in whole degrees
+/// that can be keyed.
+fn slant_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
+    let Some(look) = shell.text_look() else {
+        return;
+    };
+    let most = cutlass_model::MAX_SLANT;
+    let degrees = look.slant.round();
+    let setting = KeyedSetting::TextStyle(Style::Slant);
+    let changed = setting_row(shell, ui, setting, true, |ui| {
+        slider(ui, state, "slant", "Slant", degrees, -most..=most, |v| {
+            format!("{v:.0}°")
+        })
+    });
+    if let Some(value) = changed {
+        send(shell, |shell| {
+            shell.set_text_slant(value.round().clamp(-most, most))
+        });
+    }
+}
+
 /// Give the text box the keyboard back with the letters from `start` up
 /// to `end` still selected, so more can be set on them.
 fn reselect(ui: &Ui, state: &InspectorState, start: usize, end: usize) {
@@ -3145,10 +3179,14 @@ fn font_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspecti
         faces
             .iter()
             .find(|(name, _)| *name == inspection.font)
-            .map_or_else(|| face_label(&inspection.font), |(_, label)| label.clone())
+            .map_or_else(
+                || format!("{} (missing)", face_label(&inspection.font)),
+                |(_, label)| label.clone(),
+            )
     };
     let query = state.fields.entry(FONT_SEARCH.to_owned()).or_default();
     let mut picked = None;
+    let mut add = false;
     label_row(ui, "Font", |ui| {
         let shown = current.clone();
         let menu = egui::ComboBox::from_id_salt("text-font")
@@ -3166,6 +3204,10 @@ fn font_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspecti
                     .icon("search")
                     .focus()
                     .show(ui);
+                if ui.add(ui::Choice::new(false, "Add font file…").wide()).clicked() {
+                    add = true;
+                    ui.close();
+                }
                 let matching = cutlass_playback::matching_faces(&faces, query);
                 // Enter takes the first face left.
                 let entered = field.response.lost_focus()
@@ -3202,6 +3244,9 @@ fn font_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspecti
             info
         });
     });
+    if add {
+        state.wants_font = true;
+    }
     if let Some(face) = picked {
         if let Some(query) = state.fields.get_mut(FONT_SEARCH) {
             query.clear();
@@ -3504,12 +3549,16 @@ fn text_parts(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, look: 
             }
             let range = (look.glow_range * 100.0).round();
             let changed = setting_row(shell, ui, KeyedSetting::GlowRange, on, |ui| {
-                slider(ui, state, "range", "Range", range, 0.0..=100.0, percent)
+                let most = cutlass_model::MAX_GLOW_RANGE * 100.0;
+                slider(ui, state, "range", "Range", range, 0.0..=most, percent)
             });
             if let Some(value) = changed {
                 send(shell, |shell| {
                     shell.set_text_glow(&look.glow_color, look.glow_strength, value / 100.0)
                 });
+            }
+            if on && switch_row(ui, "Even on thin letters", look.glow_even, true).clicked() {
+                send(shell, |shell| shell.set_text_glow_even(!look.glow_even));
             }
             if look.glow_rays {
                 let lean = [look.glow_lean_x, look.glow_lean_y];

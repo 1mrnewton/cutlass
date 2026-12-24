@@ -100,7 +100,7 @@ fn edit_cause(error: &EditError) -> String {
         EditError::RevisionMismatch { expected, actual } => {
             format!("revision {expected} is not the open revision {actual}")
         }
-        EditError::MissingTrack => "the track is not on the draft".to_owned(),
+        EditError::MissingTrack { .. } => "the track is not on the draft".to_owned(),
         EditError::MissingSegment => "the segment is not on the draft".to_owned(),
         EditError::DuplicateSegment { .. } => {
             "the segment id is empty or already on the draft".to_owned()
@@ -173,6 +173,12 @@ fn edit_cause(error: &EditError) -> String {
         }
         EditError::Opacity => "the opacity must be from zero to one".to_owned(),
         EditError::MoveBlur => "the move blur must be from zero to four frames".to_owned(),
+        EditError::ClipEdge => {
+            "corners go from 0 to 8192 and a border from 0 to 256 pixels".to_owned()
+        }
+        EditError::ClipEdgeTarget => {
+            "corners and a border belong on a video, photo or compound clip".to_owned()
+        }
         EditError::MoveBlurTarget => "a sound or an effect has no picture to blur".to_owned(),
         EditError::KeyTime { .. } => "a keyframe must be on its clip".to_owned(),
         EditError::KeysUnread => "a keyframe on this clip is not a number".to_owned(),
@@ -194,6 +200,10 @@ fn edit_cause(error: &EditError) -> String {
         EditError::AnimationSide => "that animation is for the other side of the clip".to_owned(),
         EditError::AnimationText => "that animation belongs on text".to_owned(),
         EditError::NotText => "a text style belongs on text".to_owned(),
+        EditError::OwnLens => {
+            "a clip's own camera takes a lens of 10 to 200 mm, or 0 for none".to_owned()
+        }
+        EditError::TextFit(why) => (*why).to_owned(),
         EditError::NotShape => "a shape style belongs on a shape".to_owned(),
         EditError::ShapeStyle => {
             "that shape size, stroke, trim, corner, shadow, softness, frost or glass is out of range"
@@ -255,6 +265,14 @@ fn edit_cause(error: &EditError) -> String {
         EditError::Mastering => {
             "the ceiling is -24 to 0 dBTP and the loudness target -40 to -5 LUFS".to_owned()
         }
+        EditError::ShortSource { .. } => {
+            "the clip's source range is shorter than the clip".to_owned()
+        }
+        EditError::FreezeRange { .. } => {
+            "the held frame is outside the part of the media the clip plays".to_owned()
+        }
+        EditError::ShortMedia { .. } => "the new media is too short for a clip".to_owned(),
+        EditError::NoGroup { .. } => "the clip is in no group".to_owned(),
         EditError::TooLong => "a clip would end past 24 hours".to_owned(),
         EditError::NothingToSlip => "that clip has no media to slip".to_owned(),
     }

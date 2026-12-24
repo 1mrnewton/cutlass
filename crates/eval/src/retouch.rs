@@ -7,7 +7,7 @@
 //! Faces kept at another of [`FACES_RATES`], by a computer for a project
 //! now on a phone or the other way, are used as they are
 //! ([`kept_faces`]): the samples are a place in the file, whatever their
-//! rate. [`missing_faces`] names the next search a project lacks, for a
+//! rate. [`missing_faces`] names the searches a project lacks, for a
 //! shell to run when it is idle. The job finds the faces
 //! in each sample with their eyes, nose and mouth, follows them through
 //! the clip and keeps them where `cutlass_store::save_faces` says. At draw
@@ -26,6 +26,7 @@ use cutlass_store::{ClipFaces, FacesKey, load_faces};
 
 use crate::enhance::{EnhanceAsk, EnhanceError};
 use crate::media::OpenClips;
+use crate::nested::{Missing, drawn_clips, missing};
 use crate::stable::{StableError, stable_ask};
 
 /// The model and reading the faces are found with. Faces found another
@@ -192,23 +193,24 @@ pub fn faces_found(root: &Path, ask: &FacesAsk) -> FacesFound {
     }
 }
 
-/// The first retouched clip's search project `root` lacks, leaving out
-/// those `skip` answers for (a search that failed before): what a shell
-/// runs when nothing else is, so a slider set by the assistant, over
-/// `cutlass mcp` or on another machine gets its faces.
+/// The searches the retouched clips of `draft` and of its compound clips
+/// need that project `root` lacks: what a shell runs when nothing else is,
+/// so a slider set by the assistant, over `cutlass mcp` or on another
+/// machine gets its faces. With `range` only those a frame there shows. A
+/// clip whose file cannot be read is passed over.
 #[must_use]
 pub fn missing_faces(
     draft: &Draft,
     root: &Path,
-    skip: &dyn Fn(&FacesAsk) -> bool,
-) -> Option<FacesAsk> {
-    draft
-        .tracks
-        .iter()
-        .flat_map(|track| &track.segments)
-        .filter(|segment| wants_faces(draft, segment))
-        .filter_map(|segment| faces_ask(draft, Some(root), &segment.id).ok())
-        .find(|ask| kept_faces(root, ask).is_none() && !skip(ask))
+    range: Option<&TimeRange>,
+) -> Vec<Missing<FacesAsk>> {
+    missing(drawn_clips(draft, range), |draft, segment| {
+        if !wants_faces(draft, segment) {
+            return None;
+        }
+        let ask = faces_ask(draft, Some(root), &segment.id).ok()?;
+        (ask.source.is_file() && kept_faces(root, &ask).is_none()).then_some(ask)
+    })
 }
 
 /// Whether `segment` sets a skin slider, or keys one, so its faces are

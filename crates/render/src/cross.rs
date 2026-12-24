@@ -1,7 +1,9 @@
 //! The cross pass of a recipe transition: with each picture already run
 //! through its own steps, pick pixel by pixel which shows, by a wipe, a
 //! shape opening from a point, a fade, brightness, or one laid over the
-//! other. An `edge` lays a coloured band along the swapping line.
+//! other. An `edge` lays a coloured band along the swapping line. The later
+//! kinds move or light both pictures as they swap: a corner turning, a
+//! whip, a window flash, smoke and a burnt cut.
 
 use crate::drawn::{MATTES, NOISE};
 use crate::pool::Bind;
@@ -10,6 +12,7 @@ use cutlass_effects::Crossing;
 use crate::CANVAS_FORMAT;
 
 const SHADER: &str = include_str!("../shaders/cross.wgsl");
+const MOVES: &str = include_str!("../shaders/cross_moves.wgsl");
 
 /// Bytes in the uniform block.
 const PARAMS: u64 = 64;
@@ -17,6 +20,7 @@ const PARAMS: u64 = 64;
 pub(crate) struct Cross {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
     pool: std::sync::Arc<crate::pool::Pool>,
 }
 
@@ -24,13 +28,13 @@ impl Cross {
     pub(crate) fn new(device: &wgpu::Device, pool: std::sync::Arc<crate::pool::Pool>) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cutlass-render cross"),
-            source: wgpu::ShaderSource::Wgsl(format!("{SHADER}{NOISE}{MATTES}").into()),
+            source: wgpu::ShaderSource::Wgsl(format!("{SHADER}{NOISE}{MATTES}{MOVES}").into()),
         });
         let texture = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
                 view_dimension: wgpu::TextureViewDimension::D2,
                 multisampled: false,
             },
@@ -51,7 +55,22 @@ impl Cross {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
+        });
+        // Past its edge a picture is seen mirrored, as an effect sees it.
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("cutlass-render cross"),
+            address_mode_u: wgpu::AddressMode::MirrorRepeat,
+            address_mode_v: wgpu::AddressMode::MirrorRepeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..wgpu::SamplerDescriptor::default()
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cutlass-render cross"),
@@ -86,6 +105,7 @@ impl Cross {
         Self {
             pipeline,
             layout,
+            sampler,
             pool,
         }
     }
@@ -130,6 +150,7 @@ impl Cross {
                 (0, Bind::View(outgoing)),
                 (1, Bind::View(incoming)),
                 (2, Bind::Buffer(&buffer)),
+                (3, Bind::Sampler(&self.sampler)),
             ],
         );
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

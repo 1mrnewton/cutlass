@@ -1393,6 +1393,7 @@ version = "0.9.2"
 dependencies = [
  "block2 0.6.2",
  "cutlass-audio-stream",
+ "cutlass-color",
  "cutlass-decode",
  "cutlass-encode",
  "cutlass-mpeg4",
@@ -1518,6 +1519,7 @@ dependencies = [
  "cutlass-session",
  "cutlass-still",
  "cutlass-storage",
+ "cutlass-store",
  "naga",
  "pollster",
  "wgpu",
@@ -1582,6 +1584,7 @@ dependencies = [
  "cutlass-encode",
  "cutlass-gif",
  "cutlass-lottie",
+ "cutlass-model",
  "cutlass-png",
  "cutlass-still",
  "cutlass-webp",

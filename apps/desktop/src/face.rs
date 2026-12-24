@@ -10,10 +10,11 @@
 //! `cutlass_fonts` are listed on every system, among its own; and its
 //! symbol faces draw the signs no other face on the system has.
 
-use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 pub use cutlass_playback::FaceTable;
+use cutlass_playback::{FontFile, FontFileError};
 
 /// The faces new text starts in, best first: the first one found is the
 /// default. These draw Latin with kerning and ligatures from OpenType
@@ -79,7 +80,7 @@ pub const BUILT_IN: &[BuiltIn] = &[
 ];
 
 /// The folders fonts are looked for in, on this system.
-fn folders() -> Vec<PathBuf> {
+fn folders(own: PathBuf) -> Vec<PathBuf> {
     let mut folders = Vec::new();
     let home = std::env::var_os("HOME").map(PathBuf::from);
     if cfg!(target_os = "macos") {
@@ -102,7 +103,7 @@ fn folders() -> Vec<PathBuf> {
             folders.push(home.join(".local/share/fonts"));
         }
     }
-    folders.push(cutlass_storage::desktop_home().fonts());
+    folders.push(own);
     // Fonts shipped with the app: beside the program, or in a bundle's
     // resources.
     if let Ok(program) = std::env::current_exe()
@@ -118,21 +119,103 @@ fn folders() -> Vec<PathBuf> {
 #[must_use]
 pub fn installed() -> Arc<FaceTable> {
     static FACES: OnceLock<Arc<FaceTable>> = OnceLock::new();
-    Arc::clone(FACES.get_or_init(|| {
-        let built_in: Vec<(&str, &'static [u8])> = BUILT_IN
-            .iter()
-            .map(|face| (face.name, face.bytes))
-            .collect();
-        let bundled: Vec<(&str, &'static [u8])> = cutlass_fonts::files().collect();
-        let symbols: Vec<(&str, &'static [u8])> = cutlass_fonts::symbol_files().collect();
-        Arc::new(
-            FaceTable::scan(&folders())
-                .with_bundled(&bundled)
-                .with_built_in(&symbols)
-                .with_built_in(&built_in)
-                .preferring(DEFAULT_FACES),
-        )
-    }))
+    Arc::clone(FACES.get_or_init(|| Arc::new(found(own_folder()))))
+}
+
+/// Where the fonts a person adds are kept.
+fn own_folder() -> PathBuf {
+    cutlass_storage::desktop_home().fonts()
+}
+
+/// The faces on this system now, with those in the folder `own`.
+fn found(own: PathBuf) -> FaceTable {
+    let built_in: Vec<(&str, &'static [u8])> = BUILT_IN
+        .iter()
+        .map(|face| (face.name, face.bytes))
+        .collect();
+    let bundled: Vec<(&str, &'static [u8])> = cutlass_fonts::files().collect();
+    let symbols: Vec<(&str, &'static [u8])> = cutlass_fonts::symbol_files().collect();
+    FaceTable::scan(&folders(own))
+        .with_bundled(&bundled)
+        .with_built_in(&symbols)
+        .with_built_in(&built_in)
+        .preferring(DEFAULT_FACES)
+}
+
+/// The faces a window or an MCP host draws with, and the folder it adds
+/// to. A copy is the same faces: a font added through one is in all.
+#[derive(Clone)]
+pub struct Faces {
+    now: Arc<Mutex<Arc<FaceTable>>>,
+    folder: PathBuf,
+}
+
+impl Faces {
+    /// The faces [`installed`], adding to Cutlass's own fonts folder.
+    #[must_use]
+    pub fn installed() -> Self {
+        Self::kept_in(own_folder())
+    }
+
+    /// The faces [`installed`], adding to `folder`.
+    #[must_use]
+    pub fn kept_in(folder: PathBuf) -> Self {
+        Self {
+            now: Arc::new(Mutex::new(installed())),
+            folder,
+        }
+    }
+
+    /// Draw with `table` alone.
+    #[cfg(test)]
+    pub fn use_now(&self, table: FaceTable) {
+        *self.now.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(table);
+    }
+
+    /// The faces as they are now.
+    #[must_use]
+    pub fn now(&self) -> Arc<FaceTable> {
+        Arc::clone(&self.now.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Add the font file at `path`: the name a title is set in it by.
+    /// Without `keep` it is only read, and named as it would be.
+    pub fn add(&self, path: &Path, keep: bool) -> Result<String, FontFileError> {
+        let table = self.now();
+        let font = FontFile::read(path, &self.folder, &table)?;
+        if let Some(name) = table.file_name(&font.name) {
+            return Ok(name);
+        }
+        if !keep {
+            return Ok(font.name);
+        }
+        font.keep(&self.folder)?;
+        cutlass_logger::info!("added the font {} from {}", font.name, path.display());
+        let table = Arc::new(found(self.folder.clone()));
+        let name = table
+            .file_name(&font.name)
+            .ok_or_else(|| FontFileError::NotAFont(path.to_owned()))?;
+        *self.now.lock().unwrap_or_else(PoisonError::into_inner) = table;
+        Ok(name)
+    }
+
+    /// The name of the font `asked` for: one here by its name, or the
+    /// file at a full path, added when `keep` says so.
+    pub fn find(&self, asked: &str, keep: bool) -> Result<String, String> {
+        if asked.contains(['/', '\\']) {
+            let path = Path::new(asked);
+            if !path.is_absolute() {
+                return Err(format!("{asked} is not a full path to a font file"));
+            }
+            return self.add(path, keep).map_err(|error| error.to_string());
+        }
+        self.now().file_name(asked).ok_or_else(|| {
+            format!(
+                "no font on this computer has the file name {asked}; the full path of a .ttf, \
+                 .otf or .ttc file adds one"
+            )
+        })
+    }
 }
 
 #[cfg(test)]
@@ -281,7 +364,7 @@ mod tests {
 
     #[test]
     fn the_folders_hold_the_homes_own_and_the_apps() {
-        let folders = folders();
+        let folders = folders(super::own_folder());
         assert!(folders.contains(&cutlass_storage::desktop_home().fonts()));
         assert!(folders.iter().any(|folder| folder.ends_with("fonts")));
         assert!(folders.len() >= 4);
@@ -301,7 +384,7 @@ mod tests {
     #[ignore = "prints what this machine's fonts give"]
     fn what_this_machine_gives() {
         let started = std::time::Instant::now();
-        let table = FaceTable::scan(&folders()).preferring(DEFAULT_FACES);
+        let table = FaceTable::scan(&folders(super::own_folder())).preferring(DEFAULT_FACES);
         let took = started.elapsed();
         let names = table.names();
         let line = format!(

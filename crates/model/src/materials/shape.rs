@@ -32,6 +32,9 @@ pub const SHAPE_PEN: &str = "Pen";
 #[serde(rename_all = "snake_case")]
 pub enum ShapeKind {
     Rectangle,
+    /// A request may ask for it as `ellipse` too: a new one is round, and
+    /// a width and height that differ make it an ellipse.
+    #[serde(alias = "ellipse")]
     Circle,
     Triangle,
     Parallelogram,

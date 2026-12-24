@@ -5,7 +5,9 @@
 //! The shell hands over the clip's frame at the time shown: the map from a
 //! canvas pixel (x right, y down) to the clip's own picture (-1 to 1 each
 //! way, y up), as `cutlass_eval::clip_point` gives it. A mask is measured
-//! in that frame, so its handles are worked out there and drawn back on
+//! in that frame, turned on the clip's real shape
+//! ([`Mask::true_shape`]), so its handles are worked out there and drawn
+//! back on
 //! the canvas. A drag on a mask whose numbers are keyed keys them at the
 //! time shown; on any other mask it changes the mask.
 
@@ -26,14 +28,16 @@ const BRUSH_STEP: f64 = 1.5;
 /// `((a·x + b·y + c) / w, (d·x + e·y + f) / w)` with `w = g·x + h·y + i`:
 /// for a clip in 3D the picture is seen through the camera, and a canvas
 /// pixel where `w` is not positive shows no point of it (past where its
-/// plane runs to the horizon). A flat clip's `w` is 1.
+/// plane runs to the horizon). A flat clip's `w` is 1. With it, the clip's
+/// own shape, width over height ([`cutlass_effects::clip_aspect`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ClipFrame(pub [f64; 9]);
+pub struct ClipFrame(pub [f64; 9], pub f32);
 
 impl ClipFrame {
     /// The frame from where three clip points land on the canvas: the
-    /// clip's middle, `(1, 0)` and `(0, 1)`. `None` when they are in a
-    /// line, as for a clip squeezed to nothing.
+    /// clip's middle, `(1, 0)` and `(0, 1)`, its shape being what they
+    /// span. `None` when they are in a line, as for a clip squeezed to
+    /// nothing.
     #[must_use]
     pub fn from_canvas(middle: (f64, f64), right: (f64, f64), up: (f64, f64)) -> Option<Self> {
         // canvas = middle + u·a + v·b; solve for (u, v).
@@ -46,7 +50,9 @@ impl ClipFrame {
             return None;
         }
         let (ia, ib, ic, id) = (b.1 / det, -b.0 / det, -a.1 / det, a.0 / det);
-        Some(Self([
+        #[allow(clippy::cast_possible_truncation)]
+        let aspect = (a.0.hypot(a.1) / b.0.hypot(b.1)) as f32;
+        let map = [
             ia,
             ib,
             -(ia * middle.0 + ib * middle.1),
@@ -56,7 +62,8 @@ impl ClipFrame {
             0.0,
             0.0,
             1.0,
-        ]))
+        ];
+        Some(Self(map, aspect))
     }
 
     /// The clip point canvas pixel `(x, y)` shows, or `None` where it shows
@@ -144,28 +151,45 @@ pub struct MaskHandles {
     pub line: Option<[(f64, f64); 2]>,
 }
 
-/// A clip point in `mask`'s own turned frame, in clip parts.
-fn into_mask(mask: &Mask, (u, v): (f64, f64)) -> (f64, f64) {
+/// Half a clip's width and height in the units `mask` is turned in.
+fn halves(mask: &Mask, frame: &ClipFrame) -> (f64, f64) {
+    let (across, up) = mask.halves(frame.1);
+    (f64::from(across), f64::from(up))
+}
+
+/// Half `mask`'s box in those units.
+fn half_box(mask: &Mask, frame: &ClipFrame) -> (f64, f64) {
+    let (across, up) = halves(mask, frame);
+    (f64::from(mask.width) * across, f64::from(mask.height) * up)
+}
+
+/// A clip point in `mask`'s own turned frame, in the clip's shorter half.
+fn into_mask(mask: &Mask, frame: &ClipFrame, (u, v): (f64, f64)) -> (f64, f64) {
+    let (across, up) = halves(mask, frame);
     let (sin, cos) = f64::from(mask.rotation).to_radians().sin_cos();
-    let (du, dv) = (u - f64::from(mask.x), v - f64::from(mask.y));
+    let (du, dv) = (
+        (u - f64::from(mask.x)) * across,
+        (v - f64::from(mask.y)) * up,
+    );
     (cos * du + sin * dv, -sin * du + cos * dv)
 }
 
 /// A point in `mask`'s own turned frame as a clip point.
-fn out_of_mask(mask: &Mask, (a, b): (f64, f64)) -> (f64, f64) {
+fn out_of_mask(mask: &Mask, frame: &ClipFrame, (a, b): (f64, f64)) -> (f64, f64) {
+    let (across, up) = halves(mask, frame);
     let (sin, cos) = f64::from(mask.rotation).to_radians().sin_cos();
     (
-        f64::from(mask.x) + cos * a - sin * b,
-        f64::from(mask.y) + sin * a + cos * b,
+        f64::from(mask.x) + (cos * a - sin * b) / across,
+        f64::from(mask.y) + (sin * a + cos * b) / up,
     )
 }
 
 /// `mask`'s handles on the canvas through `frame`.
 #[must_use]
 pub fn mask_handles(mask: &Mask, frame: &ClipFrame) -> Option<MaskHandles> {
-    let (w, h) = (f64::from(mask.width), f64::from(mask.height));
+    let (w, h) = half_box(mask, frame);
     let at = |point: (f64, f64)| {
-        let (u, v) = out_of_mask(mask, point);
+        let (u, v) = out_of_mask(mask, frame, point);
         frame.canvas(u, v)
     };
     let corners = [at((-w, h))?, at((w, h))?, at((w, -h))?, at((-w, -h))?];
@@ -200,8 +224,9 @@ pub fn mask_pick(mask: &Mask, frame: &ClipFrame, x: f64, y: f64, reach: f64) -> 
         }
     }
     let inside = frame.clip(x, y).is_some_and(|point| {
-        let (a, b) = into_mask(mask, point);
-        a.abs() <= f64::from(mask.width) && b.abs() <= f64::from(mask.height)
+        let (a, b) = into_mask(mask, frame, point);
+        let (w, h) = half_box(mask, frame);
+        a.abs() <= w && b.abs() <= h
     });
     (inside || near(handles.middle)).then_some(MaskHandle::Move)
 }
@@ -280,13 +305,16 @@ impl MaskGesture {
                 mask.y = (f64::from(start.y) + now.1 - self.grab.1).clamp(-2.0, 2.0) as f32;
             }
             MaskHandle::Corner { .. } => {
-                let (a, b) = into_mask(&start, now);
-                mask.width = a.abs().clamp(MIN_SIDE, MAX_SIDE) as f32;
-                mask.height = b.abs().clamp(MIN_SIDE, MAX_SIDE) as f32;
+                let (a, b) = into_mask(&start, &self.frame, now);
+                let (across, up) = halves(&start, &self.frame);
+                mask.width = (a.abs() / across).clamp(MIN_SIDE, MAX_SIDE) as f32;
+                mask.height = (b.abs() / up).clamp(MIN_SIDE, MAX_SIDE) as f32;
             }
             MaskHandle::Turn => {
                 let middle = (f64::from(start.x), f64::from(start.y));
-                let angle = |(u, v): (f64, f64)| (v - middle.1).atan2(u - middle.0);
+                let (across, up) = halves(&start, &self.frame);
+                let angle =
+                    |(u, v): (f64, f64)| ((v - middle.1) * up).atan2((u - middle.0) * across);
                 let turned = (angle(now) - angle(self.grab)).to_degrees();
                 let rotation = f64::from(start.rotation) + turned;
                 // Kept within a half turn either way.
@@ -294,8 +322,8 @@ impl MaskGesture {
             }
             MaskHandle::Feather => {
                 // Down and out of the box softens.
-                let (_, from) = into_mask(&start, self.grab);
-                let (_, to) = into_mask(&start, now);
+                let (_, from) = into_mask(&start, &self.frame, self.grab);
+                let (_, to) = into_mask(&start, &self.frame, now);
                 mask.feather =
                     (f64::from(start.feather) + 2.0 * (from - to)).clamp(0.0, 1.0) as f32;
             }
@@ -433,12 +461,10 @@ pub fn mask_edit_requests(
 /// where the pixel shows no point of the clip.
 #[must_use]
 pub fn box_point(mask: &Mask, frame: &ClipFrame, x: f64, y: f64) -> Option<[f32; 2]> {
-    let (a, b) = into_mask(mask, frame.clip(x, y)?);
+    let (a, b) = into_mask(mask, frame, frame.clip(x, y)?);
+    let (w, h) = half_box(mask, frame);
     #[allow(clippy::cast_possible_truncation)]
-    Some([
-        (a / f64::from(mask.width).max(1e-4)) as f32,
-        (b / f64::from(mask.height).max(1e-4)) as f32,
-    ])
+    Some([(a / w.max(1e-4)) as f32, (b / h.max(1e-4)) as f32])
 }
 
 /// A brush stroke from the canvas pixels a finger went through, `size`
@@ -468,7 +494,15 @@ pub fn brush_stroke(
     let middle = box_point(mask, frame, first.0, first.1)?;
     let side = box_point(mask, frame, first.0 + size, first.1)
         .or_else(|| box_point(mask, frame, first.0 - size, first.1))?;
-    let across = (f64::from(side[0] - middle[0])).hypot(f64::from(side[1] - middle[1]));
+    // A mask kept to its clip's real shape has a box as wide as it says, so
+    // a step up the box is measured in the same parts as one across it.
+    let up = if mask.true_shape {
+        let (w, h) = half_box(mask, frame);
+        h / w.max(1e-4)
+    } else {
+        1.0
+    };
+    let across = f64::from(side[0] - middle[0]).hypot(f64::from(side[1] - middle[1]) * up);
     #[allow(clippy::cast_possible_truncation)]
     let size = (across as f32).clamp(1e-3, 2.0);
     Some(BrushStroke {

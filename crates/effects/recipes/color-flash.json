@@ -1,0 +1,22 @@
+{
+  "version": 7,
+  "id": "color-flash",
+  "name": "Color Flash",
+  "category": "Light",
+  "preview": "concert",
+  "poster": 0.04,
+  "controls": [
+    {"id": "speed", "name": "Speed", "default": 1, "min": 0.25, "max": 3, "unit": "times", "speed": true},
+    {"id": "strength", "name": "Strength", "default": 1, "min": 0, "max": 1.8, "unit": "percent", "scale": [[0, "amount"], [1, "amount"], [2, "amount"], [3, "amount"]]},
+    {"id": "colour1", "name": "Colour 1", "default": 16723263, "min": 0, "max": 16777215, "unit": "colour", "set": [[0, "red"], [0, "green"], [0, "blue"]]},
+    {"id": "colour2", "name": "Colour 2", "default": 2845695, "min": 0, "max": 16777215, "unit": "colour", "set": [[1, "red"], [1, "green"], [1, "blue"]]},
+    {"id": "colour3", "name": "Colour 3", "default": 16762394, "min": 0, "max": 16777215, "unit": "colour", "set": [[2, "red"], [2, "green"], [2, "blue"]]},
+    {"id": "colour4", "name": "Colour 4", "default": 14691327, "min": 0, "max": 16777215, "unit": "colour", "set": [[3, "red"], [3, "green"], [3, "blue"]]}
+  ],
+  "passes": [
+    {"block": "flash", "params": {"amount": {"keys": [[0, 0.55], [0.0833, 0], [0.3333, 0.55]], "repeat": 0.3333, "ease": ["hold", "hold"]}, "red": 1, "green": 0.1765, "blue": 0.2471}},
+    {"block": "flash", "params": {"amount": {"keys": [[0, 0], [0.0833, 0.55], [0.1667, 0], [0.3333, 0]], "repeat": 0.3333, "ease": ["hold", "hold", "hold"]}, "red": 0.1686, "green": 0.4196, "blue": 1}},
+    {"block": "flash", "params": {"amount": {"keys": [[0, 0], [0.1667, 0.55], [0.25, 0], [0.3333, 0]], "repeat": 0.3333, "ease": ["hold", "hold", "hold"]}, "red": 1, "green": 0.7765, "blue": 0.102}},
+    {"block": "flash", "params": {"amount": {"keys": [[0, 0], [0.25, 0.55], [0.3333, 0]], "repeat": 0.3333, "ease": ["hold", "hold"]}, "red": 0.8784, "green": 0.1686, "blue": 1}}
+  ]
+}

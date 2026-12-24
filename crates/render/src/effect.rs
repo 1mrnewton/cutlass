@@ -30,6 +30,8 @@
 //! then holds, and the chain goes on in a new texture. The picture as it
 //! entered the effect is always kept, as the canvas bytes it came in.
 
+mod soft;
+
 use crate::body::BODY;
 use crate::drawn::{DRAWN, MATTES, NOISE};
 use crate::pool::{Bind, TextureKey};
@@ -62,7 +64,11 @@ pub(crate) const fn space(block: Block) -> Option<Space> {
         | Block::MotionBlur
         | Block::Focus
         | Block::Glow
-        | Block::Blend => Some(Space::Light),
+        | Block::Blend
+        | Block::SpectralZoom
+        | Block::LightPanels
+        | Block::StripFocus
+        | Block::StreakTear => Some(Space::Light),
         // Pixels moved, not mixed.
         Block::Transform
         | Block::RgbSplit
@@ -82,7 +88,8 @@ pub(crate) const fn space(block: Block) -> Option<Space> {
         | Block::Displace
         | Block::Polar
         | Block::Offset
-        | Block::Pattern => None,
+        | Block::Pattern
+        | Block::EchoFrames => None,
         // Colour tuned by eye, and light whose thresholds and strengths
         // were tuned on encoded values.
         Block::Grade
@@ -113,6 +120,12 @@ pub(crate) const fn space(block: Block) -> Option<Space> {
         | Block::Rain
         | Block::Sparks
         | Block::Emitter
+        | Block::FilmGate
+        | Block::SubjectDust
+        | Block::SubjectTrace
+        | Block::SubjectWaves
+        | Block::Filament
+        | Block::SlantSplit
         | Block::Fog
         | Block::Smoke
         | Block::FilmGrain
@@ -129,7 +142,10 @@ pub(crate) const fn space(block: Block) -> Option<Space> {
         | Block::SubjectSparks
         | Block::SubjectEcho
         | Block::Fractal
-        | Block::Dissolve => Some(Space::Display),
+        | Block::Dissolve
+        | Block::ScanOut
+        | Block::Quarters
+        | Block::FilmEnd => Some(Space::Display),
     }
 }
 
@@ -262,6 +278,22 @@ const SHADER: &str = concat!(
     "\n",
     include_str!("../shaders/effects/distort/offset.wgsl"),
     "\n",
+    include_str!("../shaders/effects/blur/spectral_zoom.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/blur/strip_focus.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/lighting/light_panels.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/shape/quarters.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/shape/echo_frames.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/shape/slant_split.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/noise/drift.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/noise/filament.wgsl"),
+    "\n",
     include_str!("../shaders/effects/base/entry.wgsl"),
     "\n",
     include_str!("../shaders/effects/kernel.wgsl"),
@@ -332,6 +364,11 @@ const SMOOTH_UP: u32 = 102;
 const GLOW_BRIGHT: u32 = 103;
 const GLOW_UP: u32 = 104;
 const GLOW_ADD: u32 = 105;
+const DRIFT_MAP: u32 = 110;
+const SUBJECT_SOFT: u32 = 111;
+const SUBJECT_MIDDLE: u32 = 112;
+const DUST_MAP: u32 = 113;
+const BEHIND_SUBJECT: u32 = 114;
 
 /// The short side, in pixels, at which a glow's finest level is the
 /// picture's own pixels. Its levels are set by this share of the short
@@ -363,6 +400,22 @@ pub(crate) fn plan(step: &Step, size: (u32, u32)) -> Plan {
         }
         Block::Glow => glow_plan(&step.values, size),
         Block::Focus => focus_plan(step, size),
+        Block::SpectralZoom => soft::spectral_plan(step, size),
+        Block::LightPanels => soft::panels_plan(step, size),
+        Block::StripFocus => soft::strips_plan(step, size),
+        Block::StreakTear => soft::streaks_plan(step, size),
+        Block::SubjectDust => dust_plan(step, size),
+        Block::SubjectTrace => placed_subject_plan(step),
+        Block::SubjectWaves => soft_subject_plan(step, size),
+        Block::Filament => {
+            let [progress, reverse, _, thread, _, _, seed, ..] = step.values;
+            let gone = if reverse < 0.5 {
+                progress
+            } else {
+                1.0 - progress
+            };
+            drift_plan(step, size, [3.5, 4.0, 6.0 / thread.max(0.01), gone, seed])
+        }
         _ => Plan {
             work: Vec::new(),
             draws: vec![Draw {
@@ -543,6 +596,138 @@ fn blur_plan(reach: f32) -> Plan {
     draws.push(kernel(GAUSS, 1, across, read, &[at_level]));
     draws.push(kernel(SMOOTH_UP, 0, read, Picture::Current, &[]));
     Plan { work, draws }
+}
+
+/// Times smaller than any picture's side: a working picture this much
+/// smaller is one pixel.
+const ONE_PIXEL: u32 = 4096;
+
+/// A block that goes by where the subject is: its middle found once, into
+/// a picture of one pixel, then the block, which reads it.
+fn placed_subject_plan(step: &Step) -> Plan {
+    let middle = Picture::Work(0);
+    let mut last = kernel(
+        step.block.code(),
+        0,
+        Picture::Current,
+        Picture::Current,
+        &step.values,
+    );
+    last.other = Some(middle);
+    Plan {
+        work: vec![ONE_PIXEL],
+        draws: vec![
+            kernel(SUBJECT_MIDDLE, 0, Picture::Current, middle, &[]),
+            last,
+        ],
+    }
+}
+
+/// The threads' shapes a shorter side in dust.
+const DUST_THREADS: f32 = 14.0;
+
+/// The short side, in pixels, of the picture that covers a gone subject,
+/// and its blur in those pixels.
+const BEHIND_SIDE: u32 = 96;
+const BEHIND_SIGMA: f32 = 2.0;
+
+/// A subject carried off as dust: its middle found once, what is round it
+/// carried over it small and blurred, and the noises the dust goes by
+/// drawn beside that, then the block, which only reads them.
+fn dust_plan(step: &Step, size: (u32, u32)) -> Plan {
+    let [_, _, angle, _, _, _, seed, ..] = step.values;
+    let [middle, behind, across, map] = [0, 1, 2, 3].map(Picture::Work);
+    let mut noises = kernel(DUST_MAP, 0, behind, map, &[angle, DUST_THREADS, seed]);
+    noises.other = Some(middle);
+    let mut last = kernel(
+        step.block.code(),
+        0,
+        Picture::Current,
+        Picture::Current,
+        &step.values,
+    );
+    last.other = Some(map);
+    let small = shrink_to(size, BEHIND_SIDE);
+    Plan {
+        work: vec![ONE_PIXEL, small, small, shrink_to(size, DRIFT_SIDE)],
+        draws: vec![
+            kernel(SUBJECT_MIDDLE, 0, Picture::Current, middle, &[]),
+            kernel(BEHIND_SUBJECT, 0, Picture::Current, behind, &[]),
+            kernel(GAUSS, 0, behind, across, &[BEHIND_SIGMA]),
+            kernel(GAUSS, 1, across, behind, &[BEHIND_SIGMA]),
+            noises,
+            last,
+        ],
+    }
+}
+
+/// How wide the blur of a subject's edge is, as a share of the short side.
+const SOFT_EDGE: f32 = 0.015;
+
+/// A block that reads the subject with a soft edge: the subject drawn as
+/// small as the blur can still be held on, blurred, then the block, which
+/// reads it once wherever it would have looked round a pixel in rings.
+fn soft_subject_plan(step: &Step, size: (u32, u32)) -> Plan {
+    let sigma = SOFT_EDGE * size.0.min(size.1) as f32;
+    let mut shrink = 1;
+    while shrink < MAX_SHRINK && sigma / (shrink * 2) as f32 >= MIN_SIGMA_TEXELS {
+        shrink *= 2;
+    }
+    let sigma = sigma / shrink as f32;
+    let (soft, across) = (Picture::Work(0), Picture::Work(1));
+    let mut last = kernel(
+        step.block.code(),
+        0,
+        Picture::Current,
+        Picture::Current,
+        &step.values,
+    );
+    last.other = Some(soft);
+    Plan {
+        work: vec![shrink, shrink],
+        draws: vec![
+            kernel(SUBJECT_SOFT, 0, Picture::Current, soft, &[]),
+            kernel(GAUSS, 0, soft, across, &[sigma]),
+            kernel(GAUSS, 1, across, soft, &[sigma]),
+            last,
+        ],
+    }
+}
+
+/// The short side, in pixels, a drift map is drawn at or just over: its
+/// finest shapes are still a few texels across, and a larger picture
+/// costs no more noise than this one.
+const DRIFT_SIDE: u32 = 540;
+
+/// A block that carries the picture away on noise: the noises drawn once
+/// into a smaller picture (`drift`: the shapes a shorter side of its flow,
+/// its front and its threads, how far the flow has changed, and the seed),
+/// then the block, which only reads them.
+fn drift_plan(step: &Step, size: (u32, u32), drift: [f32; 5]) -> Plan {
+    let shrink = shrink_to(size, DRIFT_SIDE);
+    let map = Picture::Work(0);
+    let mut last = kernel(
+        step.block.code(),
+        0,
+        Picture::Current,
+        Picture::Current,
+        &step.values,
+    );
+    last.other = Some(map);
+    Plan {
+        work: vec![shrink],
+        draws: vec![kernel(DRIFT_MAP, 0, Picture::Current, map, &drift), last],
+    }
+}
+
+/// The most times smaller than `size`, a power of two, a picture can be
+/// with its short side still `side` pixels or more.
+fn shrink_to(size: (u32, u32), side: u32) -> u32 {
+    let mut shrink = 1;
+    while shrink < MAX_SHRINK && size.0.min(size.1) / (shrink * 2) >= side {
+        shrink *= 2;
+    }
+    shrink
 }
 
 /// The widest a focus blur's taps reach on the picture they read, in its
@@ -1369,7 +1554,11 @@ impl Effects {
 }
 
 #[cfg(test)]
+mod look_tests;
+#[cfg(test)]
 mod noise_tests;
+#[cfg(test)]
+mod soft_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1576,6 +1765,13 @@ mod tests {
             step(Block::Paper, &[]),
             step(Block::Crumple, &[]),
             step(Block::BurnAway, &[]),
+            step(Block::SpectralZoom, &[]),
+            step(Block::LightPanels, &[]),
+            step(Block::StripFocus, &[]),
+            step(Block::ScanOut, &[]),
+            step(Block::Quarters, &[]),
+            step(Block::StreakTear, &[]),
+            step(Block::FilmEnd, &[]),
         ];
         close(&draw(&renderer, &ROW, (4, 1), &resting), &ROW);
     }
@@ -2918,7 +3114,7 @@ mod tests {
     fn a_reveal_shows_only_what_it_has_reached_and_a_stretch_can_leave_black() {
         let Some(renderer) = renderer() else { return };
         let white = solid((8, 1), [255, 255, 255, 255]);
-        let black = solid((8, 1), [0, 0, 0, 255]);
+        let clear = solid((8, 1), [0; 4]);
         close(
             &draw(
                 &renderer,
@@ -2926,7 +3122,7 @@ mod tests {
                 (8, 1),
                 &[step(Block::Reveal, &[(0, 0.0)])],
             ),
-            &black,
+            &clear,
         );
         let half = draw(
             &renderer,
@@ -2936,7 +3132,7 @@ mod tests {
         );
         close(
             &half,
-            &[solid((4, 1), [255; 4]), solid((4, 1), [0, 0, 0, 255])].concat(),
+            &[solid((4, 1), [255; 4]), solid((4, 1), [0; 4])].concat(),
         );
         let narrow = draw(
             &renderer,

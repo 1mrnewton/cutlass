@@ -21,6 +21,7 @@ mod mcp;
 mod mcp_connection;
 mod mcp_server;
 mod model;
+mod notes;
 mod ops;
 mod picture;
 mod sandbox;
@@ -46,9 +47,10 @@ pub use delegate::{
     CHILD_TOOLS, DELEGATE, Delegating, definitions_with_delegate, delegate_definition,
 };
 pub use draft::{
-    ApplyInput, ApplyMode, ApplyResult, DraftError, DraftQuery, DraftTools, FollowUp, FullSnapshot,
-    MaterialSnapshot, MaterialsSnapshot, ProjectSnapshot, QueryView, RangeSnapshot, Remembered,
-    SegmentDetail, SegmentSnapshot, TrackSnapshot, request_name,
+    ApplyInput, ApplyMode, ApplyResult, DraftError, DraftQuery, DraftTools, FindFont, FollowUp,
+    FullSnapshot, MaterialSnapshot, MaterialsSnapshot, Measure, ProjectSnapshot, QueryView,
+    RangeSnapshot, Remembered, SegmentDetail, SegmentSnapshot, TextBoxSnapshot, TrackSnapshot,
+    request_name,
 };
 pub use forward::{Forward, Forwarded, ProjectSocket, Wake, YIELD};
 pub use r#loop::{LoopError, ToolOutcome, ToolSink, Turn, cap_from_settings, run, run_after};
@@ -71,9 +73,9 @@ pub use settings_tool::{SettingsTool, SettingsToolError, SettingsView};
 pub use skill::{Skill, SkillError, SkillLibrary, SkillPlan, parse_skill_md};
 pub use subagent::{Subagent, SubagentError, SubagentResult, allowed_tools, parent_apply};
 pub use tools::{
-    Catalog, EXPORT_SIDES, Export, ExportAsk, Frame, HearAsk, Invocation, Media, MediaInfo,
-    Packages, Player, RESULT_LIMIT, Registry, SayAsk, SelectAsk, SelectEdge, SoundAsk, Speech,
-    SpeechJob, SpeechPoll, TOOL_NAMES, ToolError, TrackAsk, TrackJob, Tracking,
+    Catalog, Cuts, EXPORT_SIDES, Export, ExportAsk, Frame, HearAsk, Invocation, Media, MediaInfo,
+    Packages, Player, RESULT_LIMIT, Registry, SayAsk, SelectAsk, SelectEdge, Selected, SoundAsk,
+    Speech, SpeechJob, SpeechPoll, TOOL_NAMES, ToolError, TrackAsk, TrackJob, Tracking,
     assistant_approvals, catalog_answer, pending_approvals, tool_definitions,
 };
 pub use translate::{

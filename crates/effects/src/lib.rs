@@ -20,6 +20,8 @@ pub mod blend;
 pub mod catalog;
 pub mod chain;
 pub mod chroma;
+#[cfg(test)]
+mod control_tests;
 pub mod controls;
 pub mod correction;
 pub mod crossing;
@@ -53,7 +55,7 @@ pub use catalog::{
 };
 pub use chain::{MAX_JOINED, StackedEffect, join_effects};
 pub use chroma::{CHROMA, Chroma, parse_hex, segment_chroma};
-pub use controls::{keyed_controls, store_control, stored_controls};
+pub use controls::{keyed_controls, store_control, store_new_controls, stored_controls};
 pub use correction::{
     COLOR_CORRECTION, CORRECTION_START, Correction, correction_params, read_correction,
     segment_correction,
@@ -82,9 +84,9 @@ pub use mask::{
     ArtPicture, BrushStroke, CANVAS_MASK_FLOATS, COLOR_MASK, CanvasMask, CanvasMasks, DrawnMask,
     ListedMask, MASK, MASK_WGSL, MAX_ART_POINTS, MAX_MASK_TEXT, MAX_STACK, MAX_STROKES, Mask,
     MaskArt, MaskFrame, MaskMode, MaskShape, STACK_FLOATS, STACK_WGSL, apply_drawn, apply_masks,
-    art_fits, drawn_coverage, flat_frame, frame_point, limit_drawn, limit_masks, listed_mask,
-    listed_masks, masks_at, scaled_frame, segment_color_mask, segment_color_masks, segment_mask,
-    segment_masks, stack_coverage,
+    art_fits, clip_aspect, clip_halves, drawn_coverage, flat_frame, frame_point, limit_drawn,
+    limit_masks, listed_mask, listed_masks, masks_at, scaled_frame, segment_color_mask,
+    segment_color_masks, segment_mask, segment_masks, stack_coverage,
 };
 pub use matting::{
     Brush, MATTING, Matting, MattingMode, Pick, PickClick, Stroke, StrokeStyle, segment_matting,
@@ -106,11 +108,11 @@ pub use preview::{
 };
 pub use recipe::{
     BLEND_PLAIN_MODES, BODY_CATEGORY, Block, CLOCK_VERSION, COPIES_VERSION, Clock, Control,
-    ControlUnit, Curve, EASE_VERSION, EFFECT_CATEGORIES, Ease, Jitter, LEFT, MAX_CONTROLS,
-    MAX_JITTER_RATE, MAX_KEYS, MAX_PASSES, MAX_RECIPE_BYTES, MAX_SAVED, MAX_VALUES, NOISE_VERSION,
-    ORIGINAL, PACKED_WHITE, PICTURE_VERSION, Param, Pass, RECIPE_PREFIX, RECIPE_VERSION, Recipe,
-    RecipeError, SUBJECT_FRAME, Step, Target, Wave, bundled, bundled_recipe, gap_ease,
-    steps_read_subject,
+    ControlUnit, Curve, EASE_VERSION, EFFECT_CATEGORIES, Ease, Jitter, LEFT, LOOKS_VERSION,
+    MAX_CONTROLS, MAX_JITTER_RATE, MAX_KEYS, MAX_PASSES, MAX_RECIPE_BYTES, MAX_SAVED, MAX_VALUES,
+    NOISE_VERSION, ORIGINAL, PACKED_WHITE, PICTURE_VERSION, Param, Pass, RECIPE_PREFIX,
+    RECIPE_VERSION, Recipe, RecipeError, SUBJECT_FRAME, SWITCH_VERSION, Step, Target, Wave,
+    bundled, bundled_recipe, gap_ease, steps_read_subject,
 };
 pub use relight::{
     CUSTOM_COLOR, Light, Lighting, MAX_LIGHTS, RELIGHT_PRESETS, RELIGHT_UNIFORM_BYTES,

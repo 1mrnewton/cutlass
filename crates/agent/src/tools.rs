@@ -47,6 +47,7 @@ pub const TOOL_NAMES: &[&str] = &[
     "voice.poll",
     "beats.mark",
     "audio.normalize",
+    "cuts.find",
     "track.start",
     "track.poll",
     "select.object",
@@ -247,13 +248,42 @@ pub struct SelectAsk {
     /// The timeline time of the frame to select on; `None` for the clip's
     /// first frame.
     pub at_us: Option<i64>,
-    /// Taps in the clip's own picture (-1 to 1, y up), each keeping or
+    /// Taps in the clip's own picture, over what shows of it after its
+    /// crop or fill (-1 to 1, y up), each keeping or
     /// taking out what is under it.
     pub taps: Vec<((f64, f64), bool)>,
     /// A box around the object in the same units: two opposite corners.
     pub area: Option<((f64, f64), (f64, f64))>,
     /// Move the model's edge onto the object's own edge in the picture.
     pub snap: bool,
+}
+
+/// A box in a clip's picture: its left top corner, then its right bottom
+/// one, -1 to 1 each way, y up.
+pub type PictureBox = ((f64, f64), (f64, f64));
+
+/// What the host's selection model found for a [`SelectAsk`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Selected {
+    pub selection: cutlass_effects::Selection,
+    /// The box around what was found, in the clip's own picture as the
+    /// ask's box is; past -1 or 1 where a crop hides some of it.
+    pub found: Option<PictureBox>,
+    /// The ask's box on the media's whole frame, when a crop or a fill
+    /// makes that another box than the one asked.
+    pub on_file: Option<PictureBox>,
+    /// The ask's taps on the media's whole frame, where a pick is kept.
+    pub taps: Vec<((f64, f64), bool)>,
+}
+
+/// Where the shots of a clip change, from the host's scene detector.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cuts {
+    /// Every cut in the part of the file the clip plays, in the file's own
+    /// time: the start of a new shot's first frame.
+    pub source: Vec<i64>,
+    /// The timeline times the clip can be split at for them.
+    pub timeline: Vec<i64>,
 }
 
 /// How a selection's edge is drawn and whether it follows its object.
@@ -298,9 +328,33 @@ pub trait Tracking {
     fn clip_path(&self, draft: &Draft, clip: &SegmentId, path: &TrackPath) -> Option<TrackPath>;
     /// The selection `ask`'s taps and box make on its clip's frame, from
     /// the host's selection model.
-    fn select(&mut self, ask: &SelectAsk) -> Result<cutlass_effects::Selection, String> {
+    fn select(&mut self, ask: &SelectAsk) -> Result<Selected, String> {
         let _ = ask;
         Err("this host has no selection model".to_owned())
+    }
+    /// The cuts inside the video clip `clip`. It splits nothing;
+    /// `cuts.find` does when asked to. A host that cannot wait for a file
+    /// to be read keeps this answer.
+    fn cuts(&mut self, clip: &SegmentId) -> Result<Cuts, String> {
+        let _ = clip;
+        Err(
+            "this Cutlass cannot look for cuts here; in the window, right-click the video clip \
+             and choose Split scenes"
+                .to_owned(),
+        )
+    }
+    /// Where a crop of `clip` that fills the canvas of `draft` should have
+    /// its middle to keep the clip's faces in view, as fractions of the
+    /// picture from its top left; `None` when it shows no face. A few
+    /// frames are looked at, and no new one after `until`.
+    fn faces(
+        &mut self,
+        draft: &Draft,
+        clip: &SegmentId,
+        until: std::time::Instant,
+    ) -> Result<Option<(f64, f64)>, String> {
+        let _ = (draft, clip, until);
+        Err("faces cannot be looked for here".to_owned())
     }
 }
 
@@ -441,6 +495,13 @@ pub enum Invocation {
     VoicePoll {
         /// The id returned by start.
         job_id: String,
+    },
+    /// Find the cuts inside a video clip.
+    CutsFind {
+        /// The video clip whose cuts are found.
+        segment_id: SegmentId,
+        /// Split the clip at them too.
+        split: bool,
     },
     /// Find an audio clip's beats and mark them.
     BeatsMark {
@@ -733,15 +794,18 @@ where
             }
             Invocation::DraftApply(mut input) => {
                 check_imports(&mut self.media, &mut input.requests)?;
-                self.draft.apply(input)
+                let focus = self.focus_on_faces(&mut input);
+                self.draft
+                    .apply(input)
+                    .map(|result| {
+                        // The focus goes on the first line, before the notes' own.
+                        let said = result.to_string();
+                        let end = said.find('\n').unwrap_or(said.len());
+                        let (first, notes) = said.split_at(end);
+                        format!("{first}{focus}{notes}")
+                    })
+                    .map_err(ToolError::Draft)
             }
-            .map(|result| {
-                format!(
-                    "revision={} committed={}",
-                    result.revision, result.committed
-                )
-            })
-            .map_err(ToolError::Draft),
             Invocation::DraftUndo { expected } => {
                 same_revision(&self.draft, expected)?;
                 self.draft
@@ -842,6 +906,7 @@ where
                 Err(error) => Err(ToolError::Host(error)),
             },
             Invocation::BeatsMark { segment_id } => self.mark_beats(&segment_id),
+            Invocation::CutsFind { segment_id, split } => self.find_cuts(&segment_id, split),
             Invocation::AudioNormalize {
                 segment_ids,
                 target,
@@ -989,6 +1054,7 @@ where
             "beats.mark" => text_arg(arguments, "beats.mark").map(|id| Invocation::BeatsMark {
                 segment_id: SegmentId::new(id),
             }),
+            "cuts.find" => parse_cuts(arguments),
             "audio.normalize" => parse_normalize(arguments),
             "track.start" => parse_track(arguments),
             "select.object" => parse_select(arguments),
@@ -1011,6 +1077,134 @@ where
             "mcp.call" => parse_mcp(arguments),
             other => Err(ToolError::Unknown(other.to_owned())),
         }
+    }
+
+    /// Name the point each fill that asks for faces is about, and say what
+    /// it was. A combo that is only tried, or that would be refused, is
+    /// left as it is.
+    fn focus_on_faces(&mut self, input: &mut ApplyInput) -> String {
+        let session = self.draft.session();
+        if input.mode != ApplyMode::Commit
+            || input.expected_revision != session.revision()
+            || !input.requests.iter().any(asks_for_faces)
+        {
+            return String::new();
+        }
+        // The clip and the canvas are as the requests before it leave them.
+        let mut trial = session.clone();
+        let until = std::time::Instant::now() + FACES_WITHIN;
+        let mut said = Vec::new();
+        let mut applied = 0;
+        for index in 0..input.requests.len() {
+            if !asks_for_faces(&input.requests[index]) {
+                continue;
+            }
+            let before = &input.requests[applied..index];
+            if trial.apply(trial.revision(), before).is_err() {
+                return String::new();
+            }
+            applied = index;
+            let Some(Request::SetFit {
+                segment_id, focus, ..
+            }) = input.requests.get_mut(index)
+            else {
+                continue;
+            };
+            let found = if std::time::Instant::now() < until {
+                self.tracking.faces(trial.draft(), segment_id, until)
+            } else {
+                Err("no time left to look; ask again for this clip alone".to_owned())
+            };
+            said.push(match found {
+                Ok(Some((x, y))) => {
+                    *focus = Some(cutlass_session::FitFocus::At([x, y]));
+                    format!("{segment_id}:{x:.3},{y:.3}")
+                }
+                Ok(None) => format!("{segment_id}:middle (no face found)"),
+                Err(why) => format!("{segment_id}:middle ({why})"),
+            });
+        }
+        format!(" focus={}", said.join("; "))
+    }
+
+    /// Find where the shots of the video clip `segment_id` change, and
+    /// split it there as one undo step when `split`.
+    fn find_cuts(&mut self, segment_id: &SegmentId, split: bool) -> Result<String, ToolError> {
+        let draft = self.draft.session().draft();
+        let segment = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| &segment.id == segment_id)
+            .ok_or_else(|| {
+                ToolError::BadArguments(format!("cuts.find: no clip has the id {segment_id}"))
+            })?;
+        if !matches!(
+            draft.materials.get(segment.material_id.as_str()),
+            Some(cutlass_model::MaterialRef::Video(_))
+        ) {
+            return Err(ToolError::BadArguments(format!(
+                "cuts.find: {segment_id} is not a video clip"
+            )));
+        }
+        let mut revision = self.draft.session().revision();
+        let cuts = self.tracking.cuts(segment_id).map_err(ToolError::Host)?;
+        let joined = |times: &[i64]| {
+            let times: Vec<String> = times.iter().map(ToString::to_string).collect();
+            times.join(",")
+        };
+        let mut pieces = Vec::new();
+        if split && !cuts.timeline.is_empty() {
+            let draft = self.draft.session().draft();
+            let taken = |id: &str| {
+                draft
+                    .tracks
+                    .iter()
+                    .flat_map(|track| &track.segments)
+                    .any(|segment| segment.id.as_str() == id)
+            };
+            pieces = (1_u32..)
+                .map(|n| format!("{segment_id}-shot-{n}"))
+                .filter(|id| !taken(id))
+                .take(cuts.timeline.len())
+                .collect();
+            // The last first, so the clip keeps its id and what is left to
+            // cut.
+            let requests = cuts
+                .timeline
+                .iter()
+                .zip(&pieces)
+                .rev()
+                .map(|(at, piece)| Request::Split {
+                    segment_id: segment_id.clone(),
+                    at: Micros(*at),
+                    right_id: SegmentId::new(piece),
+                })
+                .collect();
+            revision = self
+                .draft
+                .apply(ApplyInput {
+                    request_id: None,
+                    expected_revision: revision,
+                    requests,
+                    mode: ApplyMode::Commit,
+                })
+                .map_err(ToolError::Draft)?
+                .revision;
+        }
+        let mut said = format!(
+            "revision={revision} found={} cuts_us={} source_us={}",
+            cuts.source.len(),
+            joined(&cuts.timeline),
+            joined(&cuts.source)
+        );
+        if split {
+            said.push_str(&format!(" clips={segment_id}"));
+            for piece in &pieces {
+                said.push_str(&format!(",{piece}"));
+            }
+        }
+        Ok(said)
     }
 
     /// Find the beats of the audio clip `segment_id` through the host and
@@ -1237,11 +1431,15 @@ where
             )));
         }
         let revision = self.draft.session().revision();
-        let mut selection = self.tracking.select(ask).map_err(ToolError::Host)?;
+        let Selected {
+            mut selection,
+            found,
+            on_file,
+            taps,
+        } = self.tracking.select(ask).map_err(ToolError::Host)?;
         let id = &ask.segment_id;
         let (request, said) = if edge.follow {
-            let clicks = ask
-                .taps
+            let clicks = taps
                 .iter()
                 .map(|&((u, v), keep)| cutlass_effects::PickClick {
                     x: ((u + 1.0) * 0.5).clamp(0.0, 1.0),
@@ -1283,6 +1481,18 @@ where
             };
             (request, format!(" selected={share:.3} of the frame"))
         };
+        let boxed = |((x0, y0), (x1, y1)): PictureBox| format!("{x0:.3},{y0:.3},{x1:.3},{y1:.3}");
+        let mut said = said;
+        if let Some(found) = found {
+            said.push_str(&format!(" found={}", boxed(found)));
+        }
+        if let Some(on_file) = on_file {
+            said.push_str(&format!(
+                " box_on_file={} (the clip is cropped, and the box was read over what shows \
+                 after the crop)",
+                boxed(on_file)
+            ));
+        }
         let result = self
             .draft
             .apply(ApplyInput {
@@ -1364,14 +1574,19 @@ fn description(name: &str) -> &'static str {
             "Read the open draft, with its revision. \"project\" lists the tracks; \"track <id>\" \
              its clips as id@start+length; \"segment <id>\" one clip: its track, what it stores \
              beyond a plain clip (position, scale, volume, speed, keys) and the records of its \
-             materials, such as a title's words, size and color; \"range <start_us> <end_us>\" \
+             materials, such as a title's words, size and color; \"text_box <id>\" where a \
+             title's letters are on the canvas, in pixels: the box their ink fills, its lines' \
+             baselines and its whole box; \"range <start_us> <end_us>\" \
              the clips playing then; \"materials\" the library (media files, texts, effects) and \
              \"material <id>\" one record. \"ops\" lists every request kind draft.apply takes; \
              \"ops add_text set_position\" shows their JSON."
         }
         "draft.apply" => {
             "Session requests as one combo, or a dry run. JSON: {\"expected_revision\":N, \
-             \"requests\":[{\"op\":\"move\",...}], \"dry_run\":false, \"request_id\":\"...\"}."
+             \"requests\":[{\"op\":\"move\",...}], \"dry_run\":false, \"request_id\":\"...\"}. \
+             There are nearly 200 kinds, from split and add_text to set_freeze, set_matte and \
+             set_shape_corners; draft.query \"ops\" lists every one, so read it before you \
+             build by hand what one of them does, or say it cannot be done."
         }
         "draft.undo" => {
             "Restore the draft from before the last committed combo. Undo reaches back past \
@@ -1460,6 +1675,16 @@ fn description(name: &str) -> &'static str {
              microseconds, to put cuts and effects on. The clip plays at one speed and lasts \
              from a few seconds to a few minutes."
         }
+        "cuts.find" => {
+            "Find where the shots change inside a video clip, \"<clip id> [split]\": for footage \
+             that is already edited, so a clip made from it does not run over into the next \
+             shot. Every frame of the part the clip plays is read, so a long clip takes a while. \
+             It answers the revision after, found=, cuts_us=, the timeline times to split at, \
+             each the first frame of a new shot, and source_us=, the same in the file's own \
+             time. A fast pan, a flash that comes back to its shot, a fade and a dissolve are no \
+             cuts. With split it also splits the clip at every one, as one undo step, and clips= \
+             names the pieces in order; without it nothing changes."
+        }
         "audio.normalize" => {
             "Bring clips to one loudness, as Normalize loudness in the Audio panel does: \
              \"<clip id> [<clip id> ...] [lufs=<target>]\". Each clip is measured alone \
@@ -1475,7 +1700,8 @@ fn description(name: &str) -> &'static str {
              {\"segment_id\":\"<clip id>\", \"at_us\":N, \"taps\":[{\"x\":X, \"y\":Y, \
              \"keep\":true}], \"box\":[x0,y0,x1,y1], \"shrink\":N, \"feather\":N, \
              \"invert\":false, \"follow\":false, \"snap\":true}. Taps and the box are in the clip's own \
-             picture (-1 to 1 across it, y up), as masks are; keep false takes out what is under \
+             picture as it shows, after its crop or fill and not over the whole file (-1 to 1 \
+             across it, y up), as masks are; keep false takes out what is under \
              the tap. A box around the object is the surest prompt, and taps refine it. at_us is \
              the timeline time of the frame (the clip's first frame when left out). shrink pulls \
              the edge in by that many of the media's pixels, leaving the rim of background behind, \
@@ -1485,7 +1711,10 @@ fn description(name: &str) -> &'static str {
              outline over the whole clip, which suits a photo or a still object; for an object \
              that moves in a video, follow true follows the taps through the clip with Remove \
              BG's custom removal instead. A lifted copy is selected on its own id: it shows the \
-             same picture, so the cut-out lines up. The model (41 MB) downloads on first use."
+             same picture, so the cut-out lines up. It answers selected=, the share of the \
+             file's frame kept, and found=x0,y0,x1,y1, the box around what was kept in the same \
+             units as box: when that is not the object, aim again. On a cropped clip box_on_file= \
+             is where your box fell on the whole file. The model (41 MB) downloads on first use."
         }
         "track.start" => {
             "Follow a box on a video clip through it, then make clips follow it. JSON: \
@@ -1506,13 +1735,16 @@ fn description(name: &str) -> &'static str {
              {\"op\":\"untrack\",\"segment_id\":\"<clip id>\"}."
         }
         "catalog.search" => {
-            "Search the bundled effects, filters, transitions and animations by a word or \
-             two; an empty search lists them all. The answer says how many, then one \
-             \"<kind> <id> <name>\" a line: the id is what add_effect, add_filter, \
-             set_transition and set_animation take. A recipe effect's line ends with its \
+            "Search the bundled effects, filters, transitions, animations and fonts by a word or \
+             two, everyday names too (negative finds Invert); an empty search lists them all. \
+             Name the kind to see one alone (\"effect blur\", \"font wide\"). The answer \
+             says how many, then one \"<kind> <id> <name>\" a line, the closest first: the id is \
+             what add_effect, add_filter, set_transition and set_animation take, and a font's is \
+             the face add_text and set_text_font take. A recipe effect's line ends with its \
              controls (id, range, default) for set_effect_control and how long it runs on \
              its own clock (\"runs 3 s, fits\" takes set_effect_fit; \"runs without end\" \
-             does not). An \
+             does not). A control with \"keys: KFTypeEffectControl_<control>\" can be animated: \
+             key that name with key_values on the effect clip. An \
              animation's kind is its side: animation-in goes with set_animation kind in, \
              animation-out with out, animation-loop with loop or caption. One ending \
              (text only) moves letters and is refused on a shape, sticker or video clip."
@@ -1996,6 +2228,22 @@ fn timeline_end(draft: &Draft) -> i64 {
 /// or two of rounding.
 const IMPORT_SLACK_US: i64 = 100_000;
 
+/// How long one `draft.apply` may look for faces.
+const FACES_WITHIN: std::time::Duration = std::time::Duration::from_secs(20);
+
+fn asks_for_faces(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::SetFit {
+            fit: cutlass_session::CanvasFit::Fill,
+            focus: Some(cutlass_session::FitFocus::Found(
+                cutlass_session::FocusOn::Faces
+            )),
+            ..
+        }
+    )
+}
+
 /// Refuse an import whose file the host cannot read, or that says a movie
 /// or a sound is longer than its file, before the combo runs: the session
 /// stores what it is given, and a clip of media that is not there fails
@@ -2273,6 +2521,20 @@ fn parse_query(arguments: &str) -> Result<Invocation, ToolError> {
     if let Some(id) = headed(arguments, "segment") {
         return Ok(Invocation::DraftQuery(DraftQuery::Segment {
             segment_id: SegmentId::new(unquoted(id)),
+        }));
+    }
+    if let Some(rest) = headed(arguments, "text_box") {
+        // A number after the id is a time; an id alone may be one itself.
+        let timed = rest
+            .rsplit_once(char::is_whitespace)
+            .and_then(|(id, time)| {
+                let time = time.parse().ok()?;
+                Some((id, Micros(time)))
+            });
+        let (id, time) = timed.map_or((rest, None), |(id, time)| (id, Some(time)));
+        return Ok(Invocation::DraftQuery(DraftQuery::TextBox {
+            segment_id: SegmentId::new(unquoted(id)),
+            time,
         }));
     }
     if let Some(rest) = headed(arguments, "range") {
@@ -2646,6 +2908,22 @@ fn parse_select(arguments: &str) -> Result<Invocation, ToolError> {
     })
 }
 
+fn parse_cuts(arguments: &str) -> Result<Invocation, ToolError> {
+    let text = text_arg(arguments, "cuts.find")?;
+    let mut words = text.split_whitespace();
+    let segment_id = SegmentId::new(words.next().unwrap_or_default());
+    let split = match (words.next(), words.next()) {
+        (None, _) => false,
+        (Some("split"), None) => true,
+        _ => {
+            return Err(ToolError::BadArguments(
+                "cuts.find takes \"<clip id> [split]\"".to_owned(),
+            ));
+        }
+    };
+    Ok(Invocation::CutsFind { segment_id, split })
+}
+
 fn parse_track(arguments: &str) -> Result<Invocation, ToolError> {
     #[derive(serde::Deserialize)]
     struct Track {
@@ -2981,7 +3259,8 @@ fn unquoted(text: &str) -> &str {
 pub fn catalog_answer(ids: &[String]) -> String {
     if ids.is_empty() {
         "0 found (nothing matches; search one word, such as blur or dissolve, \
-         or nothing at all for the whole catalog)"
+         or nothing at all for the whole catalog; shapes, masks, text styling and other \
+         edits are requests: draft.query \"ops\" lists them)"
             .to_owned()
     } else {
         format!("{} found:\n{}", ids.len(), ids.join("\n"))
@@ -3356,10 +3635,40 @@ mod tests {
             Some(path.clone())
         }
 
+        fn cuts(&mut self, _clip: &SegmentId) -> Result<super::Cuts, String> {
+            let cuts = vec![500_000, 1_200_000];
+            Ok(super::Cuts {
+                source: cuts.clone(),
+                timeline: cuts,
+            })
+        }
+
+        /// Clip `v` shows a face a quarter in, seen on a tall canvas.
+        fn faces(
+            &mut self,
+            draft: &Draft,
+            clip: &SegmentId,
+            _until: std::time::Instant,
+        ) -> Result<Option<(f64, f64)>, String> {
+            assert_eq!(draft.canvas_config.height, 1920);
+            Ok((clip.as_str() == "v").then_some((0.25, 0.5)))
+        }
+
         /// The left half of a 2 by 1 frame, whatever is asked.
-        fn select(&mut self, _ask: &SelectAsk) -> Result<cutlass_effects::Selection, String> {
-            cutlass_effects::Selection::from_alpha(2, 1, &[255, 0], Micros(40_000))
-                .ok_or_else(|| "no selection".to_owned())
+        /// It is of a clip cropped to the file's left half.
+        fn select(&mut self, ask: &SelectAsk) -> Result<super::Selected, String> {
+            let on_file = |(x, y): (f64, f64)| ((x - 1.0) / 2.0, y);
+            Ok(super::Selected {
+                selection: cutlass_effects::Selection::from_alpha(2, 1, &[255, 0], Micros(40_000))
+                    .ok_or_else(|| "no selection".to_owned())?,
+                found: Some(((-1.0, 1.0), (1.0, -1.0))),
+                on_file: ask.area.map(|(low, high)| (on_file(low), on_file(high))),
+                taps: ask
+                    .taps
+                    .iter()
+                    .map(|&(tap, keep)| (on_file(tap), keep))
+                    .collect(),
+            })
         }
     }
 
@@ -3445,6 +3754,7 @@ mod tests {
                 "voice.poll",
                 "beats.mark",
                 "audio.normalize",
+                "cuts.find",
                 "track.start",
                 "track.poll",
                 "select.object",
@@ -3457,7 +3767,7 @@ mod tests {
                 "mcp.call",
             ]
         );
-        assert_eq!(TOOL_NAMES.len(), 28);
+        assert_eq!(TOOL_NAMES.len(), 29);
     }
 
     #[test]
@@ -5653,6 +5963,13 @@ mod tests {
         );
         assert!(!done.is_error, "{}", done.content);
         assert!(done.content.contains("selected=0.500"), "{}", done.content);
+        // Where it was found, and where the box fell on the cropped file.
+        for said in [
+            "found=-1.000,1.000,1.000,-1.000",
+            "box_on_file=-0.750,0.500,-0.250,-0.500",
+        ] {
+            assert!(done.content.contains(said), "{}", done.content);
+        }
         let draft = registry.draft.session().draft();
         let segment = draft
             .tracks
@@ -5680,7 +5997,8 @@ mod tests {
         assert_eq!(matting.mode, cutlass_effects::MattingMode::Custom);
         let pick = &matting.picks[0];
         assert_eq!(pick.frame, Micros(40_000));
-        assert!((pick.clicks[0].x - 0.75).abs() < 1e-9 && (pick.clicks[0].y - 0.25).abs() < 1e-9);
+        // The pick is kept on the whole file, where the clip is cropped.
+        assert!((pick.clicks[0].x - 0.375).abs() < 1e-9 && (pick.clicks[0].y - 0.25).abs() < 1e-9);
         for refused in [
             r#"{"segment_id":"v"}"#,
             r#"{"segment_id":"v","box":[0,0,0,0.5]}"#,
@@ -5694,6 +6012,97 @@ mod tests {
                 "{refused}"
             );
         }
+    }
+
+    #[test]
+    fn cuts_find_names_the_cuts_and_splits_there_only_when_asked() {
+        let temp = Temp::new();
+        let mut registry = open_draft(&temp, Gate::refuse(), tracked_draft());
+        let mut run = |arguments: &str| {
+            registry.run_tool(&ToolCall {
+                id: "c".to_owned(),
+                name: "cuts.find".to_owned(),
+                arguments: arguments.to_owned(),
+            })
+        };
+        let found = "found=2 cuts_us=500000,1200000 source_us=500000,1200000";
+        assert_eq!(run("v").content, format!("revision=0 {found}"));
+        assert_eq!(
+            run("v split").content,
+            format!("revision=1 {found} clips=v,v-shot-1,v-shot-2")
+        );
+        for refused in ["", "v now", "v split now", "ghost", "s"] {
+            assert!(run(refused).is_error, "{refused}");
+        }
+        let spans: Vec<(&str, i64, i64)> = registry.draft.session().draft().tracks[0]
+            .segments
+            .iter()
+            .map(|clip| {
+                (
+                    clip.id.as_str(),
+                    clip.target.start.0,
+                    clip.target.duration.0,
+                )
+            })
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                ("v", 0, 500_000),
+                ("v-shot-1", 500_000, 700_000),
+                ("v-shot-2", 1_200_000, 800_000)
+            ]
+        );
+        registry
+            .invoke(Invocation::DraftUndo { expected: 1 })
+            .unwrap();
+        assert_eq!(registry.draft.session().draft().tracks[0].segments.len(), 1);
+    }
+
+    #[test]
+    fn a_fill_that_asks_for_faces_is_about_where_the_host_finds_them() {
+        let temp = Temp::new();
+        let mut registry = open_draft(&temp, Gate::refuse(), tracked_draft());
+        let mut run = |revision: u64, before: &str, clip: &str| {
+            registry.run_tool(&ToolCall {
+                id: "f".to_owned(),
+                name: "draft.apply".to_owned(),
+                arguments: format!(
+                    r#"{{"expected_revision":{revision},"requests":[{before}
+                        {{"op":"set_fit","segment_id":"{clip}","fit":"fill","focus":"faces"}}]}}"#
+                ),
+            })
+        };
+        // The double's face is at a quarter in, on the canvas a request
+        // before this one made tall; the clip that request made has none.
+        let tall = r#"{"op":"set_canvas_size","width":1080,"height":1920,"ratio":"9:16"},"#;
+        let done = run(0, tall, "v");
+        assert_eq!(
+            done.content,
+            "revision=1 committed=true focus=v:0.250,0.500"
+        );
+        let split = r#"{"op":"split","segment_id":"v","at":1000000,"right_id":"w"},"#;
+        let none = run(1, split, "w");
+        assert_eq!(
+            none.content,
+            "revision=2 committed=true focus=w:middle (no face found)"
+        );
+        assert!(run(2, "", "ghost").is_error);
+        let draft = registry.draft.session().draft();
+        let left = |id: &str| {
+            let clip = draft.tracks[0]
+                .segments
+                .iter()
+                .find(|clip| clip.id.as_str() == id)
+                .unwrap();
+            let Some(cutlass_model::MaterialRef::Video(video)) =
+                draft.materials.get(clip.material_id.as_str())
+            else {
+                panic!("no video");
+            };
+            (video.crop.upper_left_x + video.crop.upper_right_x) / 2.0
+        };
+        assert!((left("v") - 0.25).abs() < 1e-9 && (left("w") - 0.5).abs() < 1e-9);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 7,
   "id": "dual-leak",
   "name": "Dual Leak",
   "category": "Light",
@@ -7,7 +7,8 @@
   "poster": 1.0,
   "controls": [
     {"id": "speed", "name": "Speed", "default": 1, "min": 0.25, "max": 3, "unit": "times", "speed": true},
-    {"id": "intensity", "name": "Intensity", "default": 1, "min": 0, "max": 2, "unit": "percent", "scale": [[0, "amount"], [1, "amount"]]}
+    {"id": "intensity", "name": "Intensity", "default": 1, "min": 0, "max": 2, "unit": "percent", "scale": [[0, "amount"], [1, "amount"]]},
+    {"id": "spare", "name": "Keep Brights", "default": 0, "min": 0, "max": 1, "unit": "percent", "set": [[0, "spare"], [1, "spare"]]}
   ],
   "passes": [
     {"block": "light_leak", "params": {"amount": 0.85, "x": {"wave": {"period": 4, "from": -0.6, "to": -0.2}}, "y": -0.4, "size": 0.8, "red": 1, "green": 0.3, "blue": 0.5}},

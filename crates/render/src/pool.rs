@@ -90,7 +90,17 @@ struct State {
     /// Bind groups this frame used, and the last frame's.
     groups: HashMap<GroupKey, wgpu::BindGroup>,
     last_groups: HashMap<GroupKey, wgpu::BindGroup>,
+    /// The pictures the draw under way has uploaded; see [`Pool::once`].
+    uploads: HashMap<PictureKey, wgpu::TextureView>,
     created: u64,
+}
+
+/// A picture by where its bytes are and its size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct PictureKey {
+    at: usize,
+    len: usize,
+    size: (u32, u32),
 }
 
 /// The resources [`crate::Renderer`] reuses between frames.
@@ -106,6 +116,7 @@ impl Pool {
                 buffers: Recycler::new(),
                 groups: HashMap::new(),
                 last_groups: HashMap::new(),
+                uploads: HashMap::new(),
                 created: 0,
             }),
         }
@@ -146,6 +157,35 @@ impl Pool {
         });
         state.created += u64::from(made);
         pair
+    }
+
+    /// Starts one draw: no picture is uploaded yet.
+    pub(crate) fn begin(&self) {
+        self.state().uploads.clear();
+    }
+
+    /// The texture of the `size` picture `bytes`, from `upload` the first
+    /// time this draw asks for it and the same one after: a clip and its
+    /// subject, or a clip in two places, are one picture, and a photo's is
+    /// large. Only for bytes borrowed for the whole draw since
+    /// [`Self::begin`], which nothing else can take the place of.
+    pub(crate) fn once<E>(
+        &self,
+        bytes: &[u8],
+        size: (u32, u32),
+        upload: impl FnOnce() -> Result<wgpu::TextureView, E>,
+    ) -> Result<wgpu::TextureView, E> {
+        let key = PictureKey {
+            at: bytes.as_ptr().addr(),
+            len: bytes.len(),
+            size,
+        };
+        if let Some(view) = self.state().uploads.get(&key) {
+            return Ok(view.clone());
+        }
+        let view = upload()?;
+        self.state().uploads.insert(key, view.clone());
+        Ok(view)
     }
 
     /// A uniform buffer of `size` bytes that starts with `bytes`.
@@ -228,6 +268,7 @@ impl Pool {
     /// Ends a frame whose commands are submitted.
     pub(crate) fn recycle(&self) {
         let mut state = self.state();
+        state.uploads.clear();
         state.textures.recycle();
         state.buffers.recycle();
         state.last_groups = std::mem::take(&mut state.groups);

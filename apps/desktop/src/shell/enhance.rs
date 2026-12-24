@@ -18,13 +18,14 @@ use std::path::{Path, PathBuf};
 
 use cutlass_ai::AiModel;
 use cutlass_ai::copies::{ClipLevels as Levels, clip_levels as levels_of, movie_clips};
-use cutlass_eval::{EnhanceAsk, clip_copy_ask};
+use cutlass_eval::{EnhanceAsk, Missing, missing_copies};
 use cutlass_model::{Algorithm, MaterialRef, MotionBlur, SegmentId};
 use cutlass_session::Request;
-use cutlass_store::find_enhanced;
 use cutlass_vision::Compute;
 
+use super::unmade::{Maker, stopped_or_why};
 use super::{KeyedSetting, Landing, Shell, ShellError};
+use crate::jobs::Progress;
 
 /// The jobs' labels, which the inspector looks for to show their progress.
 /// A copy that is enhanced runs as the first, one denoised but not
@@ -72,8 +73,80 @@ enum Copied {
 
 /// The key a copy whose job failed is remembered by, so a sweep does not
 /// start it again.
-fn failure_key(ask: &EnhanceAsk) -> String {
+pub(super) fn failure_key(ask: &EnhanceAsk) -> String {
     format!("copy {:?} {:?}", ask.key(), ask.range)
+}
+
+/// The label of the job that makes `ask`'s copy.
+pub(super) fn copy_job(ask: &EnhanceAsk) -> &'static str {
+    if ask.level > 0 {
+        ENHANCE_JOB
+    } else if ask.denoise > 0 {
+        DENOISE_JOB
+    } else if ask.interpolate > 0 {
+        INTERPOLATE_JOB
+    } else if ask.motion_blur.is_some() {
+        MOTION_BLUR_JOB
+    } else {
+        DEFLICKER_JOB
+    }
+}
+
+/// The label of the job that makes all of `asks`' copies.
+fn copies_job(asks: &[EnhanceAsk]) -> &'static str {
+    match asks {
+        [ask] => copy_job(ask),
+        _ => INTERPOLATE_JOB,
+    }
+}
+
+/// Why this machine cannot make `asks`' copies; `None` when it can. Remove
+/// flicker alone loads no model and runs anywhere.
+pub(super) fn copies_refused(asks: &[EnhanceAsk]) -> Option<String> {
+    let wanted = cutlass_ai::copies::copy_models(asks);
+    if !wanted.is_empty() && !cutlass_vision::gpu_available() {
+        return Some(format!(
+            "{} needs a GPU this build can use",
+            copies_job(asks)
+        ));
+    }
+    let model = wanted
+        .iter()
+        .find(|model| !ai_model_dir(**model).join(model.weights()).is_file())?;
+    let name = match model {
+        AiModel::Enhance => ENHANCE_JOB,
+        AiModel::Denoise => DENOISE_JOB,
+        _ => INTERPOLATE_JOB,
+    };
+    Some(format!("the {name} model is not on this machine"))
+}
+
+impl Maker {
+    /// Make each of `asks`' copies into the project.
+    pub(super) fn copies(
+        &self,
+        asks: &[EnhanceAsk],
+        progress: &Progress,
+    ) -> Result<(), Option<String>> {
+        // Remove flicker alone loads no model and runs anywhere.
+        let models = !cutlass_ai::copies::copy_models(asks).is_empty();
+        if models && crate::gpu_trust::compute() != Compute::Gpu {
+            return Err(Some(format!(
+                "{} needs a GPU, and this machine's did not pass the GPU check",
+                copies_job(asks)
+            )));
+        }
+        cutlass_ai::copies::make_copies(
+            &self.readers,
+            &self.encoders,
+            &ai_model_dir,
+            Compute::Gpu,
+            asks,
+            &self.root,
+            progress,
+        )
+        .map_err(stopped_or_why)
+    }
 }
 
 impl Shell {
@@ -326,18 +399,8 @@ impl Shell {
             return Vec::new();
         };
         let mut asks: Vec<EnhanceAsk> = Vec::new();
-        for segment in draft.tracks.iter().flat_map(|track| &track.segments) {
-            let levels = levels_of(draft, &segment.id);
-            if !levels.any() {
-                continue;
-            }
-            let Ok(ask) = clip_copy_ask(draft, Some(root), &segment.id, &levels.copy()) else {
-                continue;
-            };
-            if !asks.contains(&ask)
-                && find_enhanced(root, &ask.key(), &ask.range).is_none()
-                && !self.matte_failed.contains(&failure_key(&ask))
-            {
+        for Missing { ask, .. } in missing_copies(draft, root, None) {
+            if !asks.contains(&ask) && !self.matte_failed.contains(&failure_key(&ask)) {
                 asks.push(ask);
             }
         }
@@ -347,60 +410,14 @@ impl Shell {
     /// Make each of `asks`' copies on one job, which redraws the preview
     /// when it lands.
     fn start_copies(&mut self, root: PathBuf, asks: Vec<EnhanceAsk>) -> Result<(), ShellError> {
-        let label = match asks.as_slice() {
-            [ask] if ask.level > 0 => ENHANCE_JOB,
-            [ask] if ask.denoise > 0 => DENOISE_JOB,
-            [ask] if ask.deflicker > 0 && ask.interpolate <= 0 && ask.motion_blur.is_none() => {
-                DEFLICKER_JOB
-            }
-            [ask] if ask.interpolate <= 0 && ask.motion_blur.is_some() => MOTION_BLUR_JOB,
-            _ => INTERPOLATE_JOB,
-        };
-        let wanted = cutlass_ai::copies::copy_models(&asks);
-        // Remove flicker alone loads no model and runs anywhere.
-        let models = !wanted.is_empty();
-        if models && !cutlass_vision::gpu_available() {
-            return Err(ShellError::Unavailable(format!(
-                "{label} needs a GPU this build can use"
-            )));
+        if let Some(why) = copies_refused(&asks) {
+            return Err(ShellError::Unavailable(why));
         }
-        if let Some(model) = wanted
-            .iter()
-            .find(|model| !ai_model_dir(**model).join(model.weights()).is_file())
-        {
-            let name = match model {
-                AiModel::Enhance => ENHANCE_JOB,
-                AiModel::Denoise => DENOISE_JOB,
-                _ => INTERPOLATE_JOB,
-            };
-            return Err(ShellError::Unavailable(format!(
-                "the {name} model is not on this machine"
-            )));
-        }
-        let readers = self.readers.clone();
-        let encoders = self.encoders.clone();
+        let label = copies_job(&asks);
         let tried: Vec<String> = asks.iter().map(failure_key).collect();
+        let maker = self.maker(root);
         self.start_job(label, move |progress| {
-            let trusted = !models || crate::gpu_trust::compute() == Compute::Gpu;
-            let made = if trusted {
-                cutlass_ai::copies::make_copies(
-                    &readers,
-                    &encoders,
-                    &ai_model_dir,
-                    Compute::Gpu,
-                    &asks,
-                    &root,
-                    progress,
-                )
-                .map_err(|error| match error {
-                    cutlass_ai::JobError::Stopped => None,
-                    cutlass_ai::JobError::Failed(reason) => Some(reason),
-                })
-            } else {
-                Err(Some(format!(
-                    "{label} needs a GPU, and this machine's did not pass the GPU check"
-                )))
-            };
+            let made = maker.copies(&asks, progress);
             let landing: Landing = Box::new(move |shell: &mut Shell| match made {
                 Ok(()) => {
                     shell.redraw_preview();

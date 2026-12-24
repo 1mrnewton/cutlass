@@ -1,0 +1,25 @@
+{
+  "version": 7,
+  "id": "film-gate",
+  "name": "Film Gate",
+  "category": "Retro",
+  "preview": "city",
+  "poster": 0.7,
+  "controls": [
+    {"id": "open", "name": "Open", "default": 1, "min": 0, "max": 1, "unit": "percent", "scale": [[0, "open"]]},
+    {"id": "burns", "name": "Burns", "default": 0.36, "min": 0, "max": 1, "unit": "percent", "set": [[0, "burns"]]},
+    {"id": "light", "name": "Edge light", "default": 1, "min": 0, "max": 2, "unit": "percent", "set": [[0, "light"]]},
+    {"id": "sprocket", "name": "Sprocket", "default": 1, "min": 0, "max": 1, "unit": "percent", "set": [[0, "sprocket"]]},
+    {"id": "colour", "name": "Colour", "default": 16717576, "min": 0, "max": 16777215, "unit": "colour", "set": [[0, "colour"]]},
+    {"id": "speed", "name": "Speed", "default": 1, "min": 0.25, "max": 3, "unit": "times", "speed": true}
+  ],
+  "passes": [
+    {
+      "block": "film_gate",
+      "params": {
+        "open": {"keys": [[0.2, 0.02], [1.4, 1]], "ease": ["in_out"]},
+        "time": {"clock": {"rate": 1}}
+      }
+    }
+  ]
+}

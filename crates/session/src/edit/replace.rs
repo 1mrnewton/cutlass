@@ -1,13 +1,18 @@
 //! Replace a clip's media and keep its edits: its place on the timeline,
 //! speed, look, keys and effects stay; only the file it plays changes.
 
-use cutlass_model::{Draft, MaterialId, MaterialRef, Micros, SegmentId, TimeRange};
+use cutlass_model::{
+    Draft, FreezeInfo, MaterialAudio, MaterialId, MaterialRef, MaterialVideo, Micros, SegmentId,
+    TimeRange,
+};
 
 use super::locate;
 use super::{EditError, ensure_unlocked};
+use crate::request::ReplaceScope;
 
-/// What a material plays, and for how long; `None` for a still.
-fn medium(draft: &Draft, material_id: &MaterialId) -> Option<(bool, Option<Micros>)> {
+/// Whether a material is a picture, and how long it plays; no length for a
+/// still. `None` for a material that plays no file.
+pub(super) fn medium(draft: &Draft, material_id: &MaterialId) -> Option<(bool, Option<Micros>)> {
     match draft.materials.get(material_id.as_str())? {
         MaterialRef::Video(video) if video.is_still() => Some((true, None)),
         MaterialRef::Video(video) => Some((true, Some(video.duration))),
@@ -51,6 +56,227 @@ pub fn replace_media(
     let segment = &mut draft.tracks[track_index].segments[segment_index];
     segment.material_id = material_id.clone();
     segment.source_range = source;
+    Ok(())
+}
+
+/// A file on its own: a picture's or a sound's material as it was
+/// imported.
+#[derive(Clone)]
+enum File {
+    Picture(Box<MaterialVideo>),
+    Sound(Box<MaterialAudio>),
+}
+
+impl File {
+    fn of(draft: &Draft, material_id: &MaterialId) -> Option<Self> {
+        match draft.materials.get(material_id.as_str())? {
+            MaterialRef::Video(video) => Some(Self::Picture(Box::new(video.clone()))),
+            MaterialRef::Audio(audio) => Some(Self::Sound(Box::new(audio.clone()))),
+            _ => None,
+        }
+    }
+
+    fn id(&self) -> &MaterialId {
+        match self {
+            Self::Picture(video) => &video.id,
+            Self::Sound(audio) => &audio.id,
+        }
+    }
+
+    /// Whether `self` and `other` are one file: a clip's own copy of a
+    /// material has another id and the same path.
+    fn same(&self, other: &Self) -> bool {
+        let paths = match (self, other) {
+            (Self::Picture(left), Self::Picture(right)) => (&left.path, &right.path),
+            (Self::Sound(left), Self::Sound(right)) => (&left.path, &right.path),
+            _ => return false,
+        };
+        self.id() == other.id() || (!paths.0.is_empty() && paths.0 == paths.1)
+    }
+
+    /// How long it plays; `None` for a still.
+    fn length(&self) -> Option<Micros> {
+        match self {
+            Self::Picture(video) if video.is_still() => None,
+            Self::Picture(video) => Some(video.duration),
+            Self::Sound(audio) => Some(audio.duration),
+        }
+    }
+
+    /// `self` with what a clip's own copy `old` was cut to and frozen at.
+    /// What was worked out from the old file, such as its reversed copy,
+    /// is not carried. `None` when `old` was changed in no such way.
+    fn edited_as(&self, old: &Self) -> Option<Self> {
+        let (Self::Picture(new), Self::Picture(old)) = (self, old) else {
+            return None;
+        };
+        let mut made = new.clone();
+        made.crop_ratio.clone_from(&old.crop_ratio);
+        made.crop_scale = old.crop_scale;
+        made.crop = old.crop;
+        made.has_sound_separated = old.has_sound_separated;
+        // A still is one frame already, and its range starts at 0.
+        if !new.is_still() {
+            made.freeze = old.freeze.clone().map(|freeze| FreezeInfo {
+                source_material_id: new.id.as_str().to_owned(),
+                source_material_path: new.path.clone(),
+                reverse_material_path: String::new(),
+                ..freeze
+            });
+        }
+        (made != *new).then_some(Self::Picture(made))
+    }
+
+    fn named(mut self, id: MaterialId) -> Self {
+        match &mut self {
+            Self::Picture(video) => video.id = id,
+            Self::Sound(audio) => audio.id = id,
+        }
+        self
+    }
+
+    /// Store it in `draft`, under its own id or the next free one after
+    /// it, and answer that id. One stored before is used again.
+    fn store(self, draft: &mut Draft) -> MaterialId {
+        let base = self.id().clone();
+        let mut file = self;
+        let mut n = 2;
+        while let Some(taken) = draft.materials.get(file.id().as_str()) {
+            let kept = match (&taken, &file) {
+                (MaterialRef::Video(one), File::Picture(other)) => *one == other.as_ref(),
+                (MaterialRef::Audio(one), File::Sound(other)) => *one == other.as_ref(),
+                _ => false,
+            };
+            if kept {
+                return file.id().clone();
+            }
+            file = file.named(MaterialId::new(format!("{}:{n}", base.as_str())));
+            n += 1;
+        }
+        let id = file.id().clone();
+        match file {
+            Self::Picture(video) => draft.materials.videos.push(*video),
+            Self::Sound(audio) => draft.materials.audios.push(*audio),
+        }
+        id
+    }
+}
+
+/// The compound clips' drafts of `draft`. A closed template is not one.
+fn insides(draft: &Draft) -> impl Iterator<Item = &Draft> {
+    draft
+        .materials
+        .drafts
+        .iter()
+        .filter(|material| !material.template)
+        .filter_map(|material| material.draft.as_deref())
+}
+
+/// The file the clip `segment_id` plays, on the timeline or inside a
+/// compound clip.
+fn file_played(draft: &Draft, segment_id: &SegmentId) -> Option<File> {
+    if let Ok((track, index)) = locate(draft, segment_id) {
+        return File::of(draft, &draft.tracks[track].segments[index].material_id);
+    }
+    insides(draft).find_map(|inside| file_played(inside, segment_id))
+}
+
+/// Play `material_id` in place of the file `segment_id` plays, in every
+/// clip of `scope` that plays it, inside compound clips too. Each keeps
+/// its place on the timeline and in the media, so no cut moves; the new
+/// media must reach as far as each of them does.
+pub fn replace_everywhere(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    material_id: &MaterialId,
+    scope: ReplaceScope,
+) -> Result<(), EditError> {
+    let new = File::of(draft, material_id).ok_or(EditError::MissingMaterial)?;
+    let group = match scope {
+        ReplaceScope::Project => None,
+        ReplaceScope::Group => {
+            let (track, index) = locate(draft, segment_id)?;
+            let group = draft.tracks[track].segments[index].group_id.clone();
+            if group.is_empty() {
+                return Err(EditError::NoGroup {
+                    clip: segment_id.clone(),
+                });
+            }
+            Some(group)
+        }
+    };
+    let old = match file_played(draft, segment_id) {
+        Some(old) => old,
+        None => {
+            locate(draft, segment_id)?;
+            return Err(EditError::MissingMaterial);
+        }
+    };
+    if matches!(old, File::Picture(_)) != matches!(new, File::Picture(_)) {
+        return Err(EditError::LaneKind);
+    }
+    swap(draft, &old, &new, group.as_deref())
+}
+
+/// Swap `old` for `new` in the clips of `draft`, only those of `group`
+/// when one is named, and in the compounds those clips show.
+fn swap(draft: &mut Draft, old: &File, new: &File, group: Option<&str>) -> Result<(), EditError> {
+    let mut opened: Vec<MaterialId> = Vec::new();
+    for track_index in 0..draft.tracks.len() {
+        for index in 0..draft.tracks[track_index].segments.len() {
+            let track = &draft.tracks[track_index];
+            let segment = &track.segments[index];
+            if group.is_some_and(|group| segment.group_id != group) {
+                continue;
+            }
+            let Some(file) = File::of(draft, &segment.material_id) else {
+                opened.push(segment.material_id.clone());
+                continue;
+            };
+            if !file.same(old) {
+                continue;
+            }
+            ensure_unlocked(track.attribute)?;
+            let clip = segment.id.clone();
+            let edited = new.edited_as(&file);
+            let held = match &edited {
+                Some(File::Picture(video)) => video.freeze.as_ref().map(|freeze| freeze.timestamp),
+                _ => None,
+            };
+            let mut source = segment.source_range.clone();
+            if let Some(length) = new.length() {
+                let reach = held.or_else(|| source.as_ref().map(TimeRange::end));
+                if let Some(reach) = reach.filter(|reach| reach.0 > length.0) {
+                    return Err(EditError::ShortMedia {
+                        clip,
+                        reach,
+                        length,
+                    });
+                }
+            } else if let Some(range) = &mut source {
+                range.start = Micros(0);
+            }
+            let stored = match edited {
+                Some(edited) => {
+                    let own = format!("{}:{}", clip.as_str(), new.id().as_str());
+                    edited.named(MaterialId::new(own))
+                }
+                None => new.clone(),
+            }
+            .store(draft);
+            let segment = &mut draft.tracks[track_index].segments[index];
+            segment.material_id = stored;
+            segment.source_range = source;
+        }
+    }
+    for material in &mut draft.materials.drafts {
+        if material.template || (group.is_some() && !opened.contains(&material.id)) {
+            continue;
+        }
+        if let Some(inside) = material.draft.as_deref_mut() {
+            swap(inside, old, new, None)?;
+        }
+    }
     Ok(())
 }
 
@@ -117,11 +343,11 @@ pub fn link_media(
 #[cfg(test)]
 mod tests {
     use cutlass_model::{
-        Draft, MaterialAudio, MaterialVideo, Micros, Segment, TimeRange, TrackAttribute,
+        Draft, FreezeInfo, MaterialAudio, MaterialVideo, Micros, Segment, TimeRange, TrackAttribute,
     };
 
     use crate::edit::EditError;
-    use crate::request::{ImportedMedium, Request};
+    use crate::request::{ImportedMedium, ReplaceScope, Request};
     use crate::session::Session;
 
     fn video(id: &str, kind: &str, length: i64) -> Request {
@@ -174,6 +400,169 @@ mod tests {
             "old"
         );
         assert!(session.draft().materials.videos.len() == 1);
+    }
+
+    /// Three copies of one file at their own times, one cropped, one inside
+    /// a compound, and a clip of another file.
+    fn copies() -> Session {
+        let mut draft = Draft::empty("D");
+        draft.config.maintrack_adsorb = false;
+        for (id, path) in [("old", "old.mp4"), ("other", "other.mp4")] {
+            let mut material = MaterialVideo::new(id);
+            material.kind = "video".to_owned();
+            material.path = path.to_owned();
+            material.duration = Micros(10_000_000);
+            draft.materials.videos.push(material);
+        }
+        let places = [("a", "old"), ("b", "old"), ("c", "old"), ("d", "other")];
+        for (at, (id, material)) in (0_i64..).zip(places) {
+            let mut segment = Segment::new(id, material, TimeRange::new(at * 1_000_000, 1_000_000));
+            segment.source_range = Some(TimeRange::new(at * 500_000, 1_000_000));
+            draft.tracks[0].segments.push(segment);
+        }
+        let mut session = Session::open(draft);
+        let crop = cutlass_model::Crop {
+            upper_right_x: 0.5,
+            lower_right_x: 0.5,
+            lower_left_y: 1.0,
+            lower_right_y: 1.0,
+            ..cutlass_model::Crop::default()
+        };
+        let requests = [
+            Request::SetCrop {
+                segment_id: "b".into(),
+                crop,
+            },
+            Request::SetGroup {
+                segment_ids: vec!["a".into(), "b".into()],
+                group_id: "shot".to_owned(),
+            },
+            Request::CreateCompound {
+                segment_ids: vec!["c".into()],
+                segment_id: "nest".into(),
+                material_id: "nest-m".into(),
+            },
+            video("new", "video", 8_000_000),
+            video("short", "video", 1_400_000),
+        ];
+        session.apply(0, &requests).unwrap();
+        session
+    }
+
+    fn everywhere(id: &str, material: &str, scope: ReplaceScope) -> Request {
+        Request::ReplaceMediaEverywhere {
+            segment_id: id.into(),
+            material_id: material.into(),
+            scope,
+        }
+    }
+
+    /// The path-or-id of what clip `id` of `draft` plays, and from where.
+    fn plays(draft: &Draft, id: &str) -> (String, TimeRange) {
+        let segment = draft.tracks[0]
+            .segments
+            .iter()
+            .find(|segment| segment.id.as_str() == id)
+            .unwrap();
+        (
+            segment.material_id.as_str().to_owned(),
+            segment.source_range.clone().unwrap(),
+        )
+    }
+
+    #[test]
+    fn footage_is_swapped_in_every_copy_and_no_cut_moves() {
+        let mut session = copies();
+        let before = session.draft().clone();
+        session
+            .apply(1, &[everywhere("a", "new", ReplaceScope::Project)])
+            .unwrap();
+        let draft = session.draft();
+        let at = |start: i64| TimeRange::new(start, 1_000_000);
+        assert_eq!(plays(draft, "a"), ("new".to_owned(), at(0)));
+        assert_eq!(plays(draft, "b"), ("b:new".to_owned(), at(500_000)));
+        assert_eq!(plays(draft, "d"), ("other".to_owned(), at(1_500_000)));
+        let inside = draft.materials.drafts[0].draft.as_deref().unwrap();
+        assert_eq!(plays(inside, "c"), ("new".to_owned(), at(1_000_000)));
+        assert!(inside.materials.get("new").is_some());
+        // The cropped copy keeps its crop.
+        let crop_of = |draft: &Draft, id: &str| {
+            let find = draft.materials.videos.iter().find(|v| v.id.as_str() == id);
+            find.unwrap().crop
+        };
+        let was = plays(&before, "b").0;
+        assert_eq!(crop_of(draft, "b:new"), crop_of(&before, &was));
+        let times = |draft: &Draft| -> Vec<TimeRange> {
+            let row = draft.tracks[0].segments.iter();
+            row.map(|segment| segment.target.clone()).collect()
+        };
+        assert_eq!(times(draft), times(&before));
+        session.undo().unwrap();
+        assert_eq!(session.draft(), &before);
+        // A clip inside the compound names the file just as well.
+        session
+            .apply(3, &[everywhere("c", "new", ReplaceScope::Project)])
+            .unwrap();
+        assert_eq!(plays(session.draft(), "a").0, "new");
+    }
+
+    #[test]
+    fn a_frozen_copy_stays_frozen_on_a_video_and_not_on_a_still() {
+        let mut session = copies();
+        let freeze = Request::SetFreeze {
+            segment_id: "a".into(),
+            freeze: Some(FreezeInfo {
+                timestamp: Micros(700_000),
+                ..FreezeInfo::default()
+            }),
+        };
+        session.apply(1, &[freeze]).unwrap();
+        for (revision, material, held) in [(2, "new", Some(Micros(700_000))), (3, "png", None)] {
+            let png = video("png", "image", 3_000_000);
+            let swap = everywhere("a", material, ReplaceScope::Project);
+            let requests = if material == "png" {
+                vec![png, swap]
+            } else {
+                vec![swap]
+            };
+            session.apply(revision, &requests).unwrap();
+            let id = plays(session.draft(), "a").0;
+            let videos = &session.draft().materials.videos;
+            let shown = videos.iter().find(|video| video.id.as_str() == id).unwrap();
+            let kept = shown.freeze.as_ref().map(|freeze| freeze.timestamp);
+            assert_eq!(kept, held, "{material}");
+        }
+    }
+
+    #[test]
+    fn a_group_scope_stays_in_the_group() {
+        let mut session = copies();
+        session
+            .apply(1, &[everywhere("b", "new", ReplaceScope::Group)])
+            .unwrap();
+        let draft = session.draft();
+        assert_eq!(plays(draft, "a").0, "new");
+        assert_eq!(plays(draft, "b").0, "b:new");
+        let inside = draft.materials.drafts[0].draft.as_deref().unwrap();
+        assert_eq!(plays(inside, "c").0, "old");
+        let error = session.apply(2, &[everywhere("d", "new", ReplaceScope::Group)]);
+        assert_eq!(error.unwrap_err(), EditError::NoGroup { clip: "d".into() });
+    }
+
+    #[test]
+    fn media_too_short_for_one_copy_changes_none() {
+        let mut session = copies();
+        let before = session.draft().clone();
+        let error = session.apply(1, &[everywhere("a", "short", ReplaceScope::Project)]);
+        assert_eq!(
+            error.unwrap_err(),
+            EditError::ShortMedia {
+                clip: "b".into(),
+                reach: Micros(1_500_000),
+                length: Micros(1_400_000),
+            }
+        );
+        assert_eq!(session.draft(), &before);
     }
 
     #[test]

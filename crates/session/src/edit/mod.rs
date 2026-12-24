@@ -15,6 +15,7 @@ mod effect;
 mod enhance;
 mod extract;
 mod fade;
+mod fit_text;
 mod follow;
 mod frameless;
 mod freeze;
@@ -58,6 +59,8 @@ mod trim;
 mod volume;
 mod words;
 
+use std::collections::BTreeSet;
+
 use cutlass_model::{
     Draft, LinkageSettings, MaterialId, Micros, MotionBlur, RangeError, SegmentId, TimeRange,
     TrackAttribute,
@@ -72,6 +75,7 @@ pub use layer::layer_stack;
 pub use lock::{LOCK_BLUR, MAX_FIT_ZOOM, unlocked};
 pub use move_segment::move_segment;
 pub use place::place;
+pub(crate) use place::{may_run_short, short_source};
 pub use text::{
     BOLD_WIDTH, ITALIC_DEGREE, MAX_CAPTION_STAGGER_MS, NEW_TEXT_SIZE, Pattern as TextPattern,
     text_range_color, text_range_pattern,
@@ -88,7 +92,10 @@ pub enum EditError {
         expected: u64,
         actual: u64,
     },
-    MissingTrack,
+    /// No track has the id `id`.
+    MissingTrack {
+        id: cutlass_model::TrackId,
+    },
     MissingSegment,
     /// The segment id `id` is empty or already on the draft.
     DuplicateSegment {
@@ -236,6 +243,10 @@ pub enum EditError {
     /// The clip is a sound, an effect or a filter, which has no picture to
     /// move.
     MoveBlurTarget,
+    /// A clip's edge was given nothing to change, or a part past its range.
+    ClipEdge,
+    /// The clip has no picture box of its own to round or border.
+    ClipEdgeTarget,
     /// The key's `offset` is outside clip `segment`, whose keys run from 0
     /// to its `length`, both ends included.
     KeyTime {
@@ -286,10 +297,14 @@ pub enum EditError {
     AnimationText,
     /// The segment is not a text clip.
     NotText,
+    /// The title cannot be fitted to that box, for this reason.
+    TextFit(&'static str),
     /// Text size is not finite, or it is outside zero to 512.
     TextSize,
     /// Text color is not empty and not a hex color.
     TextColor,
+    /// A clip's own camera has no such lens.
+    OwnLens,
     /// Text alignment is not left, center, or right.
     TextAlign,
     /// The letters to style are not in the text, or the text is a
@@ -389,9 +404,44 @@ pub enum EditError {
     /// A clip would end past [`MAX_TIMELINE`], or its length or start
     /// does not fit a time at all.
     TooLong,
+    /// Clip `clip` was placed with a source range that plays `plays` of the
+    /// `needs` its length takes at its speed, so it would run out before it
+    /// ends and draw nothing.
+    ShortSource {
+        clip: SegmentId,
+        plays: Micros,
+        needs: Micros,
+    },
+    /// A freeze on clip `clip` would hold its media at `at`, outside the
+    /// part from `from` to `to` that the clip plays, and draw nothing.
+    FreezeRange {
+        clip: SegmentId,
+        at: Micros,
+        from: Micros,
+        to: Micros,
+    },
+    /// Clip `clip` plays its media up to `reach`, past the end of the new
+    /// media, which is `length` long.
+    ShortMedia {
+        clip: SegmentId,
+        reach: Micros,
+        length: Micros,
+    },
+    /// The clip named for its group is in none.
+    NoGroup {
+        clip: SegmentId,
+    },
     /// A slip moves which part of the media a clip plays: a still, a
     /// title, an effect or any clip without a source range has none.
     NothingToSlip,
+}
+
+/// Whether `past` microseconds is less than half a frame of `draft`: a
+/// rounding, not a time of its own.
+fn under_half_a_frame(draft: &Draft, past: i64) -> bool {
+    #[allow(clippy::cast_precision_loss)]
+    let frames = past as f64 * draft.fps / 1_000_000.0;
+    draft.fps > 0.0 && frames < 0.5
 }
 
 /// The latest time a clip may end: 24 hours, in microseconds. Past it a
@@ -412,6 +462,11 @@ fn seconds(time: Micros) -> String {
 }
 
 impl EditError {
+    /// The refusal for the track id `id`, which no track has.
+    pub(crate) fn missing_track(id: &cutlass_model::TrackId) -> Self {
+        Self::MissingTrack { id: id.clone() }
+    }
+
     /// The refusal for a new clip id `id` that is empty or already used.
     pub(crate) fn duplicate_segment(id: &str) -> Self {
         Self::DuplicateSegment {
@@ -438,7 +493,12 @@ impl std::fmt::Display for EditError {
                     "the draft is at revision {actual}, not {expected}"
                 );
             }
-            Self::MissingTrack => "no track has that id",
+            Self::MissingTrack { id } => {
+                return write!(
+                    formatter,
+                    "no track has the id \"{id}\"; add that lane with insert_track first, or name one the project has"
+                );
+            }
             Self::MissingSegment => "no clip has that id",
             Self::DuplicateSegment { id } => {
                 return if id.is_empty() {
@@ -568,6 +628,12 @@ impl std::fmt::Display for EditError {
             Self::MoveBlurTarget => {
                 "a sound, effect or filter clip has no picture to blur along its movement"
             }
+            Self::ClipEdge => {
+                "give corners 0 to 8192 or border_width 0 to 256 in canvas pixels, or border_color as #rrggbb"
+            }
+            Self::ClipEdgeTarget => {
+                "corners and a border go on a video, photo or compound clip that is not frameless; a shape has its own, and a title or sticker has no box"
+            }
             Self::KeyTime {
                 segment,
                 offset,
@@ -634,10 +700,12 @@ impl std::fmt::Display for EditError {
                 "that animation is for a text clip only: it moves letters, or its kind is caption"
             }
             Self::NotText => "the clip is not a text clip",
+            Self::TextFit(why) => why,
             Self::TextSize => {
                 "the text size is outside 0 to 2048; for a larger word, add set_scale on top"
             }
             Self::TextColor => "the color is not written #rrggbb",
+            Self::OwnLens => "a clip's own camera takes a lens of 10 to 200 mm, or 0 for none",
             Self::TextAlign => "the alignment is not one of the numbers it takes",
             Self::TextRange => "those letters are not in the text, or the text is a caption",
             Self::LetterSpacing => "the letter spacing is outside -1 to 4",
@@ -731,6 +799,46 @@ impl std::fmt::Display for EditError {
             Self::Mastering => {
                 "the ceiling is -24 to 0 dBTP and the loudness target -40 to -5 LUFS"
             }
+            Self::ShortSource { clip, plays, needs } => {
+                return write!(
+                    formatter,
+                    "clip \"{clip}\" would run out of picture or sound before it ends: its source range is {} microseconds ({} s) and its length at its speed takes {} ({} s); give a range that long, or leave it out to play from the start, or send set_constant_speed in the same apply, which makes the clip as long as its range takes",
+                    plays.0,
+                    seconds(*plays),
+                    needs.0,
+                    seconds(*needs)
+                );
+            }
+            Self::FreezeRange { clip, at, from, to } => {
+                return write!(
+                    formatter,
+                    "clip \"{clip}\" cannot hold its media at {} microseconds ({} s): it plays {} to {} ({} s to {} s), and a freeze holds a time in that range",
+                    at.0,
+                    seconds(*at),
+                    from.0,
+                    to.0,
+                    seconds(*from),
+                    seconds(*to)
+                );
+            }
+            Self::ShortMedia {
+                clip,
+                reach,
+                length,
+            } => {
+                return write!(
+                    formatter,
+                    "clip \"{clip}\" plays its media up to {} s and the new media is {} s long; use longer media, or replace_media on one clip at a time, which starts at the beginning when it has to",
+                    seconds(*reach),
+                    seconds(*length)
+                );
+            }
+            Self::NoGroup { clip } => {
+                return write!(
+                    formatter,
+                    "clip \"{clip}\" is in no group; group the clips with set_group first, or use the project scope"
+                );
+            }
             Self::TooLong => "a clip would end past 24 hours (86400000000 microseconds)",
         };
         formatter.write_str(text)
@@ -749,6 +857,7 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
                 return Err(EditError::MissingMaterial);
             }
             let segment = extract::sound_alone(draft, track_id, (**segment).clone())?;
+            let segment = place::with_source(draft, segment)?;
             place(draft, track_id, segment)
         }
         Request::Move {
@@ -895,6 +1004,18 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             segment_id,
             opacity,
         } => placement::set_opacity(draft, segment_id, *opacity),
+        Request::SetClipEdge {
+            segment_id,
+            corners,
+            border_width,
+            border_color,
+        } => placement::set_clip_edge(
+            draft,
+            segment_id,
+            *corners,
+            *border_width,
+            border_color.as_deref(),
+        ),
         Request::SetMoveBlur { segment_id, frames } => {
             placement::set_move_blur(draft, segment_id, *frames)
         }
@@ -930,7 +1051,26 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             fade_out,
         } => fade::set_fade(draft, segment_id, fade_id, *fade_in, *fade_out),
         Request::SetCrop { segment_id, crop } => crop::set_crop(draft, segment_id, *crop),
-        Request::SetFit { segment_id, fit } => crop::set_fit(draft, segment_id, *fit),
+        Request::FitText {
+            segment_id,
+            left,
+            top,
+            width,
+            height,
+            stretch,
+            measured,
+        } => fit_text::fit_text(
+            draft,
+            segment_id,
+            [*left, *top, *width, *height],
+            *stretch,
+            measured.as_deref(),
+        ),
+        Request::SetFit {
+            segment_id,
+            fit,
+            focus,
+        } => crop::set_fit(draft, segment_id, *fit, *focus),
         Request::SetStable { segment_id, level } => stable::set_stable(draft, segment_id, *level),
         Request::SetEnhance { segment_id, level } => {
             enhance::set_enhance(draft, segment_id, *level)
@@ -1076,6 +1216,10 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             segment_id,
             opacity,
         } => text::set_text_shadow_opacity(draft, segment_id, *opacity),
+        Request::SetTextSlant {
+            segment_id,
+            degrees,
+        } => text::set_text_slant(draft, segment_id, *degrees),
         Request::SetTextCurve {
             segment_id,
             on,
@@ -1166,6 +1310,7 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             range,
             rays,
             lean,
+            even,
         } => text::set_text_glow(
             draft,
             segment_id,
@@ -1175,6 +1320,7 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             text::GlowDrawn {
                 rays: *rays,
                 lean: *lean,
+                even: *even,
             },
         ),
         Request::AddText {
@@ -1410,6 +1556,9 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             wave_length,
             wave_phase,
         } => camera::set_bend(draft, segment_id, [*bend, *wave, *wave_length, *wave_phase]),
+        Request::SetOwnCamera { segment_id, lens } => {
+            camera::set_own_camera(draft, segment_id, *lens)
+        }
         Request::SetHideBack { segment_id, hide } => {
             camera::set_hide_back(draft, segment_id, *hide)
         }
@@ -1737,6 +1886,11 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             segment_id,
             material_id,
         } => replace::replace_media(draft, segment_id, material_id),
+        Request::ReplaceMediaEverywhere {
+            segment_id,
+            material_id,
+            scope,
+        } => replace::replace_everywhere(draft, segment_id, material_id, *scope),
         Request::LinkMedia {
             material_id,
             path,
@@ -1847,12 +2001,8 @@ pub fn apply_all(
     requests: &[Request],
     linkage: &LinkageSettings,
 ) -> Result<(), EditError> {
-    let held: Vec<cutlass_model::TrackId> = draft
-        .tracks
-        .iter()
-        .filter(|track| !track.segments.is_empty())
-        .map(|track| track.id.clone())
-        .collect();
+    let mut held = BTreeSet::new();
+    note_held_lanes(draft, &mut held);
     let blended = transition::on_cuts(draft);
     for request in requests {
         let before = linkage::segments_of(draft);
@@ -1860,6 +2010,7 @@ pub fn apply_all(
         apply_request(draft, named.as_ref().unwrap_or(request))?;
         linkage::after_request(draft, &before, linkage)?;
         magnet::pack(draft, linkage)?;
+        note_held_lanes(draft, &mut held);
     }
     // A blend whose two clips no longer meet goes with the edit that
     // parted them.
@@ -2001,10 +2152,21 @@ fn check_lengths(draft: &Draft) -> Result<(), EditError> {
     Ok(())
 }
 
-/// A lane other than main that held clips before the edit and holds none
-/// after it goes, in the same step. A lane that was already empty, such as
-/// one just added, stays.
-fn drop_emptied_lanes(draft: &mut Draft, held: &[cutlass_model::TrackId]) {
+/// Add every lane that holds a clip now to `held`.
+fn note_held_lanes(draft: &Draft, held: &mut BTreeSet<cutlass_model::TrackId>) {
+    for track in &draft.tracks {
+        if !track.segments.is_empty() && !held.contains(&track.id) {
+            held.insert(track.id.clone());
+        }
+    }
+}
+
+/// A lane other than main that held clips at any point of the edit, before
+/// it or between two of its requests, and holds none after it goes, in the
+/// same step. So shapes made and grouped in one edit leave the same lanes
+/// as made in one and grouped in the next. A lane that never held a clip,
+/// such as one just added, stays.
+fn drop_emptied_lanes(draft: &mut Draft, held: &BTreeSet<cutlass_model::TrackId>) {
     draft
         .tracks
         .retain(|track| track.is_main() || !track.segments.is_empty() || !held.contains(&track.id));

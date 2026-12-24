@@ -18,10 +18,11 @@ use std::path::{Path, PathBuf};
 
 use cutlass_codec::ContainerId;
 use cutlass_engine::{DisplayQuarter, Media, ReaderFactory, decoded_picture};
-use cutlass_model::{Draft, MaterialRef, Micros, MotionBlur, SegmentId, TimeRange};
+use cutlass_model::{Draft, MaterialRef, Micros, MotionBlur, Segment, SegmentId, TimeRange};
 use cutlass_picture::{CpuBytes, Picture};
 use cutlass_store::{EnhanceKey, find_enhanced};
 
+use crate::nested::{Missing, drawn_clips, missing};
 use crate::stable::{StableError, source_times, stable_ask};
 
 /// The model enhanced copies are made with. A copy made by another is not
@@ -313,7 +314,7 @@ pub(crate) fn clip_stretch<'a>(
     root: Option<&Path>,
     segment_id: &SegmentId,
     done: &str,
-) -> Result<(PathBuf, TimeRange, f64, &'a cutlass_model::Segment), EnhanceError> {
+) -> Result<(PathBuf, TimeRange, f64, &'a Segment), EnhanceError> {
     let clip = |reason: &str| EnhanceError::Clip {
         reason: reason.into(),
     };
@@ -341,7 +342,7 @@ pub(crate) fn clip_stretch<'a>(
 
 /// The slowest `segment` plays its file anywhere along it, no slower than
 /// [`SLOWEST`]. A held frame and a map that will not read play at 1.
-fn slowest_speed(draft: &Draft, segment: &cutlass_model::Segment) -> f64 {
+fn slowest_speed(draft: &Draft, segment: &Segment) -> f64 {
     let Ok(map) = cutlass_engine::placement_of(draft, segment) else {
         return 1.0;
     };
@@ -354,6 +355,50 @@ fn slowest_speed(draft: &Draft, segment: &cutlass_model::Segment) -> f64 {
         .filter(|speed| speed.is_finite() && *speed > 0.0)
         .reduce(f64::min)
         .map_or(1.0, |speed| speed.max(SLOWEST))
+}
+
+/// The copy `segment`'s own levels ask for; `None` when none is on
+/// or it cannot have one.
+fn own_copy_ask(draft: &Draft, root: &Path, segment: &Segment) -> Option<EnhanceAsk> {
+    let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str()) else {
+        return None;
+    };
+    let level = |algorithm: Option<&cutlass_model::Algorithm>| algorithm.map_or(0, |a| a.level);
+    let blur = video.motion_blur();
+    clip_copy_ask(
+        draft,
+        Some(root),
+        &segment.id,
+        &CopyLevels {
+            level: level(video.enhance()),
+            denoise: level(video.denoise()),
+            deflicker: level(video.deflicker()),
+            interpolate: level(video.interpolate()),
+            motion_blur: blur.as_ref(),
+        },
+    )
+    .ok()
+}
+
+/// The copies the clips of `draft` and of its compound clips draw from that
+/// the project at `root` lacks. With `range` only those a frame there
+/// shows. A photo has none, and a clip whose file cannot be read is passed
+/// over.
+#[must_use]
+pub fn missing_copies(
+    draft: &Draft,
+    root: &Path,
+    range: Option<&TimeRange>,
+) -> Vec<Missing<EnhanceAsk>> {
+    missing(drawn_clips(draft, range), |draft, segment| {
+        match draft.materials.get(segment.material_id.as_str()) {
+            Some(MaterialRef::Video(video)) if video.kind != "photo" => {}
+            _ => return None,
+        }
+        let ask = own_copy_ask(draft, root, segment)?;
+        (ask.source.is_file() && find_enhanced(root, &ask.key(), &ask.range).is_none())
+            .then_some(ask)
+    })
 }
 
 /// The copy that draws `segment_id` and where in the file it starts, when
@@ -370,24 +415,7 @@ pub fn enhanced_copy(
         .iter()
         .flat_map(|track| &track.segments)
         .find(|segment| &segment.id == segment_id)?;
-    let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str()) else {
-        return None;
-    };
-    let level = |algorithm: Option<&cutlass_model::Algorithm>| algorithm.map_or(0, |a| a.level);
-    let blur = video.motion_blur();
-    let ask = clip_copy_ask(
-        draft,
-        Some(root),
-        segment_id,
-        &CopyLevels {
-            level: level(video.enhance()),
-            denoise: level(video.denoise()),
-            deflicker: level(video.deflicker()),
-            interpolate: level(video.interpolate()),
-            motion_blur: blur.as_ref(),
-        },
-    )
-    .ok()?;
+    let ask = own_copy_ask(draft, root, segment)?;
     let (path, held) = find_enhanced(root, &ask.key(), &ask.range)?;
     Some((path, held.start))
 }

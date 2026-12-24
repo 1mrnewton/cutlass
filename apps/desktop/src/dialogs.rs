@@ -24,6 +24,8 @@ pub(crate) enum Picker {
     SaveLog,
     SkillFolder,
     Lut,
+    /// A font file to add, for the selected title.
+    Font,
     Replace,
     Link,
     Cover,
@@ -78,6 +80,17 @@ impl Dialogs {
     pub(crate) fn lut(&mut self, parent: Option<&eframe::Frame>) {
         let dialog = dialog(parent).add_filter("LUT", &["cube", "CUBE"]);
         self.start(Picker::Lut, async move {
+            dialog
+                .pick_file()
+                .await
+                .map(|file| file.path().to_path_buf())
+        });
+    }
+
+    pub(crate) fn font(&mut self, parent: Option<&eframe::Frame>) {
+        let dialog =
+            dialog(parent).add_filter("Fonts", &["ttf", "otf", "ttc", "TTF", "OTF", "TTC"]);
+        self.start(Picker::Font, async move {
             dialog
                 .pick_file()
                 .await

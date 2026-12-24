@@ -156,6 +156,51 @@ pub fn set_move_blur(
     Ok(())
 }
 
+/// Round `segment_id`'s corners and draw a border inside its edge, each
+/// part left out staying as it is. Only a clip with a picture of its own
+/// box takes one: a video, a photo or a compound clip that has its frame.
+pub fn set_clip_edge(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    corners: Option<f64>,
+    border_width: Option<f64>,
+    border_color: Option<&str>,
+) -> Result<(), EditError> {
+    use cutlass_model::{ClipEdgeKey, MaterialRef, TrackType};
+    let nothing = corners.is_none() && border_width.is_none() && border_color.is_none();
+    if nothing
+        || corners.is_some_and(|value| !ClipEdgeKey::Corners.takes(value))
+        || border_width.is_some_and(|value| !ClipEdgeKey::BorderWidth.takes(value))
+        || border_color.is_some_and(|hex| cutlass_model::edge_color(hex).is_none())
+    {
+        return Err(EditError::ClipEdge);
+    }
+    let (track_index, segment_index) = locate(draft, segment_id)?;
+    let track = &draft.tracks[track_index];
+    ensure_unlocked(track.attribute)?;
+    let segment = &track.segments[segment_index];
+    let boxed = matches!(
+        draft.materials.get(segment.material_id.as_str()),
+        Some(MaterialRef::Video(_) | MaterialRef::Draft(_))
+    );
+    if track.kind == TrackType::Audio || !boxed || segment.frameless {
+        return Err(EditError::ClipEdgeTarget);
+    }
+    let segment = &mut draft.tracks[track_index].segments[segment_index];
+    let mut edge = segment.edge.take().unwrap_or_default();
+    if let Some(corners) = corners {
+        edge.corners = corners;
+    }
+    if let Some(width) = border_width {
+        edge.border_width = width;
+    }
+    if let Some(hex) = border_color {
+        edge.border_color = hex.to_ascii_lowercase();
+    }
+    segment.edge = (edge != cutlass_model::ClipEdge::default()).then_some(edge);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use cutlass_model::{Draft, Segment, TimeRange, TrackAttribute, TrackId};
@@ -427,6 +472,55 @@ mod tests {
             .unwrap_err();
         assert_eq!(error, EditError::LockedTrack);
         assert_eq!(session.draft(), &locked);
+    }
+
+    #[test]
+    fn a_clips_edge_is_set_a_part_at_a_time_and_goes_when_it_is_nothing() {
+        let mut draft = Draft::empty("D");
+        draft
+            .materials
+            .videos
+            .push(cutlass_model::MaterialVideo::new("v"));
+        draft.tracks[0]
+            .segments
+            .push(Segment::new("a", "v", TimeRange::new(0, 1_000_000)));
+        draft.tracks[0].segments.push(Segment::new(
+            "b",
+            "gone",
+            TimeRange::new(1_000_000, 1_000_000),
+        ));
+        let mut session = Session::open(draft);
+        let mut set = |json: serde_json::Value| {
+            let request: Request = serde_json::from_value(json).unwrap();
+            let applied = session.apply(session.revision(), &[request]);
+            applied.map(|_| session.draft().tracks[0].segments[0].edge.clone())
+        };
+        let op = "set_clip_edge";
+        let edge = set(serde_json::json!({"op": op, "segment_id": "a", "corners": 40.0}))
+            .unwrap()
+            .unwrap();
+        assert_eq!((edge.corners, edge.border_width), (40.0, 0.0));
+        let edge = set(serde_json::json!({
+            "op": op, "segment_id": "a", "border_width": 8.0, "border_color": "#FF0000"
+        }))
+        .unwrap()
+        .unwrap();
+        assert_eq!((edge.corners, edge.border_width), (40.0, 8.0));
+        assert_eq!(edge.border_color, "#ff0000");
+        for bad in [
+            serde_json::json!({"op": op, "segment_id": "a"}),
+            serde_json::json!({"op": op, "segment_id": "a", "corners": -1.0}),
+            serde_json::json!({"op": op, "segment_id": "a", "border_width": 257.0}),
+            serde_json::json!({"op": op, "segment_id": "a", "border_color": "red"}),
+            serde_json::json!({"op": op, "segment_id": "b", "corners": 1.0}),
+        ] {
+            assert!(set(bad.clone()).is_err(), "{bad}");
+        }
+        let none = set(serde_json::json!({
+            "op": op, "segment_id": "a", "corners": 0.0, "border_width": 0.0,
+            "border_color": "#ffffff"
+        }));
+        assert_eq!(none.unwrap(), None);
     }
 
     #[test]

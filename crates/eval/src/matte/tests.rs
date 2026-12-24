@@ -11,6 +11,7 @@ use cutlass_still::{StillDemux, StillProbe, still_limits};
 use cutlass_store::matte_file;
 
 use super::*;
+use crate::nested::grouped;
 use crate::{OpenClips, Snapshot, frame_in};
 
 struct Temp(PathBuf);
@@ -761,4 +762,65 @@ fn a_person_finder_matte_cuts_ahead_of_an_old_portrait_one() {
         ..ask
     };
     assert!(made_matte(&temp.0, &custom).is_none());
+}
+
+#[test]
+fn a_matte_missing_inside_groups_is_found_and_once_made_cuts_the_clip_there() {
+    let (temp, inner) = project(Some(&Matting::auto()));
+    let root = temp.0.as_path();
+    let ask = matte_ask(&inner, Some(root), &"v".into()).unwrap();
+    let draft = grouped(grouped(inner.clone(), "one"), "two");
+    let missing = missing_mattes(&draft, root, None);
+    assert_eq!(
+        missing,
+        vec![MissingMatte {
+            segment_id: "v".into(),
+            ask,
+            body: false,
+        }]
+    );
+    // Only what a frame in the range shows is wanted there.
+    assert_eq!(
+        missing_mattes(&draft, root, Some(&TimeRange::new(2_000_000, 1))),
+        missing
+    );
+    let before = TimeRange::new(0, 1_000_000);
+    assert!(missing_mattes(&draft, root, Some(&before)).is_empty());
+    let mut hidden = draft.clone();
+    hidden.tracks[0].segments[0].visible = false;
+    let whole = TimeRange::new(0, 5_000_000);
+    assert!(missing_mattes(&hidden, root, Some(&whole)).is_empty());
+    // A compound played twice still lacks one matte.
+    let mut twice = draft.clone();
+    let mut again = twice.tracks[0].segments[0].clone();
+    again.id = "again".into();
+    again.target = TimeRange::new(3_000_000, 1_000_000);
+    twice.tracks[0].segments.push(again);
+    assert_eq!(missing_mattes(&twice, root, None).len(), 1);
+
+    let uncut = draw(&draft, root, 2_500_000);
+    assert_eq!(alpha_at(&uncut, 1, 8), 255);
+    keep_matte(&temp, &inner);
+    assert!(missing_mattes(&draft, root, None).is_empty());
+    let cut = draw(&draft, root, 2_500_000);
+    assert_eq!((alpha_at(&cut, 1, 8), alpha_at(&cut, 14, 8)), (0, 255));
+}
+
+#[test]
+fn a_body_effect_in_a_group_lacks_its_subject_until_it_is_made() {
+    let (temp, plain) = project(None);
+    let root = temp.0.as_path();
+    assert!(missing_mattes(&grouped(plain.clone(), "one"), root, None).is_empty());
+    let lit = bound(plain, "recipe/neon-outline");
+    let draft = grouped(lit.clone(), "one");
+    let missing = missing_mattes(&draft, root, None);
+    assert_eq!(missing.len(), 1);
+    assert!(missing[0].body);
+    let file = matte_file(root, &missing[0].ask.key(), &missing[0].ask.range).unwrap();
+    fs::write(&file, grey_png(8, 8, &[255; 64])).unwrap();
+    assert!(missing_mattes(&draft, root, None).is_empty());
+    // A clip whose file is gone has no matte to make.
+    fs::remove_file(&file).unwrap();
+    fs::remove_file(root.join("walk.png")).unwrap();
+    assert!(missing_mattes(&draft, root, None).is_empty());
 }

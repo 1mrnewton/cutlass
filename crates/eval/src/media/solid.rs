@@ -115,7 +115,7 @@ pub(crate) fn facets(
     let Some(card) = Card::of(transform, depth, picture, canvas) else {
         return Some(Vec::new());
     };
-    let camera = depth.camera;
+    let camera = card.camera;
     let (pw, ph) = (f64::from(picture.0), f64::from(picture.1));
     let width = card.ku.abs() * pw;
     let middle = card.ku * pw / 2.0 + card.cu;

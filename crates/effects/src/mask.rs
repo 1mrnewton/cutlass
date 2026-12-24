@@ -8,6 +8,13 @@
 //! of the clip's size, `rotation` in degrees, `feather` from 0 to 1,
 //! `round` (a rectangle's corners) from 0 to 1, and `invert`.
 //!
+//! The shape itself is worked out on the clip's real shape ([`clip_halves`]), so
+//! a mask at 45 degrees leans 45 degrees and a round corner is round on a
+//! tall clip as on a square one. Masks made before that was so were worked
+//! out as if every clip were square: their records have no `true_shape`,
+//! and they keep that arithmetic, so a saved project looks as it did
+//! ([`Mask::true_shape`]).
+//!
 //! A `color_mask` record has the same fields but cuts nothing: it limits
 //! where the clip's colour work (adjust, curves, wheels, HSL, LUT) shows,
 //! and on an adjustment layer where on the canvas the layer acts.
@@ -28,10 +35,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 mod art;
+mod aspect;
 mod stack;
 
 pub use art::{BrushStroke, MAX_ART_POINTS, MAX_MASK_TEXT, MAX_STROKES, MaskArt, art_fits};
 
+pub use aspect::clip_aspect;
 pub use stack::{
     ArtPicture, CanvasMasks, DrawnMask, MAX_STACK, STACK_FLOATS, STACK_WGSL, drawn_coverage,
 };
@@ -200,6 +209,29 @@ pub struct Mask {
     /// covers when it adds, and all but that when it takes away.
     #[serde(default)]
     pub mode: MaskMode,
+    /// Whether it is turned, rounded and softened on the clip's real shape.
+    /// `false` is a mask made before masks were: it is worked out as if the
+    /// clip were square and stretched with it, so a turned one leans past
+    /// its angle on a clip that is not. A record that does not say is one
+    /// of those; a request that does not is for a new mask.
+    #[serde(default = "yes")]
+    pub true_shape: bool,
+}
+
+const fn yes() -> bool {
+    true
+}
+
+/// Half a clip's width and height, its shorter half 1, from its `aspect`,
+/// width over height: the units a [`Mask::true_shape`] mask is worked out
+/// in. An aspect that is not one is a square's.
+#[must_use]
+pub fn clip_halves(aspect: f32) -> (f32, f32) {
+    if aspect.is_finite() && aspect > 0.0 {
+        (aspect.max(1.0), aspect.recip().max(1.0))
+    } else {
+        (1.0, 1.0)
+    }
 }
 
 impl Mask {
@@ -224,7 +256,28 @@ impl Mask {
             round: 0.0,
             invert: false,
             mode: MaskMode::Add,
+            true_shape: true,
         }
+    }
+
+    /// The [`clip_halves`] this mask is worked out in on a clip of `aspect`:
+    /// a square's for one made before masks kept their shape.
+    #[must_use]
+    pub fn halves(&self, aspect: f32) -> (f32, f32) {
+        clip_halves(if self.true_shape { aspect } else { 1.0 })
+    }
+
+    /// Clip point `(u, v)` in the mask's own turned frame, in
+    /// [`clip_halves`],
+    /// and half its box there.
+    fn own_point(&self, u: f32, v: f32, aspect: f32) -> ([f32; 2], [f32; 2]) {
+        let (across, up) = self.halves(aspect);
+        let (sin, cos) = self.rotation.to_radians().sin_cos();
+        let (du, dv) = ((u - self.x) * across, (v - self.y) * up);
+        (
+            [cos * du + sin * dv, -sin * du + cos * dv],
+            [self.width.max(1e-4) * across, self.height.max(1e-4) * up],
+        )
     }
 
     /// Every number finite and in its range.
@@ -250,22 +303,27 @@ impl Mask {
     }
 
     /// How much of the clip the mask keeps at clip point `u`, `v` (-1 to 1
-    /// across the clip, y up), from 0 to 1.
+    /// across the clip, y up), from 0 to 1, on a clip `aspect` times as
+    /// wide as it is tall.
     #[must_use]
-    pub fn coverage(&self, u: f32, v: f32) -> f32 {
-        let (sin, cos) = self.rotation.to_radians().sin_cos();
-        let (du, dv) = (u - self.x, v - self.y);
-        // Into the mask's own turned frame.
-        let (a, b) = (cos * du + sin * dv, -sin * du + cos * dv);
+    pub fn coverage(&self, u: f32, v: f32, aspect: f32) -> f32 {
+        let ([a, b], [half_w, half_h]) = self.own_point(u, v, aspect);
         let soft = self.feather.max(0.0) * 0.5 + 1e-4;
-        let half_w = self.width.max(1e-4);
-        let half_h = self.height.max(1e-4);
         let keep = match self.shape {
             MaskShape::Linear => smoothstep(soft, -soft, b),
             MaskShape::Mirror => smoothstep(half_h + soft, half_h - soft, b.abs()),
             MaskShape::Circle => {
                 let r = ((a / half_w).powi(2) + (b / half_h).powi(2)).sqrt();
-                edge(r, soft / half_w.min(half_h))
+                // Along each spoke the edge is as soft as the feather says in
+                // the clip, not as the oval is long.
+                let spoke = if self.true_shape {
+                    let slope =
+                        ((a / half_w.powi(2)).powi(2) + (b / half_h.powi(2)).powi(2)).sqrt();
+                    (slope / r.max(1e-6)).max(1.0 / half_w.max(half_h))
+                } else {
+                    1.0 / half_w.min(half_h)
+                };
+                edge(r, soft * spoke)
             }
             MaskShape::Rectangle => {
                 let corner = self.round.clamp(0.0, 1.0) * half_w.min(half_h);
@@ -365,6 +423,9 @@ impl Mask {
         }
         fields.insert("invert".to_owned(), json!(self.invert));
         fields.insert("mode".to_owned(), json!(self.mode.key()));
+        if self.true_shape {
+            fields.insert("true_shape".to_owned(), json!(true));
+        }
         fields
     }
 
@@ -398,33 +459,39 @@ impl Mask {
                 None | Some(Value::Null) => MaskMode::Add,
                 Some(mode) => MaskMode::from_key(mode.as_str()?)?,
             },
+            true_shape: fields
+                .get("true_shape")
+                .and_then(Value::as_bool)
+                .unwrap_or_default(),
         };
         mask.is_valid().then_some(mask)
     }
 
-    /// Multiply premultiplied RGBA by the mask. `to_clip` turns a canvas
-    /// pixel centre into the clip point it shows.
+    /// Multiply premultiplied RGBA by the mask on a clip of `aspect`.
+    /// `to_clip` turns a canvas pixel centre into the clip point it shows.
     pub fn apply(
         &self,
+        aspect: f32,
         rgba: &mut [u8],
         width: u32,
         to_clip: impl Fn(f32, f32) -> Option<(f32, f32)>,
     ) {
-        apply_masks(std::slice::from_ref(self), rgba, width, to_clip);
+        apply_masks(std::slice::from_ref(self), aspect, rgba, width, to_clip);
     }
 }
 
-/// How much of the clip `masks` keep at clip point `u`, `v`, joined in
-/// order by their modes; everything when there are none.
+/// How much of a clip of `aspect` `masks` keep at clip point `u`, `v`,
+/// joined in order by their modes; everything when there are none.
 #[must_use]
-pub fn stack_coverage(masks: &[Mask], u: f32, v: f32) -> f32 {
+pub fn stack_coverage(masks: &[Mask], u: f32, v: f32, aspect: f32) -> f32 {
     let Some(first) = masks.first() else {
         return 1.0;
     };
     masks
         .iter()
         .fold(first.mode.start(), |kept, mask| {
-            mask.mode.combine(kept, mask.coverage(u, v).clamp(0.0, 1.0))
+            mask.mode
+                .combine(kept, mask.coverage(u, v, aspect).clamp(0.0, 1.0))
         })
         .clamp(0.0, 1.0)
 }
@@ -432,22 +499,28 @@ pub fn stack_coverage(masks: &[Mask], u: f32, v: f32) -> f32 {
 /// Multiply premultiplied RGBA by what `masks` keep, as [`Mask::apply`].
 pub fn apply_masks(
     masks: &[Mask],
+    aspect: f32,
     rgba: &mut [u8],
     width: u32,
     to_clip: impl Fn(f32, f32) -> Option<(f32, f32)>,
 ) {
-    apply_cover(rgba, width, to_clip, |u, v| stack_coverage(masks, u, v));
+    apply_cover(rgba, width, to_clip, |u, v| {
+        stack_coverage(masks, u, v, aspect)
+    });
 }
 
 /// Multiply premultiplied RGBA by what `masks`, shapes and drawn pictures,
 /// keep, as [`apply_masks`].
 pub fn apply_drawn(
     masks: &[DrawnMask],
+    aspect: f32,
     rgba: &mut [u8],
     width: u32,
     to_clip: impl Fn(f32, f32) -> Option<(f32, f32)>,
 ) {
-    apply_cover(rgba, width, to_clip, |u, v| drawn_coverage(masks, u, v));
+    apply_cover(rgba, width, to_clip, |u, v| {
+        drawn_coverage(masks, u, v, aspect)
+    });
 }
 
 fn apply_cover(
@@ -483,12 +556,20 @@ impl Mask {
     /// mixed across the feather. Both are premultiplied RGBA of one size.
     pub fn limit(
         &self,
+        aspect: f32,
         before: &[u8],
         after: &mut [u8],
         width: u32,
         to_clip: impl Fn(f32, f32) -> Option<(f32, f32)>,
     ) {
-        limit_masks(std::slice::from_ref(self), before, after, width, to_clip);
+        limit_masks(
+            std::slice::from_ref(self),
+            aspect,
+            before,
+            after,
+            width,
+            to_clip,
+        );
     }
 }
 
@@ -496,13 +577,14 @@ impl Mask {
 /// [`Mask::limit`].
 pub fn limit_masks(
     masks: &[Mask],
+    aspect: f32,
     before: &[u8],
     after: &mut [u8],
     width: u32,
     to_clip: impl Fn(f32, f32) -> Option<(f32, f32)>,
 ) {
     limit_cover(before, after, width, to_clip, |u, v| {
-        stack_coverage(masks, u, v)
+        stack_coverage(masks, u, v, aspect)
     });
 }
 
@@ -510,13 +592,14 @@ pub fn limit_masks(
 /// `before` where they do not, as [`limit_masks`].
 pub fn limit_drawn(
     masks: &[DrawnMask],
+    aspect: f32,
     before: &[u8],
     after: &mut [u8],
     width: u32,
     to_clip: impl Fn(f32, f32) -> Option<(f32, f32)>,
 ) {
     limit_cover(before, after, width, to_clip, |u, v| {
-        drawn_coverage(masks, u, v)
+        drawn_coverage(masks, u, v, aspect)
     });
 }
 
@@ -736,6 +819,8 @@ pub fn scaled_frame(frame: MaskFrame, sx: f32, sy: f32) -> MaskFrame {
 pub struct CanvasMask {
     pub mask: Mask,
     pub frame: MaskFrame,
+    /// The layer's own shape, width over height.
+    pub aspect: f32,
 }
 
 impl CanvasMask {
@@ -744,7 +829,9 @@ impl CanvasMask {
     /// nothing.
     #[must_use]
     pub fn coverage_at(&self, x: f32, y: f32) -> f32 {
-        frame_point(self.frame, x, y).map_or(0.0, |(u, v)| self.mask.coverage(u, v).clamp(0.0, 1.0))
+        frame_point(self.frame, x, y).map_or(0.0, |(u, v)| {
+            self.mask.coverage(u, v, self.aspect).clamp(0.0, 1.0)
+        })
     }
 
     /// The [`CANVAS_MASK_FLOATS`] numbers [`MASK_WGSL`]'s `CanvasMask`
@@ -775,7 +862,7 @@ impl CanvasMask {
             m.rotation,
             m.feather,
             m.round,
-            0.0,
+            if m.true_shape { self.aspect } else { 0.0 },
             g,
             h,
             i,
@@ -838,17 +925,17 @@ mod tests {
         for shape in MaskShape::ALL {
             let mask = Mask::new(shape);
             let middle = if shape == MaskShape::Linear {
-                mask.coverage(0.0, -0.5)
+                mask.coverage(0.0, -0.5, 1.0)
             } else {
-                mask.coverage(0.0, 0.0)
+                mask.coverage(0.0, 0.0, 1.0)
             };
             assert!(middle > 0.99, "{shape:?} {middle}");
-            assert!(mask.coverage(0.95, 0.95) < 0.01, "{shape:?}");
+            assert!(mask.coverage(0.95, 0.95, 1.0) < 0.01, "{shape:?}");
             let inverted = Mask {
                 invert: true,
                 ..mask
             };
-            assert!(inverted.coverage(0.95, 0.95) > 0.99, "{shape:?}");
+            assert!(inverted.coverage(0.95, 0.95, 1.0) > 0.99, "{shape:?}");
         }
     }
 
@@ -860,29 +947,29 @@ mod tests {
             height: 0.2,
             ..Mask::new(MaskShape::Circle)
         };
-        assert!(circle.coverage(0.5, 0.0) > 0.99);
-        assert!(circle.coverage(0.0, 0.0) < 0.01);
+        assert!(circle.coverage(0.5, 0.0, 1.0) > 0.99);
+        assert!(circle.coverage(0.0, 0.0, 1.0) < 0.01);
         let line = Mask {
             rotation: 90.0,
             ..Mask::new(MaskShape::Linear)
         };
         // Turned a quarter, the line keeps the right side.
         assert!(
-            line.coverage(0.5, 0.0) > 0.99,
+            line.coverage(0.5, 0.0, 1.0) > 0.99,
             "{}",
-            line.coverage(0.5, 0.0)
+            line.coverage(0.5, 0.0, 1.0)
         );
-        assert!(line.coverage(-0.5, 0.0) < 0.01);
+        assert!(line.coverage(-0.5, 0.0, 1.0) < 0.01);
         let soft = Mask {
             feather: 1.0,
             ..Mask::new(MaskShape::Rectangle)
         };
-        let half = soft.coverage(0.5, 0.0);
+        let half = soft.coverage(0.5, 0.0, 1.0);
         assert!(half > 0.3 && half < 0.7, "{half}");
         let star = Mask::new(MaskShape::Star);
-        assert!(star.coverage(0.0, 0.45) > 0.99, "a point is kept");
+        assert!(star.coverage(0.0, 0.45, 1.0) > 0.99, "a point is kept");
         assert!(
-            star.coverage(0.0, -0.45) < 0.01,
+            star.coverage(0.0, -0.45, 1.0) < 0.01,
             "between two points is not"
         );
     }
@@ -891,7 +978,7 @@ mod tests {
     fn apply_multiplies_and_the_draft_round_trips() {
         let mask = Mask::new(MaskShape::Rectangle);
         let mut rgba = [200, 100, 50, 255].repeat(4);
-        mask.apply(&mut rgba, 2, |x, _| {
+        mask.apply(1.0, &mut rgba, 2, |x, _| {
             Some((if x < 1.0 { 0.0 } else { 0.9 }, 0.0))
         });
         assert_eq!(&rgba[..4], &[200, 100, 50, 255]);
@@ -929,7 +1016,7 @@ mod tests {
         let mask = Mask::new(MaskShape::Rectangle);
         let before = [100, 100, 100, 255].repeat(2);
         let mut after = [200, 50, 0, 255].repeat(2);
-        mask.limit(&before, &mut after, 2, |x, _| {
+        mask.limit(1.0, &before, &mut after, 2, |x, _| {
             Some((if x < 1.0 { 0.0 } else { 0.9 }, 0.0))
         });
         assert_eq!(&after[..4], &[200, 50, 0, 255]);
@@ -951,7 +1038,7 @@ mod tests {
             height: 0.3,
             ..Mask::new(MaskShape::Rectangle)
         };
-        let at = |masks: &[Mask], u: f32| stack_coverage(masks, u, 0.0);
+        let at = |masks: &[Mask], u: f32| stack_coverage(masks, u, 0.0, 1.0);
         // None keeps all; one that adds keeps itself.
         assert_eq!(at(&[], 0.9), 1.0);
         assert!(at(&[left], -0.5) > 0.99 && at(&[left], 0.5) < 0.01);
@@ -1000,7 +1087,7 @@ mod tests {
         assert!(at(&alone, -0.5) < 0.01 && at(&alone, 0.5) > 0.99);
         // Through the picture, as one mask did.
         let mut rgba = [200, 100, 50, 255].repeat(3);
-        apply_masks(&added, &mut rgba, 3, |x, _| {
+        apply_masks(&added, 1.0, &mut rgba, 3, |x, _| {
             Some(([-0.5, 0.0, 0.5][x as usize], 0.0))
         });
         assert_eq!(
@@ -1068,5 +1155,151 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(read.mode, MaskMode::Add);
+    }
+
+    /// A mask of `shape` measured the old way: the arithmetic every mask
+    /// had before [`Mask::true_shape`], kept here to hold it still.
+    fn old_way(m: &Mask, u: f32, v: f32) -> f32 {
+        let (sin, cos) = m.rotation.to_radians().sin_cos();
+        let (du, dv) = (u - m.x, v - m.y);
+        let (a, b) = (cos * du + sin * dv, -sin * du + cos * dv);
+        let soft = m.feather * 0.5 + 1e-4;
+        match m.shape {
+            MaskShape::Linear => super::smoothstep(soft, -soft, b),
+            MaskShape::Mirror => super::smoothstep(m.height + soft, m.height - soft, b.abs()),
+            MaskShape::Circle => super::edge(
+                ((a / m.width).powi(2) + (b / m.height).powi(2)).sqrt(),
+                soft / m.width.min(m.height),
+            ),
+            _ => {
+                let corner = m.round * m.width.min(m.height);
+                let (qx, qy) = (a.abs() - (m.width - corner), b.abs() - (m.height - corner));
+                let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+                super::smoothstep(soft, -soft, outside + qx.max(qy).min(0.0) - corner)
+            }
+        }
+    }
+
+    #[test]
+    fn a_mask_made_before_true_shapes_is_worked_out_as_it_was() {
+        for shape in [
+            MaskShape::Linear,
+            MaskShape::Mirror,
+            MaskShape::Circle,
+            MaskShape::Rectangle,
+        ] {
+            let mut stored = Mask {
+                x: 0.1,
+                width: 0.6,
+                height: 0.3,
+                rotation: 33.0,
+                feather: 0.2,
+                round: 0.4,
+                ..Mask::new(shape)
+            }
+            .to_fields();
+            stored.remove("true_shape");
+            let old = Mask::from_fields(&stored).unwrap();
+            assert!(!old.true_shape);
+            // Read and written back, it does not become a new one.
+            assert_eq!(old.to_fields(), stored);
+            for step in 0..400_u16 {
+                let (u, v) = (
+                    f32::from(step % 20) / 10.0 - 0.95,
+                    f32::from(step / 20) / 10.0 - 0.95,
+                );
+                assert_eq!(
+                    old.coverage(u, v, 9.0 / 16.0),
+                    old_way(&old, u, v),
+                    "{shape:?}"
+                );
+            }
+        }
+    }
+
+    /// Where on a clip `w` by `h` pixels `mask` keeps pixel `(x, y)` from
+    /// its middle, y up.
+    fn at_pixel(mask: &Mask, (w, h): (f32, f32), x: f32, y: f32) -> f32 {
+        mask.coverage(x / w * 2.0, y / h * 2.0, w / h)
+    }
+
+    #[test]
+    fn a_turned_mask_leans_its_own_angle_on_a_clip_of_any_shape() {
+        for size in [(1080.0, 1920.0), (1920.0, 1080.0), (1000.0, 1000.0)] {
+            let line = Mask {
+                rotation: 45.0,
+                ..Mask::new(MaskShape::Linear)
+            };
+            // Its edge runs along y = x: either side of it, kept or not.
+            for along in [-400.0, -100.0, 0.0, 100.0, 400.0] {
+                assert!(at_pixel(&line, size, along + 3.0, along - 3.0) > 0.99);
+                assert!(at_pixel(&line, size, along - 3.0, along + 3.0) < 0.01);
+            }
+            // A quarter turn swaps a rectangle's sides, pixels for pixels.
+            let card = Mask {
+                width: 0.4,
+                height: 0.2,
+                ..Mask::new(MaskShape::Rectangle)
+            };
+            let turned = Mask {
+                rotation: 90.0,
+                ..card
+            };
+            let (half_w, half_h) = (0.2 * size.0, 0.1 * size.1);
+            assert!(at_pixel(&card, size, half_w - 3.0, 0.0) > 0.99);
+            assert!(at_pixel(&turned, size, 0.0, half_w - 3.0) > 0.99);
+            assert!(at_pixel(&turned, size, 0.0, half_w + 3.0) < 0.01);
+            assert!(at_pixel(&turned, size, half_h + 3.0, 0.0) < 0.01);
+        }
+    }
+
+    #[test]
+    fn a_round_corner_and_a_feather_are_as_wide_as_they_are_high() {
+        let size = (1080.0, 1920.0);
+        let card = Mask {
+            width: 0.8,
+            height: 0.8,
+            round: 0.4,
+            ..Mask::new(MaskShape::Rectangle)
+        };
+        // The corner's middle is 0.4 of the shorter half side in from both.
+        let (half_w, half_h, corner) = (432.0, 768.0, 0.4 * 432.0);
+        let (cx, cy) = (half_w - corner, half_h - corner);
+        for degrees in [1.0_f32, 20.0, 45.0, 70.0, 89.0] {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            let at = |r: f32| at_pixel(&card, size, cx + r * cos, cy + r * sin);
+            assert!(at(corner - 2.0) > 0.99, "{degrees}");
+            assert!(at(corner + 2.0) < 0.01, "{degrees}");
+        }
+        // Softened, it fades over as many pixels at its side as at its top.
+        let soft = Mask {
+            feather: 0.2,
+            round: 0.0,
+            ..card
+        };
+        for out in [-50.0, -20.0, 0.0, 20.0, 50.0] {
+            let side = at_pixel(&soft, size, half_w + out, 0.0);
+            let top = at_pixel(&soft, size, 0.0, half_h + out);
+            assert!((side - top).abs() < 1e-3, "{out}: {side} {top}");
+            let oval = Mask {
+                shape: MaskShape::Circle,
+                ..soft
+            };
+            let side = at_pixel(&oval, size, half_w + out, 0.0);
+            let top = at_pixel(&oval, size, 0.0, half_h + out);
+            assert!((side - top).abs() < 1e-3, "oval {out}: {side} {top}");
+        }
+    }
+
+    #[test]
+    fn a_request_that_does_not_say_makes_a_true_mask() {
+        let mask: Mask = serde_json::from_value(json!({
+            "shape": "circle", "x": 0.0, "y": 0.0, "width": 0.5, "height": 0.5,
+            "rotation": 0.0, "feather": 0.0, "round": 0.0, "invert": false
+        }))
+        .unwrap();
+        assert!(mask.true_shape);
+        assert_eq!(mask.to_fields()["true_shape"], json!(true));
+        assert_eq!(Mask::from_fields(&mask.to_fields()), Some(mask));
     }
 }

@@ -41,6 +41,8 @@ pub struct SavedLook {
     pub glow: Option<SavedGlow>,
     /// Whether the lines bend, and by how many degrees of arc.
     pub curve: Option<(bool, f64)>,
+    /// How far the letters lean, in degrees right of upright.
+    pub slant: Option<f64>,
 }
 
 /// How a saved look lays its box out: one for each line or one for all,
@@ -54,7 +56,8 @@ pub struct SavedBox {
 }
 
 /// A saved look's glow: its color, empty when off, intensity and range,
-/// and its rays and their lean right and up in degrees.
+/// its rays and their lean right and up in degrees, and whether it is
+/// even round thin letters.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SavedGlow {
     pub color: String,
@@ -62,6 +65,7 @@ pub struct SavedGlow {
     pub range: f64,
     pub rays: bool,
     pub lean: [f64; 2],
+    pub even: bool,
 }
 
 /// The look of text clip `segment`, named `name`; `None` when it is not
@@ -107,8 +111,10 @@ pub fn saved_look(draft: &Draft, segment: &Segment, name: &str) -> Option<SavedL
             range: look.glow_range,
             rays: look.glow_rays,
             lean: [look.glow_lean_x, look.glow_lean_y],
+            even: look.glow_even,
         }),
         curve: Some((look.curve_on, look.curve)),
+        slant: Some(look.slant),
     })
 }
 
@@ -205,6 +211,12 @@ pub fn look_requests(
             offset_y: layout.offset[1],
         });
     }
+    if let Some(degrees) = look.slant {
+        requests.push(Request::SetTextSlant {
+            segment_id: id(),
+            degrees,
+        });
+    }
     if let Some((on, degrees)) = look.curve {
         requests.push(Request::SetTextCurve {
             segment_id: id(),
@@ -233,6 +245,7 @@ pub fn look_glow_request(
         range: glow.range,
         rays: Some(glow.rays),
         lean: Some(glow.lean),
+        even: Some(glow.even),
     })
 }
 
@@ -293,8 +306,10 @@ fn write_look(look: &SavedLook) -> Value {
             "range": glow.range,
             "rays": glow.rays,
             "lean": glow.lean,
+            "even": glow.even,
         })),
         "curve": look.curve.map(|(on, degrees)| json!({ "on": on, "degrees": degrees })),
+        "slant": look.slant,
     })
 }
 
@@ -359,8 +374,10 @@ fn read_look(look: &Map<String, Value>) -> Option<SavedLook> {
                 range: number("range")?,
                 rays: part.get("rays").and_then(Value::as_bool).unwrap_or(false),
                 lean: pair(part, "lean").unwrap_or([0.0, 0.0]),
+                even: part.get("even").and_then(Value::as_bool).unwrap_or(false),
             })
         }),
+        slant: number("slant"),
         curve: part("curve").and_then(|part| {
             Some((
                 part.get("on").and_then(Value::as_bool).unwrap_or(false),
@@ -490,8 +507,10 @@ mod tests {
                 range: 0.2,
                 rays: true,
                 lean: [-1.0, 3.0],
+                even: true,
             }),
             curve: Some((true, 72.0)),
+            slant: Some(-15.0),
         }
     }
 
@@ -544,6 +563,7 @@ mod tests {
             "SetTextShadowOpacity",
             "SetTextBackgroundBox",
             "SetTextCurve",
+            "SetTextSlant",
         ] {
             assert!(has(&requests, name), "{name}");
         }
@@ -561,6 +581,7 @@ mod tests {
             background_box: None,
             glow: None,
             curve: None,
+            slant: None,
             ..look()
         };
         let requests = super::look_requests(&id, &old, "A.ttf", 1080.0);
@@ -568,6 +589,7 @@ mod tests {
             "SetTextShadowOpacity",
             "SetTextBackgroundBox",
             "SetTextCurve",
+            "SetTextSlant",
         ] {
             assert!(!has(&requests, name), "{name}");
         }

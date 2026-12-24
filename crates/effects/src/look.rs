@@ -290,7 +290,7 @@ fn channel_index(channel: crate::grade::CurveChannel) -> usize {
 }
 
 /// The filter files, in shelf order: by category, then as listed.
-const BUNDLED_FILES: [&str; 200] = [
+const BUNDLED_FILES: [&str; 201] = [
     include_str!("../filters/golden.json"),
     include_str!("../filters/rose.json"),
     include_str!("../filters/natural.json"),
@@ -486,6 +486,7 @@ const BUNDLED_FILES: [&str; 200] = [
     include_str!("../filters/red-splash.json"),
     include_str!("../filters/blue-splash.json"),
     include_str!("../filters/green-splash.json"),
+    include_str!("../filters/orange-splash.json"),
     include_str!("../filters/toxic.json"),
     include_str!("../filters/synthwave.json"),
     include_str!("../filters/pop-art.json"),
@@ -698,6 +699,29 @@ mod tests {
                 looks()[index].id
             );
         }
+    }
+
+    #[test]
+    fn orange_splash_keeps_orange_and_greys_the_rest() {
+        let look = bundled_look("look/orange-splash").unwrap();
+        // How far apart a swatch's channels are, before and after.
+        let spread = |rgb: [u8; 3]| {
+            let mut swatch = [rgb[0], rgb[1], rgb[2], 255].repeat(16);
+            super::Colour {
+                look: look.grade_at(1.0),
+                adjust: look.at(1.0),
+                ..super::Colour::default()
+            }
+            .apply(&mut swatch, 4, 4, 7);
+            let (low, high) = (swatch[..3].iter().min(), swatch[..3].iter().max());
+            i32::from(*high.unwrap()) - i32::from(*low.unwrap())
+        };
+        assert!(spread([230, 120, 30]) > 180);
+        for other in [[40, 90, 220], [40, 190, 60], [200, 40, 200], [40, 190, 190]] {
+            assert!(spread(other) < 12, "{other:?}: {}", spread(other));
+        }
+        let yellow = spread([230, 220, 40]);
+        assert!((15..110).contains(&yellow), "{yellow}");
     }
 
     #[test]

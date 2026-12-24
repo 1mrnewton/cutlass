@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 7,
   "id": "burn-out",
   "name": "Burn Out",
   "category": "Reveal",
@@ -14,6 +14,15 @@
       "max": 3,
       "unit": "times",
       "speed": true
+    },
+    {
+      "id": "reverse",
+      "name": "Reverse",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "unit": "switch",
+      "reverse": true
     }
   ],
   "passes": [

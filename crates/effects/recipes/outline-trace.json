@@ -1,0 +1,24 @@
+{
+  "version": 7,
+  "id": "outline-trace",
+  "name": "Outline Trace",
+  "category": "Body",
+  "preview": "dancer",
+  "poster": 1.3,
+  "controls": [
+    {"id": "colour", "name": "Colour", "default": 5105151, "min": 0, "max": 16777215, "unit": "colour", "set": [[0, "colour"]]},
+    {"id": "tail", "name": "Tail", "default": 0.5, "min": 0.05, "max": 1, "unit": "percent", "set": [[0, "tail"]]},
+    {"id": "laps", "name": "Laps", "default": 0, "min": 0, "max": 20, "set": [[0, "laps"]]},
+    {"id": "width", "name": "Width", "default": 0.007, "min": 0.002, "max": 0.03, "unit": "percent", "set": [[0, "width"]]},
+    {"id": "glow", "name": "Glow", "default": 1, "min": 0, "max": 2, "unit": "percent", "set": [[0, "glow"]]},
+    {"id": "speed", "name": "Speed", "default": 1, "min": 0.25, "max": 3, "unit": "times", "speed": true}
+  ],
+  "passes": [
+    {
+      "block": "subject_trace",
+      "params": {
+        "time": {"clock": {"rate": 0.5}}
+      }
+    }
+  ]
+}

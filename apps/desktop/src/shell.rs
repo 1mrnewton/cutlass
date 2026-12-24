@@ -50,6 +50,7 @@ mod assistant;
 mod beats;
 mod bundled;
 mod camera;
+mod clip_edge;
 mod clip_sound;
 mod compound;
 mod content;
@@ -99,6 +100,8 @@ mod sync;
 mod template;
 mod thumbnail;
 mod translate;
+mod unmade;
+pub use unmade::Unmade;
 mod update;
 mod voiceover;
 pub use voiceover::{FASTEST as SPEECH_FASTEST, SLOWEST as SPEECH_SLOWEST, SpeechLine};
@@ -1126,12 +1129,16 @@ pub struct Shell {
     card_waves: std::collections::HashMap<String, CardWave>,
     /// Shared so an export job reads the same faces.
     face: Arc<FaceTable>,
+    /// Those faces, where fonts are added; `face` follows it.
+    faces: crate::face::Faces,
     /// The preview canvas on eframe's GPU device, once the window has one.
     gpu: Option<crate::gpu::Preview>,
     /// Where exports draw when the preview has no device.
     offscreen: offscreen::Offscreen,
     /// The effect clips the last finished export left out of its picture.
     export_left_out: Option<LeftOut>,
+    /// The clips the last finished export was written without something for.
+    export_unmade: Unmade,
     /// The canvas shows a clip's earlier picture while the asked one decodes.
     preview_stale: bool,
     /// Turns on when the window's graphics device is lost.
@@ -1277,9 +1284,11 @@ impl Shell {
             wave_asks: Vec::new(),
             card_waves: std::collections::HashMap::new(),
             face: crate::face::installed(),
+            faces: crate::face::Faces::installed(),
             gpu: None,
             offscreen: offscreen::Offscreen::Off,
             export_left_out: None,
+            export_unmade: Unmade::default(),
             preview_stale: false,
             graphics_lost: None,
             shown_revision: std::cell::Cell::new(None),
@@ -1955,6 +1964,7 @@ impl Shell {
             return Err(ShellError::NoProject);
         }
         self.session = Some(session);
+        self.follow_faces();
         self.lanes_cache.replace(None);
         self.bars_cache.replace(None);
         Ok(())
@@ -2088,6 +2098,10 @@ impl Shell {
                 path.display()
             );
             self.set_notice(RECOVERED_NOTICE.to_owned());
+        }
+        if let Some(note) = self.missing_fonts_note() {
+            cutlass_logger::warn!("{}: {note}", path.display());
+            self.set_notice(note);
         }
         self.transport.forget_files();
         self.silence();
@@ -7018,40 +7032,17 @@ impl Shell {
     /// finishes, unless the clip changed meanwhile.
     pub fn split_scenes(&mut self) -> Result<(), ShellError> {
         let segment_id = self.scene_segment()?;
-        let (path, range) = {
-            let draft = self.session_draft()?;
-            let (segment, _) = locate(draft, &segment_id).ok_or_else(|| {
-                ShellError::Unavailable("the clip is not on the timeline".to_owned())
-            })?;
-            let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str())
-            else {
-                return Err(ShellError::Unavailable(
-                    "a scene split belongs on video".to_owned(),
-                ));
-            };
-            if video.freeze.is_some() {
-                return Err(ShellError::Unavailable(
-                    "a held frame has one scene".to_owned(),
-                ));
-            }
-            if video.path.is_empty() {
-                return Err(ShellError::Unavailable(
-                    "the clip has no picture".to_owned(),
-                ));
-            }
-            let range = segment
-                .source_range
-                .clone()
-                .filter(|range| range.duration.0 > 0 && range.start.0 >= 0)
-                .unwrap_or_else(|| TimeRange::new(0, segment.target.duration.0));
-            (video.path.clone(), range)
-        };
-        let file = self.opened_media(&path)?;
+        let (file, range) = self.scene_source(&segment_id)?;
         self.refuse_busy()?;
         let readers = self.readers.clone();
         self.start_job("Split scenes", move |progress| {
             progress.stage("Looking for cuts");
-            let cuts = scene_cuts(&readers, &file, &range).map_err(scene_message);
+            let cuts = scene_cuts(&readers, &file, &range, &mut |done| {
+                #[allow(clippy::cast_possible_truncation)]
+                progress.fraction(done as f32);
+                !progress.cancelled()
+            })
+            .map_err(scene_message);
             Box::new(move |shell: &mut Shell| {
                 let cuts = cuts?;
                 // The cuts are in the file's time; the clip must still show
@@ -7073,6 +7064,56 @@ impl Shell {
                 };
                 shell.split_at_times(&segment_id, &times)
             })
+        })
+    }
+
+    /// The file of the video clip `segment_id` and the part of it the clip
+    /// plays, to look for cuts in.
+    fn scene_source(&self, segment_id: &SegmentId) -> Result<(PathBuf, TimeRange), ShellError> {
+        let draft = self.session_draft()?;
+        let (segment, _) = locate(draft, segment_id)
+            .ok_or_else(|| ShellError::Unavailable("the clip is not on the timeline".to_owned()))?;
+        let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str())
+        else {
+            return Err(ShellError::Unavailable(
+                "a scene split belongs on video".to_owned(),
+            ));
+        };
+        if video.freeze.is_some() {
+            return Err(ShellError::Unavailable(
+                "a held frame has one scene".to_owned(),
+            ));
+        }
+        if video.path.is_empty() {
+            return Err(ShellError::Unavailable(
+                "the clip has no picture".to_owned(),
+            ));
+        }
+        let range = segment
+            .source_range
+            .clone()
+            .filter(|range| range.duration.0 > 0 && range.start.0 >= 0)
+            .unwrap_or_else(|| TimeRange::new(0, segment.target.duration.0));
+        Ok((self.opened_media(&video.path)?, range))
+    }
+
+    /// The cuts inside the video clip `segment_id`, found on this thread as
+    /// Split scenes finds them, and nothing split: `cuts.find` splits
+    /// through its own draft. Every frame is read, so only a host with no
+    /// screen calls it.
+    pub fn find_clip_cuts(
+        &self,
+        segment_id: &SegmentId,
+    ) -> Result<cutlass_agent::Cuts, ShellError> {
+        let (file, range) = self.scene_source(segment_id)?;
+        let source =
+            scene_cuts(&self.readers, &file, &range, &mut |_| true).map_err(scene_message)?;
+        let draft = self.session_draft()?;
+        let timeline = cutlass_eval::scene_split_times(draft, segment_id, &range, &source);
+        let plain = |times: Vec<Micros>| times.into_iter().map(|time| time.0).collect();
+        Ok(cutlass_agent::Cuts {
+            source: plain(source),
+            timeline: plain(timeline),
         })
     }
 
@@ -7243,9 +7284,28 @@ impl Shell {
         cutlass_editor::stage_pick(draft, self.playhead, (x, y), &sizes)
     }
 
-    /// The fonts titles are drawn with.
-    pub(crate) fn face(&self) -> Arc<FaceTable> {
-        Arc::clone(&self.face)
+    /// The fonts titles are drawn with, and where more are added.
+    pub(crate) fn faces(&self) -> crate::face::Faces {
+        self.faces.clone()
+    }
+
+    /// Add fonts to `folder` and not to the person's own.
+    #[cfg(test)]
+    pub(crate) fn keep_fonts_folder(&mut self, folder: PathBuf) {
+        self.faces = crate::face::Faces::kept_in(folder);
+    }
+
+    /// Take up the fonts added since the faces were last read.
+    pub(crate) fn follow_faces(&mut self) {
+        self.face = self.faces.now();
+    }
+
+    /// The fonts the open project's text is set in that are not here, in
+    /// words; `None` when every one is.
+    #[must_use]
+    pub fn missing_fonts_note(&self) -> Option<String> {
+        let missing = cutlass_playback::missing_fonts(self.draft()?, &*self.face);
+        cutlass_playback::missing_fonts_note(&missing)
     }
 
     /// Where picture or title `segment_id` sits on the canvas at the
@@ -8389,17 +8449,19 @@ impl Shell {
     /// on a font file outside the repo.
     #[cfg(test)]
     pub fn use_face(&mut self, name: &str, bytes: Vec<u8>) {
-        self.face = Arc::new(FaceTable::named(name, bytes));
+        self.faces.use_now(FaceTable::named(name, bytes));
+        self.follow_faces();
     }
 
     #[cfg(test)]
     pub fn use_faces(&mut self, faces: Vec<(&str, Vec<u8>)>) {
-        self.face = Arc::new(FaceTable::from_pairs(
+        self.faces.use_now(FaceTable::from_pairs(
             faces
                 .into_iter()
                 .map(|(name, bytes)| (name.to_owned(), bytes))
                 .collect(),
         ));
+        self.follow_faces();
     }
 
     pub fn remove_selected(&mut self) -> Result<(), ShellError> {
@@ -8995,6 +9057,7 @@ impl Shell {
     pub fn export(&mut self, request: ExportRequest) -> Result<(), ShellError> {
         cutlass_logger::info!("export asked: {request:?}");
         self.export_left_out = None;
+        self.export_unmade = Unmade::default();
         self.open_offscreen();
         if request.codec == CodecId::Png {
             return self.export_png(request);
@@ -9084,6 +9147,16 @@ impl Shell {
         let mut mux = cutlass_still::StillMux::new();
         let mut device = SoftwareDevice::new();
         let left_out = self.left_out(draft, &[&export_request.range]);
+        // Written at once, so it cannot wait for a job as a movie does.
+        let (waiting, unmade) = self.wanted(draft, &[&export_request.range], &[]);
+        if let Some(lacked) = waiting.first() {
+            let waiting = lacked.waiting();
+            // Look for it again: its job may have been stopped.
+            self.matte_swept = None;
+            return Err(ShellError::Unavailable(format!(
+                "{waiting}; export the frame again once it is"
+            )));
+        }
         cutlass_export::export(
             cutlass_export::ExportRun {
                 draft,
@@ -9109,6 +9182,7 @@ impl Shell {
         };
         write_replaced(&request.path, bytes)?;
         self.export_left_out = left_out;
+        self.export_unmade = unmade;
         Ok(())
     }
 
@@ -9318,7 +9392,19 @@ impl Shell {
                 ExportOutput::Sound { .. } => None,
             })
             .collect();
+        let sounds: Vec<&TimeRange> = plan
+            .outputs
+            .iter()
+            .filter_map(|output| match output {
+                ExportOutput::Movie { request, .. } => {
+                    request.audio.as_ref().map(|_| &request.range)
+                }
+                ExportOutput::Sound { request, .. } => Some(&request.range),
+                ExportOutput::Gif { .. } => None,
+            })
+            .collect();
         let left_out = self.left_out(&plan.draft, &pictures);
+        let makes = self.export_makes(&plan.draft, &pictures, &sounds);
         let first = plan.paths().into_iter().next().unwrap_or_default();
         let name = first
             .file_name()
@@ -9333,8 +9419,14 @@ impl Shell {
             cutlass_gif::register_encoders(&mut gifs);
             cutlass_webp::register_encoders(&mut gifs);
             let steps = plan.outputs.len().max(1);
-            let mut written = Ok(());
-            for (step, output) in plan.outputs.iter().enumerate() {
+            // A clip plays what a job makes for it only once it is made.
+            let (makes, mut written) = makes.make(progress);
+            let outputs = if written.is_ok() {
+                plan.outputs.as_slice()
+            } else {
+                &[]
+            };
+            for (step, output) in outputs.iter().enumerate() {
                 let path = output.path();
                 let file = path
                     .file_name()
@@ -9419,14 +9511,16 @@ impl Shell {
             }
             Box::new(move |shell: &mut Shell| {
                 let written = written.map_err(export_failure);
+                let unmade = makes.land(shell);
                 // An export the assistant asked for is answered from what
                 // became of this job, not from whatever the window shows
                 // when the assistant next asks.
-                shell.agent_export_landed(&first, written.as_ref(), left_out.as_ref());
+                shell.agent_export_landed(&first, written.as_ref(), left_out.as_ref(), &unmade);
                 written?;
-                shell.set_notice(format!("Exported {name}"));
+                shell.set_notice(done_notice(&format!("Exported {name}"), &unmade));
                 shell.exported = Some(first);
                 shell.export_left_out = left_out;
+                shell.export_unmade = unmade;
                 Ok(())
             })
         })
@@ -9599,32 +9693,40 @@ impl Shell {
         let encoders = self.encoders.clone();
         let fonts = Arc::clone(&self.face);
         self.export_left_out = None;
+        self.export_unmade = Unmade::default();
         self.open_offscreen();
         let gpu = self.export_gpu();
-        let left_out = self.left_out(&draft, &[&TimeRange::new(time.0, 1)]);
+        let at = TimeRange::new(time.0, 1);
+        let left_out = self.left_out(&draft, &[&at]);
+        let makes = self.export_makes(&draft, &[&at], &[]);
         let destination = path.to_path_buf();
         self.exported = None;
         self.start_job("Still", move |progress| {
+            let (makes, ready) = makes.make(progress);
             progress.stage(&format!("Writing {name}"));
             let renderer = gpu.map(|(device, queue)| cutlass_render::Renderer::new(device, queue));
-            let written = cutlass_export::write_still(
-                &cutlass_export::MovieSources {
-                    draft: &draft,
-                    root: root.as_deref(),
-                    readers: &readers,
-                    fonts: &*fonts,
-                    renderer: renderer.as_ref(),
-                    encoders: &encoders,
-                },
-                time,
-                format,
-                &destination,
-            );
+            let written = ready.and_then(|()| {
+                cutlass_export::write_still(
+                    &cutlass_export::MovieSources {
+                        draft: &draft,
+                        root: root.as_deref(),
+                        readers: &readers,
+                        fonts: &*fonts,
+                        renderer: renderer.as_ref(),
+                        encoders: &encoders,
+                    },
+                    time,
+                    format,
+                    &destination,
+                )
+            });
             Box::new(move |shell: &mut Shell| {
+                let unmade = makes.land(shell);
                 written.map_err(export_failure)?;
-                shell.set_notice(format!("Saved {name}"));
+                shell.set_notice(done_notice(&format!("Saved {name}"), &unmade));
                 shell.exported = Some(destination);
                 shell.export_left_out = left_out;
+                shell.export_unmade = unmade;
                 Ok(())
             })
         })
@@ -10166,6 +10268,15 @@ fn playhead_frame(rate: FrameRate, playhead: Micros) -> Result<TimeRange, ShellE
     Ok(TimeRange::new(start.0, duration))
 }
 
+/// `done`, and what the file was written without when it was.
+fn done_notice(done: &str, unmade: &Unmade) -> String {
+    if unmade.is_empty() {
+        done.to_owned()
+    } else {
+        format!("{done}, but {unmade}")
+    }
+}
+
 fn export_failure(error: cutlass_export::ExportError) -> ShellError {
     match error {
         cutlass_export::ExportError::Encoder(error) => ShellError::CodecDeclined(error.to_string()),
@@ -10348,6 +10459,7 @@ fn scene_message(error: SceneError) -> ShellError {
     let message = match error {
         SceneError::Missing | SceneError::NoPicture => "the clip has no picture",
         SceneError::Decode => "the clip's picture could not be read",
+        SceneError::Stopped => "the search was cancelled",
     };
     ShellError::Unavailable(message.to_owned())
 }
@@ -10825,14 +10937,29 @@ impl cutlass_editor::TextSizes for FaceSizes<'_> {
 /// What the assistant's and the MCP server's draft tools add to a combo:
 /// each camera it adds or changes keeps the pictures filling the frame
 /// filling it, as the desktop's own edits do.
-pub(crate) fn camera_follow_up(face: Arc<FaceTable>) -> cutlass_agent::FollowUp {
+pub(crate) fn camera_follow_up(faces: crate::face::Faces) -> cutlass_agent::FollowUp {
     cutlass_agent::FollowUp::new(move |before, after| {
+        let face = faces.now();
         let sizes = FaceSizes {
             draft: after,
             fonts: &*face,
         };
         cutlass_editor::camera_covers(&cutlass_editor::camera_shots(before), after, &sizes)
     })
+}
+
+/// Where a title's letters are, for the assistant's and the MCP server's
+/// draft tools, which hold no faces.
+pub(crate) fn text_measure(faces: crate::face::Faces) -> cutlass_agent::Measure {
+    cutlass_agent::Measure::new(move |draft, segment, time| {
+        cutlass_eval::text_ink_at(draft, &*faces.now(), segment, time)
+    })
+}
+
+/// The fonts the draft tools' requests name, a font file added when one
+/// is asked for by its path.
+pub(crate) fn find_font(faces: crate::face::Faces) -> cutlass_agent::FindFont {
+    cutlass_agent::FindFont::new(move |asked, keep| faces.find(asked, keep))
 }
 
 /// A file copied into the project for an import, removed unless the import
@@ -18456,6 +18583,11 @@ mod tests {
         assert!(stored(&desktop).hide_back && desktop.clip_space().unwrap().hide_back);
         desktop.undo().unwrap();
         assert!(!stored(&desktop).hide_back);
+        desktop.set_clip_own_lens(24.0).unwrap();
+        assert_eq!(desktop.clip_space().unwrap().own_lens, 24.0);
+        assert!(desktop.set_clip_own_lens(5.0).is_err());
+        desktop.undo().unwrap();
+        assert_eq!(stored(&desktop).own_lens, 0.0);
         desktop.redo().unwrap();
         // Reset: back on the canvas plane facing on and turning about its
         // own pivot, the tilt keyed back to 0 here, one undo step; still
@@ -18812,7 +18944,6 @@ mod tests {
             .unwrap();
         let mask = desktop.focused_mask().expect("in hand");
         let frame = desktop.mask_frame().expect("a frame in 3D");
-        let frame = cutlass_editor::ClipFrame(frame);
         let handles = cutlass_editor::mask_handles(&mask, &frame).expect("handles");
         // Its middle is the picture's own middle where it is drawn.
         let middle = frame.clip(handles.middle.0, handles.middle.1).unwrap();
@@ -19266,6 +19397,28 @@ mod tests {
             desktop.set_move_blur(1.0).unwrap_err().to_string(),
             "a move blur belongs on a picture"
         );
+        desktop.select(Some(SegmentId::new("picture")));
+
+        // So are its corners and border, each keyed on its own.
+        use cutlass_model::ClipEdgeKey as Edge;
+        assert!(desktop.card_edge().unwrap().is_none());
+        desktop
+            .set_clip_edge(Some(40.0), Some(6.0), Some("#FF0000"))
+            .unwrap();
+        desktop
+            .toggle_setting_key(super::KeyedSetting::ClipEdge(Edge::Corners))
+            .unwrap();
+        desktop.set_clip_edge(Some(80.0), None, None).unwrap();
+        let edge = desktop.card_edge().unwrap();
+        assert_eq!((edge.corners, edge.border_width), (80.0, 6.0));
+        assert_eq!(edge.border_color, [1.0, 0.0, 0.0]);
+        assert!(!desktop.setting_keyed(super::KeyedSetting::ClipEdge(Edge::BorderWidth)));
+        for _ in 0..3 {
+            desktop.undo().unwrap();
+        }
+        assert!(desktop.card_edge().unwrap().is_none());
+        desktop.select(Some(SegmentId::new("tone")));
+        assert_eq!(desktop.card_edge(), None);
         desktop.select(Some(SegmentId::new("picture")));
 
         // A track matte names another picture clip, not a sound.

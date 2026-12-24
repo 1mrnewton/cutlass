@@ -322,6 +322,22 @@ pub fn set_hide_back(
     Ok(())
 }
 
+/// See clip `segment_id` through a small camera of its own with a `lens` in
+/// mm, square in front of its pivot; 0 is the canvas's camera again. A
+/// camera has none.
+pub fn set_own_camera(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    lens: f64,
+) -> Result<(), EditError> {
+    let (least, most) = cutlass_model::OWN_LENS;
+    if lens != 0.0 && !(least..=most).contains(&lens) {
+        return Err(EditError::OwnLens);
+    }
+    space_of(draft, segment_id)?.own_lens = lens;
+    Ok(())
+}
+
 /// The thickest a card can be, in half canvas widths at its scale 1.
 pub const MAX_THICKNESS: f64 = 1.0;
 
@@ -648,6 +664,16 @@ mod tests {
         draft.tracks.push(row);
         set_thickness(&mut draft, &"v".into(), 0.05, "#204060").unwrap();
         set_bend(&mut draft, &"v".into(), [30.0, 0.1, 0.5, 90.0]).unwrap();
+        set_own_camera(&mut draft, &"v".into(), 20.0).unwrap();
+        assert_eq!(draft.tracks[0].segments[0].clip.space.lens(), Some(20.0));
+        for lens in [5.0, 300.0, f64::NAN] {
+            assert_eq!(
+                set_own_camera(&mut draft, &"v".into(), lens),
+                Err(EditError::OwnLens)
+            );
+        }
+        set_own_camera(&mut draft, &"v".into(), 0.0).unwrap();
+        assert_eq!(draft.tracks[0].segments[0].clip.space.lens(), None);
         let space = &draft.tracks[0].segments[0].clip.space;
         assert_eq!(space.thickness, 0.05);
         assert_eq!(space.edge, "#204060");

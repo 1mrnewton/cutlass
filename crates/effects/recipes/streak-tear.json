@@ -1,0 +1,19 @@
+{
+  "version": 7,
+  "id": "streak-tear",
+  "name": "Streak Tear",
+  "category": "Glitch",
+  "preview": "dancer",
+  "poster": 0.33,
+  "controls": [
+    {"id": "speed_time", "name": "Speed", "default": 1, "min": 0.25, "max": 3, "unit": "times", "speed": true},
+    {"id": "amount", "name": "Amount", "default": 1, "min": 0, "max": 1, "unit": "percent", "scale": [[0, "amount"]]},
+    {"id": "length", "name": "Streak length", "default": 1, "min": 0.2, "max": 3, "unit": "times", "set": [[0, "length"]]},
+    {"id": "density", "name": "Density", "default": 1, "min": 0, "max": 2, "unit": "percent", "set": [[0, "density"]]},
+    {"id": "column", "name": "Dark column", "default": 1, "min": 0, "max": 1, "unit": "percent", "set": [[0, "column"]]},
+    {"id": "seed", "name": "Seed", "default": 1, "min": 0, "max": 1000, "set": [[0, "seed"]]}
+  ],
+  "passes": [
+    {"block": "streak_tear", "params": {"amount": 1, "progress": {"keys": [[0, 0], [0.3, 1], [0.4, 0], [1.6, 0]], "repeat": 1.6, "ease": ["linear", "hold"]}, "time": {"clock": {"rate": 1}}}}
+  ]
+}

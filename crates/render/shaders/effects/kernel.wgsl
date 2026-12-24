@@ -71,12 +71,31 @@ fn kernel(uv: vec2<f32>) -> vec4<f32> {
         case 67u: { return offset(uv); }
         case 68u: { return pattern(uv); }
         case 69u: { return emitter(uv); }
+        case 70u: { return spectral_zoom(uv); }
+        case 71u: { return light_panels(uv); }
+        case 72u: { return strip_focus(uv); }
+        case 73u: { return scan_out(uv); }
+        case 74u: { return quarters(uv); }
+        case 75u: { return streak_tear(uv); }
+        case 76u: { return film_end(uv); }
+        case 77u: { return echo_frames(uv); }
+        case 78u: { return slant_split(uv); }
+        case 79u: { return filament(uv); }
+        case 80u: { return subject_waves(uv); }
+        case 81u: { return subject_trace(uv); }
+        case 82u: { return subject_dust(uv); }
+        case 83u: { return film_gate(uv); }
         case 100u: { return gauss(uv); }
         case 101u: { return halve(uv); }
         case 102u: { return smooth_up(uv); }
         case 103u: { return glow_bright(uv); }
         case 104u: { return glow_up(uv); }
         case 105u: { return glow_add(uv); }
+        case 110u: { return drift_map(uv); }
+        case 111u: { return subject_soft(uv); }
+        case 112u: { return subject_middle(); }
+        case 113u: { return dust_map(uv); }
+        case 114u: { return behind_subject(uv); }
         default: { return fetch(uv); }
     }
 }

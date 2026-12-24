@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 7,
   "id": "body-fire",
   "name": "Body Fire",
   "category": "Body",
@@ -8,7 +8,8 @@
   "controls": [
     {"id": "height", "name": "Height", "default": 0.12, "min": 0.03, "max": 0.3, "unit": "percent", "set": [[2, "height"]]},
     {"id": "heat", "name": "Heat", "default": 1.2, "min": 0, "max": 2, "unit": "percent", "set": [[2, "amount"]]},
-    {"id": "speed", "name": "Speed", "default": 1, "min": 0.25, "max": 3, "unit": "times", "speed": true}
+    {"id": "speed", "name": "Speed", "default": 1, "min": 0.25, "max": 3, "unit": "times", "speed": true},
+    {"id": "colour", "name": "Colour", "default": 16739082, "min": 0, "max": 16777215, "unit": "colour", "set": [[2, "red"], [2, "green"], [2, "blue"], [3, "red"], [3, "green"], [3, "blue"]]}
   ],
   "passes": [
     { "block": "grade", "params": {"brightness": -0.35, "saturation": 0.8} },

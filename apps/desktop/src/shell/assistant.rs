@@ -361,6 +361,7 @@ impl Shell {
         path: &std::path::Path,
         written: Result<&(), &super::ShellError>,
         left_out: Option<&crate::shell::LeftOut>,
+        unmade: &super::Unmade,
     ) {
         let Some(export) = self.agent_export.as_mut() else {
             return;
@@ -369,7 +370,7 @@ impl Shell {
             return;
         }
         export.done = Some(match written {
-            Ok(()) => Ok(super::offscreen::wrote(&export.path, left_out)),
+            Ok(()) => Ok(super::offscreen::wrote(&export.path, left_out, unmade)),
             Err(error) => Err(error.to_string()),
         });
     }
@@ -456,8 +457,9 @@ impl Shell {
         let time = time_us.map_or(self.playhead, Micros);
         self.open_offscreen();
         let draft = self.session_draft()?;
-        let missing = self
-            .left_out(draft, &[&TimeRange::new(time.0, 1)])
+        let at = TimeRange::new(time.0, 1);
+        let mut missing = self
+            .left_out(draft, &[&at])
             .map(|left_out| {
                 format!(
                     "{left_out}. Effects are drawn on a GPU, and none could be opened on this \
@@ -465,6 +467,18 @@ impl Shell {
                 )
             })
             .unwrap_or_default();
+        // A clip still waiting for a job is drawn as its file is: say so,
+        // or that looks meant.
+        let (waiting, mut unmade) = self.wanted(draft, &[&at], &[]);
+        for lacked in &waiting {
+            unmade.add(lacked, "it is still being made; look again in a while");
+        }
+        if !unmade.is_empty() {
+            if !missing.is_empty() {
+                missing.push(' ');
+            }
+            missing.push_str(&format!("In it {unmade}."));
+        }
         let (width, height, bytes) = cutlass_export::look_picture(
             &cutlass_export::MovieSources {
                 draft,
@@ -543,8 +557,10 @@ impl Shell {
             &self.settings,
             crate::sandbox::local_sandbox(crate::sandbox::this_program(), self.project_folder()),
         );
-        let mut draft =
-            DraftTools::new(session).with_follow_up(super::camera_follow_up(self.face()));
+        let mut draft = DraftTools::new(session)
+            .with_follow_up(super::camera_follow_up(self.faces()))
+            .with_measure(super::text_measure(self.faces()))
+            .with_fonts(super::find_font(self.faces()));
         draft.set_remembered(std::mem::take(&mut self.agent_request_ids));
         let next_export = self.agent_export_next();
         let window = RefCell::new(&mut *self);
@@ -621,6 +637,7 @@ impl Shell {
             };
         }
         self.agent_track_jobs = track_jobs;
+        self.follow_faces();
         if session.revision() != before {
             self.session = Some(session);
             self.lanes_cache.replace(None);

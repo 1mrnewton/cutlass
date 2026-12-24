@@ -10,11 +10,18 @@
 //! carry are worse than their outlines at any size but their own. Each glyph
 //! is painted once. A later sample reads the cached texels. A face with
 //! neither outlines nor a strike is an error.
+//!
+//! A field is cut at [`ATLAS_EM`] texels to the em, which is sharp for
+//! letters up to about twice that. A title of larger letters asks for more
+//! `detail`: the same cell, each texel cut into a square of finer ones, so
+//! its corners stay sharp and its place and size are the same to the bit.
 
+mod fine;
 mod layers;
 mod strike;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use cutlass_font::{BitmapGlyph, BitmapPixels, Contour, Font, Outline, Segment};
 
@@ -27,10 +34,23 @@ pub(crate) const ATLAS_EM: f32 = 64.0;
 const COARSEST_EM: f32 = 8.0;
 /// Texels of distance stored on each side of the outline.
 pub(crate) const SPREAD: f32 = 8.0;
+/// The most detail a field is painted with: 1024 texels to the em. Only a
+/// letter drawn larger than that many pixels asks for it.
+pub(crate) const MOST_DETAIL: u32 = 16;
+/// How many times its field's texels a letter is drawn at before it is
+/// painted with more detail.
+const MOST_ENLARGED: f32 = 2.0;
 const MAX_CELL: u16 = 256;
 const MAX_SEGMENTS: usize = 4_096;
 const MAX_DEPTH: u8 = 8;
-const FLAT: f32 = 0.35;
+/// How far a curve's handle may lie from the straight piece drawn in its
+/// place, in texels: the piece itself is within half to three quarters of
+/// that of the curve. Letters are drawn many times larger than their
+/// field, and a piece a sixth of a texel off showed as a flat side there.
+const FLAT: f32 = 0.05;
+/// The same for a glyph of so many curves that [`FLAT`] takes it past
+/// [`MAX_SEGMENTS`].
+const COARSE_FLAT: f32 = 0.35;
 
 /// Where a face's glyphs are drawn from when they have no color image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,7 +94,13 @@ pub struct GlyphImage {
     /// Pixels per em this image was built at. Outlines use [`ATLAS_EM`].
     pub pixels_per_em: f32,
     pub kind: GlyphKind,
+    /// Texels of distance held each side of the outline, for a field.
+    pub spread: f32,
     pub sdf: Vec<u8>,
+    /// The field of a glyph painted with more detail, two bytes per texel,
+    /// in place of `sdf`: one byte is too coarse a step across the many
+    /// texels its reach is then.
+    pub fine: Vec<u16>,
     /// A color image's pixels, premultiplied RGBA. An image with layers in
     /// the color of the text holds it twice over: painted with black
     /// text, and then with white, for [`Self::tint`] to mix.
@@ -86,6 +112,15 @@ pub struct GlyphImage {
 }
 
 impl GlyphImage {
+    /// The bytes it holds.
+    pub(crate) fn bytes(&self) -> usize {
+        let points: usize = self.strokes.iter().map(Vec::len).sum();
+        self.sdf.len()
+            + self.color.len()
+            + self.fine.len().saturating_mul(size_of::<u16>())
+            + points.saturating_mul(size_of::<[f32; 2]>())
+    }
+
     /// The image painted with white text, when some of it takes the color
     /// of the text: `color` starts with the same painted with black, and
     /// a pixel in any other color of text lies that far between the two.
@@ -101,11 +136,28 @@ impl GlyphImage {
     }
 }
 
+/// How much detail a letter drawn `size` pixels to the em needs: 1 for the
+/// usual field, then doubling to [`MOST_DETAIL`].
+pub(crate) fn detail_for(size: f32) -> u32 {
+    let mut detail = 1;
+    while detail < MOST_DETAIL && size > ATLAS_EM * MOST_ENLARGED * times(detail) {
+        detail *= 2;
+    }
+    detail
+}
+
+fn times(detail: u32) -> f32 {
+    #[allow(clippy::cast_precision_loss)]
+    {
+        detail as f32
+    }
+}
+
 /// Glyph images for one face. A second request for a glyph does not paint it again.
 #[derive(Debug, Default)]
 pub struct Atlas {
     paints: u32,
-    cells: HashMap<u16, GlyphImage>,
+    cells: HashMap<u16, Arc<GlyphImage>>,
 }
 
 impl Atlas {
@@ -121,7 +173,7 @@ impl Atlas {
 
     #[must_use]
     pub fn image(&self, glyph_id: u16) -> Option<&GlyphImage> {
-        self.cells.get(&glyph_id)
+        self.cells.get(&glyph_id).map(Arc::as_ref)
     }
 
     /// Paint `glyph_id` on a miss. A cached glyph is returned as stored.
@@ -132,9 +184,9 @@ impl Atlas {
                 None => Err(TextError::Limit),
             };
         }
-        let image = paint(font, glyph_id)?;
+        let image = paint(font, glyph_id, 1)?;
         self.paints = self.paints.saturating_add(1);
-        self.cells.insert(glyph_id, image);
+        self.cells.insert(glyph_id, Arc::new(image));
         match self.cells.get(&glyph_id) {
             Some(image) => Ok(image),
             None => Err(TextError::Limit),
@@ -152,24 +204,54 @@ impl Atlas {
         glyph_id: u16,
     ) -> Result<&GlyphImage, TextError> {
         if !self.cells.contains_key(&glyph_id) {
-            let image = match paint(font, glyph_id) {
-                Ok(image) => image,
-                Err(
-                    error @ (TextError::Font(cutlass_font::FontError::UnknownGlyph)
-                    | TextError::MissingStrike),
-                ) => return Err(error),
-                Err(_) => blank(f32::from(font.units_per_em()) / ATLAS_EM),
-            };
+            let image = title_glyph(font, glyph_id, 1)?;
             self.paints = self.paints.saturating_add(1);
-            self.cells.insert(glyph_id, image);
+            self.cells.insert(glyph_id, Arc::new(image));
         }
-        self.cells.get(&glyph_id).ok_or(TextError::Limit)
+        self.image(glyph_id).ok_or(TextError::Limit)
     }
 
     /// Take an image of `glyph_id` that was painted before, so it is not
     /// painted again. A glyph already here keeps the image it has.
-    pub(crate) fn adopt(&mut self, glyph_id: u16, image: &GlyphImage) {
-        self.cells.entry(glyph_id).or_insert_with(|| image.clone());
+    pub(crate) fn adopt(&mut self, glyph_id: u16, image: Arc<GlyphImage>) {
+        self.cells.entry(glyph_id).or_insert(image);
+    }
+
+    /// The bytes each of its images holds.
+    #[cfg(test)]
+    pub(crate) fn bytes(&self) -> impl Iterator<Item = usize> {
+        self.cells.values().map(|image| image.bytes())
+    }
+
+    /// [`Self::drawn`] with `detail`, for a title that keeps no cache.
+    pub(crate) fn draw_detailed(
+        &mut self,
+        font: &Font<'_>,
+        glyph_id: u16,
+        detail: u32,
+    ) -> Result<(), TextError> {
+        if !self.cells.contains_key(&glyph_id) {
+            let image = title_glyph(font, glyph_id, detail)?;
+            self.paints = self.paints.saturating_add(1);
+            self.cells.insert(glyph_id, Arc::new(image));
+        }
+        Ok(())
+    }
+}
+
+/// The image of `glyph_id` for a title, as [`Atlas::drawn`] says.
+pub(crate) fn title_glyph(
+    font: &Font<'_>,
+    glyph_id: u16,
+    detail: u32,
+) -> Result<GlyphImage, TextError> {
+    match paint(font, glyph_id, detail) {
+        Err(
+            error @ (TextError::Font(cutlass_font::FontError::UnknownGlyph)
+            | TextError::MissingStrike),
+        ) => Err(error),
+        Err(_) => Ok(blank(f32::from(font.units_per_em()) / ATLAS_EM)),
+        painted => painted,
     }
 }
 
@@ -180,14 +262,14 @@ pub fn paint_bytes(bytes: &[u8], glyph_id: u16) -> Result<usize, TextError> {
     let image = atlas.glyph(&font, glyph_id)?;
     Ok(match image.kind {
         GlyphKind::Color => image.color.len() / 4,
-        GlyphKind::Distance | GlyphKind::Coverage => image.sdf.len(),
+        GlyphKind::Distance | GlyphKind::Coverage => image.sdf.len() + image.fine.len(),
     })
 }
 
 /// The glyph's image: its color layers when the face has them for it, else
 /// its picture in the color strike, and otherwise what the face's route
-/// draws.
-fn paint(font: &Font<'_>, glyph_id: u16) -> Result<GlyphImage, TextError> {
+/// draws. Only a field has `detail`; a picture is the same at any.
+fn paint(font: &Font<'_>, glyph_id: u16, detail: u32) -> Result<GlyphImage, TextError> {
     if let Some(glyph) = font.color_glyph(glyph_id).map_err(TextError::Font)? {
         return layers::paint(font, &glyph);
     }
@@ -200,12 +282,12 @@ fn paint(font: &Font<'_>, glyph_id: u16) -> Result<GlyphImage, TextError> {
         return bitmap_image(font, bitmap);
     }
     match route(font) {
-        AtlasRoute::SignedDistance => paint_outline(font, glyph_id),
+        AtlasRoute::SignedDistance => paint_outline(font, glyph_id, detail),
         AtlasRoute::Bitmap => paint_bitmap(font, glyph_id),
     }
 }
 
-fn paint_outline(font: &Font<'_>, glyph_id: u16) -> Result<GlyphImage, TextError> {
+fn paint_outline(font: &Font<'_>, glyph_id: u16, detail: u32) -> Result<GlyphImage, TextError> {
     let outline = font.outline(glyph_id).map_err(TextError::Font)?;
     let unit = f32::from(font.units_per_em()) / ATLAS_EM;
     if !(unit.is_finite() && unit > 0.0) {
@@ -237,15 +319,23 @@ fn paint_outline(font: &Font<'_>, glyph_id: u16) -> Result<GlyphImage, TextError
     let pad = SPREAD * unit;
     let left = bounds.min_x - pad;
     let top = bounds.max_y + pad;
-    let segments = flatten(&outline, left, top, unit)?;
-    let sdf = raster(width, height, &segments)?;
-    let mut strokes = Vec::with_capacity(outline.contours.len());
-    for contour in &outline.contours {
-        let points = contour_points(contour, left, top, unit)?;
-        if points.len() >= 2 {
-            strokes.push(points.iter().map(|point| [point.x, point.y]).collect());
+    if detail > 1 {
+        let cell = fine::Cell {
+            width,
+            height,
+            left,
+            top,
+            unit,
+            em,
+        };
+        // A glyph too much for the finer grid keeps the usual one.
+        if let Ok(image) = fine::paint(&outline, &cell, detail) {
+            return Ok(image);
         }
     }
+    let lines = polylines(&outline, left, top, unit)?;
+    let sdf = raster(width, height, &edges_of(&lines))?;
+    let strokes = strokes_of(&lines);
     Ok(GlyphImage {
         width,
         height,
@@ -254,10 +344,19 @@ fn paint_outline(font: &Font<'_>, glyph_id: u16) -> Result<GlyphImage, TextError
         unit,
         pixels_per_em: em,
         kind: GlyphKind::Distance,
+        spread: SPREAD,
         sdf,
+        fine: Vec::new(),
         color: Vec::new(),
         strokes,
     })
+}
+
+fn strokes_of(lines: &[Vec<Point>]) -> Vec<Vec<[f32; 2]>> {
+    lines
+        .iter()
+        .map(|points| points.iter().map(|point| [point.x, point.y]).collect())
+        .collect()
 }
 
 fn blank(unit: f32) -> GlyphImage {
@@ -269,7 +368,9 @@ fn blank(unit: f32) -> GlyphImage {
         unit,
         pixels_per_em: ATLAS_EM,
         kind: GlyphKind::Distance,
+        spread: SPREAD,
         sdf: Vec::new(),
+        fine: Vec::new(),
         color: Vec::new(),
         strokes: Vec::new(),
     }
@@ -347,7 +448,9 @@ fn bitmap_image(font: &Font<'_>, bitmap: BitmapGlyph) -> Result<GlyphImage, Text
         unit,
         pixels_per_em: ppem,
         kind,
+        spread: SPREAD,
         sdf,
+        fine: Vec::new(),
         color,
         strokes: Vec::new(),
     })
@@ -445,24 +548,56 @@ struct Edge {
     end: Point,
 }
 
+/// The edges of `outline`'s contours, its curves cut into straight pieces.
 fn flatten(outline: &Outline, left: f32, top: f32, unit: f32) -> Result<Vec<Edge>, TextError> {
-    let mut edges = Vec::new();
+    Ok(edges_of(&polylines(outline, left, top, unit)?))
+}
+
+fn edges_of(lines: &[Vec<Point>]) -> Vec<Edge> {
+    lines
+        .iter()
+        .flat_map(|points| points.windows(2))
+        .map(|pair| Edge {
+            start: pair[0],
+            end: pair[1],
+        })
+        .collect()
+}
+
+/// Each contour of `outline` that has a length as a line of points, its
+/// curves cut finely, or less so when that is more than [`MAX_SEGMENTS`]
+/// pieces.
+fn polylines(
+    outline: &Outline,
+    left: f32,
+    top: f32,
+    unit: f32,
+) -> Result<Vec<Vec<Point>>, TextError> {
+    polylines_within(outline, left, top, unit, FLAT)
+        .or_else(|_| polylines_within(outline, left, top, unit, COARSE_FLAT))
+}
+
+fn polylines_within(
+    outline: &Outline,
+    left: f32,
+    top: f32,
+    unit: f32,
+    flat: f32,
+) -> Result<Vec<Vec<Point>>, TextError> {
+    let mut lines = Vec::with_capacity(outline.contours.len());
+    let mut pieces = 0;
     for contour in &outline.contours {
-        let points = contour_points(contour, left, top, unit)?;
+        let points = contour_points(contour, left, top, unit, flat)?;
         if points.len() < 2 {
             continue;
         }
-        for pair in points.windows(2) {
-            if edges.len() >= MAX_SEGMENTS {
-                return Err(TextError::Limit);
-            }
-            edges.push(Edge {
-                start: pair[0],
-                end: pair[1],
-            });
+        pieces += points.len() - 1;
+        if pieces > MAX_SEGMENTS {
+            return Err(TextError::Limit);
         }
+        lines.push(points);
     }
-    Ok(edges)
+    Ok(lines)
 }
 
 fn contour_points(
@@ -470,6 +605,7 @@ fn contour_points(
     left: f32,
     top: f32,
     unit: f32,
+    flat: f32,
 ) -> Result<Vec<Point>, TextError> {
     let mut points = vec![map_point(contour.x, contour.y, left, top, unit)?];
     let mut x = contour.x;
@@ -493,7 +629,7 @@ fn contour_points(
                 let start = map_point(x, y, left, top, unit)?;
                 let control = map_point(cx, cy, left, top, unit)?;
                 let end = map_point(x1, y1, left, top, unit)?;
-                flatten_quad(&mut points, start, control, end, MAX_DEPTH)?;
+                flatten_quad(&mut points, start, control, end, flat, MAX_DEPTH)?;
                 x = x1;
                 y = y1;
             }
@@ -509,7 +645,15 @@ fn contour_points(
                 let control_a = map_point(c1x, c1y, left, top, unit)?;
                 let control_b = map_point(c2x, c2y, left, top, unit)?;
                 let end = map_point(x1, y1, left, top, unit)?;
-                flatten_cubic(&mut points, start, control_a, control_b, end, MAX_DEPTH)?;
+                flatten_cubic(
+                    &mut points,
+                    start,
+                    control_a,
+                    control_b,
+                    end,
+                    flat,
+                    MAX_DEPTH,
+                )?;
                 x = x1;
                 y = y1;
             }
@@ -535,20 +679,21 @@ fn flatten_quad(
     start: Point,
     control: Point,
     end: Point,
+    flat: f32,
     depth: u8,
 ) -> Result<(), TextError> {
     if points.len() > MAX_SEGMENTS {
         return Err(TextError::Limit);
     }
-    if depth == 0 || flat(start, control, end) {
+    if depth == 0 || is_flat(start, control, end, flat) {
         points.push(end);
         return Ok(());
     }
     let left = mid(start, control);
     let right = mid(control, end);
     let center = mid(left, right);
-    flatten_quad(points, start, left, center, depth - 1)?;
-    flatten_quad(points, center, right, end, depth - 1)
+    flatten_quad(points, start, left, center, flat, depth - 1)?;
+    flatten_quad(points, center, right, end, flat, depth - 1)
 }
 
 fn flatten_cubic(
@@ -557,12 +702,14 @@ fn flatten_cubic(
     control_a: Point,
     control_b: Point,
     end: Point,
+    flat: f32,
     depth: u8,
 ) -> Result<(), TextError> {
     if points.len() > MAX_SEGMENTS {
         return Err(TextError::Limit);
     }
-    if depth == 0 || (flat(start, control_a, end) && flat(start, control_b, end)) {
+    if depth == 0 || (is_flat(start, control_a, end, flat) && is_flat(start, control_b, end, flat))
+    {
         points.push(end);
         return Ok(());
     }
@@ -572,8 +719,8 @@ fn flatten_cubic(
     let abc = mid(ab, bc);
     let bcd = mid(bc, cd);
     let center = mid(abc, bcd);
-    flatten_cubic(points, start, ab, abc, center, depth - 1)?;
-    flatten_cubic(points, center, bcd, cd, end, depth - 1)
+    flatten_cubic(points, start, ab, abc, center, flat, depth - 1)?;
+    flatten_cubic(points, center, bcd, cd, end, flat, depth - 1)
 }
 
 fn mid(left: Point, right: Point) -> Point {
@@ -583,15 +730,15 @@ fn mid(left: Point, right: Point) -> Point {
     }
 }
 
-fn flat(start: Point, control: Point, end: Point) -> bool {
+fn is_flat(start: Point, control: Point, end: Point, flat: f32) -> bool {
     let dx = end.x - start.x;
     let dy = end.y - start.y;
     let len = dx.hypot(dy);
     let cross = (control.x - start.x) * dy - (control.y - start.y) * dx;
     if len <= 1.0e-4 {
-        (control.x - start.x).hypot(control.y - start.y) <= FLAT
+        (control.x - start.x).hypot(control.y - start.y) <= flat
     } else {
-        cross.abs() / len <= FLAT
+        cross.abs() / len <= flat
     }
 }
 
@@ -845,6 +992,184 @@ mod tests {
         let otf = read(OTF).expect("otf");
         assert_eq!(route(&otf), AtlasRoute::SignedDistance);
         assert!(paint_bytes(OTF, 2).expect("otf") > 0);
+    }
+
+    /// How far a drawn edge is from the outline the font gives, in ems: the
+    /// field of each of `letters` read at places all along its curves,
+    /// which lie on the edge, so what it reads there is the miss. The
+    /// average and the largest.
+    fn miss(font: &cutlass_font::Font<'_>, letters: &str, detail: u32) -> (f32, f32) {
+        let (mut sum, mut most, mut count) = (0.0_f32, 0.0_f32, 0.0_f32);
+        for letter in letters.chars() {
+            let glyph = font.glyph_id(letter).expect("map").expect("letter");
+            let image = &super::title_glyph(font, glyph, detail).expect("glyph");
+            for (x, y) in on_the_outline(&font.outline(glyph).expect("outline")) {
+                let u = (x - image.left) / image.unit / super::pixel(image.width);
+                let v = (image.top - y) / image.unit / super::pixel(image.height);
+                let off =
+                    crate::source::distance_at(image, u, v).expect("inside") / image.pixels_per_em;
+                sum += off.abs();
+                most = most.max(off.abs());
+                count += 1.0;
+            }
+        }
+        (sum / count, most)
+    }
+
+    /// Places along the curves of `outline`, in font units, worked out
+    /// from the curves themselves and not from straight pieces.
+    fn on_the_outline(outline: &cutlass_font::Outline) -> Vec<(f32, f32)> {
+        use cutlass_font::Segment;
+        let mut places = Vec::new();
+        for contour in &outline.contours {
+            let mut from = (contour.x, contour.y);
+            for segment in &contour.segments {
+                // Ends are left out: a corner is rounded by any field.
+                for step in 4..=60 {
+                    let t = super::pixel(step) / 64.0;
+                    let s = 1.0 - t;
+                    places.push(match *segment {
+                        Segment::Line { .. } => continue,
+                        Segment::Quad { cx, cy, x, y } => (
+                            s * s * from.0 + 2.0 * s * t * cx + t * t * x,
+                            s * s * from.1 + 2.0 * s * t * cy + t * t * y,
+                        ),
+                        Segment::Cubic {
+                            c1x,
+                            c1y,
+                            c2x,
+                            c2y,
+                            x,
+                            y,
+                        } => {
+                            let part = [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t];
+                            (
+                                part[0] * from.0 + part[1] * c1x + part[2] * c2x + part[3] * x,
+                                part[0] * from.1 + part[1] * c1y + part[2] * c2y + part[3] * y,
+                            )
+                        }
+                    });
+                }
+                from = match *segment {
+                    Segment::Line { x, y }
+                    | Segment::Quad { x, y, .. }
+                    | Segment::Cubic { x, y, .. } => (x, y),
+                };
+            }
+        }
+        places
+    }
+
+    /// Montserrat at its heaviest, the face of most huge titles.
+    fn heavy() -> cutlass_font::Font<'static> {
+        let bytes = cutlass_fonts::files()
+            .find(|(name, _)| name.starts_with("Montserrat"))
+            .expect("Montserrat")
+            .1;
+        let mut heavy = read(bytes).expect("face");
+        heavy.set_variations(&[(*b"wght", 900.0)]).expect("heavy");
+        heavy
+    }
+
+    #[test]
+    fn a_curve_is_drawn_where_the_outline_bends() {
+        let heavy = heavy();
+        // Letters of round sides whose contours do not cross: at 700
+        // pixels to the em an average miss of a third of a pixel. Curves
+        // cut to a third of a texel missed by 0.77 and up to 2.1 there.
+        let (average, _) = miss(&heavy, "025OSC", 1);
+        assert!(average * 700.0 < 0.3, "{} pixels", average * 700.0);
+        // Painted with the detail that size asks for, a tenth of a pixel
+        // at the most, close by corners too.
+        let (average, most) = miss(&heavy, "025OSC", super::detail_for(700.0));
+        let (average, most) = (average * 700.0, most * 700.0);
+        assert!(average < 0.05 && most < 0.2, "{average} and {most} pixels");
+    }
+
+    #[test]
+    fn detail_grows_with_the_size_a_letter_is_drawn_at() {
+        for (size, detail) in [
+            (12.0, 1),
+            (128.0, 1),
+            (128.5, 2),
+            (256.0, 2),
+            (512.0, 4),
+            (700.0, 8),
+            (1_024.0, 8),
+            (1_025.0, 16),
+            (40_000.0, 16),
+            (f32::NAN, 1),
+        ] {
+            assert_eq!(super::detail_for(size), detail, "{size}");
+        }
+    }
+
+    #[test]
+    fn a_glyph_with_more_detail_has_the_same_place_and_size() {
+        let wide = read(include_bytes!("../../font/fixtures/wide.ttf")).expect("wide");
+        let heavy = heavy();
+        let letter = heavy.glyph_id('g').expect("map").expect("letter");
+        for (font, glyph) in [(&heavy, letter), (&wide, 1), (&wide, 2)] {
+            let usual = super::title_glyph(font, glyph, 1).expect("usual");
+            for detail in [2, 4, 8, 16] {
+                let finer = super::title_glyph(font, glyph, detail).expect("finer");
+                assert!(finer.width > usual.width && finer.sdf.is_empty());
+                assert_eq!(
+                    finer.fine.len(),
+                    usize::try_from(finer.width * finer.height).expect("texels")
+                );
+                // To the bit: what is laid out from it does not move.
+                assert_eq!((finer.left, finer.top), (usual.left, usual.top));
+                let across = |image: &super::GlyphImage, size: f32| {
+                    let texel = size / image.pixels_per_em;
+                    [
+                        (super::pixel(image.width) * texel).to_bits(),
+                        (super::pixel(image.height) * texel).to_bits(),
+                        // The field's reach in ems is what an outline and
+                        // the room around a letter are sized by.
+                        (image.spread * texel).to_bits(),
+                    ]
+                };
+                for size in [131.0, 700.0, 1_024.0] {
+                    assert_eq!(across(&finer, size), across(&usual, size));
+                }
+            }
+        }
+        // A picture is the same at any detail, and a blank is blank.
+        let faces = read(SBIX).expect("sbix");
+        let picture = super::title_glyph(&faces, 2, 8).expect("picture");
+        assert_eq!(picture.color, RGBA);
+        assert_eq!(super::title_glyph(&faces, 9, 8).expect("blank").width, 0);
+        assert!(super::title_glyph(&faces, 9_999, 8).is_err());
+    }
+
+    #[test]
+    fn a_glyph_of_too_many_fine_pieces_is_cut_coarser_and_not_left_blank() {
+        use cutlass_font::{Contour, Outline, Segment};
+        // Small arches, each one or two pieces cut coarsely and more
+        // cut finely, as many as take only the fine cut past the limit.
+        let arches: u16 = 1_500;
+        let arch = |at: u16| {
+            let x = f32::from(at);
+            Segment::Quad {
+                cx: x + 0.5,
+                cy: 1.2,
+                x: x + 1.0,
+                y: 0.0,
+            }
+        };
+        let outline = |count: u16| Outline {
+            contours: vec![Contour {
+                x: 0.0,
+                y: 0.0,
+                segments: (0..count).map(arch).collect(),
+            }],
+        };
+        assert!(super::polylines_within(&outline(arches), 0.0, 0.0, 1.0, super::FLAT).is_err());
+        let pieces = super::flatten(&outline(arches), 0.0, 0.0, 1.0).expect("coarser");
+        assert!(pieces.len() <= super::MAX_SEGMENTS);
+        // Too many either way is still refused.
+        assert!(super::flatten(&outline(u16::MAX), 0.0, 0.0, 1.0).is_err());
     }
 
     #[test]

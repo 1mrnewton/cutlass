@@ -31,15 +31,14 @@ pub fn phone_effects() -> Vec<PhoneEffect> {
     phone_effects_in("", "")
 }
 
-/// The effects in `category` (any, when empty) whose name or category
-/// every word of `query` starts, in picker order.
+/// The effects in `category` (any, when empty) that every word of `query`
+/// finds by name, other names or category, the closest first; in picker
+/// order for no words.
 #[must_use]
 pub fn phone_effects_in(query: &str, category: &str) -> Vec<PhoneEffect> {
-    cutlass_editor::effect_cards()
+    cutlass_editor::found_effects(query)
         .into_iter()
-        .filter(|card| {
-            cutlass_editor::catalog_shows(&card.name, &[card.category.as_str()], query, category)
-        })
+        .filter(|card| category.is_empty() || card.category == category)
         .map(|card| {
             let mine = cutlass_effects::is_mine(&card.effect_id);
             PhoneEffect {
@@ -401,6 +400,18 @@ mod tests {
         let main = host.draft().main_track().unwrap().segments[0].id.clone();
         assert!(host.aim_effect(&effect, &EffectTarget::Clip(main)).is_err());
         assert!(host.effect_aims(&overlay, Micros(0)).is_err());
+    }
+
+    #[test]
+    fn the_shelf_is_searched_by_other_names_with_the_name_typed_first() {
+        let names = |query: &str, category: &str| -> Vec<String> {
+            let found = phone_effects_in(query, category);
+            found.into_iter().map(|effect| effect.name).collect()
+        };
+        assert!(names("negative", "").contains(&"Invert".to_owned()));
+        assert_eq!(names("blur", "")[0], "Blur");
+        assert_eq!(names("8mm", "Retro"), ["Super 8"]);
+        assert!(names("8mm", "Blur").is_empty());
     }
 
     #[test]

@@ -17,6 +17,7 @@ mod camera;
 mod camera_preset;
 mod clean_voice;
 mod clip;
+mod clip_edge;
 mod clip_sound;
 mod compound_file;
 mod draft;
@@ -31,10 +32,12 @@ mod matte;
 mod meta;
 mod paint;
 mod relationship;
+mod search;
 mod segment;
 mod serde_util;
 mod shape_keys;
 mod template_mark;
+mod text_box;
 mod text_keys;
 mod time;
 mod track;
@@ -43,7 +46,7 @@ mod typing;
 
 pub use animation::{
     ANIMATION_PRESETS, AnimationPreset, Letter, LetterMotion, LetterPose, LetterStep, LoopMotion,
-    Motion, animated_at, animation_preset, letters_at, segment_animations,
+    Motion, animated_at, animation_preset, letters_at, segment_animations, streak_at,
 };
 pub use bin::{BinFolder, BinLink, BinPath, VirtualStore};
 pub use camera::{
@@ -54,7 +57,11 @@ pub use camera_preset::{
     CAMERA_PRESETS, CAMERA_REACH, CameraMotion, CameraMove, CameraPreset, camera_preset,
 };
 pub use clean_voice::CleanVoice;
-pub use clip::{Clip, Flip, Point, Space, UniformScale};
+pub use clip::{Clip, Flip, OWN_LENS, Point, Space, UniformScale};
+pub use clip_edge::{
+    CLIP_EDGE_KEYS, ClipEdge, ClipEdgeKey, ClipEdgeLook, MAX_CLIP_BORDER, MAX_CLIP_CORNERS,
+    clip_edge_at, edge_color,
+};
 pub use clip_sound::{FillChannel, Normalize, VoiceChange};
 pub use compound_file::{compounds_from_file, compounds_to_file};
 pub use draft::{COVER_FILE, CanvasConfig, Cover, Draft, DraftConfig, Mastering, THUMBNAIL_FILE};
@@ -85,16 +92,16 @@ pub use materials::{
     CAPTION_STYLE_KEYS, CARET_WIDTH, COMBINATION_KIND, CanvasPattern, CaptionTemplateInfo,
     ConstantSpeedError, Crop, CurveSpeed, FreezeInfo, GradientStop, Kept, MAX_CARET_BLINK,
     MAX_CARET_WIDTH, MAX_CURVE, MAX_CURVE_RADIUS, MAX_FONT_AXES, MAX_FONT_FEATURES, MAX_GLOW_LEAN,
-    MAX_GRADIENT_STOPS, MAX_TEXT_GRADIENT_STOPS, MAX_TYPING_RATE, MOST_BLADES, MOST_CURVE_POINTS,
-    MaterialAnimations, MaterialAudio, MaterialAudioFade, MaterialCamera, MaterialCanvas,
-    MaterialColorConfig, MaterialDraft, MaterialEffect, MaterialHsl, MaterialPictureAdjust,
-    MaterialPluginEffect, MaterialRef, MaterialShape, MaterialSpeed, MaterialText,
-    MaterialTransition, MaterialVideo, MaterialVideoEffect, Materials, MotionBlur, PatternChange,
-    RawMaterial, Reframe, Relight, RichFill, RichFont, RichPaint, RichPattern, RichShadow,
-    RichSolid, RichStroke, RichStyle, RichText, SHAPE_ARROW, SHAPE_CONTOUR, SHAPE_FILL,
-    SHAPE_GLASS, SHAPE_LINE, SHAPE_LINE_WIDTH, SHAPE_PEN, SHAPE_SHADOW, SHAPE_SIZE,
-    SHAPE_STROKE_WIDTH, ShapeGlass, ShapeGlow, ShapeGradient, ShapeKind, ShapePoint, ShapeTrim,
-    SpeedPoint, SpeedPreset, StickerAnimation, StrokeCap, StrokeJoin, SubtitleKeywords,
+    MAX_GLOW_RANGE, MAX_GRADIENT_STOPS, MAX_SLANT, MAX_TEXT_GRADIENT_STOPS, MAX_TYPING_RATE,
+    MOST_BLADES, MOST_CURVE_POINTS, MaterialAnimations, MaterialAudio, MaterialAudioFade,
+    MaterialCamera, MaterialCanvas, MaterialColorConfig, MaterialDraft, MaterialEffect,
+    MaterialHsl, MaterialPictureAdjust, MaterialPluginEffect, MaterialRef, MaterialShape,
+    MaterialSpeed, MaterialText, MaterialTransition, MaterialVideo, MaterialVideoEffect, Materials,
+    MotionBlur, PatternChange, RawMaterial, Reframe, Relight, RichFill, RichFont, RichPaint,
+    RichPattern, RichShadow, RichSolid, RichStroke, RichStyle, RichText, SHAPE_ARROW,
+    SHAPE_CONTOUR, SHAPE_FILL, SHAPE_GLASS, SHAPE_LINE, SHAPE_LINE_WIDTH, SHAPE_PEN, SHAPE_SHADOW,
+    SHAPE_SIZE, SHAPE_STROKE_WIDTH, ShapeGlass, ShapeGlow, ShapeGradient, ShapeKind, ShapePoint,
+    ShapeTrim, SpeedPoint, SpeedPreset, StickerAnimation, StrokeCap, StrokeJoin, SubtitleKeywords,
     TEXT_BOLD_WIDTH, TEXT_ITALIC_DEGREE, TextCaret, TextGradient, TextRange, TextTyping,
     TimeMarkItem, VideoAlgorithm, VideoStable, VisibleBeat, VisibleMark, WordColumns,
     beat_timeline_time, beats_to_mark, blades_read, blend_extents, blend_window, clip_mark_time,
@@ -110,18 +117,20 @@ pub use matte::{Matte, MatteMode, drop_mattes_from, is_matte_source, matte_of, m
 pub use meta::MetaType;
 pub use paint::{DepthCard, PLANE_SLACK, PaintLayers, PaintOrder, is_free_picture, paint_order};
 pub use relationship::{LinkPair, Relationship};
+pub use search::{Rank, Search, Words};
 pub use segment::{
     APPLY_ONE_CLIP, EffectTarget, HdrSettings, MAX_MOVE_BLUR, ResponsiveLayout, Segment,
 };
 pub use shape_keys::{
     MAX_SHAPE_FROST, MAX_SHAPE_SHADOW_DISTANCE, MAX_SHAPE_SIZE, MAX_SHAPE_SOFTNESS,
-    MAX_SHAPE_STROKE, SHAPE_STYLE_KEYS, ShapeStyleKey, shape_style_at,
+    MAX_SHAPE_STROKE, SHAPE_FILL_COLOR_KEYS, SHAPE_STYLE_KEYS, ShapeStyleKey, shape_style_at,
 };
 pub use template_mark::{
     Medium, SlotFit, SlotTakes, TemplateMark, TemplateRules, TemplateSlot, template_clip,
     template_group_mates, template_length, template_material, template_music, template_places,
     template_segment, template_slots, template_texts, template_unfilled,
 };
+pub use text_box::{TextBox, TextInk, text_box, text_fit};
 pub use text_keys::{
     GLOW_RANGE_KEYS, GLOW_STRENGTH_KEYS, MAX_TEXT_SIZE, TEXT_STYLE_KEYS, TextStyleKey, glow_at,
     glow_keyed, text_style_at,

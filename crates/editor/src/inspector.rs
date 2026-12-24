@@ -90,8 +90,10 @@ pub struct TextLook {
     pub glow_color: String,
     /// 0 to 1.
     pub glow_strength: f64,
-    /// 0 to 1.
+    /// 0 to 3; 1 spreads three tenths of an em.
     pub glow_range: f64,
+    /// As bright round thin letters as round heavy ones.
+    pub glow_even: bool,
     /// Rays of light rather than a soft glow.
     pub glow_rays: bool,
     /// Where the rays lean, right and up, in degrees.
@@ -102,6 +104,8 @@ pub struct TextLook {
     /// The lines bend along an arc `curve` degrees wide.
     pub curve_on: bool,
     pub curve: f64,
+    /// How far the letters lean, in degrees right of upright.
+    pub slant: f64,
     /// The curve rings the lines round a whole circle, `curve_radius` ems
     /// from its middle; 0 keeps the letters' own spacing.
     pub curve_fit: bool,
@@ -250,12 +254,14 @@ fn look_of(
         glow_color: glow.color,
         glow_strength: glow.strength,
         glow_range: glow.range,
+        glow_even: glow.even,
         glow_rays: glow.rays,
         glow_lean_x: glow.lean_x,
         glow_lean_y: glow.lean_y,
         bubble: text.bubble.clone(),
         curve_on: text.curve_on,
         curve: text.curve,
+        slant: text.slant,
         curve_fit: text.curve_fit,
         curve_radius: text.curve_radius,
     })

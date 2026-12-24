@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 7,
   "id": "film-leak",
   "name": "Film Leak",
   "category": "Light",
@@ -26,6 +26,20 @@
         [
           0,
           "amount"
+        ]
+      ]
+    },
+    {
+      "id": "spare",
+      "name": "Keep Brights",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "unit": "percent",
+      "set": [
+        [
+          0,
+          "spare"
         ]
       ]
     }

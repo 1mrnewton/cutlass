@@ -28,6 +28,7 @@ mod colour;
 mod cross;
 mod cut;
 mod drawn;
+mod edge;
 mod effect;
 mod frame;
 mod glass;
@@ -76,6 +77,7 @@ impl Batch<'_> {
     /// When a layer's picture or size is refused.
     pub fn draw(&mut self, canvas: &Canvas, layers: &[Layer<'_>]) -> Result<(), RenderError> {
         let size = canvas.size();
+        self.renderer.pool.begin();
         self.renderer
             .draw_into(&mut self.encoder, canvas.view(), size, layers, size)
     }
@@ -140,6 +142,7 @@ pub struct Renderer {
     effects: on_use::OnUse<effect::Effects>,
     colours: on_use::OnUse<colour::Colours>,
     cuts: on_use::OnUse<cut::Cuts>,
+    edges: on_use::OnUse<edge::Edges>,
     relights: on_use::OnUse<relight::Relights>,
     retouches: on_use::OnUse<retouch::Retouches>,
     packages: on_use::OnUse<package::Packages>,
@@ -220,6 +223,12 @@ impl Renderer {
                 cut::Cuts::new(&device, std::sync::Arc::clone(&pool))
             })
         };
+        let edges = {
+            let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
+            on_use::OnUse::guarded("edges", move || {
+                edge::Edges::new(&device, std::sync::Arc::clone(&pool))
+            })
+        };
         let relights = {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
             on_use::OnUse::guarded("relights", move || {
@@ -286,6 +295,7 @@ impl Renderer {
             effects,
             colours,
             cuts,
+            edges,
             relights,
             retouches,
             packages,
@@ -317,7 +327,7 @@ impl Renderer {
     }
 
     /// How many pipeline groups there are.
-    pub(crate) const GROUPS: usize = 15;
+    pub(crate) const GROUPS: usize = 16;
 
     /// Build one pipeline group, numbered in the order they are wanted.
     pub(crate) fn build_group(&self, group: usize) {
@@ -329,13 +339,14 @@ impl Renderer {
             4 => drop(self.transition.ready()),
             5 => drop(self.mix.ready()),
             6 => drop(self.cuts.ready()),
-            7 => drop(self.keep.ready()),
-            8 => drop(self.blurs.ready()),
-            9 => drop(self.vector.ready()),
-            10 => drop(self.glass.ready()),
-            11 => drop(self.relights.ready()),
-            12 => drop(self.retouches.ready()),
-            13 => drop(self.packages.ready()),
+            7 => drop(self.edges.ready()),
+            8 => drop(self.keep.ready()),
+            9 => drop(self.blurs.ready()),
+            10 => drop(self.vector.ready()),
+            11 => drop(self.glass.ready()),
+            12 => drop(self.relights.ready()),
+            13 => drop(self.retouches.ready()),
+            14 => drop(self.packages.ready()),
             _ => drop(self.show.ready()),
         }
     }
@@ -349,6 +360,7 @@ impl Renderer {
             (self.effects.name(), self.effects.took()),
             (self.colours.name(), self.colours.took()),
             (self.cuts.name(), self.cuts.took()),
+            (self.edges.name(), self.edges.took()),
             (self.relights.name(), self.relights.took()),
             (self.retouches.name(), self.retouches.took()),
             (self.packages.name(), self.packages.took()),
@@ -471,6 +483,7 @@ impl Renderer {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("cutlass-render scaled frame"),
                 });
+            self.pool.begin();
             self.draw_into(&mut encoder, canvas.view(), canvas.size(), layers, full)?;
             self.submit(encoder.finish());
             self.pool.recycle();
@@ -500,7 +513,17 @@ impl Renderer {
         for layer in layers {
             match layer {
                 Layer::Rgba(rgba, placement) => {
-                    let uploaded = layer::Pipelines::upload_rgba(&self.pool, device, queue, rgba)?;
+                    let view = self.pool.once(rgba.bytes, (rgba.width, rgba.height), || {
+                        layer::Pipelines::upload_rgba(&self.pool, device, queue, rgba)
+                            .map(|uploaded| uploaded.views[0].clone())
+                    })?;
+                    let uploaded = layer::Uploaded {
+                        views: [view.clone(), view.clone(), view],
+                        size: (rgba.width, rgba.height),
+                        yuv: false,
+                        tone: cutlass_gpu::YuvTone::NONE,
+                        interleaved: false,
+                    };
                     bound.push(self.layers.bind(
                         &self.pool,
                         device,
@@ -820,6 +843,23 @@ impl Renderer {
                         device,
                         queue,
                         &canvas_picture(kept, size),
+                        Placement::canvas(size.0, size.1),
+                    ));
+                }
+                Layer::Edge(field) => {
+                    let Some(edges) = self.edges.ready() else {
+                        continue;
+                    };
+                    let first = blur::scratch(&self.pool, device, size);
+                    Self::paint(&self.layers, encoder, &first, &bound);
+                    let card = blur::scratch(&self.pool, device, size);
+                    edges.draw(device, queue, encoder, &first, &card, &field.scaled(scale));
+                    bound.clear();
+                    bound.push(self.layers.bind(
+                        &self.pool,
+                        device,
+                        queue,
+                        &canvas_picture(card, size),
                         Placement::canvas(size.0, size.1),
                     ));
                 }
@@ -1337,6 +1377,7 @@ fn scaled_mask(
     cutlass_effects::CanvasMasks {
         frame: scaled_frame(masks.frame, scale),
         masks: masks.masks.clone(),
+        aspect: masks.aspect,
     }
 }
 
@@ -1492,6 +1533,49 @@ mod tests {
             .unwrap();
         assert_eq!(renderer.read(&one).unwrap(), small);
         assert!(renderer.pool.created() > first);
+    }
+
+    /// A picture drawn in two places of a frame, one of them in a compound,
+    /// is uploaded once; another of the same size is not taken for it.
+    #[test]
+    fn a_picture_drawn_twice_in_a_frame_is_uploaded_once() {
+        let Some(renderer) = renderer() else { return };
+        let canvas = renderer.canvas(4, 4).unwrap();
+        let fill = |pixel: [u8; 4]| pixel.repeat(64 * 64);
+        let (red, blue) = (fill([255, 0, 0, 255]), fill([0, 0, 255, 255]));
+        fn picture(bytes: &[u8]) -> Layer<'_> {
+            let picture = Rgba {
+                width: 64,
+                height: 64,
+                bytes,
+            };
+            Layer::Rgba(picture, Placement::canvas(4, 4))
+        }
+        fn nested(bytes: &[u8]) -> Layer<'_> {
+            Layer::Nested {
+                layers: vec![picture(bytes)],
+                size: (4, 4),
+                placement: Placement::canvas(4, 4),
+                blur: None,
+            }
+        }
+        let drawn = |layers: &[Layer<'_>]| {
+            renderer.draw(&canvas, layers).unwrap();
+            (
+                renderer.texture_bytes(),
+                renderer.read(&canvas).unwrap()[..4].to_vec(),
+            )
+        };
+        let (same, top) = drawn(&[picture(&red), nested(&red)]);
+        assert_eq!(top, [255, 0, 0, 255]);
+        let (other, top) = drawn(&[picture(&red), nested(&blue)]);
+        assert_eq!(top, [0, 0, 255, 255]);
+        assert_eq!(other - same, 64 * 64 * 4);
+        // The next frame takes no picture for one of the last frame's.
+        let mut reused = red;
+        drawn(&[picture(&reused)]);
+        reused.copy_from_slice(&fill([0, 255, 0, 255]));
+        assert_eq!(drawn(&[picture(&reused)]).1, [0, 255, 0, 255]);
     }
 
     /// The working textures a frame used are counted, kept at that, and

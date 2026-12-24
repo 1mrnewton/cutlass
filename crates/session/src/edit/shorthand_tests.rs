@@ -87,3 +87,16 @@ fn a_corner_radius_may_be_one_number_and_a_stroke_style_left_out() {
         ]"##,
     );
 }
+
+#[test]
+fn an_ellipse_is_another_name_for_a_circle() {
+    let add = |kind: &str| {
+        format!(
+            r#"[{{"op":"add_shape","track_id":"shapes","segment_id":"round","material_id":"round-shape","start":2000000,"duration":1000000,"kind":"{kind}"}}]"#
+        )
+    };
+    let (mut circle, mut ellipse) = (open(), open());
+    apply(&mut circle, &add("circle"));
+    apply(&mut ellipse, &add("ellipse"));
+    assert_eq!(circle.draft(), ellipse.draft());
+}

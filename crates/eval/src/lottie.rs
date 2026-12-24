@@ -179,10 +179,7 @@ pub(crate) fn shape_layers(
                     drawn,
                     raster,
                 };
-                // Pictures of shapes since deleted go once there are many.
-                if kept.len() >= MAX_KEPT_SHAPES {
-                    kept.clear();
-                }
+                make_room(draft, time, &drawn, kept);
                 kept.insert(segment.id.clone(), drawn.clone());
                 Some(drawn)
             }) else {
@@ -263,6 +260,36 @@ pub(crate) fn shape_wanted(
 
 /// The most shape pictures kept at once.
 const MAX_KEPT_SHAPES: usize = 64;
+
+/// The most those pictures hold together: a screen-sized shape is 6 MB, and
+/// a project may flash one after another.
+const MAX_KEPT_SHAPE_BYTES: usize = 64 << 20;
+
+/// Make room in `kept` for `next`: once there are many pictures, or large
+/// ones, those of shapes not on screen at `time` go. A shape on screen
+/// keeps its own, so it is not drawn again at every frame others flash by.
+fn make_room(
+    draft: &Draft,
+    time: Micros,
+    next: &KeptShape,
+    kept: &mut HashMap<SegmentId, KeptShape>,
+) {
+    let held: usize = kept.values().map(|shape| shape.raster.rgba().len()).sum();
+    if kept.len() < MAX_KEPT_SHAPES && held + next.raster.rgba().len() <= MAX_KEPT_SHAPE_BYTES {
+        return;
+    }
+    let shown: std::collections::HashSet<&SegmentId> = draft
+        .tracks
+        .iter()
+        .flat_map(|track| &track.segments)
+        .filter(|segment| {
+            let past = time.0.saturating_sub(segment.target.start.0);
+            (0..segment.target.duration.0).contains(&past)
+        })
+        .map(|segment| &segment.id)
+        .collect();
+    kept.retain(|id, _| shown.contains(id));
+}
 
 /// The most picture pixels a shape is drawn with per shown pixel.
 const MAX_SHAPE_DENSITY: f64 = 8.0;
@@ -847,6 +874,49 @@ mod tests {
         assert!(dense.width() > first.width());
     }
 
+    /// Shapes that flash by one after another do not make one that stays
+    /// on screen be drawn again, nor fill the memory.
+    #[test]
+    fn flashing_shapes_make_room_without_dropping_one_on_screen() {
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 100;
+        draft.canvas_config.height = 100;
+        let mut row = Track::main("stickers");
+        row.kind = TrackType::Sticker;
+        let mut flash = Track::main("flashes");
+        flash.kind = TrackType::Sticker;
+        for at in 0..40_i64 {
+            let id = format!("s{at}");
+            let mut shape = cutlass_model::MaterialShape::preset(
+                id.as_str().into(),
+                cutlass_model::ShapeKind::Rectangle,
+                1_000.0,
+                1_000.0,
+            );
+            shape.color = format!("#0000{at:02x}");
+            draft.materials.shapes.push(shape);
+            let time = TimeRange::new(at * 1_000, 1_000);
+            flash
+                .segments
+                .push(Segment::new(id.as_str(), id.as_str(), time));
+        }
+        row.segments
+            .push(Segment::new("stays", "s0", TimeRange::new(0, 40_000)));
+        draft.tracks.push(flash);
+        draft.tracks.push(row);
+        let mut kept = HashMap::new();
+        let mut first = None;
+        for at in 0..40 {
+            let layers = shape_layers(&draft, 100, 100, Micros(at * 1_000), &mut kept);
+            assert_eq!(layers.len(), 2);
+            let stays = layers[1].placed.raster().unwrap();
+            let first = first.get_or_insert_with(|| stays.clone());
+            assert!(stays.shares(first), "drawn again at frame {at}");
+            let held: usize = kept.values().map(|shape| shape.raster.rgba().len()).sum();
+            assert!(held <= MAX_KEPT_SHAPE_BYTES, "{held} bytes at frame {at}");
+        }
+    }
+
     #[test]
     fn a_shape_in_3d_brought_close_to_the_camera_is_drawn_at_its_shown_size() {
         let mut draft = Draft::empty("draft");
@@ -901,6 +971,39 @@ mod tests {
             (across - 1.0).abs() < 0.02 && up.abs() < 0.02,
             "{across} {up}"
         );
+    }
+
+    #[test]
+    fn a_keyed_shape_colour_draws_as_keyed_at_each_frame() {
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 100;
+        draft.canvas_config.height = 100;
+        draft
+            .materials
+            .shapes
+            .push(cutlass_model::MaterialShape::preset(
+                "sq".into(),
+                cutlass_model::ShapeKind::Rectangle,
+                40.0,
+                40.0,
+            ));
+        let mut row = Track::main("stickers");
+        row.kind = TrackType::Sticker;
+        let mut segment = Segment::new("shape", "sq", TimeRange::new(0, 1_000_000));
+        for (at, rgb) in [(0, [1.0, 0.0, 0.0]), (500_000, [0.0, 0.0, 1.0])] {
+            for (name, value) in cutlass_model::SHAPE_FILL_COLOR_KEYS.iter().zip(rgb) {
+                cutlass_model::put_key(&mut segment, name, Micros(at), value);
+            }
+        }
+        row.segments.push(segment);
+        draft.tracks.push(row);
+        let mut clips = OpenClips::new();
+        let middle = |picture: &[u8]| {
+            let at = (50 * 100 + 50) * 4;
+            [picture[at], picture[at + 1], picture[at + 2]]
+        };
+        assert_eq!(middle(&cpu(&draft, 0, &mut clips, 0)), [255, 0, 0]);
+        assert_eq!(middle(&cpu(&draft, 500_000, &mut clips, 0)), [0, 0, 255]);
     }
 
     #[test]

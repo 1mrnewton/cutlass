@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "id": "roll-in-right",
+  "name": "Roll In Right",
+  "category": "Blur",
+  "duration": 0.4,
+  "outgoing": [
+    {"block": "place", "params": {"opacity": {"keys": [[0.7, 1], [1, 0]]}}}
+  ],
+  "incoming": [
+    {"block": "place", "params": {"x": {"keys": [[0, -1], [0.1, -0.86], [0.2, -0.67], [0.35, -0.38], [0.5, -0.15], [0.65, -0.03], [0.75, 0]]}}},
+    {"block": "motion_blur", "params": {"length": {"keys": [[0, 0.2], [0.2, 0.18], [0.5, 0.08], [0.65, 0.02], [0.75, 0]]}, "angle": 0}},
+    {"block": "grade", "params": {"brightness": {"keys": [[0.2, 0], [0.5, 0.1154], [0.75, 0.1552], [1, 0]]}, "contrast": {"keys": [[0.2, 1], [0.5, 1.3], [0.75, 1.45], [1, 1]]}}}
+  ],
+  "cross": {"kind": 10}
+}

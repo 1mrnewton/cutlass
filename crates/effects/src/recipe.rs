@@ -29,8 +29,10 @@ use serde::{Deserialize, Serialize};
 /// version 3 kept pictures and [`Block::Blend`], version 4 the clock curve,
 /// version 5 the noise blocks ([`Block::Fractal`] and those that read a
 /// map), version 6 the blocks that lay copies ([`Block::Pattern`] and
-/// [`Block::Emitter`]) and colour controls.
-pub const RECIPE_VERSION: u32 = 6;
+/// [`Block::Emitter`]) and colour controls, version 7 switches, controls
+/// that play a recipe backwards, colours that set separate channels, and
+/// the blocks from [`Block::SpectralZoom`] on.
+pub const RECIPE_VERSION: u32 = 7;
 /// The first version whose keys may name an [`Ease`].
 pub const EASE_VERSION: u32 = 2;
 /// The first version whose passes may save and blend pictures.
@@ -42,6 +44,13 @@ pub const NOISE_VERSION: u32 = 5;
 /// The first version whose passes may run the blocks that lay copies,
 /// and whose controls may be colours.
 pub const COPIES_VERSION: u32 = 6;
+/// The first version whose controls may be switches or play the recipe
+/// backwards, whose colour controls may set `red`, `green` and `blue`
+/// apart, and that has the parameters [`param_since`] names.
+pub const SWITCH_VERSION: u32 = 7;
+/// The first version whose passes may run the blocks from
+/// [`Block::SpectralZoom`] on.
+pub const LOOKS_VERSION: u32 = 7;
 /// The most names one list of passes may save pictures under.
 pub const MAX_SAVED: usize = 3;
 /// The picture as it entered the effect, which a blend may always read.
@@ -124,7 +133,7 @@ pub enum Block {
     /// Darken all but a soft circle of light.
     Spotlight,
     /// Show the picture only on one side of a moving edge: a wipe, an iris
-    /// or blinds. The rest is black.
+    /// or blinds. The rest is clear.
     Reveal,
     /// Scale across and down apart, optionally black past the picture.
     Stretch,
@@ -269,6 +278,54 @@ pub enum Block {
     /// by gravity and slowed by the air, changing size and colour as it
     /// ages. The same seed and time always draw the same particles.
     Emitter,
+    /// A zoom blur whose light spreads into rainbow bands along the way,
+    /// the bright parts reaching furthest.
+    SpectralZoom,
+    /// Pale or blurred panes that flick on over the picture, each with a
+    /// thin shadow right and below that stays a while after it.
+    LightPanels,
+    /// Strips of the picture that blur and brighten one after another as
+    /// `progress` goes 0 to 1.
+    StripFocus,
+    /// An old screen switched off as `progress` goes 0 to 1: jumping scan
+    /// lines, the picture bending and going dark, and a ring of light that
+    /// closes to nothing.
+    ScanOut,
+    /// The picture switched on cell by cell, in black and white at first,
+    /// then all in colour. What is not on yet is clear.
+    Quarters,
+    /// A tear: the picture smears sideways, turns white, then breaks into
+    /// black and white streaks as `progress` goes 0 to 1.
+    StreakTear,
+    /// The end of a film roll washing over the picture as `progress` goes
+    /// 0 to 1: uneven upright bands of red, orange, yellow and white.
+    FilmEnd,
+    /// The picture again inside itself, each copy smaller than the last
+    /// and all of them growing, until the first has become the whole
+    /// frame and it starts over without a seam.
+    EchoFrames,
+    /// A clear band of the picture between two slanting lines; outside it
+    /// the picture is coloured dots of light on black, its colours pulled
+    /// a little apart.
+    SlantSplit,
+    /// The picture gone in threads: a ragged front crosses it, the bright
+    /// parts holding on longest, and behind the front only fine glowing
+    /// threads in the picture's own colours are left, drifting apart until
+    /// they go out too.
+    Filament,
+    /// Thin strands of light curling up off the subject, each a closed
+    /// line round its softened edge that rising noise bends.
+    SubjectWaves,
+    /// A light that runs round the subject's edge with a fading tail
+    /// behind it, round and round or a number of laps.
+    SubjectTrace,
+    /// The subject carried off as dust: a ragged front crosses it, and what
+    /// it passes blows away in grains and fine threads until none is left.
+    SubjectDust,
+    /// The picture in a rough black film gate that opens, a sprocket
+    /// hole's outline and light leaking in at its side, and burnt patches
+    /// that jump to a new place a dozen times a second.
+    FilmGate,
 }
 
 /// One parameter of a block: its name, its value when a recipe leaves it
@@ -337,11 +394,15 @@ const MIRROR: &[Param] = &[param("side", 0.0, 0.0, 3.0)];
 const PIXELATE: &[Param] = &[param("size", 0.0, 0.0, 0.25)];
 const INVERT: &[Param] = &[param("amount", 1.0, 0.0, 1.0)];
 /// `amount` is how far toward the point a pixel is smeared; `x` and `y`
-/// move the point from the middle.
+/// move the point from the middle. `clear` keeps a circle round the point
+/// sharp: its radius in shorter sides, the smear full at four times that.
+/// `fringe` pulls red and blue apart along the smear.
 const ZOOM_BLUR: &[Param] = &[
     param("amount", 0.0, 0.0, 0.5),
     param("x", 0.0, -0.5, 0.5),
     param("y", 0.0, -0.5, 0.5),
+    param("clear", 0.0, 0.0, 0.5),
+    param("fringe", 0.0, 0.0, 0.1),
 ];
 /// `length` is a fraction of the shorter side; `angle` 0 is across.
 const MOTION_BLUR: &[Param] = &[
@@ -387,7 +448,8 @@ const GLOW: &[Param] = &[
     param("blue", 1.0, 0.0, 1.0),
 ];
 /// `x` and `y` place the light from the middle, in frames; `size` is a
-/// fraction of the shorter side.
+/// fraction of the shorter side. `spare` holds the light back where the
+/// picture is bright already.
 const LIGHT_LEAK: &[Param] = &[
     param("amount", 0.0, 0.0, 1.0),
     param("x", 0.0, -1.5, 1.5),
@@ -396,6 +458,7 @@ const LIGHT_LEAK: &[Param] = &[
     param("red", 1.0, 0.0, 1.0),
     param("green", 0.5, 0.0, 1.0),
     param("blue", 0.2, 0.0, 1.0),
+    param("spare", 0.0, 0.0, 1.0),
 ];
 const HUE: &[Param] = &[param("degrees", 0.0, -180.0, 180.0)];
 /// Whole copies across and down.
@@ -585,7 +648,8 @@ pub const BLEND_PLAIN_MODES: f32 = 4.0;
 /// `time` moves the light; `side` is the edge it comes from, in turns (0
 /// right, 0.25 bottom, 0.5 left, 0.75 top), or under 0 to let the seed
 /// pick. `second` is how much of the second light shows, in its own
-/// colour (`red2`, `green2`, `blue2`).
+/// colour (`red2`, `green2`, `blue2`). `spare` holds the light back where
+/// the picture is bright already.
 const LEAK: &[Param] = &[
     param("amount", 0.0, 0.0, 2.0),
     param("time", 0.0, 0.0, 86_400.0),
@@ -598,6 +662,7 @@ const LEAK: &[Param] = &[
     param("red2", 1.0, 0.0, 1.0),
     param("green2", 0.16, 0.0, 1.0),
     param("blue2", 0.42, 0.0, 1.0),
+    param("spare", 0.0, 0.0, 1.0),
 ];
 
 /// `progress` 0 to 1 carries the light across: white at 0.5, gone at
@@ -936,7 +1001,8 @@ const SUBJECT_AURA: &[Param] = &[
 ];
 
 /// `height` is how tall the flames grow, in shorter sides. `cool` 1 burns
-/// blue instead of orange.
+/// blue instead of orange. `red`, `green` and `blue`, once none is below 0,
+/// burn that colour instead of either.
 const SUBJECT_FLAMES: &[Param] = &[
     param("amount", 1.0, 0.0, 2.0),
     param("height", 0.12, 0.0, 0.4),
@@ -944,6 +1010,9 @@ const SUBJECT_FLAMES: &[Param] = &[
     param("seed", 1.0, 0.0, 1000.0),
     param("wild", 1.0, 0.0, 2.0),
     param("cool", 0.0, 0.0, 1.0),
+    param("red", -1.0, -1.0, 1.0),
+    param("green", -1.0, -1.0, 1.0),
+    param("blue", -1.0, -1.0, 1.0),
 ];
 
 /// `spread` is how far from the edge sparks are born, in shorter sides.
@@ -1128,9 +1197,197 @@ const SUBJECT_ECHO: &[Param] = &[
     param("blue2", 0.75, 0.0, 1.0),
 ];
 
+/// `amount` is how far toward the point (`x`, `y`, from the middle, in
+/// frames) light spreads, `rainbow` how far it parts into colours, and
+/// `highlights` how much more a bright part counts than a dark one.
+const SPECTRAL_ZOOM: &[Param] = &[
+    param("amount", 0.0, 0.0, 0.8),
+    param("rainbow", 1.0, 0.0, 1.0),
+    param("highlights", 4.0, 0.0, 12.0),
+    param("x", 0.0, -0.5, 0.5),
+    param("y", 0.0, -0.5, 0.5),
+];
+/// `count` panes at most show at once, `size` times their usual size.
+/// `edge` is how far a pane's shadow falls and `blur` how soft the picture
+/// in a blurred pane is, both in shorter sides.
+const LIGHT_PANELS: &[Param] = &[
+    param("amount", 0.0, 0.0, 1.0),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("count", 3.0, 0.0, 6.0),
+    param("size", 1.0, 0.3, 2.0),
+    param("bright", 1.0, 0.0, 2.0),
+    param("edge", 0.012, 0.0, 0.05),
+    param("blur", 0.04, 0.0, 0.2),
+];
+/// `count` strips across `angle` (0 runs left to right, -90 down), each
+/// blurred by up to `blur` of the shorter side and `bright` times brighter
+/// again, with a dark `line` at its end.
+const STRIP_FOCUS: &[Param] = &[
+    param("progress", 0.0, 0.0, 1.0),
+    param("count", 5.0, 1.0, 24.0),
+    param("blur", 0.05, 0.0, 0.2),
+    param("bright", 0.8, 0.0, 3.0),
+    param("angle", -90.0, -180.0, 180.0),
+    param("line", 0.8, 0.0, 1.0),
+];
+/// `bend` is how far the picture bulges as it goes, `line` how thick the
+/// scan lines are and `ring` how wide the ring opens, in shorter sides.
+/// `black` 1 leaves black behind it, 0 leaves it clear. `colour` is the
+/// light's, `0xRRGGBB` as a whole number.
+const SCAN_OUT: &[Param] = &[
+    param("progress", 0.0, 0.0, 1.0),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("bend", 1.0, 0.0, 2.0),
+    param("line", 1.0, 0.0, 3.0),
+    param("ring", 0.6, 0.0, 1.5),
+    param("black", 0.0, 0.0, 1.0),
+    param("colour", 16_381_938.0, 0.0, PACKED_WHITE),
+];
+/// Whole cells across and down. `order` 0 goes clockwise from the top
+/// right, 1 row by row, 2 column by column and 3 at random by `seed`.
+/// `grey` is how grey the picture is until every cell is on.
+const QUARTERS: &[Param] = &[
+    param("progress", 1.0, 0.0, 1.0),
+    param("columns", 2.0, 1.0, 6.0),
+    param("rows", 2.0, 1.0, 6.0),
+    param("order", 0.0, 0.0, 3.0),
+    param("grey", 1.0, 0.0, 1.0),
+    param("seed", 1.0, 0.0, 1000.0),
+];
+/// `length` is how far the smear and the streaks run, `density` how much
+/// of the tear is black, and `column` how dark its one tall column is.
+const STREAK_TEAR: &[Param] = &[
+    param("amount", 0.0, 0.0, 1.0),
+    param("progress", 0.0, 0.0, 1.0),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("length", 1.0, 0.2, 3.0),
+    param("density", 1.0, 0.0, 2.0),
+    param("column", 1.0, 0.0, 1.0),
+];
+/// `bands` 2 makes the bands half as wide. `warmth` 0 is white light, 1
+/// film's red and orange, 2 deep red. `dark` dims the picture under the
+/// light and the frame's sides.
+const FILM_END: &[Param] = &[
+    param("amount", 0.0, 0.0, 2.0),
+    param("progress", 0.0, 0.0, 1.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("bands", 1.0, 0.25, 4.0),
+    param("warmth", 1.0, 0.0, 2.0),
+    param("dark", 1.0, 0.0, 1.0),
+];
+
+/// `time` is how many copies have grown to fill the frame, so a clock
+/// loops it. Each copy is `step` the size of the one it sits in, `copies`
+/// deep, round `x` and `y`, shares of the frame from its top left.
+const ECHO_FRAMES: &[Param] = &[
+    param("amount", 0.0, 0.0, 1.0),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("copies", 4.0, 1.0, 8.0),
+    param("step", 0.55, 0.2, 0.9),
+    param("x", 0.5, 0.0, 1.0),
+    param("y", 0.5, 0.0, 1.0),
+];
+
+/// `angle` is the band's slant in degrees, 0 upright, and `turn` is added
+/// to it, so a wave can swing the band about the angle set. `width` is the
+/// band's, `dots` the size of a dot's cell and `line` the lines', all in
+/// shorter sides. `split` pulls the outside's colours apart, and `dark`
+/// 1 leaves only its brightest parts. `colour` is the lines', `0xRRGGBB`.
+const SLANT_SPLIT: &[Param] = &[
+    param("amount", 0.0, 0.0, 1.0),
+    param("angle", 0.0, -180.0, 180.0),
+    param("turn", 0.0, -180.0, 180.0),
+    param("width", 0.48, 0.0, 2.0),
+    param("dots", 0.0105, 0.003, 0.1),
+    param("line", 0.013, 0.0, 0.1),
+    param("dark", 0.3, 0.0, 1.0),
+    param("split", 0.012, 0.0, 0.1),
+    param("colour", 16_446_950.0, 0.0, PACKED_WHITE),
+];
+
+/// `progress` 0 is the whole picture and 1 none of it; `reverse` 1 turns
+/// that round, so the picture comes in out of its threads. The front runs
+/// along `angle` (degrees, 0 to the right, 90 down). `size` is how big
+/// the threads' curls are, `glow` how strong their light is, `hold` how
+/// much longer bright parts stay, and `colour` (`0xRRGGBB`) tints the
+/// threads, white leaving them the picture's colours.
+const FILAMENT: &[Param] = &[
+    param("progress", 0.0, 0.0, 1.0),
+    param("reverse", 0.0, 0.0, 1.0),
+    param("angle", 0.0, -180.0, 180.0),
+    param("size", 1.0, 0.25, 4.0),
+    param("glow", 1.0, 0.0, 3.0),
+    param("hold", 1.0, 0.0, 2.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("colour", PACKED_WHITE, 0.0, PACKED_WHITE),
+];
+
+/// `height` is how far the strands curl from the edge, in shorter sides,
+/// and `strands` how many there are. `colour` is `0xRRGGBB`; the strands
+/// run white hot where they cross.
+const SUBJECT_WAVES: &[Param] = &[
+    param("amount", 1.0, 0.0, 2.0),
+    param("height", 0.1, 0.0, 0.3),
+    param("strands", 3.0, 1.0, 5.0),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("colour", 5_909_759.0, 0.0, PACKED_WHITE),
+];
+
+/// `time` is how many times the light has gone round, clockwise from the
+/// bottom, so a clock runs it. `tail` is how much of the way round its
+/// tail is, `laps` how many times it goes before it goes out, 0 for
+/// always. `width` is the line's, in shorter sides, `glow` the soft light
+/// off it and `colour` is `0xRRGGBB`.
+const SUBJECT_TRACE: &[Param] = &[
+    param("amount", 1.0, 0.0, 2.0),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("tail", 0.4, 0.02, 1.0),
+    param("laps", 0.0, 0.0, 20.0),
+    param("width", 0.007, 0.0, 0.03),
+    param("glow", 1.0, 0.0, 2.0),
+    param("colour", 5105151.0, 0.0, PACKED_WHITE),
+];
+
+/// `progress` 0 is the whole subject and 1 none of it, its dust gone too;
+/// `reverse` 1 turns that round, so it gathers out of dust. The dust
+/// blows along `angle` (degrees, 0 to the right, 90 down) and `drift` is
+/// how far, in shorter sides; the side it blows to goes first. `grain` is
+/// how big a grain is, `colour` (`0xRRGGBB`) the light on the dust, and
+/// `fill` how much of the hole is covered by the picture round it; where
+/// that is clear, as round a cut out subject, the hole is too.
+const SUBJECT_DUST: &[Param] = &[
+    param("progress", 0.0, 0.0, 1.0),
+    param("reverse", 0.0, 0.0, 1.0),
+    param("angle", -70.0, -180.0, 180.0),
+    param("drift", 0.25, 0.0, 1.0),
+    param("grain", 1.0, 0.5, 4.0),
+    param("fill", 1.0, 0.0, 1.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("colour", 12_573_142.0, 0.0, PACKED_WHITE),
+];
+
+/// `open` 0 is the gate at its smallest and 1 as wide as it goes, a thin
+/// black edge left round the picture. `burns` is how much of the frame is
+/// burnt, `light` how strong the leak at the left is, `sprocket` how
+/// strong the hole's outline, and `colour` (`0xRRGGBB`) the colour of the
+/// leak and of a burn's rim; a red burn runs to yellow at its heart.
+const FILM_GATE: &[Param] = &[
+    param("open", 1.0, 0.0, 1.0),
+    param("burns", 0.36, 0.0, 1.0),
+    param("light", 1.0, 0.0, 2.0),
+    param("sprocket", 1.0, 0.0, 1.0),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("colour", 16_717_576.0, 0.0, PACKED_WHITE),
+];
+
 impl Block {
     /// Every block, in the order of their codes.
-    pub const ALL: [Self; 70] = [
+    pub const ALL: [Self; 84] = [
         Self::Transform,
         Self::RgbSplit,
         Self::Slices,
@@ -1201,6 +1458,20 @@ impl Block {
         Self::Offset,
         Self::Pattern,
         Self::Emitter,
+        Self::SpectralZoom,
+        Self::LightPanels,
+        Self::StripFocus,
+        Self::ScanOut,
+        Self::Quarters,
+        Self::StreakTear,
+        Self::FilmEnd,
+        Self::EchoFrames,
+        Self::SlantSplit,
+        Self::Filament,
+        Self::SubjectWaves,
+        Self::SubjectTrace,
+        Self::SubjectDust,
+        Self::FilmGate,
     ];
 
     /// The parameters in the order the shader reads them.
@@ -1277,6 +1548,20 @@ impl Block {
             Self::Offset => OFFSET,
             Self::Pattern => PATTERN,
             Self::Emitter => EMITTER,
+            Self::SpectralZoom => SPECTRAL_ZOOM,
+            Self::LightPanels => LIGHT_PANELS,
+            Self::StripFocus => STRIP_FOCUS,
+            Self::ScanOut => SCAN_OUT,
+            Self::Quarters => QUARTERS,
+            Self::StreakTear => STREAK_TEAR,
+            Self::FilmEnd => FILM_END,
+            Self::EchoFrames => ECHO_FRAMES,
+            Self::SlantSplit => SLANT_SPLIT,
+            Self::Filament => FILAMENT,
+            Self::SubjectWaves => SUBJECT_WAVES,
+            Self::SubjectTrace => SUBJECT_TRACE,
+            Self::SubjectDust => SUBJECT_DUST,
+            Self::FilmGate => FILM_GATE,
         }
     }
 
@@ -1291,6 +1576,9 @@ impl Block {
                 | Self::SubjectFlames
                 | Self::SubjectSparks
                 | Self::SubjectEcho
+                | Self::SubjectDust
+                | Self::SubjectTrace
+                | Self::SubjectWaves
         )
     }
 
@@ -1311,6 +1599,20 @@ impl Block {
                 NOISE_VERSION
             }
             Self::Pattern | Self::Emitter => COPIES_VERSION,
+            Self::SpectralZoom
+            | Self::LightPanels
+            | Self::StripFocus
+            | Self::ScanOut
+            | Self::Quarters
+            | Self::StreakTear
+            | Self::FilmEnd
+            | Self::EchoFrames
+            | Self::SlantSplit
+            | Self::Filament
+            | Self::SubjectWaves
+            | Self::SubjectTrace
+            | Self::SubjectDust
+            | Self::FilmGate => LOOKS_VERSION,
             _ => 1,
         }
     }
@@ -1389,6 +1691,20 @@ impl Block {
             Self::Offset => 67,
             Self::Pattern => 68,
             Self::Emitter => 69,
+            Self::SpectralZoom => 70,
+            Self::LightPanels => 71,
+            Self::StripFocus => 72,
+            Self::ScanOut => 73,
+            Self::Quarters => 74,
+            Self::StreakTear => 75,
+            Self::FilmEnd => 76,
+            Self::EchoFrames => 77,
+            Self::SlantSplit => 78,
+            Self::Filament => 79,
+            Self::SubjectWaves => 80,
+            Self::SubjectTrace => 81,
+            Self::SubjectDust => 82,
+            Self::FilmGate => 83,
         }
     }
 }
@@ -1613,6 +1929,8 @@ pub enum ControlUnit {
     Degrees,
     /// A colour, `0xRRGGBB` as a whole number.
     Colour,
+    /// Off at 0 and on at 1, nothing between.
+    Switch,
 }
 
 /// A pass's parameter a control acts on: the pass's place in the recipe
@@ -1624,6 +1942,11 @@ pub struct Target(pub usize, pub String);
 /// Intensity. Its value plays the effect faster (`speed`), multiplies
 /// parameters as the recipe writes them (`scale`), or replaces them
 /// (`set`). A value is kept to the parameter's range.
+///
+/// A colour control that sets a pass's `red`, `green` or `blue` (or the
+/// second of them, `red2` and so on) gives each its own part of the colour,
+/// so one control paints several passes. At its default every pass keeps
+/// the colour the recipe writes for it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Control {
@@ -1639,6 +1962,15 @@ pub struct Control {
     /// The value multiplies the effect's own time.
     #[serde(default, skip_serializing_if = "is_false")]
     pub speed: bool,
+    /// On, the recipe's keyed values run backwards, from where its run ends
+    /// to where it starts, so what a reveal shows it takes away. Clocks,
+    /// waves and jitters still run forwards.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reverse: bool,
+    /// What an effect placed before it had this control plays, when that is
+    /// not the default: an old project keeps the look it was made with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unset: Option<f32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scale: Vec<Target>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1653,10 +1985,10 @@ impl Control {
     /// multiplies the effect's own time, so a key on it would jump the
     /// effect back and forth rather than speed it up. Nor can a colour:
     /// between two colours packed as whole numbers a key would pass
-    /// through unrelated ones.
+    /// through unrelated ones. Nor a switch: it has nothing between.
     #[must_use]
     pub fn keyable(&self) -> bool {
-        !self.speed && self.unit != ControlUnit::Colour
+        !self.speed && !matches!(self.unit, ControlUnit::Colour | ControlUnit::Switch)
     }
 
     /// `value` kept inside this control's range; the default when it is
@@ -1667,12 +1999,70 @@ impl Control {
             return self.default;
         }
         let value = value.clamp(self.min, self.max);
-        // A colour is a whole number; one between is no colour.
-        if self.unit == ControlUnit::Colour {
+        // A colour is a whole number; one between is no colour. A switch is
+        // off or on.
+        if matches!(self.unit, ControlUnit::Colour | ControlUnit::Switch) {
             value.round()
         } else {
             value
         }
+    }
+
+    /// What `value` of this control sets the parameter `name` to: the value
+    /// itself, or a colour's own channel. `None` leaves what the recipe
+    /// writes: a colour at its default, where each pass has its own shade.
+    pub(crate) fn sets(&self, name: &str, value: f32) -> Option<f32> {
+        if self.unit != ControlUnit::Colour {
+            return Some(value);
+        }
+        let Some(shift) = channel_shift(name) else {
+            return Some(value);
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let packed = value as u32;
+        #[allow(clippy::cast_precision_loss)]
+        let channel = ((packed >> shift) & 0xff) as f32 / 255.0;
+        (value != self.default).then_some(channel)
+    }
+
+    /// The first recipe format that may hold this control.
+    fn since(&self, passes: &[Pass]) -> u32 {
+        let targets = || self.scale.iter().chain(&self.set);
+        let colour = self.unit == ControlUnit::Colour;
+        let channels = colour && targets().any(|Target(_, name)| channel_shift(name).is_some());
+        let named = targets()
+            .filter_map(|Target(pass, name)| Some(param_since(passes.get(*pass)?.block, name)))
+            .max()
+            .unwrap_or(1);
+        if channels || self.reverse || self.unset.is_some() || self.unit == ControlUnit::Switch {
+            SWITCH_VERSION
+        } else if colour {
+            COPIES_VERSION.max(named)
+        } else {
+            named
+        }
+    }
+}
+
+/// How far down a packed colour the channel a parameter names sits; `None`
+/// for one that is no channel, or that takes the whole colour.
+fn channel_shift(name: &str) -> Option<u32> {
+    match name {
+        "red" | "red2" => Some(16),
+        "green" | "green2" => Some(8),
+        "blue" | "blue2" => Some(0),
+        _ => None,
+    }
+}
+
+/// The first recipe format that may name `block`'s parameter `name`, when
+/// it came after the block did.
+fn param_since(block: Block, name: &str) -> u32 {
+    match (block, name) {
+        (Block::ZoomBlur, "clear" | "fringe")
+        | (Block::LightLeak | Block::Leak, "spare")
+        | (Block::SubjectFlames, "red" | "green" | "blue") => SWITCH_VERSION,
+        _ => 1,
     }
 }
 
@@ -1997,19 +2387,16 @@ impl Recipe {
         } else {
             1
         };
-        let colours = if self
+        let controls = self
             .controls
             .iter()
-            .any(|control| control.unit == ControlUnit::Colour)
-        {
-            COPIES_VERSION
-        } else {
-            1
-        };
+            .map(|control| control.since(&self.passes))
+            .max()
+            .unwrap_or(1);
         least_version(self.passes.iter().flat_map(|pass| pass.params.values()))
             .max(passes_version(&self.passes))
             .max(leaves)
-            .max(colours)
+            .max(controls)
     }
 
     /// The slot the picture it leaves is kept in, as [`Step::save`] counts
@@ -2063,7 +2450,23 @@ impl Recipe {
                     && control.default.fract() == 0.0
                     && control.scale.is_empty()
                     && !control.speed);
+            // A switch is 0 or 1. One that plays the recipe backwards does
+            // only that, and needs keys that read the same from the end.
+            let switch_ok = control.unit != ControlUnit::Switch
+                || (control.min == 0.0 && control.max == 1.0 && control.default.fract() == 0.0);
+            let reverse_ok = !control.reverse
+                || (control.unit == ControlUnit::Switch
+                    && !control.speed
+                    && control.scale.is_empty()
+                    && control.set.is_empty()
+                    && reversible(&self.passes));
+            let unset_ok = control
+                .unset
+                .is_none_or(|value| value.is_finite() && control.clamp(value) == value);
             if !id_ok
+                || !switch_ok
+                || !reverse_ok
+                || !unset_ok
                 || repeated
                 || !range_ok
                 || !name_ok
@@ -2168,22 +2571,21 @@ impl Recipe {
 
     /// The keyed part of [`Self::run`].
     fn keyed_run(&self) -> Option<f32> {
-        let mut run: Option<f32> = None;
-        for curve in self.passes.iter().flat_map(|pass| pass.params.values()) {
-            let Curve::Keys { keys, repeat, .. } = curve else {
-                continue;
-            };
-            let changes = keys
-                .windows(2)
-                .filter(|pair| pair[0][1] != pair[1][1])
-                .map(|pair| pair[1][0])
-                .fold(0.0_f32, f32::max);
-            let ends = repeat.map_or(changes, |period| changes.min(period));
-            if ends > 0.0 {
-                run = Some(run.map_or(ends, |run| run.max(ends)));
-            }
+        keyed_run(&self.passes)
+    }
+
+    /// The moment the keyed values are read at when the recipe's own clock
+    /// is at `seconds`: counted back from the end of the run while a
+    /// control plays it backwards.
+    fn keyed_seconds(&self, seconds: f32, controls: &BTreeMap<String, f32>) -> f32 {
+        let backwards = self
+            .controls
+            .iter()
+            .any(|control| control.reverse && control_value(control, controls) > 0.5);
+        match self.keyed_run() {
+            Some(run) if backwards => (run - seconds).max(0.0),
+            _ => seconds,
         }
-        run
     }
 
     /// Every pass at `time` from the start of an effect clip `length`
@@ -2210,6 +2612,7 @@ impl Recipe {
     /// already counted, with the controls set to `controls`.
     fn steps_in(&self, seconds: f32, controls: &BTreeMap<String, f32>) -> Vec<Step> {
         let value_of = |control: &Control| control_value(control, controls);
+        let keyed = self.keyed_seconds(seconds, controls);
         let mut kept = Kept::default();
         self.passes
             .iter()
@@ -2217,10 +2620,13 @@ impl Recipe {
             .map(|(index, pass)| {
                 let mut values = [0.0; MAX_VALUES];
                 for (slot, param) in values.iter_mut().zip(pass.block.params()) {
-                    let mut value = pass
-                        .params
-                        .get(param.name)
-                        .map_or(param.default, |curve| curve.at(seconds));
+                    let mut value =
+                        pass.params
+                            .get(param.name)
+                            .map_or(param.default, |curve| match curve {
+                                Curve::Keys { .. } => curve.at(keyed),
+                                curve => curve.at(seconds),
+                            });
                     let aims = |targets: &[Target]| {
                         targets
                             .iter()
@@ -2230,8 +2636,10 @@ impl Recipe {
                         if aims(&control.scale) {
                             value *= value_of(control);
                         }
-                        if aims(&control.set) {
-                            value = value_of(control);
+                        if aims(&control.set)
+                            && let Some(set) = control.sets(param.name, value_of(control))
+                        {
+                            value = set;
                         }
                     }
                     *slot = value.clamp(param.min, param.max);
@@ -2245,6 +2653,78 @@ impl Recipe {
                 }
             })
             .collect()
+    }
+}
+
+/// How long the keyed values of `passes` change for, in seconds, as
+/// [`Recipe::run`] counts it.
+pub(crate) fn keyed_run(passes: &[Pass]) -> Option<f32> {
+    let mut run: Option<f32> = None;
+    for curve in passes.iter().flat_map(|pass| pass.params.values()) {
+        let Curve::Keys { keys, repeat, .. } = curve else {
+            continue;
+        };
+        let changes = keys
+            .windows(2)
+            .filter(|pair| pair[0][1] != pair[1][1])
+            .map(|pair| pair[1][0])
+            .fold(0.0_f32, f32::max);
+        let ends = repeat.map_or(changes, |period| changes.min(period));
+        if ends > 0.0 {
+            run = Some(run.map_or(ends, |run| run.max(ends)));
+        }
+    }
+    run
+}
+
+/// Whether `passes` have a run, and one that [`backwards`] can write out:
+/// no loop, and no ease that has no mirror image.
+fn reversible(passes: &[Pass]) -> bool {
+    let plain = passes
+        .iter()
+        .flat_map(|pass| pass.params.values())
+        .all(|curve| match curve {
+            Curve::Keys { repeat, ease, .. } => {
+                repeat.is_none() && ease.iter().all(|ease| mirrored(*ease).is_some())
+            }
+            _ => true,
+        });
+    plain && keyed_run(passes).is_some()
+}
+
+/// The ease that crosses a gap as `ease` does when it is run backwards.
+fn mirrored(ease: Ease) -> Option<Ease> {
+    match ease {
+        Ease::Linear | Ease::InOut => Some(ease),
+        Ease::In => Some(Ease::Out),
+        Ease::Out => Some(Ease::In),
+        Ease::Hold | Ease::Overshoot | Ease::Bounce | Ease::Spring => None,
+    }
+}
+
+/// `curve` as it runs when a `run` seconds long recipe plays backwards;
+/// only its keys turn round.
+pub(crate) fn backwards(curve: &Curve, run: f32) -> Curve {
+    let Curve::Keys { keys, repeat, ease } = curve else {
+        return curve.clone();
+    };
+    let gaps = keys.len().saturating_sub(1);
+    let ease: Vec<Ease> = if ease.is_empty() {
+        Vec::new()
+    } else {
+        (0..gaps)
+            .rev()
+            .map(|gap| mirrored(gap_ease(ease, gap)).unwrap_or_default())
+            .collect()
+    };
+    Curve::Keys {
+        keys: keys
+            .iter()
+            .rev()
+            .map(|[time, value]| [(run - time).max(0.0), *value])
+            .collect(),
+        repeat: *repeat,
+        ease,
     }
 }
 
@@ -2369,8 +2849,15 @@ pub(crate) fn passes_version<'a>(passes: impl IntoIterator<Item = &'a Pass>) -> 
             } else {
                 1
             };
+            let named = pass
+                .params
+                .keys()
+                .map(|name| param_since(pass.block, name))
+                .max()
+                .unwrap_or(1);
             pass.block
                 .since()
+                .max(named)
                 .max(if kept { PICTURE_VERSION } else { 1 })
                 .max(left)
         })
@@ -2559,7 +3046,7 @@ fn unit_hash(seed: u64, step: u64) -> f32 {
     (x >> 40) as f32 / (1u64 << 24) as f32
 }
 
-const BUNDLED_FILES: [&str; 276] = [
+const BUNDLED_FILES: [&str; 294] = [
     include_str!("../recipes/vignette.json"),
     include_str!("../recipes/black-white.json"),
     include_str!("../recipes/vivid.json"),
@@ -2622,6 +3109,7 @@ const BUNDLED_FILES: [&str; 276] = [
     include_str!("../recipes/clock-wipe.json"),
     include_str!("../recipes/diamond.json"),
     include_str!("../recipes/checkerboard.json"),
+    include_str!("../recipes/quarters.json"),
     include_str!("../recipes/dissolve.json"),
     include_str!("../recipes/wipe-down.json"),
     include_str!("../recipes/wipe-left.json"),
@@ -2642,6 +3130,8 @@ const BUNDLED_FILES: [&str; 276] = [
     include_str!("../recipes/tilt-shift.json"),
     include_str!("../recipes/lens-blur.json"),
     include_str!("../recipes/spin-blur.json"),
+    include_str!("../recipes/spectral-zoom.json"),
+    include_str!("../recipes/strip-focus.json"),
     include_str!("../recipes/blur-out.json"),
     include_str!("../recipes/focus-pulse.json"),
     include_str!("../recipes/dream-zoom.json"),
@@ -2685,6 +3175,7 @@ const BUNDLED_FILES: [&str; 276] = [
     include_str!("../recipes/comic.json"),
     include_str!("../recipes/sketch.json"),
     include_str!("../recipes/tv-off.json"),
+    include_str!("../recipes/scan-out.json"),
     include_str!("../recipes/tv-on.json"),
     include_str!("../recipes/thermal.json"),
     include_str!("../recipes/night-vision.json"),
@@ -2694,6 +3185,7 @@ const BUNDLED_FILES: [&str; 276] = [
     include_str!("../recipes/film-scratches.json"),
     include_str!("../recipes/faded-film.json"),
     include_str!("../recipes/super-8.json"),
+    include_str!("../recipes/film-gate.json"),
     include_str!("../recipes/newsprint.json"),
     include_str!("../recipes/pocket-game.json"),
     include_str!("../recipes/vhs-rewind.json"),
@@ -2753,6 +3245,8 @@ const BUNDLED_FILES: [&str; 276] = [
     include_str!("../recipes/six-grid.json"),
     include_str!("../recipes/nine-grid.json"),
     include_str!("../recipes/pattern.json"),
+    include_str!("../recipes/echo-frames.json"),
+    include_str!("../recipes/slant-split.json"),
     include_str!("../recipes/prism.json"),
     include_str!("../recipes/mandala.json"),
     include_str!("../recipes/lens-fringe.json"),
@@ -2770,6 +3264,8 @@ const BUNDLED_FILES: [&str; 276] = [
     include_str!("../recipes/watercolor.json"),
     include_str!("../recipes/film-leak.json"),
     include_str!("../recipes/leak-wash.json"),
+    include_str!("../recipes/film-end.json"),
+    include_str!("../recipes/light-panels.json"),
     include_str!("../recipes/burn-through.json"),
     include_str!("../recipes/bokeh-lights.json"),
     include_str!("../recipes/color-bokeh.json"),
@@ -2798,6 +3294,7 @@ const BUNDLED_FILES: [&str; 276] = [
     include_str!("../recipes/worn-print.json"),
     include_str!("../recipes/tape-tracking.json"),
     include_str!("../recipes/band-tear.json"),
+    include_str!("../recipes/streak-tear.json"),
     include_str!("../recipes/paper-print.json"),
     include_str!("../recipes/old-paper.json"),
     include_str!("../recipes/crumpled-paper.json"),
@@ -2809,7 +3306,10 @@ const BUNDLED_FILES: [&str; 276] = [
     include_str!("../recipes/burn-out.json"),
     include_str!("../recipes/burn-from-corner.json"),
     include_str!("../recipes/neon-outline.json"),
+    include_str!("../recipes/outline-trace.json"),
+    include_str!("../recipes/disintegrate.json"),
     include_str!("../recipes/electric-edge.json"),
+    include_str!("../recipes/wavy-flame.json"),
     include_str!("../recipes/golden-aura.json"),
     include_str!("../recipes/rainbow-aura.json"),
     include_str!("../recipes/body-fire.json"),
@@ -2832,10 +3332,15 @@ const BUNDLED_FILES: [&str; 276] = [
     include_str!("../recipes/caustics.json"),
     include_str!("../recipes/living-texture.json"),
     include_str!("../recipes/noise-dissolve.json"),
+    include_str!("../recipes/filament-dissolve.json"),
     include_str!("../recipes/smoke-reveal.json"),
     include_str!("../recipes/burning-edge.json"),
     include_str!("../recipes/endless-scroll.json"),
     include_str!("../recipes/flow-warp.json"),
+    include_str!("../recipes/focus-drop.json"),
+    include_str!("../recipes/edge-rush.json"),
+    include_str!("../recipes/negative-stutter.json"),
+    include_str!("../recipes/color-flash.json"),
 ];
 
 /// The recipes that ship in the app, in picker order.
@@ -2861,9 +3366,9 @@ pub fn bundled_recipe(effect_id: &str) -> Option<&'static Recipe> {
 #[cfg(test)]
 mod tests {
     use super::{
-        BUNDLED_FILES, Block, COPIES_VERSION, EFFECT_CATEGORIES, MAX_PASSES, MAX_RECIPE_BYTES,
-        MAX_VALUES, PACKED_WHITE, RECIPE_VERSION, Recipe, RecipeError, bundled, bundled_recipe,
-        unit_hash,
+        BUNDLED_FILES, Block, COPIES_VERSION, EFFECT_CATEGORIES, LOOKS_VERSION, MAX_PASSES,
+        MAX_RECIPE_BYTES, MAX_VALUES, PACKED_WHITE, RECIPE_VERSION, Recipe, RecipeError, bundled,
+        bundled_recipe, unit_hash,
     };
     use cutlass_model::Micros;
 
@@ -3430,6 +3935,26 @@ mod tests {
         .unwrap();
         assert!(plain.controls[0].keyable());
         assert_eq!(plain.least_version(), COPIES_VERSION);
+    }
+
+    #[test]
+    fn the_blocks_from_spectral_zoom_on_need_version_seven() {
+        for block in Block::ALL {
+            let code = block.code();
+            if code < Block::SpectralZoom.code() {
+                assert!(block.since() < LOOKS_VERSION, "{block:?}");
+                continue;
+            }
+            assert_eq!(block.since(), LOOKS_VERSION, "{block:?}");
+            let name = serde_json::to_string(&block).unwrap();
+            let recipe = |version: u32| {
+                read(&format!(
+                    r#"{{"version":{version},"id":"a","name":"A","passes":[{{"block":{name}}}]}}"#
+                ))
+            };
+            assert!(matches!(recipe(6), Err(RecipeError::Shape(_))), "{name}");
+            assert!(recipe(7).is_ok(), "{name}");
+        }
     }
 
     #[test]

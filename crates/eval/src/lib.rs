@@ -19,6 +19,7 @@
 mod audio;
 mod canvas;
 mod clean_voice;
+mod edge;
 mod effect;
 mod enhance;
 mod frame;
@@ -31,6 +32,7 @@ mod mask_art;
 mod matte;
 mod media;
 mod nest;
+mod nested;
 mod reframe;
 mod relight;
 mod removal;
@@ -44,9 +46,12 @@ mod subject;
 mod text;
 mod track;
 mod transition;
+mod worked;
 
 pub use audio::{AudioError, MixWindow, audio_slice};
-pub use clean_voice::{VOICE_MODEL, VoiceAsk, VoiceAskError, VoiceClean, isolate_ask, voice_ask};
+pub use clean_voice::{
+    VOICE_MODEL, VoiceAsk, VoiceAskError, VoiceClean, isolate_ask, missing_voices, voice_ask,
+};
 pub use cutlass_compositor::{Device, Frame};
 pub use cutlass_engine::{
     ClipPcm, ClockKind, MixResult, ReaderFactory, SceneError, scene_cuts, timeline_for_source,
@@ -54,11 +59,12 @@ pub use cutlass_engine::{
 pub use cutlass_gpu::{ToneCurve, YuvMatrix, YuvTone};
 pub use cutlass_model::{MatteMode, Micros};
 pub use cutlass_motion::Guide;
+pub use edge::EdgeField;
 pub use effect::{body_bound, effect_stack, recipe_effect_clips};
 pub use enhance::{
     Blend, CopyLevels, DEFLICKER_MODEL, DENOISE_MODEL, ENHANCE_MODEL, EnhanceAsk, EnhanceError,
     EnhanceFrames, INTERPOLATE_MODEL, MOTION_BLUR_MODEL, clip_copy_ask, copy_ask, enhance_ask,
-    enhanced_copy,
+    enhanced_copy, missing_copies,
 };
 pub use frame::{
     EvalError, Fonts, NoFonts, Snapshot, frame, frame_in, layers_in, wait_export_frame,
@@ -76,12 +82,16 @@ pub use heard::{ClipAsk, Heard};
 pub use mask_art::text_mask_art;
 pub use matte::{
     MATTE_AUTO_MODEL, MATTE_FOLLOW_MODEL, MATTE_PEOPLE_MODEL, MATTE_PORTRAIT_MODEL, MatteAsk,
-    made_matte, matte_ask, matte_ask_with, subject_ask, subject_matting,
+    MissingMatte, made_matte, matte_ask, matte_ask_with, missing_mattes, subject_ask,
+    subject_matting,
 };
 pub use media::OpenClips;
+pub use nested::{Missing, NestedClip, nested_clips};
 pub use reframe::{REFRAME_MODEL, REFRAME_RATE, ReframeAsk, reframe_ask};
-pub use relight::{RELIGHT_MODEL, RelightAsk, relight_ask};
-pub use removal::{REMOVE_METHOD, REMOVE_STILL_METHOD, RemoveAsk, removal_ask, removal_ask_with};
+pub use relight::{RELIGHT_MODEL, RelightAsk, missing_depths, relight_ask};
+pub use removal::{
+    REMOVE_METHOD, REMOVE_STILL_METHOD, RemoveAsk, missing_removed, removal_ask, removal_ask_with,
+};
 pub use retouch::{
     FACES_LONG, FACES_MODEL, FACES_RATE, FACES_RATE_LONG, FACES_RATES, FacesAsk, FacesFound,
     faces_ask, faces_found, faces_rate, kept_faces, missing_faces, wants_faces,
@@ -91,7 +101,7 @@ pub use stable::{
     StableAsk, StableError, camera_measured, measure_camera, stable_ask, stable_key, steady_clip,
 };
 pub use subject::{SUBJECT_READ_SIDE, SubjectFinder, set_subject_finder};
-pub use text::{text_size, text_size_at};
+pub use text::{text_ink_at, text_size, text_size_at};
 pub use track::{
     BoxFinder, COLOUR_SIDE, Finders, RgbFrame, TrackAsk, TrackError, TrackSpan, path_in_clip,
     track_clip,
@@ -159,6 +169,24 @@ pub fn whole_frame_point(
 ) -> (f64, f64) {
     let [a, b, c, d, e, f] = media::crop_to_whole(draft, segment);
     (a * u + b * v + c, d * u + e * v + f)
+}
+
+/// The reverse of [`whole_frame_point`]: a point on the media's whole frame
+/// in `segment`'s own picture, past -1 or 1 where a fill or crop cuts it
+/// off. `None` when the crop shows nothing.
+#[must_use]
+pub fn own_picture_point(
+    draft: &cutlass_model::Draft,
+    segment: &cutlass_model::Segment,
+    (u, v): (f64, f64),
+) -> Option<(f64, f64)> {
+    let [a, b, c, d, e, f] = media::crop_to_whole(draft, segment);
+    let det = a * e - b * d;
+    if !det.is_finite() || det.abs() < 1e-12 {
+        return None;
+    }
+    let (u, v) = (u - c, v - f);
+    Some(((e * u - b * v) / det, (a * v - d * u) / det))
 }
 
 /// The map from a canvas pixel to `segment`'s own picture (-1 to 1 each
@@ -286,6 +314,7 @@ mod tests {
                 &[cutlass_session::Request::SetFit {
                     segment_id: "s".into(),
                     fit: cutlass_session::CanvasFit::Fill,
+                    focus: None,
                 }],
             )
             .unwrap();
@@ -296,5 +325,9 @@ mod tests {
         let corner = super::whole_frame_point(draft, segment, (-1.0, 1.0));
         assert!(near(right, (0.5, 0.0)), "{right:?}");
         assert!(near(corner, (-0.5, 1.0)), "{corner:?}");
+        // And back, past the edge for what the crop hides.
+        let own = |point| super::own_picture_point(draft, segment, point).unwrap();
+        assert!(near(own(corner), (-1.0, 1.0)));
+        assert!(near(own((1.0, 0.0)), (2.0, 0.0)));
     }
 }

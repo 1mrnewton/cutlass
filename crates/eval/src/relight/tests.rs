@@ -9,6 +9,7 @@ use cutlass_still::{StillDemux, StillProbe, still_limits};
 use cutlass_store::relight_file;
 
 use super::*;
+use crate::nested::grouped;
 use crate::{OpenClips, Snapshot, frame_in};
 
 struct Temp(PathBuf);
@@ -239,4 +240,36 @@ fn a_keyed_strength_lights_the_clip_as_keyed_and_none_at_zero() {
     assert_eq!(light_at(&draft, segment, Micros(2_000_000)), None);
     let half = light_at(&draft, segment, Micros(2_500_000)).unwrap();
     assert!((half.strength - 0.5).abs() < 1e-6);
+}
+
+#[test]
+fn a_depth_missing_inside_groups_is_found_and_once_made_lights_the_clip_there() {
+    let (temp, inner) = project(Some(("warm_key", 1.0)));
+    let root = temp.0.as_path();
+    let ask = relight_ask(&inner, Some(root), &"v".into()).unwrap();
+    let draft = grouped(grouped(inner.clone(), "one"), "two");
+    let missing = missing_depths(&draft, root, None);
+    assert_eq!(missing.len(), 1);
+    assert_eq!(
+        (missing[0].segment_id.as_str(), &missing[0].ask),
+        ("v", &ask)
+    );
+    let unlit = draw(&draft, root, 2_500_000);
+    keep_depth(&temp, &inner);
+    assert!(missing_depths(&draft, root, None).is_empty());
+    assert_ne!(draw(&draft, root, 2_500_000), unlit);
+}
+
+#[test]
+fn a_light_that_shows_nothing_lacks_no_depth_in_a_picture() {
+    let whole = TimeRange::new(0, 5_000_000);
+    for (preset, strength, wanted) in [
+        ("warm_key", 1.0, 1),
+        ("warm_key", 0.0, 0),
+        ("from_the_future", 1.0, 0),
+    ] {
+        let (temp, draft) = project(Some((preset, strength)));
+        let missing = missing_depths(&draft, &temp.0, Some(&whole));
+        assert_eq!(missing.len(), wanted, "{preset} at {strength}");
+    }
 }

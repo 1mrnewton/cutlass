@@ -182,8 +182,47 @@ pub fn subject_ask(
     matte_ask_with(draft, root, segment_id, matting)
 }
 
-/// The matte video that finds `segment_id`'s subject and where in the file
-/// it starts, when a body effect is bound to it and that matte is made.
+/// A matte a draft draws with that its project does not have.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MissingMatte {
+    /// The clip it cuts, which may be inside a compound clip.
+    pub segment_id: SegmentId,
+    pub ask: MatteAsk,
+    /// Only the subject a body effect lights: the clip has no Remove BG of
+    /// its own, and draws whole without it.
+    pub body: bool,
+}
+
+/// The mattes `draft` draws with that the project at `root` lacks, compound
+/// clips gone into all the way down, each clip once. With `range` only
+/// those a frame there shows: a hidden clip no other is cut by, or one
+/// played elsewhere, is left out. A clip whose file cannot be read is
+/// passed over, as no matte can be made of it.
+#[must_use]
+pub fn missing_mattes(draft: &Draft, root: &Path, range: Option<&TimeRange>) -> Vec<MissingMatte> {
+    crate::nested::missing(
+        crate::nested::drawn_clips(draft, range),
+        |draft, segment| {
+            // Remove BG's matte, else the subject a body effect reads.
+            let body = segment_matting(draft, segment).is_none();
+            let ask = if body {
+                let matting = subject_matting(draft, segment)?;
+                matte_ask_with(draft, Some(root), &segment.id, matting).ok()?
+            } else {
+                matte_ask(draft, Some(root), &segment.id).ok()?
+            };
+            (ask.source.is_file() && made_matte(root, &ask).is_none()).then_some((ask, body))
+        },
+    )
+    .into_iter()
+    .map(|found| MissingMatte {
+        segment_id: found.segment_id,
+        ask: found.ask.0,
+        body: found.ask.1,
+    })
+    .collect()
+}
+
 /// The matte video made for `ask` in the project at `root`, and its
 /// stretch: by its own model, or for Auto removal by the person finder
 /// when the clip was routed to it, or by the phones' old portrait model.
@@ -199,6 +238,8 @@ pub fn made_matte(root: &Path, ask: &MatteAsk) -> Option<(PathBuf, TimeRange)> {
     })
 }
 
+/// The matte video that finds `segment_id`'s subject and where in the file
+/// it starts, when a body effect is bound to it and that matte is made.
 pub(crate) fn subject_video(
     draft: &Draft,
     root: Option<&Path>,

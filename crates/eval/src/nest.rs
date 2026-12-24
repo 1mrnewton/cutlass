@@ -31,8 +31,8 @@ use crate::frame::{EvalError, Fonts, Snapshot, compose, compose_layers};
 use crate::gpu::{FrameLayers, GpuBackdrop, GpuLayer, GpuSource};
 use crate::media::solid::Placing;
 use crate::media::{
-    OpenClips, PictureTransform, apply_crop, backdrop_for, gpu_cover, gpu_crop, place_with,
-    posed_transform,
+    CardPlace, OpenClips, PictureTransform, apply_crop, backdrop_for, gpu_cover, gpu_crop,
+    place_with, posed_transform,
 };
 
 /// Compound drafts above this many ancestors are not drawn.
@@ -83,11 +83,20 @@ impl PictureSource for NestedPicture {
 impl NestedPicture {
     /// See [`crate::media::depth_row`]: the child frame as cropped.
     pub(crate) fn depth_row(&self) -> Option<[f64; 3]> {
+        let card = self.card()?;
+        crate::media::depth_row(card.transform, card.picture, (self.canvas_w, self.canvas_h))
+    }
+
+    /// Where the compound is drawn, and the size of its child frame there.
+    pub(crate) fn card(&self) -> Option<CardPlace> {
         let picture = match &self.child {
             Child::Cpu(bytes) => (bytes.width(), bytes.height()),
             Child::Gpu(layers, crop) => gpu_crop(*crop, 1.0, (layers.width, layers.height))?.1,
         };
-        crate::media::depth_row(self.transform, picture, (self.canvas_w, self.canvas_h))
+        Some(CardPlace {
+            transform: self.transform,
+            picture,
+        })
     }
 
     /// The compound as GPU layers: a color or image backdrop, if any, then
@@ -229,6 +238,34 @@ pub(crate) fn side_at<D: Device>(
     }
     let picture = picture_at(draft, segment, time, pass)?;
     Ok(picture.map(|picture| vec![GpuLayer::canvas(picture)]))
+}
+
+/// Where [`side_at`] puts the compound `segment` at `time`: its card, from
+/// its child's canvas and its crop. `None` for a frameless one, which has
+/// none.
+pub(crate) fn card_at(
+    draft: &Draft,
+    segment: &Segment,
+    time: Micros,
+    canvas: (u32, u32),
+) -> Option<CardPlace> {
+    let Some(MaterialRef::Draft(material)) = draft.materials.get(segment.material_id.as_str())
+    else {
+        return None;
+    };
+    if segment.frameless {
+        return None;
+    }
+    let child = &material.draft.as_deref()?.canvas_config;
+    let size = (
+        u32::try_from(child.width).ok()?,
+        u32::try_from(child.height).ok()?,
+    );
+    let (clip, uniform) = cutlass_model::animated_at(draft, segment, time)?;
+    Some(CardPlace {
+        transform: posed_transform(draft, time, &clip, &uniform, canvas.0, canvas.1)?,
+        picture: gpu_crop(material.crop, 1.0, size)?.1,
+    })
 }
 
 fn place_child<D: Device>(
@@ -602,6 +639,63 @@ mod tests {
         ));
         keeps.materials.drafts[0].draft = Some(Box::new(own));
         assert_eq!(pixels(&keeps, 500_000), still);
+    }
+
+    #[test]
+    fn a_group_on_a_coloured_canvas_shows_what_is_under_it() {
+        use cutlass_session::{Request, Session};
+
+        let mut draft = Draft::empty("d");
+        draft.canvas_config.width = 32;
+        draft.canvas_config.height = 32;
+        let mut session = Session::open(draft);
+        let shape = |id: &str, size: f64, color: &str| {
+            [
+                Request::AddShape {
+                    track_id: format!("row-{id}").as_str().into(),
+                    segment_id: id.into(),
+                    material_id: format!("{id}-shape").as_str().into(),
+                    start: Micros(0),
+                    duration: Micros(1_000_000),
+                    kind: cutlass_model::ShapeKind::Rectangle,
+                },
+                Request::SetShapeSize {
+                    segment_id: id.into(),
+                    width: size,
+                    height: size,
+                },
+                Request::SetShapeFill {
+                    segment_id: id.into(),
+                    color: color.to_owned(),
+                    opacity: 1.0,
+                },
+            ]
+        };
+        let mut edit = vec![Request::SetCanvasBackground {
+            color: "#00ff00".to_owned(),
+        }];
+        edit.extend(shape("under", 24.0, "#0000ff"));
+        edit.extend(shape("over", 8.0, "#ff0000"));
+        session.apply(0, &edit).unwrap();
+        let apart = pixels(session.draft(), 0);
+        session
+            .apply(
+                1,
+                &[Request::CreateCompound {
+                    segment_ids: vec!["over".into()],
+                    segment_id: "group".into(),
+                    material_id: "group-draft".into(),
+                }],
+            )
+            .unwrap();
+        let grouped = pixels(session.draft(), 0);
+        let at = |pixels: &[u8], x: usize, y: usize| {
+            <[u8; 4]>::try_from(&pixels[(y * 32 + x) * 4..][..4]).unwrap()
+        };
+        assert_eq!(at(&grouped, 16, 16), [255, 0, 0, 255], "the grouped shape");
+        assert_eq!(at(&grouped, 7, 7), [0, 0, 255, 255], "the shape under it");
+        assert_eq!(at(&grouped, 1, 1), [0, 255, 0, 255], "the canvas");
+        assert_eq!(grouped, apart);
     }
 
     #[test]

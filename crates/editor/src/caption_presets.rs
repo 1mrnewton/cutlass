@@ -696,6 +696,7 @@ fn styled(segment_id: &SegmentId, preset: &CaptionPreset, glow_id: MaterialId) -
             range,
             rays: None,
             lean: None,
+            even: None,
         },
         Request::SetAnimation {
             segment_id: segment_id.clone(),
@@ -796,6 +797,7 @@ pub fn plain_caption_requests(draft: &Draft, segment_id: &SegmentId, all: bool) 
                     range: 0.0,
                     rays: None,
                     lean: None,
+                    even: None,
                 },
                 Request::SetAnimation {
                     segment_id: clip.clone(),

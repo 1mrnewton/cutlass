@@ -403,3 +403,30 @@ fn a_phone_video_needs_the_person_finder_and_the_subject_model() {
     assert!(PHONE_AUTO.contains(&PickModel::People));
     assert!(!PHONE_AUTO_PHOTO.contains(&PickModel::People));
 }
+
+#[test]
+fn an_export_waits_for_the_matte_of_a_clip_inside_a_compound() {
+    let temp = Temp::new();
+    let roots = Roots::new(&temp);
+    let mut host = roots.create();
+    let home = home(&temp);
+    let id = host
+        .import_probed(&fixture("pattern.png"), still(200_000))
+        .unwrap();
+    let photo = host.append(&id).unwrap();
+    let dir = home.models().join(PickModel::Auto.folder());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(cutlass_vision::MATTING_WEIGHTS), b"x").unwrap();
+    // The job is asked for and never run, as when it is stopped.
+    host.set_auto_removal(&home, &photo, true).unwrap().unwrap();
+    let ask = cutlass_eval::matte_ask(host.draft(), Some(host.root()), &photo).unwrap();
+    host.create_compound(std::slice::from_ref(&photo)).unwrap();
+    let out = temp.path.join("cut.mp4");
+    let refused = host.export(&out, 480, &mut |_, _| true).unwrap_err();
+    assert_eq!(refused.to_string(), UNCUT);
+    assert!(!out.exists());
+
+    let file = cutlass_store::matte_file(host.root(), &ask.key(), &ask.range).unwrap();
+    std::fs::copy(fixture("pattern.png"), file).unwrap();
+    host.refuse_uncut().unwrap();
+}

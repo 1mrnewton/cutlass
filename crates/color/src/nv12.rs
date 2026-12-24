@@ -3,8 +3,8 @@
 //! Media Foundation and MediaCodec take and give NV12: a full-size Y plane,
 //! then one plane of interleaved U and V at half size, each row padded to a
 //! stride. The caller has tightly packed RGBA or planar 4:2:0. The colour
-//! math is the BT.709 limited-range fixed point that `cutlass-encode` uses
-//! for its Rust path.
+//! math is BT.709 limited range, rounded to the nearest code, the same as
+//! `cutlass-encode` uses for its Rust path.
 
 use cutlass_codec::access::CodecError;
 
@@ -72,35 +72,79 @@ const LIMIT: CodecError = CodecError::Limit {
 pub fn from_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, CodecError> {
     let layout = Layout::packed(width, height);
     let mut out = vec![0_u8; layout.byte_len()?];
+    let (y, uv) = out.split_at_mut(layout.chroma_at());
+    write_rgba(width, height, rgba, (y, layout.stride), (uv, layout.stride))?;
+    Ok(out)
+}
+
+/// Tightly packed RGBA into the Y plane and the interleaved Cb and Cr plane
+/// of an NV12 picture, each with the byte step between its rows. The alpha
+/// byte is ignored. Bytes past `width` in a row are left as they were.
+///
+/// Every sample is the BT.709 limited-range value rounded to the nearest
+/// code, so white is 235. A chroma sample is the mean of its 2×2 block.
+pub fn write_rgba(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    (y, y_stride): (&mut [u8], usize),
+    (uv, uv_stride): (&mut [u8], usize),
+) -> Result<(), CodecError> {
+    Layout::packed(width, height).byte_len()?;
     let (w, h) = (width as usize, height as usize);
-    if rgba.len() != w * h * 4 {
+    let pixels = w.checked_mul(h).and_then(|area| area.checked_mul(4));
+    if pixels != Some(rgba.len()) {
         return Err(CodecError::InvalidApi {
             what: "picture length",
         });
     }
-    let (y, uv) = out.split_at_mut(w * h);
-    for row in (0..h).step_by(2) {
-        for col in (0..w).step_by(2) {
-            let mut sum = [0_i32; 3];
-            for (dy, dx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
-                let at = ((row + dy) * w + col + dx) * 4;
-                let rgb = [
-                    i32::from(rgba[at]),
-                    i32::from(rgba[at + 1]),
-                    i32::from(rgba[at + 2]),
-                ];
-                y[(row + dy) * w + col + dx] = luma(rgb);
-                for (total, value) in sum.iter_mut().zip(rgb) {
-                    *total += value;
-                }
-            }
-            let (cb, cr) = chroma(sum.map(|total| (total + 2) / 4));
-            let at = (row / 2) * w + col;
-            uv[at] = cb;
-            uv[at + 1] = cr;
+    // The last row need not be padded to the stride.
+    let holds = |plane: &[u8], stride: usize, rows: usize| {
+        stride >= w
+            && stride
+                .checked_mul(rows - 1)
+                .and_then(|above| above.checked_add(w))
+                .is_some_and(|len| plane.len() >= len)
+    };
+    if !holds(y, y_stride, h) || !holds(uv, uv_stride, h / 2) {
+        return Err(CodecError::InvalidApi {
+            what: "nv12 stride",
+        });
+    }
+    for (pair, (y, uv)) in rgba
+        .chunks_exact(w * 8)
+        .zip(y.chunks_mut(y_stride * 2).zip(uv.chunks_mut(uv_stride)))
+    {
+        let (above, below) = pair.split_at(w * 4);
+        let (first, second) = y.split_at_mut(y_stride);
+        luma_row(above, &mut first[..w]);
+        luma_row(below, &mut second[..w]);
+        let blocks = above
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(below.as_chunks::<8>().0);
+        for ((a, b), out) in blocks.zip(uv[..w].as_chunks_mut::<2>().0) {
+            let sum = |channel: usize| {
+                i32::from(a[channel])
+                    + i32::from(a[channel + 4])
+                    + i32::from(b[channel])
+                    + i32::from(b[channel + 4])
+            };
+            *out = chroma([sum(0), sum(1), sum(2)]);
         }
     }
-    Ok(out)
+    Ok(())
+}
+
+fn luma_row(rgba: &[u8], out: &mut [u8]) {
+    for (pixel, y) in rgba.as_chunks::<4>().0.iter().zip(out) {
+        *y = luma([
+            i32::from(pixel[0]),
+            i32::from(pixel[1]),
+            i32::from(pixel[2]),
+        ]);
+    }
 }
 
 /// Planar Y, U, V to packed NV12.
@@ -176,16 +220,19 @@ pub fn to_rgba(layout: Layout, buffer: &[u8]) -> Result<Vec<u8>, CodecError> {
     Ok(out)
 }
 
-/// BT.709 luma in 16..=235, in 8.8 fixed point.
+/// BT.709 luma in 16..=235. The weights are 0.2126, 0.7152 and 0.0722 of
+/// 219/255, in 16.16 fixed point; they sum to the white step exactly.
 fn luma([r, g, b]: [i32; 3]) -> u8 {
-    clamp(16 + ((47 * r + 157 * g + 16 * b + 128) >> 8))
+    clamp(16 + ((11_966 * r + 40_254 * g + 4_064 * b + (1 << 15)) >> 16))
 }
 
-/// BT.709 Cb and Cr in 16..=240, in 8.8 fixed point.
-fn chroma([r, g, b]: [i32; 3]) -> (u8, u8) {
-    let cb = 128 + ((-26 * r - 87 * g + 113 * b + 128) >> 8);
-    let cr = 128 + ((112 * r - 102 * g - 10 * b + 128) >> 8);
-    (clamp(cb), clamp(cr))
+/// BT.709 Cb and Cr in 16..=240, from the sums of four pixels: 224/255 of
+/// (B − Y) / 1.8556 and (R − Y) / 1.5748, in 16.16 fixed point. Each row
+/// of weights sums to zero, so a grey is 128.
+fn chroma([r, g, b]: [i32; 3]) -> [u8; 2] {
+    let cb = 128 + ((-6_596 * r - 22_188 * g + 28_784 * b + (1 << 17)) >> 18);
+    let cr = 128 + ((28_784 * r - 26_145 * g - 2_639 * b + (1 << 17)) >> 18);
+    [clamp(cb), clamp(cr)]
 }
 
 /// Limited-range BT.709 back to full-range RGB, in 8.8 fixed point.
@@ -215,6 +262,71 @@ mod tests {
             let nv12 = from_rgba(4, 2, &rgba).unwrap();
             assert_eq!(to_rgba(Layout::packed(4, 2), &nv12).unwrap(), rgba);
         }
+    }
+
+    /// The BT.709 limited-range codes of one colour, in floating point.
+    fn exact(rgb: [u8; 3]) -> [f64; 3] {
+        let [r, g, b] = rgb.map(|value| f64::from(value) / 255.0);
+        let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        [
+            16.0 + 219.0 * y,
+            128.0 + 224.0 * (b - y) / 1.8556,
+            128.0 + 224.0 * (r - y) / 1.5748,
+        ]
+    }
+
+    #[test]
+    fn every_colour_is_the_nearest_code() {
+        let steps = || (0..=255_u8).step_by(5);
+        for (r, g) in steps().flat_map(|r| steps().map(move |g| (r, g))) {
+            for b in steps() {
+                let nv12 = from_rgba(2, 2, &[r, g, b, 9].repeat(4)).unwrap();
+                let got = [nv12[0], nv12[4], nv12[5]];
+                for (got, want) in got.into_iter().zip(exact([r, g, b])) {
+                    // Half a code, and the weights' own rounding.
+                    assert!(
+                        (f64::from(got) - want).abs() < 0.505,
+                        "{r} {g} {b}: {got} for {want}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_named_colours_stay_in_the_nominal_range() {
+        let codes = |rgb: [u8; 3]| {
+            let nv12 = from_rgba(2, 2, &[rgb[0], rgb[1], rgb[2], 255].repeat(4)).unwrap();
+            [nv12[0], nv12[4], nv12[5]]
+        };
+        assert_eq!(codes([255, 255, 255]), [235, 128, 128]);
+        assert_eq!(codes([0, 0, 0]), [16, 128, 128]);
+        assert_eq!(codes([128, 128, 128]), [126, 128, 128]);
+        assert_eq!(codes([255, 0, 0]), [63, 102, 240]);
+        assert_eq!(codes([0, 255, 0]), [173, 42, 26]);
+        assert_eq!(codes([0, 0, 255]), [32, 240, 118]);
+        assert_eq!(codes([255, 255, 0]), [219, 16, 138]);
+        assert_eq!(codes([0, 255, 255]), [188, 154, 16]);
+    }
+
+    #[test]
+    fn rows_are_written_at_the_stride_and_the_padding_is_left() {
+        let rgba: Vec<u8> = (0..4 * 4 * 4).map(|at| (at * 3) as u8).collect();
+        let packed = from_rgba(4, 4, &rgba).unwrap();
+        // The last row of each plane has no padding.
+        let (mut y, mut uv) = (vec![0xEE_u8; 6 * 3 + 4], vec![0xEE_u8; 7 + 4]);
+        write_rgba(4, 4, &rgba, (&mut y, 6), (&mut uv, 7)).unwrap();
+        for row in 0..4 {
+            assert_eq!(y[row * 6..row * 6 + 4], packed[row * 4..row * 4 + 4]);
+        }
+        for row in 0..2 {
+            assert_eq!(uv[row * 7..row * 7 + 4], packed[16 + row * 4..20 + row * 4]);
+        }
+        assert_eq!((y[4], y[5], uv[4]), (0xEE, 0xEE, 0xEE));
+        let mut short = vec![0_u8; 6 * 3 + 3];
+        assert!(write_rgba(4, 4, &rgba, (&mut short, 6), (&mut uv, 7)).is_err());
+        assert!(write_rgba(4, 4, &rgba, (&mut y, 3), (&mut uv, 7)).is_err());
+        assert!(write_rgba(4, 4, &rgba[4..], (&mut y, 6), (&mut uv, 7)).is_err());
     }
 
     #[test]

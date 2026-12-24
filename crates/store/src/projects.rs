@@ -111,8 +111,29 @@ fn create(root: &Path, shape: impl FnOnce(&mut Draft)) -> Result<PathBuf, StoreE
         path: root.to_path_buf(),
         message: error.to_string(),
     })?;
-    let (name, path, id) = next_slot(root);
-    let mut draft = Draft::empty(id);
+    let (index, path) = claim_folder(root, |index| {
+        if index == 1 {
+            "Project".to_owned()
+        } else {
+            format!("Project {index}")
+        }
+    })?;
+    let made = write_new(&path, index, shape);
+    if let Err(error) = made {
+        let _ = fs::remove_dir_all(&path);
+        return Err(error);
+    }
+    Ok(path)
+}
+
+/// Write the empty project number `index` into its claimed folder `path`,
+/// which it is named after.
+fn write_new(path: &Path, index: u32, shape: impl FnOnce(&mut Draft)) -> Result<(), StoreError> {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut draft = Draft::empty(format!("project-{index}"));
     draft.name = name;
     let now = unix_millis();
     draft.create_time = now;
@@ -120,8 +141,7 @@ fn create(root: &Path, shape: impl FnOnce(&mut Draft)) -> Result<PathBuf, StoreE
     shape(&mut draft);
     let mut folder = Folder::new(draft);
     folder.set_linkage_enabled(true);
-    folder.save(&path)?;
-    Ok(path)
+    folder.save(path)
 }
 
 /// Give the project at `path` the name `name`, trimmed. Its folder keeps
@@ -154,21 +174,15 @@ pub fn duplicate_project(path: &Path) -> Result<PathBuf, StoreError> {
         message: "the project has no parent folder".to_owned(),
     })?;
     let stem = format!("{} copy", folder.draft.name);
-    let (name, copy) = (1..100_000)
-        .map(|index| {
-            let name = if index == 1 {
-                stem.clone()
-            } else {
-                format!("{stem} {index}")
-            };
-            let copy = root.join(&name);
-            (name, copy)
-        })
-        .find(|(_, copy)| !copy.exists())
-        .ok_or_else(|| StoreError::Io {
-            path: root.to_path_buf(),
-            message: "no free name for the copy".to_owned(),
-        })?;
+    let numbered = |index: u32| {
+        if index == 1 {
+            stem.clone()
+        } else {
+            format!("{stem} {index}")
+        }
+    };
+    let (index, copy) = claim_folder(root, numbered)?;
+    let name = numbered(index);
     if let Err(error) = copy_tree(path, &copy) {
         let _ = fs::remove_dir_all(&copy);
         return Err(error);
@@ -191,7 +205,36 @@ pub fn duplicate_project(path: &Path) -> Result<PathBuf, StoreError> {
     Ok(copy)
 }
 
-/// Every file and folder under `from` into a new `to`. A link is not
+/// Make the first folder under `root` whose name is free, trying
+/// `name(1)`, `name(2)`, …, and return that number with the folder. Making
+/// it is what claims it: `create_dir` refuses a name that is taken, so two
+/// processes choosing at once never get the same folder, as they could if
+/// they only looked first.
+pub(crate) fn claim_folder(
+    root: &Path,
+    name: impl Fn(u32) -> String,
+) -> Result<(u32, PathBuf), StoreError> {
+    for index in 1..100_000 {
+        let path = root.join(name(index));
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok((index, path)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => {
+                return Err(StoreError::Io {
+                    path,
+                    message: error.to_string(),
+                });
+            }
+        }
+    }
+    Err(StoreError::Io {
+        path: root.to_path_buf(),
+        message: "no free name for the folder".to_owned(),
+    })
+}
+
+/// Every file and folder under `from` into `to`, a folder already claimed
+/// with [`claim_folder`]. A link is not
 /// followed: it would reach outside the project. The hold on the folder
 /// stays with it, and so does the undo history: a copy starts fresh, and
 /// what was deleted from the project does not travel with it.
@@ -200,7 +243,6 @@ pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<(), StoreError> {
         path: path.to_path_buf(),
         message: error.to_string(),
     };
-    fs::create_dir(to).map_err(|error| io(to, error))?;
     for entry in fs::read_dir(from).map_err(|error| io(from, error))? {
         let entry = entry.map_err(|error| io(from, error))?;
         let kind = entry
@@ -213,6 +255,7 @@ pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<(), StoreError> {
         }
         let target = to.join(entry.file_name());
         if kind.is_dir() {
+            fs::create_dir(&target).map_err(|error| io(&target, error))?;
             copy_tree(&entry.path(), &target)?;
         } else if kind.is_file() {
             fs::copy(entry.path(), &target).map_err(|error| io(&target, error))?;
@@ -235,24 +278,6 @@ pub fn delete_project(path: &Path) -> Result<(), StoreError> {
     })
 }
 
-fn next_slot(root: &Path) -> (String, PathBuf, String) {
-    for index in 1..100_000 {
-        let name = if index == 1 {
-            "Project".to_owned()
-        } else {
-            format!("Project {index}")
-        };
-        let path = root.join(&name);
-        if !path.exists() {
-            return (name, path, format!("project-{index}"));
-        }
-    }
-    let stamp = unix_millis();
-    let name = format!("Project {stamp}");
-    let path = root.join(&name);
-    (name, path, format!("project-{stamp}"))
-}
-
 pub(crate) fn unix_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -272,6 +297,44 @@ mod tests {
         rename_project, saved_at,
     };
     use crate::Folder;
+
+    /// Run `make` on eight threads at the same moment and return what each
+    /// made.
+    fn at_once(make: impl Fn() -> PathBuf + Sync) -> Vec<PathBuf> {
+        let gate = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            let runs: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        gate.wait();
+                        make()
+                    })
+                })
+                .collect();
+            runs.into_iter().map(|run| run.join().unwrap()).collect()
+        })
+    }
+
+    #[test]
+    fn projects_made_and_copied_at_once_each_get_their_own_folder() {
+        let temp = Temp::new();
+        let made: Vec<PathBuf> = (0..8)
+            .flat_map(|_| at_once(|| create_project(&temp.path).unwrap()))
+            .collect();
+        let folders: std::collections::BTreeSet<_> = made.iter().collect();
+        assert_eq!(folders.len(), 64);
+        assert_eq!(list_projects(&temp.path).len(), 64);
+        for path in &made {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            assert_eq!(Folder::read(path).unwrap().draft.name, name);
+        }
+        let copies: std::collections::BTreeSet<_> =
+            at_once(|| duplicate_project(&made[0]).unwrap())
+                .into_iter()
+                .collect();
+        assert_eq!(copies.len(), 8);
+        assert_eq!(list_projects(&temp.path).len(), 72);
+    }
 
     struct Temp {
         path: PathBuf,

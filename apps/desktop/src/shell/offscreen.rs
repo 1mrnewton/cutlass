@@ -14,6 +14,7 @@ use cutlass_model::{Draft, SegmentId, TimeRange};
 use cutlass_render::{RenderError, Renderer, wgpu};
 
 use super::Shell;
+use super::unmade::Unmade;
 
 /// Opens a compositor on a device with no window, or says why it cannot.
 pub type OpenRenderer = fn() -> Result<Renderer, RenderError>;
@@ -48,34 +49,40 @@ impl fmt::Display for LeftOut {
         } else {
             ("clips", "are")
         };
-        let mut names: Vec<String> = self
-            .clips
-            .iter()
-            .take(NAMED)
-            .map(ToString::to_string)
-            .collect();
-        if count > NAMED {
-            names.push(format!("and {} more", count - NAMED));
-        }
         write!(
             formatter,
             "{count} effect {clips} {are} not in the picture ({}): {}",
-            names.join(", "),
+            named(&self.clips),
             self.reason
         )
     }
 }
 
-/// What an export that wrote `path` answers the assistant: the file, and
-/// the effect clips it was written without, if any.
-pub(crate) fn wrote(path: &Path, left_out: Option<&LeftOut>) -> String {
-    match left_out {
+/// `clips` by id, the first few and a count of the rest.
+pub(super) fn named(clips: &[SegmentId]) -> String {
+    let mut names: Vec<String> = clips.iter().take(NAMED).map(ToString::to_string).collect();
+    if clips.len() > NAMED {
+        names.push(format!("and {} more", clips.len() - NAMED));
+    }
+    names.join(", ")
+}
+
+/// What an export that wrote `path` answers the assistant: the file, the
+/// effect clips it was written without and the clips that lack something, if
+/// any.
+pub(crate) fn wrote(path: &Path, left_out: Option<&LeftOut>, unmade: &Unmade) -> String {
+    let wrote = match left_out {
         None => format!("wrote {}", path.display()),
         Some(left_out) => format!(
             "wrote {}, but {left_out}. Effects are drawn on a GPU, and none could be opened \
              on this machine.",
             path.display()
         ),
+    };
+    if unmade.is_empty() {
+        wrote
+    } else {
+        format!("{wrote}. In it {unmade}.")
     }
 }
 
@@ -155,9 +162,10 @@ impl Shell {
     }
 
     /// What the last finished export, which wrote `path`, answers the
-    /// assistant: the file, and the effect clips it was written without.
+    /// assistant: the file, the effect clips it was written without and
+    /// the clips that lack something in it.
     pub(crate) fn export_wrote(&self, path: &Path) -> String {
-        wrote(path, self.export_left_out.as_ref())
+        wrote(path, self.export_left_out.as_ref(), &self.export_unmade)
     }
 
     /// The effect clips the last finished export left out of its picture,
@@ -165,6 +173,13 @@ impl Shell {
     #[must_use]
     pub fn export_left_out(&self) -> Option<&LeftOut> {
         self.export_left_out.as_ref()
+    }
+
+    /// The clips the last finished export shows with their background
+    /// still in, until the next export starts.
+    #[must_use]
+    pub fn export_unmade(&self) -> &Unmade {
+        &self.export_unmade
     }
 }
 
@@ -181,7 +196,7 @@ pub(crate) mod tests {
     use cutlass_render::{RenderError, Renderer};
     use cutlass_store::Folder;
 
-    use super::LeftOut;
+    use super::{LeftOut, Unmade};
     use crate::shell::tests::{Temp, land_job, shell};
     use crate::shell::{ExportRequest, Shell};
 
@@ -401,10 +416,13 @@ pub(crate) mod tests {
     #[test]
     fn the_answer_names_the_clips_left_out_up_to_eight_then_counts_them() {
         let path = Path::new("/films/out.mp4");
-        assert_eq!(super::wrote(path, None), "wrote /films/out.mp4");
+        assert_eq!(
+            super::wrote(path, None, &Unmade::default()),
+            "wrote /films/out.mp4"
+        );
         let one = fx_left_out("no GPU device: none here");
         assert_eq!(
-            super::wrote(path, Some(&one)),
+            super::wrote(path, Some(&one), &Unmade::default()),
             "wrote /films/out.mp4, but 1 effect clip is not in the picture (fx): no GPU \
              device: none here. Effects are drawn on a GPU, and none could be opened on \
              this machine."

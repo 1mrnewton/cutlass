@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "id": "band-flash",
+  "name": "Band Flash",
+  "category": "Light",
+  "duration": 0.3,
+  "cross": {"kind": 24, "count": 2, "soft": 0.5, "red": 0.965, "green": 0.933, "blue": 0.847}
+}

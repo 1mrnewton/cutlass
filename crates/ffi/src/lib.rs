@@ -167,7 +167,7 @@ pub use mastering::PhoneMastering;
 pub use move_blur::MAX_MOVE_BLUR;
 pub use picks::{
     FOLLOW_LIMIT_MS, PhoneMatting, PhonePickFeature, PhonePickFor, PhonePickJob, PhonePickRow,
-    PhoneRemoval, PhoneSelecting, PhoneStroke, PhoneTap, check_follow, custom_on_video,
+    PhoneRemoval, PhoneSelecting, PhoneStroke, PhoneTap, UNCUT, check_follow, custom_on_video,
     download_pick_models, follow_ms, load_select_model, pick_models_question, pick_models_ready,
     set_bench_auto_side,
 };
@@ -1112,6 +1112,7 @@ impl PhoneHost {
         // The whole project is the movie, not an inside open for editing.
         self.close_all_compounds()?;
         self.refuse_uncleaned()?;
+        self.refuse_uncut()?;
         let draft = self.commands.draft();
         let readers = self.preview.readers().clone();
         let root = self.project.root().to_path_buf();
@@ -2683,7 +2684,10 @@ mod tests {
                 ],
             )
             .unwrap_err();
-        assert!(matches!(error, FfiError::Edit(EditError::MissingTrack)));
+        assert!(matches!(
+            error,
+            FfiError::Edit(EditError::MissingTrack { .. })
+        ));
         assert_eq!(host.draft(), &before);
         assert_eq!(host.revision(), 0);
         host.save().unwrap();
@@ -3579,8 +3583,11 @@ mod tests {
 
         let stage = host.stage(&title, Micros(0)).unwrap();
         assert!(stage.text);
-        // The test canvas is 16 pixels, so the title fits it.
-        assert!((stage.width - stage.canvas_width).abs() < 1e-6 && stage.height > 0.0);
+        // The test canvas is 16 pixels: the title runs past it, not shrunk.
+        assert!(
+            stage.width > stage.canvas_width && stage.height > 0.0,
+            "{stage:?}"
+        );
         let middle = (stage.canvas_width / 2.0, stage.canvas_height / 2.0);
         assert_eq!(
             host.stage_pick(Micros(0), middle.0, middle.1),

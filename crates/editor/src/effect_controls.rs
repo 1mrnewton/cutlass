@@ -130,7 +130,8 @@ pub fn effect_fit_request(
 }
 
 /// `value` of `control`, in the recipe's own terms, as a slider shows it:
-/// a part as a percent, a rate with an x, an angle in degrees.
+/// a part as a percent, a rate with an x, an angle in degrees, a switch as
+/// On or Off.
 #[must_use]
 pub fn control_label(control: &Control, value: f32) -> String {
     use cutlass_effects::ControlUnit;
@@ -141,6 +142,7 @@ pub fn control_label(control: &Control, value: f32) -> String {
         ControlUnit::Degrees => format!("{value:.0}°"),
         ControlUnit::Plain => format!("{value:.2}"),
         ControlUnit::Colour => colour_hex(value),
+        ControlUnit::Switch => if value > 0.5 { "On" } else { "Off" }.to_owned(),
     }
 }
 

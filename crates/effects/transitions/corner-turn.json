@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "id": "corner-turn",
+  "name": "Corner Turn",
+  "category": "Spin",
+  "duration": 0.6,
+  "cross": {"kind": 22, "angle": 180, "soft": 0.85, "rough": 0.6}
+}

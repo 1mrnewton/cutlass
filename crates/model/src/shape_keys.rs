@@ -2,7 +2,7 @@
 //! opacity, stroke width, round corners, shadow, stroke trim and frost. Each is keyed on the
 //! segment under a Cutlass name and played onto a copy of the shape.
 
-use crate::keyframe::{KeyframeGraph, sample};
+use crate::keyframe::{KeyframeGraph, hex_color_at, sample};
 use crate::materials::{MaterialShape, ShapeTrim};
 use crate::segment::Segment;
 use crate::time::Micros;
@@ -35,6 +35,15 @@ pub static SHAPE_STYLE_KEYS: [&str; 13] = [
     "KFTypeShapeTrimEnd",
     "KFTypeShapeTrimOffset",
     "KFTypeShapeFrost",
+];
+
+/// A shape's fill colour: red, green and blue from 0 to 1, keyed together
+/// as a text's colour is. They are not a [`ShapeStyleKey`], whose names
+/// each hold one number. Cutlass names.
+pub static SHAPE_FILL_COLOR_KEYS: [&str; 3] = [
+    "KFTypeShapeFillColorR",
+    "KFTypeShapeFillColorG",
+    "KFTypeShapeFillColorB",
 ];
 
 /// One keyed shape setting.
@@ -178,11 +187,10 @@ pub fn shape_style_at(
     graphs: &[KeyframeGraph],
     time: Micros,
 ) -> Option<MaterialShape> {
-    if !segment
-        .common_keyframes
-        .iter()
-        .any(|group| SHAPE_STYLE_KEYS.contains(&group.property_type.as_str()))
-    {
+    if !segment.common_keyframes.iter().any(|group| {
+        let name = group.property_type.as_str();
+        SHAPE_STYLE_KEYS.contains(&name) || SHAPE_FILL_COLOR_KEYS.contains(&name)
+    }) {
         return None;
     }
     let offset = time.0.saturating_sub(segment.target.start.0);
@@ -202,6 +210,13 @@ pub fn shape_style_at(
             new_h.unwrap_or(height).clamp(1.0, MAX_SHAPE_SIZE)
         };
         out.resize(width, height);
+    }
+    if let Some(mut color) = hex_color_at(segment, graphs, &SHAPE_FILL_COLOR_KEYS, time) {
+        // The stored colour's own see-through part, `#rrggbbaa`, stays.
+        if let Some(alpha) = shape.color.get(7..9) {
+            color.push_str(alpha);
+        }
+        out.color = color;
     }
     if let Some(value) = keyed(SHAPE_STYLE_KEYS[2]) {
         out.global_alpha = unit(value);
@@ -322,6 +337,31 @@ mod tests {
         let keyed = shape_style_at(&shape, &segment, &[], Micros(1_000)).unwrap();
         assert_eq!(keyed.size(), (40.0, 100.0));
         assert_eq!(keyed.roundness, vec![20.0; 4]);
+    }
+
+    #[test]
+    fn a_keyed_fill_colour_runs_from_one_to_the_next_and_keeps_its_alpha() {
+        let mut shape = square();
+        shape.color = "#10203080".to_owned();
+        let mut segment = Segment::new("s", "m", TimeRange::new(0, 1_000));
+        let mut key = |at: i64, rgb: [f64; 3]| {
+            for (name, value) in SHAPE_FILL_COLOR_KEYS.iter().zip(rgb) {
+                assert!(is_keyable(name));
+                put_key(&mut segment, name, Micros(at), value);
+            }
+        };
+        key(0, [1.0, 0.0, 0.0]);
+        key(1_000, [0.0, 0.0, 1.0]);
+        let at = |segment: &Segment, time: i64| {
+            shape_style_at(&shape, segment, &[], Micros(time)).map(|shape| shape.color)
+        };
+        assert_eq!(at(&segment, 0).as_deref(), Some("#ff000080"));
+        assert_eq!(at(&segment, 500).as_deref(), Some("#80008080"));
+        assert_eq!(at(&segment, 1_000).as_deref(), Some("#0000ff80"));
+        // One channel alone is no colour, so the stored one is drawn.
+        let mut one = Segment::new("s", "m", TimeRange::new(0, 1_000));
+        put_key(&mut one, SHAPE_FILL_COLOR_KEYS[0], Micros(0), 1.0);
+        assert_eq!(at(&one, 0).as_deref(), Some("#10203080"));
     }
 
     #[test]

@@ -1,0 +1,18 @@
+{
+  "version": 7,
+  "id": "strip-focus",
+  "name": "Strip Focus",
+  "category": "Blur",
+  "preview": "portrait",
+  "poster": 0.55,
+  "controls": [
+    {"id": "speed_time", "name": "Speed", "default": 1, "min": 0.25, "max": 3, "unit": "times", "speed": true},
+    {"id": "strips", "name": "Strips", "default": 5, "min": 1, "max": 24, "set": [[0, "count"]]},
+    {"id": "blur", "name": "Blur", "default": 0.05, "min": 0, "max": 0.2, "set": [[0, "blur"]]},
+    {"id": "brightness", "name": "Brightness", "default": 0.8, "min": 0, "max": 3, "set": [[0, "bright"]]},
+    {"id": "direction", "name": "Direction", "default": -90, "min": -180, "max": 180, "unit": "degrees", "set": [[0, "angle"]]}
+  ],
+  "passes": [
+    {"block": "strip_focus", "params": {"progress": {"keys": [[0, 0], [1.4, 1], [2.2, 1]], "repeat": 2.2}, "count": 5, "blur": 0.05, "bright": 0.8, "angle": -90}}
+  ]
+}

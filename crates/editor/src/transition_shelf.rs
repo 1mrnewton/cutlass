@@ -7,12 +7,13 @@
 
 use cutlass_effects::TransitionKind;
 use cutlass_model::{
-    Draft, MaterialId, MaterialTransition, Micros, Segment, SegmentId, Track, TrackAttribute,
-    TrackId, blend_extents, blend_window,
+    Draft, MaterialId, MaterialTransition, Micros, Search, Segment, SegmentId, Track,
+    TrackAttribute, TrackId, blend_extents, blend_window,
 };
 use cutlass_session::Request;
 
 use crate::hit::{BadScale, Pointer, TimelineScale, hit_test};
+use crate::other_names::{Shelved, shelf_rank};
 
 /// What a transition card's id starts with; the transition's id follows.
 pub const TRANSITION_CARD_PREFIX: &str = "transition:";
@@ -99,6 +100,16 @@ pub fn transition_offers() -> Vec<TransitionOffer> {
         })
     });
     built_in.chain(recipes).collect()
+}
+
+/// The transitions a shelf's search box finds for `typed`, the closest
+/// first: by name, other names or category. Nothing typed is every
+/// transition, in shelf order.
+#[must_use]
+pub fn found_transitions(typed: &str) -> Vec<TransitionOffer> {
+    Search::new(typed).pick(transition_offers(), |search, offer| {
+        shelf_rank(search, Shelved::Transition, offer.name, offer.category, &[])
+    })
 }
 
 /// The shelf's categories that hold at least one transition, in shelf

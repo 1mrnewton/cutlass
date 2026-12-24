@@ -153,7 +153,7 @@ fn subject_aura(uv: vec2<f32>) -> vec4<f32> {
     return glowed(c, light);
 }
 
-// amount, height, time, seed | wild, cool
+// amount, height, time, seed | wild, cool, red, green | blue
 fn subject_flames(uv: vec2<f32>) -> vec4<f32> {
     let c = fetch(uv);
     if (fx.a.x <= 0.0 || !has_subject() || !in_frame(uv)) {
@@ -186,6 +186,13 @@ fn subject_flames(uv: vec2<f32>) -> vec4<f32> {
     var blue = mix(vec3<f32>(0.04, 0.08, 0.55), vec3<f32>(0.2, 0.5, 1.0), smoothstep(0.15, 0.55, flame));
     blue = mix(blue, vec3<f32>(0.82, 0.95, 1.0), smoothstep(0.6, 1.0, flame));
     colour = mix(colour, blue, fx.b.y);
+    // A colour of its own: deep where the flame is thin, near white at its
+    // hottest, as the two above are.
+    let own = vec3<f32>(fx.b.z, fx.b.w, fx.c.x);
+    if (all(own >= vec3<f32>(0.0))) {
+        colour = mix(own * own * 0.5, own, smoothstep(0.15, 0.55, flame));
+        colour = mix(colour, mix(own, vec3<f32>(1.0), 0.75), smoothstep(0.6, 1.0, flame));
+    }
     // The flames lick a little over the subject's own edge.
     let light = colour * flame * fx.a.x * mix(1.0, 0.3, here);
     return glowed(c, light);

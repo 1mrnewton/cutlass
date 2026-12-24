@@ -7,9 +7,13 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use cutlass_model::{Draft, MaterialId, Micros, Segment, SegmentId, TimeRange, Track, TrackId};
+use cutlass_model::{
+    Draft, MaterialId, Micros, Segment, SegmentId, TextInk, TimeRange, Track, TrackId,
+};
 use cutlass_session::{EditError, Request, Session};
 use serde_json::Value;
+
+use crate::notes::notes;
 
 /// A compact read of the open draft.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +29,13 @@ pub enum DraftQuery {
     Segment {
         /// The segment to read.
         segment_id: SegmentId,
+    },
+    /// Where a title's box, ink and baselines are on the canvas.
+    TextBox {
+        /// The title to measure.
+        segment_id: SegmentId,
+        /// When, on the timeline; its clip's start when not said.
+        time: Option<Micros>,
     },
     /// Segments whose targets overlap `[start, end)`.
     Range {
@@ -111,6 +122,21 @@ pub struct SegmentDetail {
     pub materials: Vec<(String, String)>,
 }
 
+/// A title's boxes on the canvas at one revision.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextBoxSnapshot {
+    /// The revision this view was read from.
+    pub revision: u64,
+    /// The title.
+    pub id: SegmentId,
+    /// When it was measured, on the timeline.
+    pub time: Micros,
+    /// The title's own size at scale 1, in canvas pixels.
+    pub size: [f64; 2],
+    /// Its boxes and baselines, in canvas pixels.
+    pub place: cutlass_model::TextBox,
+}
+
 /// The materials in the library at one revision, one line each.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MaterialsSnapshot {
@@ -177,6 +203,8 @@ pub enum QueryView {
     Track(TrackSnapshot),
     /// One segment.
     Segment(SegmentSnapshot),
+    /// A title's boxes.
+    TextBox(TextBoxSnapshot),
     /// The segments that overlap a span.
     Range(RangeSnapshot),
     /// The whole draft.
@@ -264,6 +292,45 @@ impl fmt::Display for QueryView {
                     }
                 }
                 Ok(())
+            }
+            Self::TextBox(title) => {
+                let edges = |[left, top, right, bottom]: [f64; 4]| {
+                    format!(
+                        "left {left:.1} top {top:.1} right {right:.1} bottom {bottom:.1} (width {:.1} height {:.1})",
+                        right - left,
+                        bottom - top
+                    )
+                };
+                let place = &title.place;
+                write!(
+                    formatter,
+                    "revision={} text_box {} at {}, in canvas pixels from the top left\nink={}\nbox={}",
+                    title.revision,
+                    title.id,
+                    title.time.0,
+                    edges(place.ink),
+                    edges(place.frame),
+                )?;
+                if !place.baselines.is_empty() {
+                    let lines: Vec<String> = place
+                        .baselines
+                        .iter()
+                        .map(|baseline| format!("{baseline:.1}"))
+                        .collect();
+                    write!(formatter, "\nbaselines={}", lines.join(" "))?;
+                }
+                if place.turn != 0.0 {
+                    write!(
+                        formatter,
+                        "\nthen turned {:.1} degrees clockwise about {:.1} {:.1}",
+                        place.turn, place.pivot[0], place.pivot[1]
+                    )?;
+                }
+                write!(
+                    formatter,
+                    "\nsize at scale 1={:.0}x{:.0}",
+                    title.size[0], title.size[1]
+                )
             }
             Self::Range(range) => {
                 write!(formatter, "revision={} range", range.revision)?;
@@ -388,12 +455,30 @@ pub struct ApplyInput {
 }
 
 /// The revision after a combo and whether that combo was committed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApplyResult {
     /// The revision the combo reached, or the current revision when nothing ran.
     pub revision: u64,
     /// Set when the combo was written onto the session.
     pub committed: bool,
+    /// What the combo did that the caller may not have meant, such as a
+    /// clip the main track moved to close a gap.
+    pub notes: Vec<String>,
+}
+
+impl fmt::Display for ApplyResult {
+    /// The revision and whether it is written, then a line for each note.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "revision={} committed={}",
+            self.revision, self.committed
+        )?;
+        for note in &self.notes {
+            write!(formatter, "\nnote: {note}")?;
+        }
+        Ok(())
+    }
 }
 
 /// Why a draft tool did not return a view or commit a combo.
@@ -437,6 +522,18 @@ pub enum DraftError {
     MissingMaterial {
         /// The id that was asked for.
         id: MaterialId,
+    },
+    /// The clip is not a title whose letters can be measured.
+    NoTextBox {
+        /// The id that was asked for.
+        id: SegmentId,
+    },
+    /// The font a request names is not here, and could not be added.
+    NoFont {
+        /// The request's place in the combo, from 0.
+        index: usize,
+        /// Why, in words.
+        why: Box<str>,
     },
     /// The range ends before it starts, or its duration does not fit.
     InvalidRange,
@@ -482,6 +579,15 @@ impl fmt::Display for DraftError {
             Self::MissingMaterial { id } => write!(
                 formatter,
                 "missing material {id}; draft.query \"materials\" lists them"
+            ),
+            Self::NoTextBox { id } => write!(
+                formatter,
+                "{id} has no letters to measure: it is not a title (a caption has no one box), \
+                 has nothing to see, or its font is missing"
+            ),
+            Self::NoFont { index, why } => write!(
+                formatter,
+                "request {index} failed: {why}. The draft is unchanged"
             ),
             Self::InvalidRange => write!(formatter, "the range ends before it starts"),
             Self::RequestIdReused { id } => write!(
@@ -540,12 +646,56 @@ impl fmt::Debug for FollowUp {
     }
 }
 
+/// What measures a title's letters at a time: the app holds the faces, so
+/// it hands this in. `None` for a clip with no letters to measure.
+pub struct Measure(Box<MeasureFn>);
+
+/// The rule a [`Measure`] runs.
+type MeasureFn = dyn Fn(&Draft, &Segment, Micros) -> Option<TextInk>;
+
+impl Measure {
+    #[must_use]
+    pub fn new(measure: impl Fn(&Draft, &Segment, Micros) -> Option<TextInk> + 'static) -> Self {
+        Self(Box::new(measure))
+    }
+}
+
+impl fmt::Debug for Measure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Measure")
+    }
+}
+
+/// What finds the font a request names: the app holds the faces and the
+/// folder they are kept in, so it hands this in.
+pub struct FindFont(Box<FindFontFn>);
+
+/// The rule a [`FindFont`] runs: given a font's name, or the full path of
+/// a font file, and whether to keep that file, the name a title is set in
+/// it by, or why there is none.
+type FindFontFn = dyn Fn(&str, bool) -> Result<String, String>;
+
+impl FindFont {
+    #[must_use]
+    pub fn new(find: impl Fn(&str, bool) -> Result<String, String> + 'static) -> Self {
+        Self(Box::new(find))
+    }
+}
+
+impl fmt::Debug for FindFont {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FindFont")
+    }
+}
+
 /// Draft queries and combos for one open session.
 #[derive(Debug)]
 pub struct DraftTools {
     session: Session,
     idempotent: HashMap<String, Committed>,
     follow_up: Option<FollowUp>,
+    measure: Option<Measure>,
+    find_font: Option<FindFont>,
 }
 
 impl DraftTools {
@@ -556,6 +706,8 @@ impl DraftTools {
             session,
             idempotent: HashMap::new(),
             follow_up: None,
+            measure: None,
+            find_font: None,
         }
     }
 
@@ -563,6 +715,20 @@ impl DraftTools {
     #[must_use]
     pub fn with_follow_up(mut self, follow_up: FollowUp) -> Self {
         self.follow_up = Some(follow_up);
+        self
+    }
+
+    /// These tools with `measure` telling where titles' letters are.
+    #[must_use]
+    pub fn with_measure(mut self, measure: Measure) -> Self {
+        self.measure = Some(measure);
+        self
+    }
+
+    /// These tools with `find` naming the fonts requests ask for.
+    #[must_use]
+    pub fn with_fonts(mut self, find: FindFont) -> Self {
+        self.find_font = Some(find);
         self
     }
 
@@ -591,6 +757,9 @@ impl DraftTools {
             DraftQuery::Project => Ok(project_view(revision, draft)),
             DraftQuery::Track { track_id } => track_view(revision, draft, track_id),
             DraftQuery::Segment { segment_id } => segment_view(revision, draft, segment_id),
+            DraftQuery::TextBox { segment_id, time } => {
+                text_box_view(revision, draft, segment_id, *time, self.measure.as_ref())
+            }
             DraftQuery::Range { start, end } => range_view(revision, draft, *start, *end),
             DraftQuery::Full => Ok(full_view(revision, draft)),
             DraftQuery::Materials => Ok(materials_view(revision, draft)),
@@ -613,7 +782,7 @@ impl DraftTools {
             && let Some(kept) = self.idempotent.get(key)
         {
             if kept.expected_revision == expected_revision && kept.requests == requests {
-                return Ok(kept.result);
+                return Ok(kept.result.clone());
             }
             return Err(DraftError::RequestIdReused { id: key.clone() });
         }
@@ -629,7 +798,7 @@ impl DraftTools {
                 Committed {
                     expected_revision,
                     requests,
-                    result,
+                    result: result.clone(),
                 },
             );
         }
@@ -658,12 +827,103 @@ impl DraftTools {
         requests: &[Request],
         mode: ApplyMode,
     ) -> Result<ApplyResult, DraftError> {
+        if expected == self.session.revision()
+            && let Some((index, cause)) = self.session.short_source(requests)
+        {
+            return Err(DraftError::RequestFailed {
+                index,
+                name: requests.get(index).map_or("place", request_name),
+                cause,
+                missing: Box::default(),
+            });
+        }
+        let named = self.fonts_named(expected, requests, mode)?;
+        let requests = named.as_deref().unwrap_or(requests);
+        let measured = self.measured(requests);
+        let requests = measured.as_deref().unwrap_or(requests);
         match mode {
             ApplyMode::DryRun => {
                 preview(&self.session, expected, requests, self.follow_up.as_ref())
             }
             ApplyMode::Commit => self.commit(expected, requests),
         }
+    }
+
+    /// `requests` with each font file asked for by its path added to the
+    /// app's fonts and named as titles name it; a dry run adds none.
+    /// `None` when the requests name no font, or are for another revision
+    /// and will be refused as they are.
+    fn fonts_named(
+        &self,
+        expected: u64,
+        requests: &[Request],
+        mode: ApplyMode,
+    ) -> Result<Option<Vec<Request>>, DraftError> {
+        let Some(find) = &self.find_font else {
+            return Ok(None);
+        };
+        if expected != self.session.revision() {
+            return Ok(None);
+        }
+        let mut named = None;
+        for (index, request) in requests.iter().enumerate() {
+            let asked = match request {
+                Request::SetTextFont { face, .. } => face.trim(),
+                // A new title takes a file too; its name is the app's to give.
+                Request::AddText { face, .. } if face.contains(['/', '\\']) => face.trim(),
+                _ => continue,
+            };
+            if asked.is_empty() {
+                continue;
+            }
+            let name =
+                (find.0)(asked, mode == ApplyMode::Commit).map_err(|why| DraftError::NoFont {
+                    index,
+                    why: why.into(),
+                })?;
+            let named = named.get_or_insert_with(|| requests.to_vec());
+            if let Some(Request::SetTextFont { face, .. } | Request::AddText { face, .. }) =
+                named.get_mut(index)
+            {
+                *face = name;
+            }
+        }
+        Ok(named)
+    }
+
+    /// `requests` with each title to be fitted measured as the requests
+    /// before it leave it. `None` when there is none, or when one before it
+    /// fails, which the combo itself then reports.
+    fn measured(&self, requests: &[Request]) -> Option<Vec<Request>> {
+        let measure = self.measure.as_ref()?;
+        let unmeasured =
+            |request: &Request| matches!(request, Request::FitText { measured: None, .. });
+        if !requests.iter().any(unmeasured) {
+            return None;
+        }
+        let mut filled = requests.to_vec();
+        let mut probe = self.session.clone();
+        let mut done = 0;
+        for at in 0..filled.len() {
+            if !filled.get(at).is_some_and(unmeasured) {
+                continue;
+            }
+            let revision = probe.revision();
+            probe.apply(revision, filled.get(done..at)?).ok()?;
+            done = at;
+            if let Some(Request::FitText {
+                segment_id,
+                measured,
+                ..
+            }) = filled.get_mut(at)
+            {
+                let draft = probe.draft();
+                *measured = segment_of(draft, segment_id)
+                    .and_then(|segment| (measure.0)(draft, segment, segment.target.start))
+                    .map(Box::new);
+            }
+        }
+        Some(filled)
     }
 
     fn commit(&mut self, expected: u64, requests: &[Request]) -> Result<ApplyResult, DraftError> {
@@ -691,6 +951,7 @@ impl DraftTools {
                 Ok(ApplyResult {
                     revision,
                     committed: !requests.is_empty(),
+                    notes: notes(self.session.draft(), requests),
                 })
             }
             Err(error) => Err(explain(&self.session, expected, requests, error)),
@@ -740,6 +1001,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetScaleAxes { .. } => "set_scale_axes",
         Request::SetOpacity { .. } => "set_opacity",
         Request::SetMoveBlur { .. } => "set_move_blur",
+        Request::SetClipEdge { .. } => "set_clip_edge",
         Request::SetMatte { .. } => "set_matte",
         Request::SetFrameless { .. } => "set_frameless",
         Request::SetVolume { .. } => "set_volume",
@@ -750,6 +1012,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetFade { .. } => "set_fade",
         Request::SetCrop { .. } => "set_crop",
         Request::SetFit { .. } => "set_fit",
+        Request::FitText { .. } => "fit_text",
         Request::SetStable { .. } => "set_stable",
         Request::SetEnhance { .. } => "set_enhance",
         Request::SetDenoise { .. } => "set_denoise",
@@ -774,6 +1037,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetTextOutline { .. } => "set_text_outline",
         Request::SetTextShadow { .. } => "set_text_shadow",
         Request::SetTextShadowOpacity { .. } => "set_text_shadow_opacity",
+        Request::SetTextSlant { .. } => "set_text_slant",
         Request::SetTextCurve { .. } => "set_text_curve",
         Request::SetTextCurveFit { .. } => "set_text_curve_fit",
         Request::SetTextTyping { .. } => "set_text_typing",
@@ -823,6 +1087,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetSpace { .. } => "set_space",
         Request::SetPivotDepth { .. } => "set_pivot_depth",
         Request::SetHideBack { .. } => "set_hide_back",
+        Request::SetOwnCamera { .. } => "set_own_camera",
         Request::SetThickness { .. } => "set_thickness",
         Request::SetBend { .. } => "set_bend",
         Request::AddFilter { .. } => "add_filter",
@@ -859,6 +1124,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::KeyPose { .. } => "key_pose",
         Request::Import { .. } => "import",
         Request::ReplaceMedia { .. } => "replace_media",
+        Request::ReplaceMediaEverywhere { .. } => "replace_media_everywhere",
         Request::LinkMedia { .. } => "link_media",
         Request::CreateCompound { .. } => "create_compound",
         Request::Ungroup { .. } => "ungroup",
@@ -968,6 +1234,41 @@ fn segment_view(
     Err(DraftError::MissingSegment {
         id: segment_id.clone(),
     })
+}
+
+fn segment_of<'a>(draft: &'a Draft, segment_id: &SegmentId) -> Option<&'a Segment> {
+    draft
+        .tracks
+        .iter()
+        .flat_map(|track| &track.segments)
+        .find(|segment| segment.id == *segment_id)
+}
+
+fn text_box_view(
+    revision: u64,
+    draft: &Draft,
+    segment_id: &SegmentId,
+    time: Option<Micros>,
+    measure: Option<&Measure>,
+) -> Result<QueryView, DraftError> {
+    let segment = segment_of(draft, segment_id).ok_or_else(|| DraftError::MissingSegment {
+        id: segment_id.clone(),
+    })?;
+    let time = time.unwrap_or(segment.target.start);
+    measure
+        .and_then(|measure| (measure.0)(draft, segment, time))
+        .and_then(|ink| {
+            Some(QueryView::TextBox(TextBoxSnapshot {
+                revision,
+                id: segment_id.clone(),
+                time,
+                size: ink.size,
+                place: cutlass_model::text_box(draft, segment, time, &ink)?,
+            }))
+        })
+        .ok_or_else(|| DraftError::NoTextBox {
+            id: segment_id.clone(),
+        })
 }
 
 fn range_view(
@@ -1312,17 +1613,19 @@ fn preview(
                 Some(follow) if !requests.is_empty() => (follow.0)(session.draft(), clone.draft()),
                 _ => Vec::new(),
             };
-            if more.is_empty() {
+            let revision = if more.is_empty() {
                 revision
             } else {
                 clone.fold(revision, &more).unwrap_or(revision)
-            }
+            };
+            (revision, notes(clone.draft(), requests))
         })
     };
     match outcome {
-        Ok(revision) => Ok(ApplyResult {
+        Ok((revision, notes)) => Ok(ApplyResult {
             revision,
             committed: false,
+            notes,
         }),
         Err(error) => Err(explain(session, expected, requests, error)),
     }
@@ -1541,7 +1844,8 @@ mod tests {
         let mut lines = clip.lines();
         assert_eq!(
             lines.next().unwrap(),
-            "revision=1 segment=a track=main kind=video material=media start=0 duration=1000000"
+            "revision=1 segment=a track=main kind=video material=media start=0 duration=1000000 \
+             source_start=0 source_duration=1000000"
         );
         // Only what differs from a plain clip is listed.
         let set: Value =
@@ -1793,6 +2097,120 @@ mod tests {
     }
 
     #[test]
+    fn a_font_file_is_added_and_the_title_set_in_the_name_it_gets() {
+        let kept = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = std::rc::Rc::clone(&kept);
+        let find = super::FindFont::new(move |asked, keep| match asked {
+            "/fonts/Mine.ttf" => {
+                if keep {
+                    seen.borrow_mut().push(asked.to_owned());
+                }
+                Ok("Mine 2.ttf".to_owned())
+            }
+            "Known.ttf" => Ok(asked.to_owned()),
+            _ => Err(format!("no font is named {asked}")),
+        });
+        let mut tools = open_tools().0.with_fonts(find);
+        let combo = |face: &str| -> Vec<Request> {
+            serde_json::from_value(serde_json::json!([
+                {"op":"add_text","track_id":"x","segment_id":"t","material_id":"m","start":0,
+                 "duration":1_000_000,"content":"Hi","face":"/fonts/Mine.ttf"},
+                {"op":"set_text_font","segment_id":"t","face":face},
+            ]))
+            .unwrap()
+        };
+        let refused = tools
+            .apply(apply_input(None, 0, combo("Gone.ttf"), ApplyMode::DryRun))
+            .unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "request 1 failed: no font is named Gone.ttf. The draft is unchanged"
+        );
+        tools
+            .apply(apply_input(None, 0, combo("Known.ttf"), ApplyMode::DryRun))
+            .unwrap();
+        assert!(kept.borrow().is_empty());
+        tools
+            .apply(apply_input(
+                None,
+                0,
+                combo("/fonts/Mine.ttf"),
+                ApplyMode::Commit,
+            ))
+            .unwrap();
+        assert_eq!(kept.borrow().len(), 2);
+        let face = &tools.session().draft().materials.texts;
+        assert!(face.iter().any(|text| text.font_path == "Mine 2.ttf"));
+    }
+
+    #[test]
+    fn a_title_made_in_a_combo_is_measured_and_fitted_in_it() {
+        let measure = || {
+            super::Measure::new(|draft, segment, _| {
+                let text = draft
+                    .materials
+                    .texts
+                    .iter()
+                    .find(|text| text.id == segment.material_id)?;
+                let half = text.font_size;
+                Some(cutlass_model::TextInk {
+                    size: [half * 3.0, half * 2.0],
+                    ink: [-half, -half / 4.0, half, half / 4.0],
+                    baselines: vec![half / 4.0],
+                })
+            })
+        };
+        let combo = || -> Vec<Request> {
+            serde_json::from_str(
+                r#"[{"op":"add_text","track_id":"x","segment_id":"t","material_id":"m","start":0,"duration":1000000,"content":"Hi","face":"A.ttf"},
+                {"op":"set_text_size","segment_id":"t","size":100,"face":""},
+                {"op":"fit_text","segment_id":"t","left":100,"top":200,"width":400,"height":300,"stretch":true}]"#,
+            )
+            .unwrap()
+        };
+        let mut plain = open_tools().0;
+        assert!(matches!(
+            plain.apply(apply_input(None, 0, combo(), ApplyMode::Commit)),
+            Err(DraftError::RequestFailed {
+                index: 2,
+                name: "fit_text",
+                ..
+            })
+        ));
+        let mut tools = open_tools().0.with_measure(measure());
+        let first = tools
+            .apply(apply_input(Some("k"), 0, combo(), ApplyMode::Commit))
+            .unwrap();
+        let again = tools
+            .apply(apply_input(Some("k"), 0, combo(), ApplyMode::Commit))
+            .unwrap();
+        assert_eq!(first, again);
+        let boxed = |tools: &DraftTools, id: &str| {
+            tools.query(&DraftQuery::TextBox {
+                segment_id: SegmentId::new(id),
+                time: None,
+            })
+        };
+        let said = boxed(&tools, "t").unwrap().to_string();
+        assert!(
+            said.contains(
+                "ink=left 100.0 top 200.0 right 500.0 bottom 500.0 (width 400.0 height 300.0)"
+            ),
+            "{said}"
+        );
+        assert!(said.contains("baselines=500.0"), "{said}");
+        assert_eq!(
+            boxed(&tools, "no"),
+            Err(DraftError::MissingSegment {
+                id: SegmentId::new("no")
+            })
+        );
+        assert!(boxed(&plain, "t").is_err());
+        tools.undo().unwrap();
+        assert!(boxed(&tools, "t").is_err());
+    }
+
+    #[test]
     fn a_follow_up_rides_in_the_combos_undo_step_and_its_dry_run() {
         let (tools, track) = open_tools();
         // A clip the combo placed is made half clear after it.
@@ -1922,10 +2340,60 @@ mod tests {
         assert_eq!(segment.material_id, MaterialId::new("media"));
         assert_eq!(segment.start, Micros(0));
         assert_eq!(segment.duration, Micros(1_000_000));
-        assert_eq!(segment.source_start, None);
-        assert_eq!(segment.source_duration, None);
+        assert_eq!(segment.source_start, Some(Micros(0)));
+        assert_eq!(segment.source_duration, Some(Micros(1_000_000)));
         assert!(view.to_string().contains("revision=1"));
         assert!(view.to_string().contains("kind=video"));
+    }
+
+    /// A 40 ms source range on a half-second clip used to draw black.
+    #[test]
+    fn a_source_range_too_short_for_its_clip_is_refused_by_its_place() {
+        let (mut tools, track) = open_tools();
+        let mut short = Segment::new("b", "media", TimeRange::new(1_000_000, 500_000));
+        short.source_range = Some(TimeRange::new(0, 40_000));
+        let place_short = Request::Place {
+            track_id: track.clone(),
+            segment: Box::new(short),
+        };
+        let before = tools.session().draft().clone();
+        for mode in [ApplyMode::DryRun, ApplyMode::Commit] {
+            let error = tools
+                .apply(apply_input(
+                    None,
+                    0,
+                    vec![
+                        place(&track, "a", 0, 1_000_000),
+                        place_short.clone(),
+                        place(&track, "c", 1_500_000, 1_000_000),
+                    ],
+                    mode,
+                ))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.starts_with("request 1 place failed: clip \"b\" would run out"),
+                "{error}"
+            );
+            assert!(error.contains("is 40000 microseconds (0.04 s)"), "{error}");
+            assert_eq!(tools.session().draft(), &before);
+        }
+        // Slowed in the same combo, its range lasts the clip.
+        let slowed = tools.apply(apply_input(
+            None,
+            0,
+            vec![
+                place_short,
+                Request::SetConstantSpeed {
+                    segment_id: SegmentId::new("b"),
+                    speed: 0.08,
+                },
+            ],
+            ApplyMode::Commit,
+        ));
+        assert!(slowed.is_ok(), "{slowed:?}");
+        let clip = &tools.session().draft().tracks[0].segments[0];
+        assert_eq!(clip.target.duration, Micros(500_000));
     }
 
     #[test]
@@ -1970,8 +2438,8 @@ mod tests {
         assert_eq!(segment.material_id, MaterialId::new("media"));
         assert_eq!(segment.start, Micros(250_000));
         assert_eq!(segment.duration, Micros(750_000));
-        assert_eq!(segment.source_start, None);
-        assert_eq!(segment.source_duration, None);
+        assert_eq!(segment.source_start, Some(Micros(0)));
+        assert_eq!(segment.source_duration, Some(Micros(750_000)));
         let text = view.to_string();
         assert!(text.contains("revision=1"));
         assert!(text.contains("segment=a"));
@@ -2228,6 +2696,7 @@ mod tests {
             ApplyResult {
                 revision: 1,
                 committed: true,
+                notes: Vec::new(),
             }
         );
         assert_eq!(tools.session().revision(), 1);
@@ -2401,6 +2870,7 @@ mod tests {
             ApplyResult {
                 revision: 1,
                 committed: false,
+                notes: Vec::new(),
             }
         );
         assert_eq!(tools.session().revision(), 0);
@@ -2421,6 +2891,7 @@ mod tests {
             ApplyResult {
                 revision: 1,
                 committed: true,
+                notes: Vec::new(),
             }
         );
         assert_eq!(tools.session().draft().tracks[0].segments.len(), 1);
@@ -2439,6 +2910,7 @@ mod tests {
             ApplyResult {
                 revision: 1,
                 committed: true,
+                notes: Vec::new(),
             }
         );
         // The same combo again, as after a lost answer: not written twice.
@@ -2498,6 +2970,7 @@ mod tests {
             ApplyResult {
                 revision: 1,
                 committed: true,
+                notes: Vec::new(),
             }
         );
         assert_eq!(tools.session().draft().tracks[0].segments.len(), 1);
@@ -2552,6 +3025,7 @@ mod tests {
             ApplyResult {
                 revision: 0,
                 committed: false,
+                notes: Vec::new(),
             }
         );
         let preview = tools
@@ -2562,6 +3036,7 @@ mod tests {
             ApplyResult {
                 revision: 0,
                 committed: false,
+                notes: Vec::new(),
             }
         );
         assert_eq!(tools.session().revision(), 0);

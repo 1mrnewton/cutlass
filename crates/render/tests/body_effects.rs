@@ -213,3 +213,57 @@ fn a_masked_outline_lights_only_inside_its_mask() {
         "masked, it does not"
     );
 }
+
+/// Each effect that lights a subject's edge is drawn in the colour picked
+/// for it, and as it always was until one is.
+#[test]
+fn an_edge_effect_burns_in_the_colour_picked_for_it() {
+    let Some(renderer) = renderer() else { return };
+    let plain = draw(&renderer, &scene(None));
+    for id in ["neon-outline", "electric-edge", "blue-flame", "body-fire"] {
+        let draft = scene(Some(&format!("recipe/{id}")));
+        let first = draw(&renderer, &draft);
+        let recipe = cutlass_effects::bundled_recipe(&format!("recipe/{id}")).expect("bundled");
+        let own = recipe
+            .controls
+            .iter()
+            .find(|control| control.id == "colour")
+            .expect("a colour");
+        let painted = |colour: f32| {
+            let mut session = Session::open(draft.clone());
+            session
+                .apply(
+                    0,
+                    &[Request::SetEffectControl {
+                        segment_id: "fx".into(),
+                        material_id: "fx-copy".into(),
+                        control: "colour".to_owned(),
+                        value: f64::from(colour),
+                    }],
+                )
+                .expect("a colour is set");
+            draw(&renderer, session.draft())
+        };
+        assert_eq!(painted(own.default), first, "{id} at its own colour");
+        for (name, colour, channel) in [
+            ("red", 16_711_680.0, 0),
+            ("green", 65_280.0, 1),
+            ("blue", 255.0, 2),
+        ] {
+            // The light added over the plain picture, each channel summed.
+            let mut added = [0_i64; 3];
+            for (lit, plain) in painted(colour).chunks(4).zip(plain.chunks(4)) {
+                // Where the effect darkens the picture around the subject
+                // there is no light to weigh.
+                for c in 0..3 {
+                    added[c] += i64::from(lit[c].saturating_sub(plain[c]));
+                }
+            }
+            let other = (0..3).filter(|c| *c != channel).map(|c| added[c]).max();
+            assert!(
+                added[channel] > 500 && added[channel] > other.unwrap_or(0) * 3 / 2,
+                "{id} in {name}: {added:?}"
+            );
+        }
+    }
+}

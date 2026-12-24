@@ -29,8 +29,19 @@ pub enum Motion {
     Zoom(f64),
     /// A title's letters or words move one after another; the clip stays.
     Letters(LetterMotion),
+    /// A title travels this way across, 1 right and -1 left, leaning, its
+    /// near letters smeared into a trail; the clip stays.
+    Streak(f64),
     /// Over and over for as long as the clip shows, once each `duration`.
     Loop(LoopMotion),
+}
+
+impl Motion {
+    /// Whether only a title can move like this.
+    #[must_use]
+    pub const fn is_for_text(self) -> bool {
+        matches!(self, Self::Letters(_) | Self::Streak(_))
+    }
 }
 
 /// How a loop moves the clip through one round.
@@ -228,6 +239,33 @@ pub fn letters_at(draft: &Draft, segment: &Segment, time: Micros) -> Vec<LetterS
         .collect()
 }
 
+/// How a title streaks at `time`: how far it is from rest, from 0 to 1, to
+/// the right of its place above zero and to the left below; 0 at rest or
+/// with no such animation. An in slows as it arrives, an out speeds up.
+#[must_use]
+pub fn streak_at(draft: &Draft, segment: &Segment, time: Micros) -> f64 {
+    let Some(group) = segment_animations(draft, segment) else {
+        return 0.0;
+    };
+    let offset = time.0.saturating_sub(segment.target.start.0);
+    let length = segment.target.duration.0;
+    played(group)
+        .into_iter()
+        .filter_map(|(animation, preset)| {
+            let Motion::Streak(way) = preset.motion else {
+                return None;
+            };
+            let along = progress(preset, animation, offset, length)?;
+            // In comes from behind the way it travels; out ends ahead.
+            Some(match preset.kind {
+                AnimType::Out => way * along * along,
+                _ => -way * (1.0 - along) * (1.0 - along),
+            })
+        })
+        .find(|away| *away != 0.0)
+        .unwrap_or(0.0)
+}
+
 /// One animation the panel offers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AnimationPreset {
@@ -240,6 +278,8 @@ pub struct AnimationPreset {
 }
 
 const HALF: Micros = Micros(500_000);
+/// A streak is over in a few frames.
+const STREAK: Micros = Micros(300_000);
 
 /// The presets, in the order the panel shows them. Fade In and Fade Out
 /// keep the reference editor's resource ids, so its drafts play here too.
@@ -329,6 +369,20 @@ pub const ANIMATION_PRESETS: &[AnimationPreset] = &[
         duration: Micros(2_000_000),
     },
     AnimationPreset {
+        name: "Streak Left",
+        kind: AnimType::In,
+        resource_id: "cutlass-anim-in-streak-left",
+        motion: Motion::Streak(-1.0),
+        duration: STREAK,
+    },
+    AnimationPreset {
+        name: "Streak Right",
+        kind: AnimType::In,
+        resource_id: "cutlass-anim-in-streak-right",
+        motion: Motion::Streak(1.0),
+        duration: STREAK,
+    },
+    AnimationPreset {
         name: "Fade Out",
         kind: AnimType::Out,
         resource_id: "6798320902548230669",
@@ -411,6 +465,20 @@ pub const ANIMATION_PRESETS: &[AnimationPreset] = &[
         resource_id: "cutlass-anim-out-write-off",
         motion: Motion::Letters(LetterMotion::WriteOn),
         duration: Micros(2_000_000),
+    },
+    AnimationPreset {
+        name: "Streak Left",
+        kind: AnimType::Out,
+        resource_id: "cutlass-anim-out-streak-left",
+        motion: Motion::Streak(-1.0),
+        duration: STREAK,
+    },
+    AnimationPreset {
+        name: "Streak Right",
+        kind: AnimType::Out,
+        resource_id: "cutlass-anim-out-streak-right",
+        motion: Motion::Streak(1.0),
+        duration: STREAK,
     },
     AnimationPreset {
         name: "Pulse",
@@ -610,7 +678,7 @@ fn animate(
             clip.transform.x += dx * sign * away;
             clip.transform.y += dy * sign * away;
         }
-        Motion::Letters(_) | Motion::Loop(_) => {}
+        Motion::Letters(_) | Motion::Streak(_) | Motion::Loop(_) => {}
         Motion::Zoom(far) => {
             let factor = 1.0 + (far - 1.0) * away;
             if uniform.on {

@@ -24,7 +24,7 @@ pub use edit::{
 };
 pub use history::{SAVED_BYTES, SavedHistory, UNDO_BYTES, UNDO_LIMIT};
 pub use request::{
-    Arrange, CanvasFit, HeardBy, ImportedMedium, Request, SubtitleCue, TrackedMask, TranslatedLine,
-    TrimEdge,
+    Arrange, CanvasFit, FitFocus, FocusOn, HeardBy, ImportedMedium, ReplaceScope, Request,
+    SubtitleCue, TrackedMask, TranslatedLine, TrimEdge,
 };
 pub use session::{Session, drop_empty_lanes};

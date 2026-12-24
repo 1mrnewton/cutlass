@@ -64,6 +64,24 @@ fn refusal(session: &mut Session, json: &str) -> EditError {
 }
 
 #[test]
+fn a_missing_lane_is_named_with_the_way_to_make_one() {
+    let mut session = open();
+    for json in [
+        r#"{"op":"place","track_id":"grid-1","segment":{"id":"new","material_id":"m-a","target_timerange":{"start":0,"duration":1000000}}}"#,
+        r#"{"op":"move","segment_id":"a","track_id":"grid-1","start":0}"#,
+        r#"{"op":"rename_track","track_id":"grid-1","name":"Grid"}"#,
+        r#"{"op":"remove_track","track_id":"grid-1"}"#,
+    ] {
+        assert_eq!(
+            refusal(&mut session, json).to_string(),
+            "no track has the id \"grid-1\"; add that lane with insert_track first, or name one \
+             the project has",
+            "{json}"
+        );
+    }
+}
+
+#[test]
 fn a_key_outside_its_clip_names_the_clip_the_offset_and_the_span() {
     let mut session = open();
     for json in [
@@ -103,7 +121,7 @@ fn a_key_outside_its_clip_names_the_clip_the_offset_and_the_span() {
 #[test]
 fn a_key_on_the_clips_last_moment_is_taken() {
     // A key exactly at the clip's length is on the clip: it is where the
-    // clip's last frame eases toward. One microsecond past it is not.
+    // clip's last frame eases toward.
     let mut session = open();
     apply(
         &mut session,
@@ -129,9 +147,35 @@ fn a_key_on_the_clips_last_moment_is_taken() {
     )
     .unwrap();
     assert!(clip.transform.x > 0.25, "{}", clip.transform.x);
+}
+
+#[test]
+fn a_key_under_half_a_frame_past_the_end_goes_on_the_end() {
+    // Frames counted and rounded to microseconds land one past a length
+    // rounded down: 26 frames at 30 a second in a clip 866666 long. Half a
+    // frame at 30 a second is 16666.7 microseconds.
+    let mut session = open();
+    let end = cutlass_model::Micros(1_170_000);
+    apply(
+        &mut session,
+        r#"[
+            {"op":"key_values","segment_id":"a","offset":0,"values":[["KFTypeAlpha",1.0]]},
+            {"op":"key_values","segment_id":"a","offset":1170001,"values":[["KFTypeAlpha",0.0]]},
+            {"op":"set_keyframe_graph","segment_id":"a","offset":1170002,"graph":"Ease Out"},
+            {"op":"key_pose","segment_id":"a","offset":1186666,"x":0.5,"key":true}
+        ]"#,
+    );
+    assert_eq!(
+        cutlass_model::key_offsets(clip(&session, "a")),
+        [cutlass_model::Micros(0), end]
+    );
+    apply(
+        &mut session,
+        r#"[{"op":"unkey_values","segment_id":"a","offset":1170001,"properties":["KFTypeAlpha"]}]"#,
+    );
     let past = refusal(
         &mut session,
-        r#"{"op":"key_values","segment_id":"a","offset":1170001,"values":[["KFTypeAlpha",0.0]]}"#,
+        r#"{"op":"key_values","segment_id":"a","offset":1186667,"values":[["KFTypeAlpha",0.0]]}"#,
     );
     assert!(matches!(past, EditError::KeyTime { .. }), "{past}");
 }

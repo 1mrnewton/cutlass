@@ -700,11 +700,15 @@ mod tests {
     #[test]
     fn the_newest_project_is_listed_first() {
         let temp = Temp::new();
-        let older = create_project(&temp.path).unwrap();
         let newer = create_project(&temp.path).unwrap();
+        let older = create_project(&temp.path).unwrap();
+        // Made last and saved an hour ago: a project is listed by the time
+        // of its draft file, not by its folder's or by when it was made.
         let past = SystemTime::now() - Duration::from_secs(3_600);
-        fs::File::open(&older)
-            .and_then(|folder| folder.set_modified(past))
+        fs::File::options()
+            .append(true)
+            .open(older.join(crate::folder::DRAFT_FILE))
+            .and_then(|draft| draft.set_modified(past))
             .unwrap();
         let listed = list_projects(&temp.path);
         assert_eq!(listed[0].path, newer);

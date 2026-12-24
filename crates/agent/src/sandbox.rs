@@ -655,13 +655,15 @@ mod tests {
 
     use super::{
         LocalSandbox, OnlineSandbox, Sandbox, SandboxError, SandboxExecutor, SandboxPolicy,
-        SandboxRoute, route_for, scratch_folder,
+        SandboxRoute, route_for,
     };
 
     #[cfg(unix)]
     #[test]
     fn a_scripts_folder_is_new_and_open_to_this_user_only() {
         use std::os::unix::fs::PermissionsExt;
+
+        use super::scratch_folder;
 
         let temp =
             std::env::temp_dir().join(format!("cutlass-scratch-test-{}", std::process::id()));

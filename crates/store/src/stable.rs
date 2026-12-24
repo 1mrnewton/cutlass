@@ -397,8 +397,11 @@ mod tests {
         assert_eq!(back.moves[5], path.moves[5]);
     }
 
-    /// A saved project with a movie in its `Resources`.
+    /// A saved project with a movie in its `Resources`, on one clip that
+    /// is a place to fill, so the project saves as a template.
     fn project_with_a_movie() -> (Temp, PathBuf) {
+        use cutlass_model::{MaterialVideo, Segment, SlotTakes, TemplateMark, TimeRange};
+
         let temp = Temp::new();
         let project = temp.0.join("Trip");
         let resources = project.join(RESOURCES_DIR);
@@ -406,8 +409,24 @@ mod tests {
         fs::write(resources.join("walk.mp4"), b"not really a movie").unwrap();
         let mut draft = cutlass_model::Draft::empty("trip");
         draft.name = "Trip".to_owned();
+        draft.duration = Micros(4_000_000);
+        let mut movie = MaterialVideo::new("v");
+        movie.path = format!("{RESOURCES_DIR}/walk.mp4");
+        draft.materials.videos.push(movie);
+        let mut clip = Segment::new("a", "v", TimeRange::new(0, 4_000_000));
+        clip.template_mark = Some(TemplateMark::slot(SlotTakes::Either));
+        draft.tracks[0].segments.push(clip);
         crate::Folder::new(draft).save(&project).unwrap();
         (temp, project)
+    }
+
+    /// Move the project at `project` to another folder, as an iPhone moves
+    /// an app's folder when the app is updated, and return where it is.
+    fn move_folder(temp: &Temp, project: &Path) -> PathBuf {
+        let moved = temp.0.join("moved").join("Trip");
+        fs::create_dir_all(temp.0.join("moved")).unwrap();
+        fs::rename(project, &moved).unwrap();
+        moved
     }
 
     /// What the movie of the project at `project` is measured as.
@@ -532,6 +551,128 @@ mod tests {
         save_camera_path(&project, &key, &again).unwrap();
         assert_eq!(kept_files(&project), [old]);
         assert_eq!(load_camera_path(&project, &key), Some(again));
+    }
+
+    #[test]
+    fn a_path_kept_before_is_found_after_its_projects_folder_moves() {
+        let (temp, project) = project_with_a_movie();
+        let old = keep_as_before(&project, &key_in(&project), &camera_path());
+        let moved = move_folder(&temp, &project);
+        let key = key_in(&moved);
+        assert!(has_camera_path(&moved, &key));
+        assert_eq!(load_camera_path(&moved, &key), Some(camera_path()));
+        // It has the name it is found by from now on, and no other.
+        let files = kept_files(&moved);
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert_ne!(files[0].file_name(), old.file_name());
+        assert!(has_camera_path(&moved, &key));
+        assert_eq!(load_camera_path(&moved, &key), Some(camera_path()));
+        // Measured again, the path is kept under that name.
+        let mut again = camera_path();
+        again.moves.truncate(60);
+        save_camera_path(&moved, &key, &again).unwrap();
+        assert_eq!(kept_files(&moved), files);
+        assert_eq!(load_camera_path(&moved, &key), Some(again));
+    }
+
+    #[test]
+    fn a_path_kept_before_is_found_in_a_copy_of_its_project() {
+        let (_temp, project) = project_with_a_movie();
+        let old = keep_as_before(&project, &key_in(&project), &camera_path());
+        let copy = crate::duplicate_project(&project).unwrap();
+        // Read first here, and looked for first after a move.
+        assert_eq!(load_camera_path(&copy, &key_in(&copy)), Some(camera_path()));
+        assert!(has_camera_path(&copy, &key_in(&copy)));
+        // The project copied from reads its own under the name it has.
+        assert_eq!(
+            load_camera_path(&project, &key_in(&project)),
+            Some(camera_path())
+        );
+        assert_eq!(kept_files(&project), [old]);
+    }
+
+    #[test]
+    fn a_path_kept_before_is_found_in_a_project_made_from_a_template() {
+        let (temp, project) = project_with_a_movie();
+        keep_as_before(&project, &key_in(&project), &camera_path());
+        let template =
+            crate::save_as_template(&project, &temp.0.join("Templates"), "Trip", "").unwrap();
+        let used = crate::use_template(&template, &temp.0.join("Projects")).unwrap();
+        assert_eq!(load_camera_path(&used, &key_in(&used)), Some(camera_path()));
+    }
+
+    #[test]
+    fn a_path_kept_before_for_another_file_is_not_taken_for_this_one() {
+        let (temp, project) = project_with_a_movie();
+        // A second movie, the same in size and in when it last changed.
+        let beside = |key: &StableKey| StableKey {
+            source: key.source.with_file_name("run.mp4"),
+            ..key.clone()
+        };
+        let walk = key_in(&project);
+        let run = beside(&walk);
+        fs::write(&run.source, b"not really a movie").unwrap();
+        let changed = fs::metadata(&walk.source).unwrap().modified().unwrap();
+        File::options()
+            .write(true)
+            .open(&run.source)
+            .and_then(|file| file.set_modified(changed))
+            .unwrap();
+        keep_as_before(&project, &run, &camera_path());
+        let moved = move_folder(&temp, &project);
+        let walk = key_in(&moved);
+        assert!(!has_camera_path(&moved, &walk));
+        assert_eq!(load_camera_path(&moved, &walk), None);
+        assert_eq!(
+            load_camera_path(&moved, &beside(&walk)),
+            Some(camera_path())
+        );
+    }
+
+    #[test]
+    fn a_path_kept_before_is_not_found_for_another_range_or_a_changed_source() {
+        let (temp, project) = project_with_a_movie();
+        let old = keep_as_before(&project, &key_in(&project), &camera_path());
+        let moved = move_folder(&temp, &project);
+        let key = key_in(&moved);
+        let later = StableKey {
+            start: Micros(1),
+            ..key.clone()
+        };
+        let faster = StableKey {
+            rate: 60.0,
+            ..key.clone()
+        };
+        for other in [later, faster] {
+            assert!(!has_camera_path(&moved, &other));
+            assert_eq!(load_camera_path(&moved, &other), None);
+        }
+        fs::write(&key.source, b"a longer, different movie").unwrap();
+        assert!(!has_camera_path(&moved, &key));
+        assert_eq!(load_camera_path(&moved, &key), None);
+        // The file is left as it was, under the name it had.
+        let files = kept_files(&moved);
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert_eq!(files[0].file_name(), old.file_name());
+    }
+
+    #[test]
+    fn a_damaged_file_kept_before_reads_as_missing_after_a_move() {
+        let (temp, project) = project_with_a_movie();
+        let old = keep_as_before(&project, &key_in(&project), &camera_path());
+        let good = fs::read(&old).unwrap();
+        fs::write(&old, &good[..good.len() / 2]).unwrap();
+        let moved = move_folder(&temp, &project);
+        assert_eq!(load_camera_path(&moved, &key_in(&moved)), None);
+        // One that is not a kept path at all is passed over.
+        let folder = moved.join(RESOURCES_DIR).join(STABLE_DIR);
+        for file in kept_files(&moved) {
+            fs::remove_file(file).unwrap();
+        }
+        fs::write(folder.join("notes.json"), b"{\"version\":1,\"identity\":").unwrap();
+        fs::write(folder.join("empty.json"), b"").unwrap();
+        assert!(!has_camera_path(&moved, &key_in(&moved)));
+        assert_eq!(load_camera_path(&moved, &key_in(&moved)), None);
     }
 
     #[cfg(unix)]

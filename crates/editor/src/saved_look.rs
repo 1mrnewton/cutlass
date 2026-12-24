@@ -407,20 +407,50 @@ pub fn look_line_width(draft: &Draft, look: &SavedLook) -> f64 {
 pub struct LookShelf {
     file: Option<PathBuf>,
     looks: Vec<SavedLook>,
+    /// The file was there and did not read, so `looks` is not what it
+    /// holds and must not be written in its place.
+    unread: bool,
 }
 
 impl LookShelf {
     /// The looks in `file`, kept there from now on. A file that is not
-    /// there yet holds none.
+    /// there yet holds none. One that is there and cannot be read shows
+    /// none either, and is read again before anything is written to it.
     #[must_use]
     pub fn open(file: PathBuf) -> Self {
-        let looks = std::fs::read(&file)
-            .map(|bytes| read_looks(&bytes))
-            .unwrap_or_default();
+        let read = crate::read_preset_file(&file);
         Self {
+            unread: read.is_err(),
+            looks: read
+                .ok()
+                .flatten()
+                .map(|bytes| read_looks(&bytes))
+                .unwrap_or_default(),
             file: Some(file),
-            looks,
         }
+    }
+
+    /// Whether the file was there and could not be read, so the shelf
+    /// shows no looks though the file may hold some.
+    #[must_use]
+    pub fn unread(&self) -> bool {
+        self.unread
+    }
+
+    /// Before a change: read a file that did not read the last time. `Err`
+    /// when it still does not, so that nothing is written over it.
+    fn read_again(&mut self) -> Result<(), String> {
+        let (true, Some(file)) = (self.unread, &self.file) else {
+            return Ok(());
+        };
+        let bytes = crate::read_preset_file(file).map_err(|error| {
+            format!(
+                "the presets were not saved: the file they are kept in could not be read: {error}"
+            )
+        })?;
+        self.looks = bytes.map(|bytes| read_looks(&bytes)).unwrap_or_default();
+        self.unread = false;
+        Ok(())
     }
 
     /// The looks, oldest first.
@@ -433,6 +463,7 @@ impl LookShelf {
     /// are, and return its name. `Err` names why: the clip is not text, or
     /// the file was not written.
     pub fn keep(&mut self, draft: &Draft, segment_id: &SegmentId) -> Result<String, String> {
+        self.read_again()?;
         let name = format!("Preset {}", self.looks.len() + 1);
         let look = draft
             .tracks
@@ -448,6 +479,7 @@ impl LookShelf {
 
     /// Forget look `index`.
     pub fn forget(&mut self, index: usize) -> Result<(), String> {
+        self.read_again()?;
         if index >= self.looks.len() {
             return Err("no such preset".to_owned());
         }
@@ -623,6 +655,56 @@ mod tests {
         let mut cut = super::LookShelf::open(file.clone());
         cut.keep(&draft, &title).unwrap();
         assert!(file.with_file_name("text.json.damaged").exists());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A draft with one title, `title`.
+    fn titled() -> (cutlass_model::Draft, cutlass_model::SegmentId) {
+        let mut draft = cutlass_model::Draft::empty("D");
+        let mut text = cutlass_model::MaterialText::new("words");
+        text.content = "Hi".to_owned();
+        text.font_size = 15.0;
+        draft.materials.texts.push(text);
+        draft.tracks[0].segments.push(cutlass_model::Segment::new(
+            "title",
+            "words",
+            cutlass_model::TimeRange::new(0, 1_000_000),
+        ));
+        (draft, cutlass_model::SegmentId::new("title"))
+    }
+
+    #[test]
+    fn a_shelf_whose_file_did_not_read_writes_nothing_over_it() {
+        let folder = std::env::temp_dir().join(format!("cutlass-unread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let (draft, title) = titled();
+        // Two looks the user has, kept aside while the file does not read.
+        let held = folder.join("held.json");
+        let mut two = super::LookShelf::open(held.clone());
+        two.keep(&draft, &title).unwrap();
+        two.keep(&draft, &title).unwrap();
+        assert!(!two.unread());
+
+        // Something is there under the name that does not read: the shelf
+        // shows none, and neither a save nor a delete goes through.
+        let file = folder.join("text.json");
+        std::fs::create_dir_all(&file).unwrap();
+        let mut shelf = super::LookShelf::open(file.clone());
+        assert!(shelf.unread() && shelf.looks().is_empty());
+        let refused = shelf.keep(&draft, &title).unwrap_err();
+        assert!(refused.contains("could not be read"), "{refused}");
+        assert!(shelf.forget(0).is_err());
+        assert!(file.is_dir() && shelf.looks().is_empty());
+
+        // The fault passes, as a lock or a bad read does: the file is read
+        // before the next change, and the new look joins the two it held.
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(&held, &file).unwrap();
+        assert_eq!(shelf.keep(&draft, &title).as_deref(), Ok("Preset 3"));
+        assert!(!shelf.unread());
+        assert_eq!(super::LookShelf::open(file.clone()).looks().len(), 3);
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

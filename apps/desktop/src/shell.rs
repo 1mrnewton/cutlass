@@ -975,6 +975,9 @@ pub struct Shell {
     saved_looks: cutlass_editor::LookShelf,
     /// Where the colour presets are kept, and the ones read from it.
     grades_file: Option<PathBuf>,
+    /// The colour preset file was there and did not read, so
+    /// `saved_grades` is not what it holds.
+    grades_unread: bool,
     saved_grades: Vec<cutlass_editor::SavedGrade>,
     /// Where your own stickers are kept, and the ones found there.
     stickers_folder: Option<PathBuf>,
@@ -1246,6 +1249,7 @@ impl Shell {
             speech_speed_held: false,
             saved_looks: cutlass_editor::LookShelf::default(),
             grades_file: None,
+            grades_unread: false,
             saved_grades: Vec::new(),
             stickers_folder: None,
             effects_folder: None,
@@ -1612,10 +1616,30 @@ impl Shell {
     /// Read and save the colour presets at `path` from now on. A file that
     /// is not there yet holds none.
     pub fn keep_grades_file(&mut self, path: PathBuf) {
-        self.saved_grades = std::fs::read(&path)
+        self.grades_file = Some(path);
+        self.grades_unread = true;
+        // One that is there and does not read shows none, and is read
+        // again before anything is written to it.
+        let _ = self.read_grades_again();
+    }
+
+    /// Read a colour preset file that has not been read, or did not read
+    /// the last time. `Err` when it is there and does not read, so that
+    /// nothing is written over it.
+    fn read_grades_again(&mut self) -> Result<(), ShellError> {
+        let (true, Some(path)) = (self.grades_unread, &self.grades_file) else {
+            return Ok(());
+        };
+        let bytes = cutlass_editor::read_preset_file(path).map_err(|error| {
+            ShellError::Unavailable(format!(
+                "the presets were not saved: the file they are kept in could not be read: {error}"
+            ))
+        })?;
+        self.saved_grades = bytes
             .map(|bytes| cutlass_editor::read_grades(&bytes))
             .unwrap_or_default();
-        self.grades_file = Some(path);
+        self.grades_unread = false;
+        Ok(())
     }
 
     /// The colour presets, oldest first.
@@ -1637,6 +1661,7 @@ impl Shell {
     /// many there are, for every project.
     pub fn save_grade_preset(&mut self) -> Result<(), ShellError> {
         let segment_id = self.adjust_segment()?;
+        self.read_grades_again()?;
         let name = format!("Preset {}", self.saved_grades.len() + 1);
         let grade = cutlass_editor::saved_grade(self.session_draft()?, &segment_id, &name)
             .ok_or_else(|| {
@@ -1674,6 +1699,7 @@ impl Shell {
 
     /// Forget colour preset `index`.
     pub fn delete_grade_preset(&mut self, index: usize) -> Result<(), ShellError> {
+        self.read_grades_again()?;
         if index >= self.saved_grades.len() {
             return Err(ShellError::Unavailable("no such preset".to_owned()));
         }
@@ -20860,6 +20886,28 @@ mod tests {
         std::fs::write(&file, b"{\"presets\": [{").unwrap();
         other.save_grade_preset().unwrap();
         assert!(file.with_file_name("colour.json.damaged").exists());
+
+        // A file that is there and does not read is not taken for empty:
+        // no preset is saved over it, and once it reads the new preset
+        // joins the ones it held.
+        let held = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(&file).unwrap();
+        let (mut closed, _closed_temp) = three_stills();
+        closed.keep_grades_file(file.clone());
+        assert!(closed.saved_grades().is_empty());
+        closed.set_adjust(AdjustKey::Contrast, 0.25).unwrap();
+        let refused = closed.save_grade_preset().unwrap_err().to_string();
+        assert!(refused.contains("could not be read"), "{refused}");
+        assert!(closed.delete_grade_preset(0).is_err());
+        assert!(file.is_dir());
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::write(&file, held).unwrap();
+        closed.save_grade_preset().unwrap();
+        assert_eq!(closed.notice(), "Saved Preset 2");
+        let mut after = shell();
+        after.keep_grades_file(file.clone());
+        assert_eq!(after.saved_grades().len(), 2);
     }
 
     #[test]

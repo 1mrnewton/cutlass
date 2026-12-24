@@ -87,3 +87,24 @@ viewer-brush-color = Warna { $color }
 
 # en: f5f9a956
 viewer-brush-width = Tebal
+
+# en: 807b3fed
+viewer-scene-top = Atas
+
+# en: 32867bc9
+viewer-scene-side = Samping
+
+# en: 992acd32
+viewer-scene-top-view = Tampak atas
+
+# en: 8b8f129e
+viewer-scene-side-view = Tampak samping
+
+# en: de340be4
+viewer-scene-fold = Lipat peta
+
+# en: 2ccbab25
+viewer-scene-move-tip = Seret untuk memindahkannya. Tahan Shift untuk gerakan halus.
+
+# en: 78e04f71
+viewer-scene-zoom-tip = Cubit atau Cmd-gulir untuk zoom. Klik dua kali untuk mengepaskan.

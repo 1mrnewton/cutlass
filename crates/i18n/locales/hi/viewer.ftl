@@ -87,3 +87,24 @@ viewer-brush-color = रंग { $color }
 
 # en: f5f9a956
 viewer-brush-width = मोटाई
+
+# en: 807b3fed
+viewer-scene-top = ऊपर
+
+# en: 32867bc9
+viewer-scene-side = बगल
+
+# en: 992acd32
+viewer-scene-top-view = ऊपर से दृश्य
+
+# en: 8b8f129e
+viewer-scene-side-view = बगल से दृश्य
+
+# en: de340be4
+viewer-scene-fold = मैप समेटें
+
+# en: 2ccbab25
+viewer-scene-move-tip = खिसकाने के लिए खींचें। बारीकी से खिसकाने के लिए Shift दबाए रखें।
+
+# en: 78e04f71
+viewer-scene-zoom-tip = ज़ूम करने के लिए पिंच करें या Cmd दबाकर स्क्रॉल करें। फ़िट करने के लिए डबल-क्लिक करें।

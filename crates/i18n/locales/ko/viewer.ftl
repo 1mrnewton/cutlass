@@ -87,3 +87,24 @@ viewer-brush-color = 색상 { $color }
 
 # en: f5f9a956
 viewer-brush-width = 두께
+
+# en: 807b3fed
+viewer-scene-top = 위
+
+# en: 32867bc9
+viewer-scene-side = 옆
+
+# en: 992acd32
+viewer-scene-top-view = 위에서 보기
+
+# en: 8b8f129e
+viewer-scene-side-view = 옆에서 보기
+
+# en: de340be4
+viewer-scene-fold = 맵 접기
+
+# en: 2ccbab25
+viewer-scene-move-tip = 드래그하여 옮기십시오. Shift 키를 누르고 있으면 미세하게 움직입니다.
+
+# en: 78e04f71
+viewer-scene-zoom-tip = 핀치하거나 Cmd-스크롤하여 확대/축소하십시오. 이중 클릭하면 전체가 보입니다.

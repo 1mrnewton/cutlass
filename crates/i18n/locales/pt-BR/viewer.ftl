@@ -87,3 +87,24 @@ viewer-brush-color = Cor { $color }
 
 # en: f5f9a956
 viewer-brush-width = Espessura
+
+# en: 807b3fed
+viewer-scene-top = Topo
+
+# en: 32867bc9
+viewer-scene-side = Lado
+
+# en: 992acd32
+viewer-scene-top-view = Vista de cima
+
+# en: 8b8f129e
+viewer-scene-side-view = Vista lateral
+
+# en: de340be4
+viewer-scene-fold = Recolher o mapa
+
+# en: 2ccbab25
+viewer-scene-move-tip = Arraste para mover. Segure Shift para um ajuste fino.
+
+# en: 78e04f71
+viewer-scene-zoom-tip = Faça o gesto de pinça ou role com Cmd para dar zoom. Clique duas vezes para ver tudo.

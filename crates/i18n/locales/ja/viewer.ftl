@@ -87,3 +87,24 @@ viewer-brush-color = 色 { $color }
 
 # en: f5f9a956
 viewer-brush-width = 太さ
+
+# en: 807b3fed
+viewer-scene-top = 上面
+
+# en: 32867bc9
+viewer-scene-side = 側面
+
+# en: 992acd32
+viewer-scene-top-view = 上面ビュー
+
+# en: 8b8f129e
+viewer-scene-side-view = 側面ビュー
+
+# en: de340be4
+viewer-scene-fold = マップを折りたたむ
+
+# en: 2ccbab25
+viewer-scene-move-tip = ドラッグで移動。Shiftキーを押しながらドラッグすると微調整できます。
+
+# en: 78e04f71
+viewer-scene-zoom-tip = ピンチまたはCmdキーを押しながらスクロールで拡大/縮小。ダブルクリックで全体を表示。

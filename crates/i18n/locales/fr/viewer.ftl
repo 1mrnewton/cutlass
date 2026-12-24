@@ -87,3 +87,24 @@ viewer-brush-color = Couleur { $color }
 
 # en: f5f9a956
 viewer-brush-width = Épaisseur
+
+# en: 807b3fed
+viewer-scene-top = Dessus
+
+# en: 32867bc9
+viewer-scene-side = Côté
+
+# en: 992acd32
+viewer-scene-top-view = Vue de dessus
+
+# en: 8b8f129e
+viewer-scene-side-view = Vue de côté
+
+# en: de340be4
+viewer-scene-fold = Replier la carte
+
+# en: 2ccbab25
+viewer-scene-move-tip = Faites glisser pour le déplacer. Maintenez Maj pour un déplacement précis.
+
+# en: 78e04f71
+viewer-scene-zoom-tip = Pincez ou faites défiler avec Cmd pour zoomer. Double-cliquez pour tout afficher.

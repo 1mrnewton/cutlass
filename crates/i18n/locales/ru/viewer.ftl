@@ -87,3 +87,24 @@ viewer-brush-color = Цвет { $color }
 
 # en: f5f9a956
 viewer-brush-width = Толщина
+
+# en: 807b3fed
+viewer-scene-top = Сверху
+
+# en: 32867bc9
+viewer-scene-side = Сбоку
+
+# en: 992acd32
+viewer-scene-top-view = Вид сверху
+
+# en: 8b8f129e
+viewer-scene-side-view = Вид сбоку
+
+# en: de340be4
+viewer-scene-fold = Свернуть карту
+
+# en: 2ccbab25
+viewer-scene-move-tip = Перетащите, чтобы переместить. Удерживайте Shift для точного перемещения.
+
+# en: 78e04f71
+viewer-scene-zoom-tip = Сведите пальцы или прокрутите с Cmd, чтобы изменить масштаб. Двойной щелчок показывает всю сцену.

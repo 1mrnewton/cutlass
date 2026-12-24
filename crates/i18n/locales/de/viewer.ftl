@@ -87,3 +87,24 @@ viewer-brush-color = Farbe { $color }
 
 # en: f5f9a956
 viewer-brush-width = Breite
+
+# en: 807b3fed
+viewer-scene-top = Oben
+
+# en: 32867bc9
+viewer-scene-side = Seite
+
+# en: 992acd32
+viewer-scene-top-view = Ansicht von oben
+
+# en: 8b8f129e
+viewer-scene-side-view = Seitenansicht
+
+# en: de340be4
+viewer-scene-fold = Karte einklappen
+
+# en: 2ccbab25
+viewer-scene-move-tip = Zum Bewegen ziehen. Für eine feine Bewegung die Umschalttaste gedrückt halten.
+
+# en: 78e04f71
+viewer-scene-zoom-tip = Zum Zoomen zwei Finger spreizen oder mit Cmd scrollen. Ein Doppelklick passt die Szene ein.

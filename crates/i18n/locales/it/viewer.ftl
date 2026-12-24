@@ -87,3 +87,24 @@ viewer-brush-color = Colore { $color }
 
 # en: f5f9a956
 viewer-brush-width = Spessore
+
+# en: 807b3fed
+viewer-scene-top = Alto
+
+# en: 32867bc9
+viewer-scene-side = Lato
+
+# en: 992acd32
+viewer-scene-top-view = Vista dall’alto
+
+# en: 8b8f129e
+viewer-scene-side-view = Vista laterale
+
+# en: de340be4
+viewer-scene-fold = Comprimi la mappa
+
+# en: 2ccbab25
+viewer-scene-move-tip = Trascina per spostare. Tieni premuto Shift per uno spostamento preciso.
+
+# en: 78e04f71
+viewer-scene-zoom-tip = Pizzica o scorri con Cmd premuto per lo zoom. Doppio clic per vedere tutto.

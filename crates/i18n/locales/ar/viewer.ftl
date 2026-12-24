@@ -87,3 +87,24 @@ viewer-brush-color = اللون { $color }
 
 # en: f5f9a956
 viewer-brush-width = السُّمك
+
+# en: 807b3fed
+viewer-scene-top = أعلى
+
+# en: 32867bc9
+viewer-scene-side = جانب
+
+# en: 992acd32
+viewer-scene-top-view = منظر علوي
+
+# en: 8b8f129e
+viewer-scene-side-view = منظر جانبي
+
+# en: de340be4
+viewer-scene-fold = طي الخريطة
+
+# en: 2ccbab25
+viewer-scene-move-tip = اسحب لتحريكه. اضغط مع الاستمرار على Shift لتحريك دقيق.
+
+# en: 78e04f71
+viewer-scene-zoom-tip = قرّب إصبعين أو باعدهما، أو مرّر مع Cmd، للتكبير والتصغير. انقر نقرًا مزدوجًا للملاءمة.

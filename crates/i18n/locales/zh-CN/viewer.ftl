@@ -87,3 +87,24 @@ viewer-brush-color = 颜色 { $color }
 
 # en: f5f9a956
 viewer-brush-width = 粗细
+
+# en: 807b3fed
+viewer-scene-top = 顶视
+
+# en: 32867bc9
+viewer-scene-side = 侧视
+
+# en: 992acd32
+viewer-scene-top-view = 顶视图
+
+# en: 8b8f129e
+viewer-scene-side-view = 侧视图
+
+# en: de340be4
+viewer-scene-fold = 折叠场景图
+
+# en: 2ccbab25
+viewer-scene-move-tip = 拖动可移动。按住 Shift 可精细移动。
+
+# en: 78e04f71
+viewer-scene-zoom-tip = 双指捏合或按住 Cmd 滚动可缩放。连按两下可显示全部。

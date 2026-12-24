@@ -87,3 +87,24 @@ viewer-brush-color = 顏色 { $color }
 
 # en: f5f9a956
 viewer-brush-width = 粗細
+
+# en: 807b3fed
+viewer-scene-top = 俯視
+
+# en: 32867bc9
+viewer-scene-side = 側視
+
+# en: 992acd32
+viewer-scene-top-view = 俯視圖
+
+# en: 8b8f129e
+viewer-scene-side-view = 側視圖
+
+# en: de340be4
+viewer-scene-fold = 收合地圖
+
+# en: 2ccbab25
+viewer-scene-move-tip = 拖移即可移動。按住 Shift 可微調。
+
+# en: 78e04f71
+viewer-scene-zoom-tip = 兩指開合或按住 Cmd 捲動可縮放。按兩下可顯示全部。

@@ -76,3 +76,26 @@ viewer-brush = Drag on the picture to draw. Esc puts the brush down
 viewer-brush-color = Color { $color }
 # The slider for how thick the brush's line is. One word.
 viewer-brush-width = Width
+
+## The scene map: a small plan of the 3D scene in the viewer's lower left corner, each clip a line and the camera a dot
+
+# A tab at the map's top: shows the scene from above. A noun, the side seen, not a verb.
+# The two tabs stand side by side and have room for about 12 letters together.
+viewer-scene-top = Top
+# The tab beside viewer-scene-top: shows the scene from the side. A noun. The two tabs
+# have room for about 12 letters together.
+viewer-scene-side = Side
+# What a screen reader calls the tab viewer-scene-top: the view from above.
+viewer-scene-top-view = Top view
+# What a screen reader calls the tab viewer-scene-side: the view from the side.
+viewer-scene-side-view = Side view
+# What a screen reader calls the small arrow at the map's top right: it folds the map away
+# to its two tabs, and opens it again. A command.
+viewer-scene-fold = Fold the map
+# Over a clip or the camera on the map, when the mouse rests on it. Shift is a key. "It"
+# is the clip or camera under the mouse; a fine move is a slower, more exact one.
+viewer-scene-move-tip = Drag to move it. Hold Shift for a fine move.
+# Over the empty part of the map, when the mouse rests on it. Cmd is a key. Pinch is two
+# fingers on a trackpad; Cmd-scroll is the scroll wheel with that key held; to fit is to
+# show the whole scene again.
+viewer-scene-zoom-tip = Pinch or Cmd-scroll to zoom. Double-click to fit.

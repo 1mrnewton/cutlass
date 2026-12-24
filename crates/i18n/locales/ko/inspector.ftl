@@ -913,6 +913,27 @@ inspector-erase-downloading = 모델 다운로드 중 { $percent }%
 # en: aab2c6ae
 inspector-erase-wait = 진행 중인 작업이 끝날 때까지 기다리십시오.
 
+# en: 6a16bbf1
+inspector-relight = 재조명
+
+# en: b0d30ac4
+inspector-relight-reading = 깊이 분석 중 { $percent }%
+
+# en: 48f9b4ba
+inspector-relight-facial = 얼굴
+
+# en: f69e8766
+inspector-relight-ambient = 분위기
+
+# en: 1031696b
+inspector-relight-creative = 크리에이티브
+
+# en: 88b2c3f1
+inspector-relight-custom = 사용자 설정
+
+# en: 5dca222b
+inspector-relight-strength = 강도
+
 # en: 983b4088
 inspector-sound-normalize = 라우드니스 균일화
 

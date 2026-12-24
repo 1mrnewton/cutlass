@@ -916,6 +916,27 @@ inspector-erase-downloading = Téléchargement des modèles : { $percent } %
 # en: aab2c6ae
 inspector-erase-wait = Attendez la fin de la tâche en cours.
 
+# en: 6a16bbf1
+inspector-relight = Rééclairage
+
+# en: b0d30ac4
+inspector-relight-reading = Lecture de la profondeur : { $percent } %
+
+# en: 48f9b4ba
+inspector-relight-facial = Facial
+
+# en: f69e8766
+inspector-relight-ambient = Ambiant
+
+# en: 1031696b
+inspector-relight-creative = Créatif
+
+# en: 88b2c3f1
+inspector-relight-custom = Personnalisé
+
+# en: 5dca222b
+inspector-relight-strength = Intensité
+
 # en: 983b4088
 inspector-sound-normalize = Normaliser l’intensité sonore
 

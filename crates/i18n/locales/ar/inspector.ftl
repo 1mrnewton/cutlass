@@ -936,6 +936,27 @@ inspector-erase-downloading = جارٍ تنزيل النماذج { $percent }%
 # en: aab2c6ae
 inspector-erase-wait = انتظر انتهاء العملية الجارية.
 
+# en: 6a16bbf1
+inspector-relight = إعادة الإضاءة
+
+# en: b0d30ac4
+inspector-relight-reading = جارٍ قراءة العمق { $percent }%
+
+# en: 48f9b4ba
+inspector-relight-facial = للوجه
+
+# en: f69e8766
+inspector-relight-ambient = محيطة
+
+# en: 1031696b
+inspector-relight-creative = إبداعية
+
+# en: 88b2c3f1
+inspector-relight-custom = مخصصة
+
+# en: 5dca222b
+inspector-relight-strength = الشدة
+
 # en: 983b4088
 inspector-sound-normalize = توحيد جهارة الصوت
 

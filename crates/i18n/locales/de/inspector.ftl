@@ -916,6 +916,27 @@ inspector-erase-downloading = Modelle werden geladen: { $percent } %
 # en: aab2c6ae
 inspector-erase-wait = Warte, bis der laufende Vorgang fertig ist.
 
+# en: 6a16bbf1
+inspector-relight = Neu beleuchten
+
+# en: b0d30ac4
+inspector-relight-reading = Tiefe wird ermittelt: { $percent } %
+
+# en: 48f9b4ba
+inspector-relight-facial = Gesicht
+
+# en: f69e8766
+inspector-relight-ambient = Umgebung
+
+# en: 1031696b
+inspector-relight-creative = Kreativ
+
+# en: 88b2c3f1
+inspector-relight-custom = Eigenes
+
+# en: 5dca222b
+inspector-relight-strength = Stärke
+
 # en: 983b4088
 inspector-sound-normalize = Lautheit normalisieren
 

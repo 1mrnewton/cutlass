@@ -922,6 +922,27 @@ inspector-erase-downloading = Скачивание моделей: { $percent }�
 # en: aab2c6ae
 inspector-erase-wait = Дождитесь конца текущей задачи.
 
+# en: 6a16bbf1
+inspector-relight = Переосвещение
+
+# en: b0d30ac4
+inspector-relight-reading = Расчёт глубины: { $percent } %
+
+# en: 48f9b4ba
+inspector-relight-facial = Портретный
+
+# en: f69e8766
+inspector-relight-ambient = Общий
+
+# en: 1031696b
+inspector-relight-creative = Творческий
+
+# en: 88b2c3f1
+inspector-relight-custom = Свой
+
+# en: 5dca222b
+inspector-relight-strength = Сила
+
 # en: 983b4088
 inspector-sound-normalize = Нормализовать громкость
 

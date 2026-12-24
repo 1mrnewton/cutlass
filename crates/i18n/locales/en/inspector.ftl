@@ -733,6 +733,31 @@ inspector-erase-downloading = Downloading the models { $percent }%
 # Over the greyed button common-download: the app does one job at a time.
 inspector-erase-wait = Wait for the job that is running.
 
+## Relight: puts new light on a video clip
+
+# The name of a part of the panel, with a box that switches it on: lights the clip again,
+# with lamps that were not there when it was filmed. Use the word of refusal-relight.
+inspector-relight = Relight
+# Under that name, while the app works out how far each thing in the picture is from the
+# camera, which the light needs. $percent is a number such as 42.5. Write the percent sign
+# as your language does.
+inspector-relight-reading = Reading depth { $percent }%
+# The first of four small buttons side by side, each showing one group of lights: lights
+# for a face or a person. An adjective. One word.
+inspector-relight-facial = Facial
+# The second of those buttons: colored light over the whole scene. An adjective. One word.
+inspector-relight-ambient = Ambient
+# The third of those buttons: lights that move or change while the clip plays. An
+# adjective. One word.
+inspector-relight-creative = Creative
+# The fourth of those buttons, and the name of the one tile it shows: a single light whose
+# color and direction the user sets. An adjective. One word of about 10 letters: it also
+# stands in small letters on the tile.
+inspector-relight-custom = Custom
+# A row's name: how strongly the light works, in percent. A noun. The names of rows have
+# room for about 14 letters.
+inspector-relight-strength = Strength
+
 ## Sound: Normalize loudness and Fill channel, two parts of the page of sound settings
 
 # The name of a part of the panel, beside a box to tick that turns it on: makes the clip

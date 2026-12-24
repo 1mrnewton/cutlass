@@ -920,6 +920,27 @@ inspector-erase-downloading = मॉडल डाउनलोड हो रह�
 # en: aab2c6ae
 inspector-erase-wait = चल रहा काम पूरा होने तक रुकें।
 
+# en: 6a16bbf1
+inspector-relight = रीलाइट
+
+# en: b0d30ac4
+inspector-relight-reading = गहराई पढ़ी जा रही है { $percent }%
+
+# en: 48f9b4ba
+inspector-relight-facial = चेहरा
+
+# en: f69e8766
+inspector-relight-ambient = एंबिएंट
+
+# en: 1031696b
+inspector-relight-creative = क्रिएटिव
+
+# en: 88b2c3f1
+inspector-relight-custom = कस्टम
+
+# en: 5dca222b
+inspector-relight-strength = तीव्रता
+
 # en: 983b4088
 inspector-sound-normalize = लाउडनेस एक जैसी करें
 

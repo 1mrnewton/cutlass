@@ -916,6 +916,27 @@ inspector-erase-downloading = Mengunduh model { $percent }%
 # en: aab2c6ae
 inspector-erase-wait = Tunggu pekerjaan yang sedang berjalan.
 
+# en: 6a16bbf1
+inspector-relight = Pencahayaan ulang
+
+# en: b0d30ac4
+inspector-relight-reading = Membaca kedalaman { $percent }%
+
+# en: 48f9b4ba
+inspector-relight-facial = Wajah
+
+# en: f69e8766
+inspector-relight-ambient = Ambien
+
+# en: 1031696b
+inspector-relight-creative = Kreatif
+
+# en: 88b2c3f1
+inspector-relight-custom = Khusus
+
+# en: 5dca222b
+inspector-relight-strength = Kekuatan
+
 # en: 983b4088
 inspector-sound-normalize = Normalkan kenyaringan
 

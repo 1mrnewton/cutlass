@@ -913,6 +913,27 @@ inspector-erase-downloading = 正在下載模型 { $percent }%
 # en: aab2c6ae
 inspector-erase-wait = 請等待目前的工作完成。
 
+# en: 6a16bbf1
+inspector-relight = 重新打光
+
+# en: b0d30ac4
+inspector-relight-reading = 正在分析深度 { $percent }%
+
+# en: 48f9b4ba
+inspector-relight-facial = 臉部
+
+# en: f69e8766
+inspector-relight-ambient = 環境
+
+# en: 1031696b
+inspector-relight-creative = 創意
+
+# en: 88b2c3f1
+inspector-relight-custom = 自訂
+
+# en: 5dca222b
+inspector-relight-strength = 強度
+
 # en: 983b4088
 inspector-sound-normalize = 統一響度
 

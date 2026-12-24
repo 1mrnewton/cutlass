@@ -913,6 +913,27 @@ inspector-erase-downloading = モデルをダウンロード中 { $percent }%
 # en: aab2c6ae
 inspector-erase-wait = 実行中の処理が終わるまでお待ちください。
 
+# en: 6a16bbf1
+inspector-relight = リライト
+
+# en: b0d30ac4
+inspector-relight-reading = 奥行きを解析中 { $percent }%
+
+# en: 48f9b4ba
+inspector-relight-facial = 顔
+
+# en: f69e8766
+inspector-relight-ambient = 環境光
+
+# en: 1031696b
+inspector-relight-creative = クリエイティブ
+
+# en: 88b2c3f1
+inspector-relight-custom = カスタム
+
+# en: 5dca222b
+inspector-relight-strength = 強さ
+
 # en: 983b4088
 inspector-sound-normalize = ラウドネスを均一化
 

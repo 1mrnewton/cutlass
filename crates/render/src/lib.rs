@@ -1341,7 +1341,21 @@ impl Renderer {
 
     /// The canvas as premultiplied RGBA bytes, row by row with no padding.
     pub fn read(&self, canvas: &Canvas) -> Result<Vec<u8>, RenderError> {
-        canvas.read(&self.device, &|commands| self.submit(commands))
+        let mut bytes = Vec::new();
+        self.read_into(canvas, &mut bytes)?;
+        Ok(bytes)
+    }
+
+    /// `canvas` as [`Renderer::read`] gives it, in `bytes`, in place of
+    /// what that held. A caller that reads picture after picture hands the
+    /// same `bytes` back, and no block the size of a picture is taken from
+    /// the system for each one.
+    ///
+    /// # Errors
+    /// When the GPU fails the copy or the buffer cannot be mapped; `bytes`
+    /// then holds nothing of use.
+    pub fn read_into(&self, canvas: &Canvas, bytes: &mut Vec<u8>) -> Result<(), RenderError> {
+        canvas.read_into(&self.device, &|commands| self.submit(commands), bytes)
     }
 
     /// Every one of `canvases` as [`Renderer::read`] gives it, copied in one
@@ -1616,6 +1630,46 @@ mod tests {
             .draw(&canvas, &[Layer::Rgba(layer, Placement::canvas(3, 2))])
             .unwrap();
         assert_eq!(renderer.read(&canvas).unwrap(), premultiplied);
+    }
+
+    #[test]
+    fn a_canvas_is_read_into_the_memory_it_is_handed() {
+        let Some(renderer) = renderer() else { return };
+        // A row of 70 pixels is padded in the buffer it is read back
+        // through, and one of 64 is not.
+        for width in [70_u32, 64] {
+            let height = 3;
+            let len = (width * height * 4) as usize;
+            let pixels: Vec<u8> = (0..len)
+                .map(|at| if at % 4 == 3 { 255 } else { (at % 251) as u8 })
+                .collect();
+            let canvas = renderer.canvas(width, height).unwrap();
+            let layer = Rgba {
+                width,
+                height,
+                bytes: &pixels,
+            };
+            renderer
+                .draw(
+                    &canvas,
+                    &[Layer::Rgba(layer, Placement::canvas(width, height))],
+                )
+                .unwrap();
+            let read = renderer.read(&canvas).unwrap();
+            assert!(read == pixels, "{width} wide");
+
+            // Memory that held a longer picture is used again.
+            let mut bytes = vec![7_u8; len + 100];
+            let (memory, capacity) = (bytes.as_ptr(), bytes.capacity());
+            renderer.read_into(&canvas, &mut bytes).unwrap();
+            assert!(bytes == read, "the picture, and nothing of the one before");
+            assert_eq!((bytes.as_ptr(), bytes.capacity()), (memory, capacity));
+
+            // Too little is made enough.
+            let mut small = vec![7_u8; 5];
+            renderer.read_into(&canvas, &mut small).unwrap();
+            assert!(small == read);
+        }
     }
 
     /// Two YUV layers and one RGBA layer over a 4x2 canvas.

@@ -62,11 +62,14 @@ impl Canvas {
         (self.width, self.height)
     }
 
-    pub(crate) fn read(
+    /// The canvas's pixels as straight-row RGBA in `bytes`, whose memory
+    /// is used again when it holds a picture of this size.
+    pub(crate) fn read_into(
         &self,
         device: &wgpu::Device,
         submit: &dyn Fn(wgpu::CommandBuffer),
-    ) -> Result<Vec<u8>, RenderError> {
+        bytes: &mut Vec<u8>,
+    ) -> Result<(), RenderError> {
         let row = self.width as usize * 4;
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
         let padded = row.div_ceil(align) * align;
@@ -86,7 +89,7 @@ impl Canvas {
             })
             .clone();
         drop(kept);
-        let read = self.copy_out(device, submit, &buffer, padded);
+        let read = self.copy_out(device, submit, &buffer, padded, bytes);
         if read.is_err() {
             // A failed read may leave the buffer mapped; the next read
             // starts with a new one.
@@ -104,7 +107,8 @@ impl Canvas {
         submit: &dyn Fn(wgpu::CommandBuffer),
         buffer: &wgpu::Buffer,
         padded: usize,
-    ) -> Result<Vec<u8>, RenderError> {
+        bytes: &mut Vec<u8>,
+    ) -> Result<(), RenderError> {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("cutlass-render readback"),
         });
@@ -113,7 +117,7 @@ impl Canvas {
         let mapped = map(device, &[buffer])?;
         mapped.into_iter().next().map_or_else(
             || Err(RenderError::Readback("nothing mapped".to_owned())),
-            |result| result.map(|()| self.take(buffer, padded)),
+            |result| result.map(|()| self.take(buffer, padded, bytes)),
         )
     }
 
@@ -148,19 +152,28 @@ impl Canvas {
         );
     }
 
-    /// The canvas's rows out of `buffer`, mapped, which is unmapped after.
-    fn take(&self, buffer: &wgpu::Buffer, padded: usize) -> Vec<u8> {
+    /// The canvas's rows out of `buffer`, mapped, which is unmapped after,
+    /// in place of what `bytes` held. Its memory is kept when it is large
+    /// enough: a block the size of a picture is new pages from the system
+    /// each time it is taken, and filling those costs more than the copy.
+    fn take(&self, buffer: &wgpu::Buffer, padded: usize, bytes: &mut Vec<u8>) {
         let row = self.width as usize * 4;
         let rows = self.height as usize;
         let slice = buffer.slice(..);
-        let mut bytes = Vec::with_capacity(row * rows);
+        bytes.clear();
+        bytes.reserve_exact(row * rows);
         if let Ok(mapped) = slice.get_mapped_range() {
-            for line in mapped.chunks(padded).take(rows) {
-                bytes.extend_from_slice(&line[..row]);
+            match mapped.get(..row * rows) {
+                // Rows with no padding lie end to end.
+                Some(whole) if padded == row => bytes.extend_from_slice(whole),
+                _ => {
+                    for line in mapped.chunks(padded).take(rows) {
+                        bytes.extend_from_slice(&line[..row]);
+                    }
+                }
             }
         }
         buffer.unmap();
-        bytes
     }
 }
 
@@ -242,7 +255,9 @@ pub(crate) fn read_all(
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             return Err(error);
         }
-        out.push(canvas.take(buffer, *padded));
+        let mut bytes = Vec::new();
+        canvas.take(buffer, *padded, &mut bytes);
+        out.push(bytes);
     }
     Ok(out)
 }

@@ -149,6 +149,13 @@ impl CpuFrame {
         &self.bytes
     }
 
+    /// The picture's pixels, for a caller that fills the same memory with
+    /// its next picture once an encoder has taken this one.
+    #[must_use]
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+
     #[must_use]
     pub fn time(&self) -> FrameTime {
         self.time
@@ -906,6 +913,17 @@ mod tests {
         let packets = encoder.push(&AudioInput { pcm }).expect("pcm");
         assert_eq!(packets.len(), 1);
         assert_eq!(packets[0].data, 0.5f32.to_bits().to_le_bytes());
+    }
+
+    #[test]
+    fn a_picture_hands_back_the_pixels_it_was_made_of() {
+        let pixels = vec![9, 8, 7, 6];
+        let memory = pixels.as_ptr();
+        let back = CpuFrame::new(1, 1, PixelFormat::Rgba8, pixels, time(0))
+            .expect("rgba")
+            .into_bytes();
+        assert_eq!(back, [9, 8, 7, 6]);
+        assert_eq!(back.as_ptr(), memory, "the same memory, not a copy");
     }
 
     #[test]

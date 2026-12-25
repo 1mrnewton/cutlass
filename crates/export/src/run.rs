@@ -27,7 +27,7 @@ use cutlass_eval::{
 };
 use cutlass_gpu::Extent;
 use cutlass_model::{Draft, FrameRate, Micros, SegmentId, TimeRange};
-use cutlass_render::{RenderError, Renderer};
+use cutlass_render::{Canvas, RenderError, Renderer};
 use cutlass_renderer_software::SoftwareDevice;
 
 use crate::config::{
@@ -969,6 +969,48 @@ struct Drawn {
 /// pictures back, so the packets can be an earlier picture's.
 type Coded = Result<Vec<AccessPacket>, ExportError>;
 
+/// What a run of pictures keeps from one to the next: the canvas they are
+/// drawn on, with the buffer it is read back through, and the memory of the
+/// pictures the encoder is done with. Made anew for each picture, a 4K
+/// export took a texture, a buffer and a block of memory of 33 MB each from
+/// the system every frame, and filling fresh memory cost more than the
+/// copy of the picture.
+#[derive(Default)]
+struct Kept {
+    canvas: Option<Canvas>,
+    /// No more of these than the pictures between the drawing and the
+    /// encoder: each was one of them, and each picture drawn takes one.
+    spare: Vec<Vec<u8>>,
+}
+
+impl Kept {
+    /// The canvas to draw a picture of `size` on: the one before's when
+    /// that was its size.
+    fn canvas(&mut self, renderer: &Renderer, size: (u32, u32)) -> Result<&Canvas, ExportError> {
+        if self
+            .canvas
+            .as_ref()
+            .is_none_or(|canvas| canvas.size() != size)
+        {
+            // The old one goes first, so two are never held at once.
+            self.canvas = None;
+            self.canvas = Some(renderer.canvas(size.0, size.1).map_err(drawing)?);
+        }
+        self.canvas
+            .as_ref()
+            .ok_or_else(|| ExportError::Picture("canvas size".to_owned()))
+    }
+
+    /// Take back the memory of a picture the encoder is done with. It is
+    /// kept only while a canvas is read back into it: pictures composed on
+    /// the CPU come in memory of their own.
+    fn give_back(&mut self, picture: Vec<u8>) {
+        if self.canvas.is_some() && picture.capacity() > 0 {
+            self.spare.push(picture);
+        }
+    }
+}
+
 /// What turns a drawn picture into the encoder's picture.
 #[derive(Clone, Copy)]
 struct Encoding {
@@ -980,30 +1022,45 @@ struct Encoding {
 }
 
 impl Encoding {
-    /// `drawn` brought to the output's size and given to `video`.
-    fn coded(self, video: &mut dyn Encoder, drawn: Drawn) -> Coded {
+    /// `drawn` brought to the output's size and given to `video`, with the
+    /// memory its pixels were in, for the next picture to be drawn in.
+    fn coded(self, video: &mut dyn Encoder, drawn: Drawn) -> (Coded, Vec<u8>) {
         let (width, height) = drawn.size;
-        let bytes = if (width, height) == self.output {
-            drawn.rgba
-        } else {
-            scale_rgba(width, height, &drawn.rgba, self.output.0, self.output.1)?
-        };
-        let shown = drawn
-            .index
+        if (width, height) == self.output {
+            return self.pushed(video, drawn.index, drawn.rgba);
+        }
+        let coded = scale_rgba(width, height, &drawn.rgba, self.output.0, self.output.1)
+            .and_then(|scaled| self.pushed(video, drawn.index, scaled).0);
+        (coded, drawn.rgba)
+    }
+
+    /// `rgba`, of the output's size, given to `video` as frame `index`,
+    /// and handed back.
+    fn pushed(self, video: &mut dyn Encoder, index: i64, rgba: Vec<u8>) -> (Coded, Vec<u8>) {
+        let timing = index
             .checked_sub(self.origin)
-            .ok_or(ExportError::Limit)?;
-        let timing = video_time(self.rate, shown)?;
+            .ok_or(ExportError::Limit)
+            .and_then(|shown| video_time(self.rate, shown));
+        let timing = match timing {
+            Ok(timing) => timing,
+            Err(error) => return (Err(error), rgba),
+        };
         let picture = CpuFrame::new(
             self.output.0,
             self.output.1,
             PixelFormat::Rgba8,
-            bytes,
+            rgba,
             timing,
-        )
-        .map_err(ExportError::Encoder)?;
-        video
-            .push_frame(&FrameInput::Cpu(picture))
-            .map_err(ExportError::Encoder)
+        );
+        let input = match picture {
+            Ok(picture) => FrameInput::Cpu(picture),
+            Err(error) => return (Err(ExportError::Encoder(error)), Vec::new()),
+        };
+        let coded = video.push_frame(&input).map_err(ExportError::Encoder);
+        match input {
+            FrameInput::Cpu(picture) => (coded, picture.into_bytes()),
+            FrameInput::Platform(_) => (coded, Vec::new()),
+        }
     }
 }
 
@@ -1093,10 +1150,17 @@ where
         total,
     };
     let mut clips = OpenClips::new();
+    let mut kept = Kept::default();
     let two_threads = if one_thread() {
         None
     } else {
-        on_two_threads(&mut file, &mut *video, encoding, indexes, &mut clips)
+        let mut drawing = Drawing {
+            encoding,
+            indexes,
+            clips: &mut clips,
+            kept: &mut kept,
+        };
+        on_two_threads(&mut file, &mut *video, &mut drawing)
     };
     match two_threads {
         Some(written) => written?,
@@ -1104,8 +1168,10 @@ where
         // each step in turn on this one.
         None => {
             for index in indexes {
-                let (frame, drawn) = drawn_picture(file.run, *index, output, &mut clips)?;
-                let coded = encoding.coded(video, drawn);
+                let (frame, drawn) =
+                    drawn_picture(file.run, *index, output, &mut clips, &mut kept)?;
+                let (coded, spare) = encoding.coded(video, drawn);
+                kept.give_back(spare);
                 file.settle(*index, frame, coded)?;
             }
         }
@@ -1132,33 +1198,44 @@ thread_local! {
     static ONE_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Draw each of `indexes` on this thread while one more encodes the picture
-/// before it, and write each as [`Written::settle`] does, in order. `None`
-/// when that thread did not start, with nothing drawn.
+/// What the drawing side of an export on two threads works from.
+struct Drawing<'d> {
+    encoding: Encoding,
+    indexes: &'d [i64],
+    clips: &'d mut OpenClips,
+    kept: &'d mut Kept,
+}
+
+/// What the encoder's thread answers a picture with: what the encoder gave,
+/// and the memory the picture was in.
+type Answer = (Coded, Vec<u8>);
+
+/// Draw each of the indexes on this thread while one more encodes the
+/// picture before it, and write each as [`Written::settle`] does, in order.
+/// `None` when that thread did not start, with nothing drawn.
 fn on_two_threads<D, M, F>(
     file: &mut Written<'_, '_, D, M, F>,
     video: &mut dyn Encoder,
-    encoding: Encoding,
-    indexes: &[i64],
-    clips: &mut OpenClips,
+    drawing: &mut Drawing<'_>,
 ) -> Option<Result<(), ExportError>>
 where
     D: Device,
     M: Mux,
     F: FnMut(&SegmentId, Micros, u32, u32) -> Result<ClipPcm, ExportError>,
 {
+    let encoding = drawing.encoding;
     std::thread::scope(|scope| {
         let (to_encoder, drawn) = std::sync::mpsc::sync_channel::<Drawn>(PICTURES_WAITING);
-        let (to_file, coded) = std::sync::mpsc::channel::<Coded>();
+        let (to_file, coded) = std::sync::mpsc::channel::<Answer>();
         let started = std::thread::Builder::new()
             .name("cutlass-export-encode".to_owned())
             .spawn_scoped(scope, move || {
                 for picture in drawn {
-                    let coded = encoding.coded(video, picture);
-                    let failed = coded.is_err();
+                    let answer = encoding.coded(video, picture);
+                    let failed = answer.0.is_err();
                     // Nothing is encoded after a picture that failed, as
                     // nothing was when one thread did both.
-                    if to_file.send(coded).is_err() || failed {
+                    if to_file.send(answer).is_err() || failed {
                         return;
                     }
                 }
@@ -1167,9 +1244,7 @@ where
             cutlass_logger::warn!("the export's encoder thread did not start: {error}");
             return None;
         }
-        Some(drawn_ahead(
-            file, to_encoder, &coded, encoding, indexes, clips,
-        ))
+        Some(drawn_ahead(file, to_encoder, &coded, drawing))
     })
 }
 
@@ -1180,27 +1255,28 @@ where
 fn drawn_ahead<D, M, F>(
     file: &mut Written<'_, '_, D, M, F>,
     to_encoder: SyncSender<Drawn>,
-    coded: &Receiver<Coded>,
-    encoding: Encoding,
-    indexes: &[i64],
-    clips: &mut OpenClips,
+    coded: &Receiver<Answer>,
+    drawing: &mut Drawing<'_>,
 ) -> Result<(), ExportError>
 where
     D: Device,
     M: Mux,
     F: FnMut(&SegmentId, Micros, u32, u32) -> Result<ClipPcm, ExportError>,
 {
+    let output = drawing.encoding.output;
     // The pictures the encoder has and has not answered for, oldest first.
     let mut waiting = VecDeque::new();
     let mut undrawn = None;
-    for index in indexes {
-        // What the encoder has finished is written while it goes on.
-        while let Ok(answer) = coded.try_recv() {
+    for index in drawing.indexes {
+        // What the encoder has finished is written while it goes on, and
+        // the next picture is drawn in the memory of one it is done with.
+        while let Ok((answer, spare)) = coded.try_recv() {
+            drawing.kept.give_back(spare);
             if let Some((index, frame)) = waiting.pop_front() {
                 file.settle(index, frame, answer)?;
             }
         }
-        match drawn_picture(file.run, *index, encoding.output, clips) {
+        match drawn_picture(file.run, *index, output, drawing.clips, drawing.kept) {
             Ok((frame, drawn)) => {
                 // The encoder's thread leaves only after a picture that
                 // failed, and that answer is read below.
@@ -1219,11 +1295,14 @@ where
     // The pictures before one that could not be drawn come before it in
     // the file, and what went wrong with one of them comes first too.
     while let Some((index, frame)) = waiting.pop_front() {
-        let answer = coded.recv().unwrap_or(Err(ExportError::Encoder(
-            cutlass_codec::access::CodecError::InvalidApi {
-                what: "the encoder's thread stopped",
-            },
-        )));
+        let answer = coded.recv().map_or(
+            Err(ExportError::Encoder(
+                cutlass_codec::access::CodecError::InvalidApi {
+                    what: "the encoder's thread stopped",
+                },
+            )),
+            |(answer, _)| answer,
+        );
         file.settle(index, frame, answer)?;
     }
     undrawn.map_or(Ok(()), Err)
@@ -1236,6 +1315,7 @@ fn drawn_picture<D, M>(
     index: i64,
     output: (u32, u32),
     clips: &mut OpenClips,
+    kept: &mut Kept,
 ) -> Result<(ExportedFrame, Drawn), ExportError>
 where
     D: Device,
@@ -1265,6 +1345,7 @@ where
         fonts: run.fonts,
         renderer: run.renderer,
         output: Some(output),
+        kept: Some(kept),
     })?;
     Ok((
         evaluated.frame,
@@ -1334,6 +1415,8 @@ struct FrameInputs<'a, D> {
     renderer: Option<&'a Renderer>,
     /// The size the picture is written at, when it is not the canvas's.
     output: Option<(u32, u32)>,
+    /// What a run of pictures keeps between them. `None` for one picture.
+    kept: Option<&'a mut Kept>,
 }
 
 /// The size `renderer` draws a `canvas` sized picture at when it is written
@@ -1376,6 +1459,7 @@ fn evaluated_frame<D: Device>(input: FrameInputs<'_, D>) -> Result<Evaluated, Ex
         fonts,
         renderer,
         output,
+        kept,
     } = input;
     let width = u32::try_from(draft.canvas_config.width).map_err(|_| ExportError::Canvas)?;
     let height = u32::try_from(draft.canvas_config.height).map_err(|_| ExportError::Canvas)?;
@@ -1423,7 +1507,10 @@ fn evaluated_frame<D: Device>(input: FrameInputs<'_, D>) -> Result<Evaluated, Ex
                     ));
                 }
             };
-            drawn(renderer, &layers, size)?
+            match kept {
+                Some(kept) => drawn(renderer, &layers, size, kept)?,
+                None => drawn(renderer, &layers, size, &mut Kept::default())?,
+            }
         }
         None => {
             clips.set_shown_scale(1.0);
@@ -1480,6 +1567,7 @@ pub(crate) fn still_rgba<D: Device>(
         fonts,
         renderer,
         output: None,
+        kept: None,
     })?;
     Ok((
         evaluated.frame.width,
@@ -1518,6 +1606,7 @@ pub(crate) fn small_rgba(
             fonts: sources.fonts,
             renderer: None,
             output: None,
+            kept: None,
         })?;
         return Ok((
             evaluated.frame.width,
@@ -1556,22 +1645,26 @@ fn small_size(width: u32, height: u32, rows: u32) -> (u32, u32) {
     cutlass_render::preview_size((width, height), scale)
 }
 
-/// `layers` drawn on the GPU at `size` and read back.
+/// `layers` drawn on the GPU at `size` and read back, on the canvas and
+/// into the memory `kept` has from the pictures before.
 fn drawn(
     renderer: &Renderer,
     layers: &cutlass_eval::FrameLayers,
     size: (u32, u32),
+    kept: &mut Kept,
 ) -> Result<Frame, ExportError> {
-    let canvas = renderer.canvas(size.0, size.1).map_err(drawing)?;
+    let mut rgba = kept.spare.pop().unwrap_or_default();
+    let canvas = kept.canvas(renderer, size)?;
     renderer
-        .draw_frame_scaled(&canvas, layers)
+        .draw_frame_scaled(canvas, layers)
         .map_err(drawing)?;
+    renderer.read_into(canvas, &mut rgba).map_err(drawing)?;
     Ok(Frame {
         extent: Extent {
             width: size.0,
             height: size.1,
         },
-        rgba: renderer.read(&canvas).map_err(drawing)?,
+        rgba,
     })
 }
 
@@ -1918,6 +2011,7 @@ mod tests {
         AudioExport, ExportError, ExportRequest, LOSSY_HEADROOM_DB, SidecarKind, SidecarRequest,
     };
 
+    mod kept;
     mod multicam;
     mod threads;
 
@@ -4994,6 +5088,7 @@ mod tests {
             fonts: &cutlass_eval::NoFonts,
             renderer: None,
             output: None,
+            kept: None,
         })
         .expect("bare");
         let mut clips = OpenClips::new();
@@ -5008,6 +5103,7 @@ mod tests {
             fonts: &SampleFace,
             renderer: None,
             output: None,
+            kept: None,
         })
         .expect("drawn");
         assert!(bare.rgba.iter().all(|byte| *byte == 0));

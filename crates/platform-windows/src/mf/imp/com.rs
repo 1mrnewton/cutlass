@@ -485,7 +485,7 @@ impl Com {
     }
 
     /// Another reference to the same object.
-    fn share(&self) -> Com {
+    pub(super) fn share(&self) -> Com {
         let _ = com!(self.0, 1, fn(),);
         Com(self.0)
     }

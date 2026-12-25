@@ -470,6 +470,29 @@ fn an_hevc_config_is_a_real_hvcc() {
     assert_eq!(kinds, [Some(32), Some(33), Some(34)]);
 }
 
+/// A stopped export lets its encoder go with a picture still inside, and so
+/// does quitting during one. NVIDIA's transform then ended the program a
+/// moment after it was shut down.
+#[test]
+fn a_hardware_encoder_let_go_with_a_picture_inside_ends_nothing() {
+    for _ in 0..8 {
+        let Ok(mut encoder) = open_encoder_on(&video_params(1920, 1080), true) else {
+            eprintln!("skipped: no H.264 encoder");
+            return;
+        };
+        if !encoder.hardware() {
+            eprintln!("skipped: no hardware encoder");
+            return;
+        }
+        encoder
+            .push_frame(&solid(1920, 1080, [220, 10, 10, 255], 0))
+            .expect("encode");
+        drop(encoder);
+    }
+    // Its worker ran within a second of the close.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+}
+
 /// A hardware HEVC encoder asked for B pictures emits units out of display
 /// order (H.264 is asked for Baseline, which has none). Each decoder, on the GPU and off it, gives the pictures back in
 /// display order with their own times.

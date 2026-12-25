@@ -8,7 +8,9 @@
 //! the same mix playback uses, on the export clock, so a missing clip is an
 //! error.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, SyncSender};
 
 use cutlass_codec::access::SideData;
 use cutlass_codec::{
@@ -61,7 +63,8 @@ const MEASURED_OF_SOUND: u64 = 60;
 
 /// One evaluated picture: its time and the canvas size it was drawn at.
 /// The pixels go to the encoder and are not kept, so a long export holds
-/// one picture at a time.
+/// no more than the few pictures between its drawing and its encoder
+/// ([`PICTURES_WAITING`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExportedFrame {
     pub time: Micros,
@@ -943,8 +946,118 @@ fn add_audio<M: Mux>(mux: &mut M, audio: &AudioExport) -> Result<TrackId, Export
     .map_err(ExportError::Mux)
 }
 
+/// The drawn pictures that may wait for the encoder, beside the one it has
+/// and the one being drawn. Each is a canvas of RGBA, 33 MB at 4K, and a
+/// phone's memory is short, so a phone keeps none waiting.
+const PICTURES_WAITING: usize = if cfg!(any(target_os = "ios", target_os = "android")) {
+    0
+} else {
+    1
+};
+
+/// One drawn picture on its way to the encoder.
+struct Drawn {
+    /// Its frame on the timeline.
+    index: i64,
+    /// The size of the pixels: the canvas's, or the output's for a picture
+    /// drawn larger than the canvas.
+    size: (u32, u32),
+    rgba: Vec<u8>,
+}
+
+/// What the encoder gave when it took one picture. An encoder may hold
+/// pictures back, so the packets can be an earlier picture's.
+type Coded = Result<Vec<AccessPacket>, ExportError>;
+
+/// What turns a drawn picture into the encoder's picture.
+#[derive(Clone, Copy)]
+struct Encoding {
+    /// The frame the file's clock starts at: the range's first, as its
+    /// sound does.
+    origin: i64,
+    output: (u32, u32),
+    rate: FrameRate,
+}
+
+impl Encoding {
+    /// `drawn` brought to the output's size and given to `video`.
+    fn coded(self, video: &mut dyn Encoder, drawn: Drawn) -> Coded {
+        let (width, height) = drawn.size;
+        let bytes = if (width, height) == self.output {
+            drawn.rgba
+        } else {
+            scale_rgba(width, height, &drawn.rgba, self.output.0, self.output.1)?
+        };
+        let shown = drawn
+            .index
+            .checked_sub(self.origin)
+            .ok_or(ExportError::Limit)?;
+        let timing = video_time(self.rate, shown)?;
+        let picture = CpuFrame::new(
+            self.output.0,
+            self.output.1,
+            PixelFormat::Rgba8,
+            bytes,
+            timing,
+        )
+        .map_err(ExportError::Encoder)?;
+        video
+            .push_frame(&FrameInput::Cpu(picture))
+            .map_err(ExportError::Encoder)
+    }
+}
+
+/// The part of an export that stays on the thread that asked for it: the
+/// file, the sound, and the progress told.
+struct Written<'w, 'r, D, M, F> {
+    run: &'w mut ExportRun<'r, D, M>,
+    audio_encoder: &'w mut Option<AudioOut>,
+    tracks: &'w mut TrackTicks,
+    audio: &'w mut F,
+    frames: Vec<ExportedFrame>,
+    measured: u64,
+    total: u64,
+}
+
+impl<D, M, F> Written<'_, '_, D, M, F>
+where
+    D: Device,
+    M: Mux,
+    F: FnMut(&SegmentId, Micros, u32, u32) -> Result<ClipPcm, ExportError>,
+{
+    /// What follows a picture's encoding: its packets go to the file, then
+    /// the sound under it, and the progress is told.
+    fn settle(
+        &mut self,
+        index: i64,
+        frame: ExportedFrame,
+        coded: Coded,
+    ) -> Result<(), ExportError> {
+        write_packets(
+            self.run.mux,
+            self.tracks.video.get(),
+            &coded?,
+            &mut self.tracks.video_ticks,
+        )?;
+        self.frames.push(frame);
+        encode_audio_window(self.run, self.audio_encoder, self.tracks, index, self.audio)?;
+        if let Some(progress) = self.run.progress.as_mut() {
+            let done = u64::try_from(self.frames.len()).map_err(|_| ExportError::Limit)?;
+            if !progress(written_share(self.measured, done, self.total), self.total) {
+                return Err(ExportError::Cancelled);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Each frame's picture, then the sound under it, so the file holds them
 /// side by side and a player reads both from one place.
+///
+/// The pictures are drawn on this thread and encoded on another, so one is
+/// drawn while the one before it is encoded. The file is the one a single
+/// thread writes doing each step in turn, and so is the first thing that
+/// goes wrong.
 fn encode_pictures<D, M, F>(
     run: &mut ExportRun<'_, D, M>,
     video: &mut dyn Encoder,
@@ -959,44 +1072,171 @@ where
     M: Mux,
     F: FnMut(&SegmentId, Micros, u32, u32) -> Result<ClipPcm, ExportError>,
 {
-    let mut frames = Vec::with_capacity(indexes.len());
-    let mut clips = OpenClips::new();
     let total = u64::try_from(indexes.len()).map_err(|_| ExportError::Limit)?;
-    // The file's clock starts at the range's first frame, as its sound does.
-    let origin = indexes.first().copied().unwrap_or(0);
     let measured = run
         .request
         .audio
         .as_ref()
         .map_or(0, |settings| measured_part(settings, MEASURED_OF_MOVIE));
-    for index in indexes {
-        frames.push(encode_picture(
-            run,
-            video,
-            tracks,
-            (*index, origin),
-            output,
-            &mut clips,
-        )?);
-        encode_audio_window(run, audio_encoder, tracks, *index, audio)?;
-        if let Some(progress) = run.progress.as_mut() {
-            let done = u64::try_from(frames.len()).map_err(|_| ExportError::Limit)?;
-            if !progress(written_share(measured, done, total), total) {
-                return Err(ExportError::Cancelled);
+    let encoding = Encoding {
+        origin: indexes.first().copied().unwrap_or(0),
+        output,
+        rate: run.request.frame_rate,
+    };
+    let mut file = Written {
+        run,
+        audio_encoder,
+        tracks,
+        audio,
+        frames: Vec::with_capacity(indexes.len()),
+        measured,
+        total,
+    };
+    let mut clips = OpenClips::new();
+    let two_threads = if one_thread() {
+        None
+    } else {
+        on_two_threads(&mut file, &mut *video, encoding, indexes, &mut clips)
+    };
+    match two_threads {
+        Some(written) => written?,
+        // The encoder's thread did not start, and nothing is drawn yet:
+        // each step in turn on this one.
+        None => {
+            for index in indexes {
+                let (frame, drawn) = drawn_picture(file.run, *index, output, &mut clips)?;
+                let coded = encoding.coded(video, drawn);
+                file.settle(*index, frame, coded)?;
             }
         }
     }
-    Ok(frames)
+    Ok(file.frames)
 }
 
-fn encode_picture<D, M>(
-    run: &mut ExportRun<'_, D, M>,
+/// Whether this export keeps to one thread. Only a test asks for that, to
+/// hold the file two threads write against it.
+fn one_thread() -> bool {
+    #[cfg(test)]
+    {
+        ONE_THREAD.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    // Set by a test for the exports it runs on its own thread.
+    static ONE_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Draw each of `indexes` on this thread while one more encodes the picture
+/// before it, and write each as [`Written::settle`] does, in order. `None`
+/// when that thread did not start, with nothing drawn.
+fn on_two_threads<D, M, F>(
+    file: &mut Written<'_, '_, D, M, F>,
     video: &mut dyn Encoder,
-    tracks: &mut TrackTicks,
-    (index, origin): (i64, i64),
+    encoding: Encoding,
+    indexes: &[i64],
+    clips: &mut OpenClips,
+) -> Option<Result<(), ExportError>>
+where
+    D: Device,
+    M: Mux,
+    F: FnMut(&SegmentId, Micros, u32, u32) -> Result<ClipPcm, ExportError>,
+{
+    std::thread::scope(|scope| {
+        let (to_encoder, drawn) = std::sync::mpsc::sync_channel::<Drawn>(PICTURES_WAITING);
+        let (to_file, coded) = std::sync::mpsc::channel::<Coded>();
+        let started = std::thread::Builder::new()
+            .name("cutlass-export-encode".to_owned())
+            .spawn_scoped(scope, move || {
+                for picture in drawn {
+                    let coded = encoding.coded(video, picture);
+                    let failed = coded.is_err();
+                    // Nothing is encoded after a picture that failed, as
+                    // nothing was when one thread did both.
+                    if to_file.send(coded).is_err() || failed {
+                        return;
+                    }
+                }
+            });
+        if let Err(error) = started {
+            cutlass_logger::warn!("the export's encoder thread did not start: {error}");
+            return None;
+        }
+        Some(drawn_ahead(
+            file, to_encoder, &coded, encoding, indexes, clips,
+        ))
+    })
+}
+
+/// The drawing side of [`on_two_threads`]: each picture goes to
+/// `to_encoder`, and what comes back on `coded`, one answer a picture in
+/// the order they went, is settled. Both ends are let go of on the way
+/// out, which is what ends the encoder's thread.
+fn drawn_ahead<D, M, F>(
+    file: &mut Written<'_, '_, D, M, F>,
+    to_encoder: SyncSender<Drawn>,
+    coded: &Receiver<Coded>,
+    encoding: Encoding,
+    indexes: &[i64],
+    clips: &mut OpenClips,
+) -> Result<(), ExportError>
+where
+    D: Device,
+    M: Mux,
+    F: FnMut(&SegmentId, Micros, u32, u32) -> Result<ClipPcm, ExportError>,
+{
+    // The pictures the encoder has and has not answered for, oldest first.
+    let mut waiting = VecDeque::new();
+    let mut undrawn = None;
+    for index in indexes {
+        // What the encoder has finished is written while it goes on.
+        while let Ok(answer) = coded.try_recv() {
+            if let Some((index, frame)) = waiting.pop_front() {
+                file.settle(index, frame, answer)?;
+            }
+        }
+        match drawn_picture(file.run, *index, encoding.output, clips) {
+            Ok((frame, drawn)) => {
+                // The encoder's thread leaves only after a picture that
+                // failed, and that answer is read below.
+                if to_encoder.send(drawn).is_err() {
+                    break;
+                }
+                waiting.push_back((*index, frame));
+            }
+            Err(error) => {
+                undrawn = Some(error);
+                break;
+            }
+        }
+    }
+    drop(to_encoder);
+    // The pictures before one that could not be drawn come before it in
+    // the file, and what went wrong with one of them comes first too.
+    while let Some((index, frame)) = waiting.pop_front() {
+        let answer = coded.recv().unwrap_or(Err(ExportError::Encoder(
+            cutlass_codec::access::CodecError::InvalidApi {
+                what: "the encoder's thread stopped",
+            },
+        )));
+        file.settle(index, frame, answer)?;
+    }
+    undrawn.map_or(Ok(()), Err)
+}
+
+/// The picture of frame `index`, drawn, with what the file's caller is
+/// told of it.
+fn drawn_picture<D, M>(
+    run: &mut ExportRun<'_, D, M>,
+    index: i64,
     output: (u32, u32),
     clips: &mut OpenClips,
-) -> Result<ExportedFrame, ExportError>
+) -> Result<(ExportedFrame, Drawn), ExportError>
 where
     D: Device,
     M: Mux,
@@ -1026,26 +1266,14 @@ where
         renderer: run.renderer,
         output: Some(output),
     })?;
-    let (width, height) = evaluated.size;
-    let bytes = if (width, height) == output {
-        evaluated.rgba
-    } else {
-        scale_rgba(width, height, &evaluated.rgba, output.0, output.1)?
-    };
-    let shown = index.checked_sub(origin).ok_or(ExportError::Limit)?;
-    let timing = video_time(run.request.frame_rate, shown)?;
-    let picture = CpuFrame::new(output.0, output.1, PixelFormat::Rgba8, bytes, timing)
-        .map_err(ExportError::Encoder)?;
-    let packets = video
-        .push_frame(&FrameInput::Cpu(picture))
-        .map_err(ExportError::Encoder)?;
-    write_packets(
-        run.mux,
-        tracks.video.get(),
-        &packets,
-        &mut tracks.video_ticks,
-    )?;
-    Ok(evaluated.frame)
+    Ok((
+        evaluated.frame,
+        Drawn {
+            index,
+            size: evaluated.size,
+            rgba: evaluated.rgba,
+        },
+    ))
 }
 
 /// The sound of frame `index`'s window, when the export has sound.
@@ -1691,6 +1919,7 @@ mod tests {
     };
 
     mod multicam;
+    mod threads;
 
     struct Stamp {
         codec: CodecId,

@@ -821,6 +821,7 @@ name = "cutlass-color"
 version = "0.9.1"
 dependencies = [
  "cutlass-codec",
+ "cutlass-simd",
 ]
 
 [[package]]

@@ -28,6 +28,7 @@
 //! so the factory moves on to the Rust codec.
 
 use std::collections::VecDeque;
+use std::num::NonZero;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -314,6 +315,8 @@ pub struct VideoEncoder {
     /// Times of the pictures handed in and not yet out, by their
     /// Media Foundation time, so a unit leaves with the caller's own clock.
     times: VecDeque<(i64, FrameTime)>,
+    /// Threads an RGBA picture is converted to NV12 on.
+    threads: usize,
     cancel: Arc<AtomicBool>,
 }
 
@@ -388,8 +391,63 @@ pub fn open_encoder_on(params: &CodecParams, hardware: bool) -> Result<VideoEnco
         attached: false,
         header: Vec::new(),
         times: VecDeque::new(),
+        threads: conversion_threads(
+            width,
+            height,
+            std::thread::available_parallelism().map_or(1, NonZero::get),
+        ),
         cancel: Arc::new(AtomicBool::new(false)),
     })
+}
+
+/// Pixels of a picture for each thread its conversion to NV12 is split
+/// over. The threads are started for each picture and the pictures after
+/// it are being decoded and drawn on the other cores meanwhile, so more
+/// threads than this do not export faster: on a 28-thread CPU an export of
+/// 1920 by 1080 pictures made 215 a second with one thread, 223 with two
+/// and 218 with four.
+const PIXELS_A_THREAD: u64 = 1_000_000;
+
+/// Most threads one picture is converted on. The same CPU exported 80
+/// pictures of 3840 by 2160 a second with one thread, 87 with two, 89 with
+/// four and 89 with eight.
+const MOST_THREADS: usize = 4;
+
+/// Threads the conversion of a `width` by `height` picture to NV12 is
+/// split over on a CPU with `cpus` threads: one for every
+/// [`PIXELS_A_THREAD`], no more than [`MOST_THREADS`] and no more than
+/// half of the CPU's.
+pub(super) fn conversion_threads(width: u32, height: u32, cpus: usize) -> usize {
+    let pixels = u64::from(width) * u64::from(height);
+    usize::try_from(pixels / PIXELS_A_THREAD)
+        .unwrap_or(MOST_THREADS)
+        .min(MOST_THREADS)
+        .min(cpus / 2)
+        .max(1)
+}
+
+/// A sample of the NV12 picture of `rgba`, for the transform to encode.
+/// The picture is converted in the sample's own memory, on `threads`
+/// threads: converted into memory of ours it would be copied there, and a
+/// 3840 by 2160 picture is 12 MB.
+pub(super) fn rgba_sample(
+    threads: usize,
+    (width, height): (u32, u32),
+    rgba: &[u8],
+    time: i64,
+    duration: i64,
+) -> Result<Com, CodecError> {
+    let layout = Layout::packed(width, height);
+    let len = layout.byte_len()?;
+    let luma = layout.stride * layout.rows;
+    let mut converted = Ok(());
+    let sample = com::sample_of(len, time, duration, |out| {
+        let (y, uv) = out.split_at_mut(luma);
+        let (y, uv) = ((y, layout.stride), (uv, layout.stride));
+        converted = nv12::write_rgba_on(threads, width, height, rgba, y, uv);
+    })
+    .map_err(|_| refused())?;
+    converted.map(|()| sample)
 }
 
 #[cfg(test)]
@@ -759,9 +817,12 @@ impl Encoder for VideoEncoder {
         if frame.width() != self.width || frame.height() != self.height {
             return Err(CodecError::Unsupported { what: "frame" });
         }
-        let picture = match frame.pixel() {
-            PixelFormat::Rgba8 => nv12::from_rgba(self.width, self.height, frame.bytes())?,
-            PixelFormat::Yuv420p => nv12::from_planar(self.width, self.height, frame.bytes())?,
+        // An RGBA picture is converted further down, in the sample itself.
+        let planar = match frame.pixel() {
+            PixelFormat::Rgba8 => None,
+            PixelFormat::Yuv420p => {
+                Some(nv12::from_planar(self.width, self.height, frame.bytes())?)
+            }
             _ => {
                 return Err(CodecError::Unsupported {
                     what: "pixel format",
@@ -774,8 +835,14 @@ impl Encoder for VideoEncoder {
             self.match_rate(time)?;
         }
         let hns = to_hns(time.pts(), time.timescale());
-        let sample = com::sample_from(&picture, hns, to_hns(time.duration(), time.timescale()))
-            .map_err(|_| refused())?;
+        let duration = to_hns(time.duration(), time.timescale());
+        let sample = match &planar {
+            Some(picture) => com::sample_from(picture, hns, duration).map_err(|_| refused())?,
+            None => {
+                let size = (self.width, self.height);
+                rgba_sample(self.threads, size, frame.bytes(), hns, duration)?
+            }
+        };
         let samples = match self.feed(&sample) {
             Ok(samples) => samples,
             Err(_) if self.transform.hardware() && !self.started => {

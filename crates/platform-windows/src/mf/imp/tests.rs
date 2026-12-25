@@ -5,7 +5,9 @@ use cutlass_decode::{
 use cutlass_encode::{CpuFrame, EncodeFactory, Encoder, FrameInput, FrameTime, PlatformFrame};
 
 use super::com;
-use super::video::{open_decoder, open_decoder_on, open_encoder, open_encoder_on};
+use super::video::{
+    conversion_threads, open_decoder, open_decoder_on, open_encoder, open_encoder_on, rgba_sample,
+};
 use crate::nal;
 
 fn video_params(width: u32, height: u32) -> CodecParams {
@@ -44,6 +46,53 @@ fn encode(encoder: &mut dyn Encoder, width: u32, height: u32, frames: i64) -> Ve
     }
     packets.extend(encoder.drain().expect("drain"));
     packets
+}
+
+#[test]
+fn an_rgba_picture_is_converted_in_the_sample_the_encoder_is_handed() {
+    com::enter().expect("com");
+    for (width, height) in [(64_u32, 48_u32), (130, 74)] {
+        let rgba: Vec<u8> = (0..u64::from(width * height) * 4)
+            .map(|at| (at.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as u8)
+            .collect();
+        let nv12 = cutlass_color::nv12::from_rgba(width, height, &rgba).expect("nv12");
+        for threads in [1, 3] {
+            let sample = rgba_sample(threads, (width, height), &rgba, 700, 333).expect("sample");
+            assert!(
+                com::sample_bytes(&sample).expect("bytes") == nv12,
+                "{width} by {height} on {threads}"
+            );
+            let times = (com::sample_time(&sample), com::sample_duration(&sample));
+            assert_eq!(times, (Some(700), Some(333)));
+        }
+        // A picture of another size is refused, and nothing is handed on.
+        assert!(rgba_sample(1, (width, height), &rgba[4..], 0, 1).is_err());
+    }
+}
+
+#[test]
+fn a_small_picture_is_converted_on_one_thread_and_a_large_one_on_a_few() {
+    for ((width, height, cpus), threads) in [
+        ((2, 2, 28), 1),
+        ((854, 480, 28), 1),
+        ((1280, 720, 28), 1),
+        ((1920, 1080, 28), 2),
+        ((2560, 1440, 28), 3),
+        ((3840, 2160, 28), 4),
+        ((16_384, 16_384, 28), 4),
+        // Half of the CPU's threads at most, and always one.
+        ((3840, 2160, 6), 3),
+        ((3840, 2160, 4), 2),
+        ((3840, 2160, 2), 1),
+        ((3840, 2160, 1), 1),
+        ((3840, 2160, 0), 1),
+    ] {
+        assert_eq!(
+            conversion_threads(width, height, cpus),
+            threads,
+            "{width} by {height} with {cpus}"
+        );
+    }
 }
 
 fn config(packets: &[Packet]) -> Vec<u8> {

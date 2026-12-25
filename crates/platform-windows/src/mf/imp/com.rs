@@ -716,17 +716,28 @@ pub fn set_blob(attributes: &Com, key: &Guid, value: &[u8]) -> Result<(), Hresul
 
 /// A sample holding one buffer with a copy of `bytes`.
 pub fn sample_from(bytes: &[u8], time: i64, duration: i64) -> Result<Com, Hresult> {
-    let sample = empty_sample(bytes.len())?;
+    sample_of(bytes.len(), time, duration, |out| {
+        out.copy_from_slice(bytes);
+    })
+}
+
+/// A sample holding one buffer of `len` bytes that `fill` writes, so a
+/// picture is made in the memory the transform reads and is not copied
+/// there. `fill` is to write every byte: the memory is new, and what it
+/// holds is not known.
+pub fn sample_of(
+    len: usize,
+    time: i64,
+    duration: i64,
+    fill: impl FnOnce(&mut [u8]),
+) -> Result<Com, Hresult> {
+    let sample = empty_sample(len)?;
     let buffer = contiguous(&sample)?;
     {
         let mut lock = Locked::new(&buffer)?;
-        let out = lock.bytes_mut();
-        if out.len() < bytes.len() {
-            return Err(MF_E_NOTACCEPTING);
-        }
-        out[..bytes.len()].copy_from_slice(bytes);
+        fill(lock.bytes_mut().get_mut(..len).ok_or(MF_E_NOTACCEPTING)?);
     }
-    let len = u32::try_from(bytes.len()).map_err(|_| MF_E_NOTACCEPTING)?;
+    let len = u32::try_from(len).map_err(|_| MF_E_NOTACCEPTING)?;
     check(com!(buffer.raw(), 6, fn(u32), len))?;
     check(com!(sample.raw(), 36, fn(i64), time))?;
     check(com!(sample.raw(), 38, fn(i64), duration.max(0)))?;

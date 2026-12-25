@@ -39,7 +39,9 @@ static SETTLED: Condvar = Condvar::new();
 
 /// The running check, so the editor can stop it when it quits: a check
 /// left running keeps the program file open, and on Windows an open
-/// program file cannot be replaced or uninstalled.
+/// program file cannot be replaced or uninstalled. An editor that is ended
+/// from outside stops nothing, so on Windows the check is also in a job
+/// that ends with the editor.
 static CHILD: Mutex<Running> = Mutex::new(Running::Waiting);
 
 enum Running {
@@ -154,6 +156,10 @@ fn run_check() -> Result<GpuCheck, String> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| format!("the check did not start: {error}"))?;
+    // An agent's host ends `cutlass mcp` from outside, and the check then
+    // ran on without it, for 17 seconds on an RTX PRO 6000.
+    #[cfg(target_os = "windows")]
+    cutlass_platform_windows::end_with_this_process(&child);
     {
         let mut running = CHILD.lock().map_err(|_| "the check was lost".to_owned())?;
         if matches!(*running, Running::Stopped) {

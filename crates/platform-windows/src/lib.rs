@@ -20,6 +20,8 @@ mod awake;
 mod console;
 mod format;
 #[cfg(target_os = "windows")]
+mod job;
+#[cfg(target_os = "windows")]
 mod libraries;
 mod limits;
 mod mf;
@@ -40,6 +42,8 @@ pub use mf::{
 
 #[cfg(target_os = "windows")]
 pub use console::use_parent_console;
+#[cfg(target_os = "windows")]
+pub use job::end_with_this_process;
 #[cfg(target_os = "windows")]
 pub use libraries::keep_libraries_to_the_system;
 #[cfg(not(target_os = "windows"))]

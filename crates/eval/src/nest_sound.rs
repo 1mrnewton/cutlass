@@ -313,6 +313,7 @@ pub(crate) fn timed(
             rate,
             speed: at.speed,
             keep_pitch,
+            grid: None,
         });
         return match window {
             // The stream made the window as it is heard; the mix asked

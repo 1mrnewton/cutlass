@@ -18,8 +18,8 @@ use std::path::{Component, Path, PathBuf};
 use cutlass_audio::{Stream, StreamWindow, Voice, downmix, reach};
 use cutlass_codec::access::{ChannelLayout, Pcm};
 use cutlass_engine::{
-    ClipPcm, EngineError, MapError, Media, ReaderFactory, map_timeline, mean_speed, media_path,
-    placement_of,
+    ClipPcm, EngineError, MapError, MapSpeed, Media, ReaderFactory, map_timeline, mean_speed,
+    media_path, placement_of,
 };
 use cutlass_model::{Draft, DraftId, Micros, Segment, SegmentId, VoiceChange};
 
@@ -28,6 +28,12 @@ use crate::nest_sound::{self, Flip, Nests};
 
 /// Source frames one preview window may ask a file for.
 const MAX_SOURCE_FRAMES: u32 = 480_000;
+
+/// Frames a window's reach has to spare before the first its filter reads:
+/// [`reach`] asks for two more. A tape handed on from the piece before a
+/// cut may start that much after the window's own first frame, as the
+/// piece's place in the file is rounded and the tape's is not.
+const SPARE_FRAMES: i64 = 2;
 
 /// Files kept open at once. One more closes the file read longest ago,
 /// which opens again if it is read again: an export is one revision from
@@ -183,10 +189,10 @@ impl Heard {
             .find_map(|stream| stream.sample_rate)
             .filter(|rate| *rate > 0)
             .unwrap_or(ask.rate);
+        // No frames at all for a window of a sample or two of a slow clip:
+        // under half a frame of the file. Its samples are still made where
+        // the clip is resampled or stretched.
         let count = source_frames(ask.frames, ask.rate, file_rate, at.speed);
-        if count == 0 {
-            return Ok(ClipPcm::Missing);
-        }
         // The mix says which use of the clip it asks for, and whether that
         // use's windows come last first.
         let (trail, backward) = nest_sound::asked();
@@ -195,6 +201,7 @@ impl Heard {
         if at.read != Read::Silent && (file_rate != ask.rate || at.speed != 1.0) {
             let take = Take {
                 key,
+                trail: &trail,
                 path: &path,
                 time: ask.time,
                 frames: ask.frames,
@@ -206,6 +213,9 @@ impl Heard {
             }
         }
         tapes.remove(key);
+        if count == 0 {
+            return Ok(ClipPcm::Missing);
+        }
         let read = heard_frames(media, voices, key, segment, &at, count, file_rate);
         Ok(read.map_or(ClipPcm::Missing, ClipPcm::Ready))
     }
@@ -336,10 +346,23 @@ fn heard_frames(
 /// start going forward, from its end going backward. A window that follows
 /// the last one reads only the frames past those held, so the file is
 /// still read from end to end once.
+///
+/// A clip that is only resampled is read by its file's frames instead: see
+/// [`Count`].
 struct Tape {
     path: PathBuf,
     rate: u32,
     layout: ChannelLayout,
+    count: Count,
+    /// The compound clips gone into to reach the clip: a piece runs on
+    /// from another only in the same use of them.
+    trail: String,
+    /// Where the clip ends on its timeline: the piece after a cut starts
+    /// there.
+    until: Micros,
+    /// Where its sound stops in the file, as heard: a piece cut from the
+    /// same clip starts there.
+    leaves: Micros,
     /// The frame `samples` starts at.
     first: i64,
     samples: Vec<f32>,
@@ -362,6 +385,8 @@ impl Tape {
 /// The window [`timed`] is asked for.
 struct Take<'a> {
     key: &'a str,
+    /// The compound clips gone into to reach the clip, as `key` starts.
+    trail: &'a str,
     path: &'a Path,
     time: Micros,
     frames: u32,
@@ -390,11 +415,28 @@ fn timed(
         .filter(|tape| tape.path == take.path)
         .map_or(file_rate, |tape| tape.rate);
     for _ in 0..2 {
+        let count = Count::of(segment, at, take, rate, keep_pitch);
+        let until = Micros(
+            segment
+                .target
+                .start
+                .0
+                .saturating_add(segment.target.duration.0),
+        );
+        // Where the clip's sound starts and stops in the file, as heard.
+        let (enters, leaves) = match at.read {
+            Read::Backward(_) => (at.end, at.first),
+            Read::Forward | Read::Silent => (at.first, at.end),
+        };
         let mut start = at.heard_micros() as f64 * f64::from(rate) / 1_000_000.0;
         let mut index = micros_to_frames(
             take.time.0.saturating_sub(segment.target.start.0),
             take.rate,
         );
+        let mut grid = None;
+        if count != Count::Clip {
+            (start, index, grid) = file_place(at, take, rate);
+        }
         let flip = if take.backward {
             let Some(flip) = Flip::of(at.end.0.saturating_sub(at.first.0), rate) else {
                 tapes.remove(take.key);
@@ -409,64 +451,108 @@ fn timed(
             None
         };
         let wanted = reach(start, take.frames, rate, take.rate, at.speed, keep_pitch).ok()?;
-        let low = wanted.first.max(0);
+        let mut low = wanted.first;
         let mut high = wanted.first.saturating_add(i64::from(wanted.frames));
         let total = micros_to_frames(at.end.0.saturating_sub(at.first.0), rate);
-        if total > 0 {
-            high = high.min(total);
+        // A tape of the file's frames goes past the clip's ends, and past
+        // the file's, where it is silence.
+        if count == Count::Clip {
+            low = low.max(0);
+            if total > 0 {
+                high = high.min(total);
+            }
         }
         if high.saturating_sub(low) > i64::from(MAX_SOURCE_FRAMES) {
             return None;
         }
+        let spare = if count == Count::Clip {
+            0
+        } else {
+            SPARE_FRAMES
+        };
         let follows = tapes.get(take.key).is_some_and(|tape| {
             tape.path == take.path
                 && tape.rate == rate
                 && tape.flipped == take.backward
-                && tape.first <= low
+                && tape.count == count
+                && tape.first <= low.saturating_add(spare)
                 && low <= tape.past()
         });
         if !follows {
             tapes.remove(take.key);
+            // The piece before a cut leaves its tape to the piece after:
+            // one run through the file, as the uncut clip is.
+            let step = at.speed * f64::from(rate) / f64::from(take.rate.max(1));
+            let place = (low, start, index);
+            let before = (count != Count::Clip)
+                .then(|| piece_before(tapes, (take, segment, enters), (rate, count), place, step))
+                .flatten();
+            if let Some(mut tape) = before.and_then(|key| tapes.remove(&key)) {
+                tape.until = until;
+                tape.leaves = leaves;
+                tapes.insert(take.key.to_owned(), tape);
+            }
         }
         let from = tapes.get(take.key).map_or(low, Tape::past);
         let ended = tapes.get(take.key).is_some_and(|tape| tape.ended);
         let mut wrong_rate = None;
         if high > from && !ended {
-            let count = u32::try_from(high - from).ok()?;
+            let asked = u32::try_from(high - from).ok()?;
             // A turned tape's frames are the clip's as heard, last first.
             let heard_from = flip.map_or(from, |flip| flip.heard(from, high).0);
-            let read = heard_frames(
-                media,
-                voices,
-                take.key,
-                segment,
-                &at.at_frame(heard_from, rate),
-                count,
-                rate,
-            );
-            let read = read.as_ref().and_then(stereo_at_most);
-            let read = read.as_ref().and_then(floats);
+            // The file's first frame to read.
+            let file_from = match count {
+                Count::Clip => None,
+                Count::File => Some(from),
+                // Frames `from` up to `high` are the file's `1 - high` up
+                // to `1 - from`, last first.
+                Count::FileBackward => Some(1 - high),
+            };
+            // The frames asked that are before the file's first: silence.
+            let before = file_from.map_or(0, |frame| (-frame).clamp(0, i64::from(asked)));
+            let read_at = match file_from {
+                Some(frame) => at.at_file_frame(frame.saturating_add(before), rate),
+                None => at.at_frame(heard_from, rate),
+            };
+            let before = u32::try_from(before).unwrap_or(0);
+            let read = if before < asked {
+                let count = asked - before;
+                let read = heard_frames(media, voices, take.key, segment, &read_at, count, rate);
+                let read = read.as_ref().and_then(stereo_at_most);
+                read.as_ref().and_then(floats)
+            } else {
+                // All of it is before the file: silence joined to a tape.
+                let held = tapes.get(take.key);
+                held.map(|tape| (rate, tape.layout.clone(), Vec::new()))
+            };
+            let last_first = count == Count::FileBackward || flip.is_some();
             let read = match read {
-                Some((pcm_rate, layout, mut samples)) if flip.is_some() && pcm_rate == rate => {
-                    // Sound the file does not hold past its end is the
-                    // first of the turned frames, and silence.
+                Some((pcm_rate, layout, mut samples))
+                    if (last_first || before > 0) && pcm_rate == rate =>
+                {
                     let channels = layout.len().max(1);
-                    samples.resize(count as usize * channels, 0.0);
-                    let turned = samples
-                        .chunks_exact(channels)
-                        .rev()
-                        .flatten()
-                        .copied()
-                        .collect();
-                    Some((pcm_rate, layout, turned))
+                    let silence = std::iter::repeat_n(0.0, before as usize * channels);
+                    samples.splice(0..0, silence);
+                    if last_first {
+                        // Sound the file does not hold past its end is the
+                        // first of the turned frames, and silence.
+                        samples.resize(asked as usize * channels, 0.0);
+                        samples = samples
+                            .chunks_exact(channels)
+                            .rev()
+                            .flatten()
+                            .copied()
+                            .collect();
+                    }
+                    Some((pcm_rate, layout, samples))
                 }
                 read => read,
             };
             match read {
                 Some((pcm_rate, _, _)) if pcm_rate != rate => wrong_rate = Some(pcm_rate),
                 Some((_, layout, samples)) => {
-                    let short =
-                        samples.len() / layout.len().max(1) < high.saturating_sub(from) as usize;
+                    let got = samples.len() / layout.len().max(1);
+                    let short = got < high.saturating_sub(from) as usize;
                     match tapes.get_mut(take.key) {
                         Some(tape) if tape.layout == layout => {
                             tape.samples.extend_from_slice(&samples);
@@ -482,6 +568,10 @@ fn timed(
                                     path: take.path.to_path_buf(),
                                     rate,
                                     layout,
+                                    count,
+                                    trail: take.trail.to_owned(),
+                                    until,
+                                    leaves,
                                     first: from,
                                     samples,
                                     ended: short,
@@ -493,8 +583,19 @@ fn timed(
                     }
                 }
                 None => {
-                    tapes.remove(take.key);
-                    return None;
+                    // Nothing to read where a tape has run up to: the read
+                    // before took the file's last frame, and this window
+                    // has the silence after it. The next one asks again.
+                    match tapes.get_mut(take.key) {
+                        Some(tape) if at.read == Read::Forward && !last_first => {
+                            let len = tape.samples.len() + asked as usize * tape.layout.len();
+                            tape.samples.resize(len, 0.0);
+                        }
+                        _ => {
+                            tapes.remove(take.key);
+                            return None;
+                        }
+                    }
                 }
             }
         }
@@ -504,6 +605,17 @@ fn timed(
             continue;
         }
         let tape = tapes.get_mut(take.key)?;
+        // A file that has ended is followed by silence. Without it the
+        // filter makes up for the frames it has not got from those it
+        // has: a guess at sound that is not there, which held the file's
+        // last level, and more than it, for 34 samples. A clip read back
+        // from its own last frame comes back short at its first instead,
+        // where the file goes on.
+        if tape.ended && at.read == Read::Forward {
+            let missing = usize::try_from(high.saturating_sub(tape.past())).unwrap_or(0);
+            let len = tape.samples.len() + missing * tape.layout.len().max(1);
+            tape.samples.resize(len, 0.0);
+        }
         // The frames before this window's reach are done with.
         let channels = tape.layout.len().max(1);
         let drop = usize::try_from(low.saturating_sub(tape.first)).unwrap_or(0);
@@ -520,6 +632,7 @@ fn timed(
             rate: take.rate,
             speed: at.speed,
             keep_pitch,
+            grid,
         });
         return match window {
             // The stream made the window as it is heard; the mix asked
@@ -533,6 +646,130 @@ fn timed(
         };
     }
     None
+}
+
+/// How a tape's frames are counted.
+///
+/// A clip played at one speed that is only resampled, from another rate or
+/// to a speed its pitch follows, is read by its file's own frames. Each
+/// sample of such a clip is one place in the file, whatever clip plays it.
+/// Read with the file's sound either side, and from where its time falls
+/// between two frames, a piece of a split clip makes the samples the uncut
+/// clip makes, and the pieces meet at the cut. Read from each piece's own
+/// first whole frame, with nothing before or after it, they did not: a cut
+/// ticked.
+///
+/// A clip at the mix's rate and its own speed is not resampled. One with a
+/// changed voice, a kept pitch at another speed or a speed curve, and one
+/// inside a reversed compound clip, is heard as itself, from its own first
+/// frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Count {
+    /// From the clip's first frame as heard, and no further than its last.
+    Clip,
+    /// The file's own frames from its first, past the clip's ends where
+    /// the file goes on.
+    File,
+    /// The same for a clip played backward, in the order it is heard:
+    /// frame `n` is the file's frame `-n`.
+    FileBackward,
+}
+
+impl Count {
+    fn of(segment: &Segment, at: &SourceAt, take: &Take<'_>, rate: u32, keep_pitch: bool) -> Self {
+        // At its own speed a clip is resampled from another rate; at any
+        // other, when its pitch follows, from any rate.
+        let only_resampled = if at.speed == 1.0 {
+            rate != take.rate
+        } else {
+            !keep_pitch
+        };
+        let resampled = !take.backward && at.steady && segment.voice.is_none() && only_resampled;
+        match at.read {
+            Read::Forward if resampled => Self::File,
+            Read::Backward(_) if resampled => Self::FileBackward,
+            Read::Forward | Read::Backward(_) | Read::Silent => Self::Clip,
+        }
+    }
+}
+
+/// Where a window counted by the file's frames starts: in those frames at
+/// `rate`, on the timeline in the mix's samples, and where the mix's
+/// samples fall in the file.
+///
+/// The window's time is a whole microsecond; its first sample is the mix's
+/// nearest, and reads where that sample's own time is in the file. At
+/// speed 1 the file is one stretch ahead of the timeline all through the
+/// clip, and through every piece cut from it, so the mix's sample zero is
+/// one place in the file for all of them. Backward, the file's time and
+/// the timeline's add up to one number instead, and the sample heard is
+/// the frame that ends at the file's time.
+fn file_place(at: &SourceAt, take: &Take<'_>, rate: u32) -> (f64, i64, Option<f64>) {
+    let index = micros_to_frames(take.time.0, take.rate);
+    let per_micro = f64::from(rate) / 1_000_000.0;
+    let backward = matches!(at.read, Read::Backward(_));
+    if at.speed == 1.0 {
+        let grid = if backward {
+            1.0 - at.source.0.saturating_add(take.time.0) as f64 * per_micro
+        } else {
+            at.source.0.saturating_sub(take.time.0) as f64 * per_micro
+        };
+        let start = grid + index as f64 * (f64::from(rate) / f64::from(take.rate.max(1)));
+        return (start, index, Some(grid));
+    }
+    // From the window's time to its nearest sample's, in microseconds.
+    let late = (i128::from(index) * 1_000_000 - i128::from(take.time.0) * i128::from(take.rate))
+        as f64
+        / f64::from(take.rate.max(1));
+    let start = if backward {
+        1.0 - (at.source.0 as f64 - late * at.speed) * per_micro
+    } else {
+        (at.source.0 as f64 + late * at.speed) * per_micro
+    };
+    (start, index, Some(start))
+}
+
+/// The tape of the piece this window's clip was cut from: one that ends
+/// where the clip starts, on the timeline and at `enters` in the file (to
+/// the microsecond a split rounds to), and
+/// has played up to this window. `(low, start, index)` are the window's
+/// first frame to read, where its first sample reads and that sample's
+/// place on the timeline, and `step` the frames a sample moves on.
+///
+/// A window's time is good to a sample or so, and a run of windows counts
+/// its samples from its first. A piece's place in the file is a whole
+/// microsecond, which at another speed is not quite where the piece
+/// before stops. The piece after a cut goes on with the count and the
+/// place of the one before, as the uncut clip does, rather than start its
+/// own a sample or part of a frame off.
+fn piece_before(
+    tapes: &HashMap<String, Tape>,
+    (take, segment, enters): (&Take<'_>, &Segment, Micros),
+    (rate, count): (u32, Count),
+    (low, start, index): (i64, f64, i64),
+    step: f64,
+) -> Option<String> {
+    let index = u64::try_from(index).ok()?;
+    tapes
+        .iter()
+        .find(|(_, tape)| {
+            tape.count == count
+                && !tape.flipped
+                && tape.until == segment.target.start
+                // Split rounds each piece's place to a microsecond.
+                && tape.leaves.0.abs_diff(enters.0) <= 1
+                && tape.rate == rate
+                && tape.trail == take.trail
+                && tape.path == take.path
+                && tape.first <= low.saturating_add(SPARE_FRAMES)
+                && low <= tape.past()
+                && (tape.stream.reads() - start).abs() <= 2.0 * step + 1.0
+                && tape
+                    .stream
+                    .next()
+                    .is_some_and(|next| next.abs_diff(index) <= 1)
+        })
+        .map(|(key, _)| key.clone())
 }
 
 /// The nearest frame at `rate` to `micros`; none before zero.
@@ -575,6 +812,8 @@ pub(crate) struct SourceAt {
     /// The clip's source range: where its sound starts and ends in the file.
     pub(crate) first: Micros,
     pub(crate) end: Micros,
+    /// The clip plays at one speed from end to end, not along a curve.
+    pub(crate) steady: bool,
 }
 
 impl SourceAt {
@@ -609,6 +848,18 @@ impl SourceAt {
         };
         Self {
             source: Micros(source),
+            ..*self
+        }
+    }
+
+    /// The file read forward from its own frame `frame` at `rate`, whatever
+    /// the clip's source range is and whichever way the clip plays.
+    fn at_file_frame(&self, frame: i64, rate: u32) -> Self {
+        let micros =
+            (i128::from(frame.max(0)) * 1_000_000 + i128::from(rate / 2)) / i128::from(rate.max(1));
+        Self {
+            source: Micros(i64::try_from(micros).unwrap_or(i64::MAX)),
+            read: Read::Forward,
             ..*self
         }
     }
@@ -658,6 +909,7 @@ pub(crate) fn source_at(
                 read,
                 first: map.source.start,
                 end: Micros(map.source.start.0.saturating_add(map.source.duration.0)),
+                steady: matches!(map.speed, MapSpeed::Constant(_)),
             })
         }
         Err(MapError::NoSource) => {
@@ -668,6 +920,7 @@ pub(crate) fn source_at(
                 read: Read::Forward,
                 first: Micros(0),
                 end: Micros(segment.target.duration.0),
+                steady: true,
             })
         }
         Err(_) => None,
@@ -840,6 +1093,10 @@ pub(crate) fn media_file(root: Option<&Path>, stored: &str) -> Option<PathBuf> {
 }
 
 #[cfg(test)]
+#[path = "heard_cuts.rs"]
+mod cut_tests;
+
+#[cfg(test)]
 mod tests {
     use std::fs::File;
     use std::path::{Path, PathBuf};
@@ -879,7 +1136,7 @@ mod tests {
         write_tone_at(path, samples, 48_000);
     }
 
-    fn write_tone_at(path: &Path, samples: &[i16], rate: u32) {
+    pub(super) fn write_tone_at(path: &Path, samples: &[i16], rate: u32) {
         let mut payload = Vec::new();
         for sample in samples {
             payload.extend_from_slice(&sample.to_le_bytes());
@@ -902,11 +1159,11 @@ mod tests {
         std::fs::write(path, bytes).expect("wav");
     }
 
-    fn temp(name: &str) -> PathBuf {
+    pub(super) fn temp(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("cutlass-heard-{name}-{}", std::process::id()))
     }
 
-    fn audio_draft(path: &str, volume: f64, mute: bool) -> Draft {
+    pub(super) fn audio_draft(path: &str, volume: f64, mute: bool) -> Draft {
         let mut draft = Draft::empty("draft");
         draft.duration = Micros(1_000_000);
         draft.materials.audios.push(MaterialAudio {
@@ -1049,7 +1306,7 @@ mod tests {
         path
     }
 
-    fn ask_at(draft: &Draft, time: i64, frames: u32) -> ClipPcm {
+    pub(super) fn ask_at(draft: &Draft, time: i64, frames: u32) -> ClipPcm {
         let readers = readers();
         Heard::new()
             .clip(ClipAsk {
@@ -1109,7 +1366,7 @@ mod tests {
     /// The mix from `start` to `end`, asked in windows whose edges are
     /// `edges` apart in microseconds, through one `Heard`, as a player or
     /// an export asks it.
-    fn mixed_in_windows(draft: &Draft, start: i64, end: i64, edges: i64) -> Vec<f32> {
+    pub(super) fn mixed_in_windows(draft: &Draft, start: i64, end: i64, edges: i64) -> Vec<f32> {
         let readers = readers();
         let mut heard = Heard::new();
         let mut out = Vec::new();

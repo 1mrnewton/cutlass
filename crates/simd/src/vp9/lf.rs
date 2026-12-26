@@ -62,10 +62,12 @@ impl Edge<'_> {
         if self.vertical {
             // Each line reads 16 samples from 8 before the edge, or 8
             // from 4 before it.
-            self.at >= taps && self.at + 15 * self.stride + taps <= self.buf.len()
+            self.at >= taps && super::rows_fit(self.buf.len(), self.at, self.stride, taps, 16)
         } else {
-            self.at >= taps * self.stride
-                && self.at + (taps - 1) * self.stride + 16 <= self.buf.len()
+            // As many rows above the edge as below it. (`at / taps >=
+            // stride` is `at >= taps * stride`, and cannot wrap.)
+            super::rows_fit(self.buf.len(), self.at, self.stride, 16, taps)
+                && self.at / taps >= self.stride
         }
     }
 }
@@ -116,8 +118,8 @@ pub fn filter32(e: Edge32<'_>) -> bool {
         };
         let taps = if wd == Wd::W16 { 8 } else { 4 };
         if super::avx2()
-            && e.at >= taps * e.stride
-            && e.at + (taps - 1) * e.stride + 32 <= e.buf.len()
+            && super::rows_fit(e.buf.len(), e.at, e.stride, 32, taps)
+            && e.at / taps >= e.stride
         {
             // SAFETY: `avx2` checked at run time that the CPU has AVX2,
             // the only feature `avx2::filter32` enables.

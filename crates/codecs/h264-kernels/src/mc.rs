@@ -244,6 +244,7 @@ mod tests {
             chroma_samples_match_the_plain_ones,
             chroma_blocks_at_the_plane_edges_match_the_plain_ones,
             blocks_that_do_not_fit_are_refused_untouched,
+            rows_too_far_apart_to_count_are_refused_untouched,
             averages_of_every_length_match_the_plain_ones,
         );
     }
@@ -896,6 +897,53 @@ mod tests {
             }
         }
         assert!(taken_count > 50_000, "{taken_count}");
+    }
+
+    /// A row distance near the largest `usize` put the second row before
+    /// the slice, where the sum that checks the last one wrapped to fit.
+    fn rows_too_far_apart_to_count_are_refused_untouched() {
+        let plane = [200u8; 32 * 24];
+        let block = |at, size| super::Block {
+            src: &plane,
+            stride: 32,
+            at,
+            size,
+        };
+        let fresh = [7u8; 64];
+        let mut all = fresh;
+        let bi = super::BiWeight {
+            w0: 32,
+            w1: 32,
+            shift: 6,
+            offset: 0,
+        };
+        for back in [8usize, 16] {
+            let stride = usize::MAX - (back - 1);
+            let wide = block((4, 4), (back, 2));
+            let dst = &mut all[32..48];
+            assert!(!super::avg_block(dst, stride, &plane, &plane, (back, 2)));
+            assert!(!super::weight_block(
+                dst,
+                stride,
+                &plane,
+                &plane,
+                (back, 2),
+                bi
+            ));
+            assert!(!super::luma_block(dst, stride, wide, (0, 0)));
+            let narrow = block((4, 4), (8, 2));
+            assert!(!super::chroma_block(dst, stride, narrow, (0, 0)));
+            assert!(!super::luma_pair(dst, stride, (wide, (0, 0)), None));
+            assert!(!super::chroma_pair(dst, stride, (narrow, (0, 0)), None));
+        }
+        // A source row that far down is not in the source either.
+        if cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) {
+            let dst = &mut all[..];
+            let far = block((40, usize::MAX), (8, 2));
+            assert!(!super::luma_block(dst, 32, far, (0, 2)));
+            assert!(!super::chroma_block(dst, 32, far, (0, 2)));
+        }
+        assert_eq!(all, fresh);
     }
 
     fn blocks_that_do_not_fit_are_refused_untouched() {

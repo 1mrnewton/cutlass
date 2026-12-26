@@ -22,7 +22,7 @@ use core::arch::aarch64::{
     vrhaddq_u8, vrshrn_n_u16,
 };
 
-use crate::mc_block::{Block, ChromaSource, Planes420, Planes420Mut};
+use crate::mc_block::{Block, ChromaSource, Planes420, Planes420Mut, block_fits};
 use crate::neon_qpel::{
     centre8, load4, put8, put16, row_taps8, row_taps16, store4, taps8, taps8_high,
 };
@@ -403,7 +403,7 @@ fn luma_reach(block: &Block<'_>, frac: (u8, u8), dst: (&[u8], usize)) -> Option<
     if (w != 8 && w != 16) || h == 0 || h > 16 || frac.0 > 3 || frac.1 > 3 {
         return None;
     }
-    if dst_stride < w || (h - 1) * dst_stride + w > dst.len() {
+    if !block_fits(dst.len(), dst_stride, (w, h)) {
         return None;
     }
     // Samples read left of the block and in each row from there.
@@ -413,9 +413,10 @@ fn luma_reach(block: &Block<'_>, frac: (u8, u8), dst: (&[u8], usize)) -> Option<
     if x < left || y < above || (frac.0 != 0 && stride < w + 5) {
         return None;
     }
-    let last = (y + h - 1 + below)
+    let last = y
+        .checked_add(h - 1 + below)?
         .checked_mul(stride)?
-        .checked_add(x - left + span)?;
+        .checked_add((x - left).checked_add(span)?)?;
     if last > src.len() {
         return None;
     }
@@ -650,10 +651,13 @@ fn chroma_reach(block: &Block<'_>, frac: (u8, u8), dst: (&[u8], usize)) -> Optio
     if (w != 4 && w != 8) || h == 0 || h % 2 != 0 || frac.0 > 7 || frac.1 > 7 {
         return None;
     }
-    if dst_stride < w || (h - 1) * dst_stride + w > dst.len() {
+    if !block_fits(dst.len(), dst_stride, (w, h)) {
         return None;
     }
-    let last = (y + h).checked_mul(stride)?.checked_add(x + 9)?;
+    let last = y
+        .checked_add(h)?
+        .checked_mul(stride)?
+        .checked_add(x.checked_add(9)?)?;
     if last > src.len() {
         return None;
     }

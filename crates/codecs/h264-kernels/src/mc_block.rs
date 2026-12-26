@@ -77,19 +77,25 @@ impl UniWeight {
     }
 }
 
+/// Whether `h` rows of `w` samples, `stride` apart and not overlapping, fit
+/// in `len`. No stride or size is trusted: one so large that the sum could
+/// overflow does not fit. Every prediction of a block asks this, so the
+/// bounds take the place of checked arithmetic: with each factor in half
+/// the bits of a `usize`, the product and the sum fit one.
+#[inline(always)]
+pub(crate) fn block_fits(len: usize, stride: usize, (w, h): (usize, usize)) -> bool {
+    const HALF: usize = 1 << (usize::BITS / 2 - 1);
+    w <= HALF
+        && stride.wrapping_sub(w) < HALF
+        && h.wrapping_sub(1) < HALF
+        && (h - 1) * stride + w <= len
+}
+
 /// Whether a block of `size` weighted in place fits `dst`, with rows
 /// `dst_stride` apart: widths a multiple of 4 up to 16.
 pub(crate) fn scale_fits(dst: &[u8], dst_stride: usize, size: (usize, usize)) -> bool {
     let (w, h) = size;
-    w > 0
-        && w <= 16
-        && w % 4 == 0
-        && h > 0
-        && dst_stride >= w
-        && (h - 1)
-            .checked_mul(dst_stride)
-            .and_then(|start| start.checked_add(w))
-            .is_some_and(|end| end <= dst.len())
+    w > 0 && w <= 16 && w % 4 == 0 && block_fits(dst.len(), dst_stride, (w, h))
 }
 
 /// Whether a block of `size` mixed by `weight` into the one at `dst`,
@@ -263,12 +269,13 @@ macro_rules! predict_kernels {
             // one below, so the last reaches row `y + h`. A block past the
             // source or `dst` is refused, as the vector kernels refuse it,
             // and the caller predicts it from a padded copy instead.
-            if h == 0 || dst_stride < w || (h - 1) * dst_stride + w > dst.len() {
+            if !$crate::mc_block::block_fits(dst.len(), dst_stride, (w, h)) {
                 return false;
             }
-            let reach = (y + h)
-                .checked_mul(stride)
-                .and_then(|row| row.checked_add(x + w + 1));
+            let reach = y
+                .checked_add(h)
+                .and_then(|rows| rows.checked_mul(stride))
+                .and_then(|row| row.checked_add(x)?.checked_add(w + 1));
             if reach.is_none_or(|end| end > src.len()) {
                 return false;
             }
@@ -301,10 +308,10 @@ macro_rules! predict_kernels {
             size: (usize, usize),
         ) -> bool {
             let (w, h) = size;
-            if w == 0 || h == 0 || a.len() < w * h || b.len() < w * h {
+            if w == 0 || !$crate::mc_block::block_fits(dst.len(), dst_stride, size) {
                 return false;
             }
-            if dst.len() < (h - 1) * dst_stride + w {
+            if a.len() < w * h || b.len() < w * h {
                 return false;
             }
             for row in 0..h {
@@ -328,10 +335,13 @@ macro_rules! predict_kernels {
         ) -> bool {
             use $crate::mc_block::{at8, at16, weight_one};
             let (w, h) = size;
-            if !weight.fits() || w == 0 || h == 0 || a.len() < w * h || b.len() < w * h {
+            if !weight.fits()
+                || w == 0
+                || !$crate::mc_block::block_fits(dst.len(), dst_stride, size)
+            {
                 return false;
             }
-            if dst.len() < (h - 1) * dst_stride + w {
+            if a.len() < w * h || b.len() < w * h {
                 return false;
             }
             for row in 0..h {

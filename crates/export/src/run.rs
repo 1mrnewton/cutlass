@@ -4478,7 +4478,10 @@ mod tests {
         let before = draft.clone();
         let samples = file_audio_samples(&draft, &root);
         assert_eq!(samples.len(), 8, "two frames of 4 kHz audio");
-        for sample in &samples {
+        // The file is silent before its first frame, so the first two
+        // samples are the resampler's way up to the tone.
+        assert!(samples[0] > 0.2 && samples[1] > 0.4, "{samples:?}");
+        for sample in &samples[2..] {
             assert!((sample - 0.5).abs() < 0.01, "{samples:?}");
         }
         assert_eq!(draft, before);

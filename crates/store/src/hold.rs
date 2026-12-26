@@ -24,7 +24,7 @@
 #[cfg(not(windows))]
 use std::fs::TryLockError;
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -185,21 +185,14 @@ pub fn held_address(path: &Path) -> Option<(String, String)> {
     Some((address, token))
 }
 
-/// Take `.locked` in `path`. A folder that is already held is refused.
-pub fn hold(path: &Path) -> Result<Hold, StoreError> {
-    let root = path.canonicalize().map_err(|error| StoreError::Io {
-        path: path.to_path_buf(),
-        message: error.to_string(),
-    })?;
-    if !root.is_dir() {
-        return Err(StoreError::Io {
-            path: root,
-            message: "the project path is not a folder".to_owned(),
-        });
-    }
-    let lock_path = root.join(LOCK_FILE);
+/// Open the lock file at `path`, or make it; `None` when a link is there.
+/// The file is either made new or opened without being made, so a link that
+/// points at nothing makes no file where it points. A file with a second name
+/// may be the user's own elsewhere, so this name is taken away from it, not
+/// written; only a plain file is opened, as reading a pipe would never end.
+fn open_lock(path: &Path) -> std::io::Result<Option<File>> {
     let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
+    options.read(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -217,8 +210,70 @@ pub fn hold(path: &Path) -> Result<Hold, StoreError> {
         const FILE_SHARE_DELETE: u32 = 4;
         options.share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE);
     }
-    let mut file = match options.open(&lock_path) {
-        Ok(file) => file,
+    // Another process may make or remove the file between the two looks.
+    let mut tries = 0;
+    loop {
+        let here = path.symlink_metadata();
+        if here.as_ref().is_ok_and(std::fs::Metadata::is_symlink) {
+            return Ok(None);
+        }
+        if here.as_ref().is_ok_and(|here| !here.is_file()) {
+            return Err(std::io::Error::other("it is not a file"));
+        }
+        let opened = options.create_new(here.is_err()).open(path);
+        match opened {
+            #[cfg(unix)]
+            Ok(file) if here.is_ok() && has_other_names(path) && tries < 8 => {
+                // While another process holds it, the file stays, and
+                // [`hold`] says who that is.
+                if matches!(file.try_lock(), Err(TryLockError::WouldBlock)) {
+                    return Ok(Some(file));
+                }
+                if has_other_names(path) {
+                    std::fs::remove_file(path)?;
+                }
+                tries += 1;
+            }
+            Err(error)
+                if matches!(error.kind(), ErrorKind::AlreadyExists | ErrorKind::NotFound)
+                    && tries < 8 =>
+            {
+                tries += 1;
+            }
+            Err(error) => return Err(error),
+            // A link put there since the look, by someone at work in the folder.
+            Ok(file) => return Ok((!path.symlink_metadata()?.is_symlink()).then_some(file)),
+        }
+    }
+}
+
+/// Whether the file at `path` is also somewhere else, under another name.
+#[cfg(unix)]
+fn has_other_names(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    path.symlink_metadata().is_ok_and(|file| file.nlink() > 1)
+}
+
+/// Take `.locked` in `path`. A folder that is already held is refused.
+pub fn hold(path: &Path) -> Result<Hold, StoreError> {
+    let root = path.canonicalize().map_err(|error| StoreError::Io {
+        path: path.to_path_buf(),
+        message: error.to_string(),
+    })?;
+    if !root.is_dir() {
+        return Err(StoreError::Io {
+            path: root,
+            message: "the project path is not a folder".to_owned(),
+        });
+    }
+    let lock_path = root.join(LOCK_FILE);
+    let mut file = match open_lock(&lock_path) {
+        Ok(Some(file)) => file,
+        Ok(None) => {
+            return Err(StoreError::PathEscapes {
+                name: LOCK_FILE.to_owned(),
+            });
+        }
         #[cfg(windows)]
         Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {
             // Shared for reading, the file still says who holds it.
@@ -463,6 +518,7 @@ mod tests {
         assert!(next.unclean());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_lock_file_that_leaves_the_folder_is_refused() {
         let temp = Temp::new();
@@ -476,6 +532,39 @@ mod tests {
         let error = hold(&root).unwrap_err();
         assert!(matches!(error, StoreError::PathEscapes { .. }));
         assert_eq!(fs::read(&external).unwrap(), b"keep");
+        // A link at nothing yet makes no file where it points.
+        fs::remove_file(root.join(".locked")).unwrap();
+        let absent = outside.join("absent");
+        std::os::unix::fs::symlink(&absent, root.join(".locked")).unwrap();
+        let error = hold(&root).unwrap_err();
+        assert!(matches!(error, StoreError::PathEscapes { .. }));
+        assert!(!absent.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_that_is_a_second_name_of_a_file_elsewhere_leaves_it_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = Temp::new();
+        let root = temp.path().join("project");
+        fs::create_dir(&root).unwrap();
+        let mine = temp.path().join("mine");
+        fs::write(&mine, b"keep").unwrap();
+        fs::set_permissions(&mine, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::hard_link(&mine, root.join(".locked")).unwrap();
+        let held = hold(&root).unwrap();
+        assert_eq!(fs::read(&mine).unwrap(), b"keep");
+        let mode = fs::metadata(&mine).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644);
+        // A name given to it while it is held, as a backup may, frees nothing.
+        fs::hard_link(root.join(".locked"), temp.path().join("backup")).unwrap();
+        assert!(matches!(hold(&root), Err(StoreError::Held { .. })));
+        drop(held);
+        drop(hold(&root).unwrap());
+        // Not a file at all.
+        fs::remove_file(root.join(".locked")).unwrap();
+        fs::create_dir(root.join(".locked")).unwrap();
+        assert!(matches!(hold(&root), Err(StoreError::Io { .. })));
     }
 
     #[test]

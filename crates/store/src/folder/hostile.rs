@@ -195,3 +195,52 @@ fn a_project_file_with_no_size_is_cut_off_at_the_bound() {
         "{error}"
     );
 }
+
+/// A project from someone else that is one draft file, so opening it writes
+/// its timeline: a link is planted at every temporary name that write and
+/// the saves after it use.
+#[cfg(unix)]
+#[test]
+fn opening_and_saving_writes_through_no_planted_link() {
+    let temp = Temp::new();
+    let root = temp.path.join("project");
+    let startup = temp.path.join("startup");
+    fs::create_dir_all(root.join("Timelines/D")).unwrap();
+    fs::create_dir_all(root.join("common_attachment")).unwrap();
+    fs::write(&startup, b"mine").unwrap();
+    fs::write(
+        root.join("draft_info.json"),
+        write_draft(&Draft::empty("D")).unwrap(),
+    )
+    .unwrap();
+    let planted = [
+        "Timelines/D/.draft_info.json.saving",
+        "Timelines/D/.cutlass_history.json.saving",
+        ".draft_info.json.saving",
+        ".draft_info.json.bak.saving",
+        ".project.json.saving",
+        ".project.json.bak.saving",
+        ".timeline_layout.json.saving",
+        ".draft_meta_info.json.saving",
+        "common_attachment/.attachment_id_mapping.json.saving",
+    ];
+    let plant = || {
+        for name in planted {
+            let link = root.join(name);
+            let _ = fs::remove_file(&link);
+            std::os::unix::fs::symlink(&startup, &link).unwrap();
+        }
+    };
+    plant();
+    let opened = open(&root).unwrap();
+    assert_eq!(fs::read(&startup).unwrap(), b"mine", "opening");
+    plant();
+    opened
+        .folder
+        .save_with_history(&root, Some(&Value::Null))
+        .unwrap();
+    assert_eq!(fs::read(&startup).unwrap(), b"mine", "saving");
+    for name in planted {
+        assert!(!root.join(name).is_symlink(), "{name} was not used");
+    }
+}

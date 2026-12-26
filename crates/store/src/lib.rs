@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 mod atomic;
+mod author_paths;
 mod backup;
 mod bundle;
 mod enhance;
@@ -20,6 +21,7 @@ mod history;
 mod hold;
 mod json;
 mod matte;
+mod names;
 mod projects;
 mod proxies;
 mod reframe;
@@ -29,6 +31,7 @@ mod repair;
 mod sound;
 mod stable;
 mod templates;
+mod unplayed;
 mod upgrade;
 
 use std::fmt;
@@ -63,7 +66,8 @@ pub use stable::{StableKey, load_camera_path, save_camera_path};
 pub use templates::{
     ListedTemplate, TEMPLATE_FILE, TEMPLATE_FORMAT_VERSION, TEMPLATE_PREVIEW_DIR, TemplateInfo,
     TemplateInside, TemplateSave, TemplateSummary, delete_template, list_templates,
-    listed_template, save_as_template, save_as_template_with, template_inside, use_template,
+    listed_template, plays_only_own_files, save_as_template, save_as_template_with,
+    template_inside, use_template,
 };
 pub use upgrade::{BUILD, Protocol, upgrade};
 

@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 
+use crate::bounded::Bounded;
 use crate::{DownloadError, Downloader, Job, JobId, Priority, Progress, Transport, hash_file};
 
 /// How many times one piece is tried before the transfer fails.
@@ -214,7 +215,9 @@ impl<T: Transport> Fetcher<T> {
         };
         let piece = self.piece;
         thread::spawn(move || {
-            let outcome = fetch(&*transport, &job, &shared, connections, piece);
+            let transport = Bounded::new(transport, job.bytes);
+            drop_longer(&job);
+            let outcome = fetch(&transport, &job, &shared, connections, piece);
             match outcome {
                 Ok(true) => shared.set(State::Finished),
                 Ok(false) => {}
@@ -227,6 +230,19 @@ impl<T: Transport> Fetcher<T> {
         self.transfers
             .get_mut(&id)
             .ok_or(DownloadError::UnknownJob { id })
+    }
+}
+
+/// Remove a partial longer than its file: an older build made it as long as
+/// a server said, and its pieces could never finish.
+fn drop_longer(job: &Job) {
+    let longer = job
+        .bytes
+        .zip(fs::metadata(&job.destination).ok())
+        .is_some_and(|(bytes, partial)| partial.len() > bytes);
+    if longer {
+        let _ = fs::remove_file(piece_map_path(&job.destination));
+        let _ = fs::remove_file(&job.destination);
     }
 }
 

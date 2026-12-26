@@ -370,7 +370,7 @@ fn write_sound(
     let path = sound_file(root, ask.clean.kind(), &ask.key(), &ask.range)
         .map_err(|error| failed(&error))?;
     let part = path.with_extension("wav.part");
-    let written = std::fs::File::create(&part)
+    let written = cutlass_files::create_fresh(&part)
         .map(std::io::BufWriter::new)
         .and_then(|mut file| {
             write_float_wav(&mut file, layout.rate, layout.channels, samples)?;

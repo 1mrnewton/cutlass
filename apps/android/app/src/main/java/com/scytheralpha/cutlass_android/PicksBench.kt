@@ -24,7 +24,9 @@ import uniffi.cutlass_ffi_bindings.setPicksOnCpu
 
 /**
  * Remove BG, AI remove and Tracking tried on the phone without a hand on
- * it, in any build, as the iPhone's `PicksBench.swift`.
+ * it, as the iPhone's `PicksBench.swift`. Only a build with the bench mode
+ * on (debug and benchmark) hears it: the launcher activity is open to every
+ * app on the phone, so the released app must not take steps from an intent.
  *
  * Launched with the extra `cutlassPicks <steps>`, the app opens (or makes)
  * the project "AI test picks", brings in `picks/picks-clip.mp4` from the
@@ -48,9 +50,19 @@ object PicksBench {
     /** `cutlassPicksPhotoAt x,y`: where `photo` taps, as shares of the canvas; its middle when not given. */
     private var photoAt: Pair<Float, Float>? = null
 
+    /**
+     * The steps an intent's `cutlassPicks` extra names; none where the
+     * bench mode is off, whatever the intent says.
+     */
+    internal fun asked(extra: String?, allowed: Boolean = BuildConfig.BENCH): List<String>? {
+        if (!allowed) return null
+        return extra?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
+    }
+
     fun read(context: Context, intent: Intent?) {
-        steps = intent?.getStringExtra("cutlassPicks")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: return
-        photoAt = intent?.getStringExtra("cutlassPicksPhotoAt")?.split(',')?.mapNotNull { it.trim().toFloatOrNull() }
+        if (!BuildConfig.BENCH || intent == null) return
+        steps = asked(intent.getStringExtra("cutlassPicks")) ?: return
+        photoAt = intent.getStringExtra("cutlassPicksPhotoAt")?.split(',')?.mapNotNull { it.trim().toFloatOrNull() }
             ?.takeIf { it.size == 2 }?.let { it[0] to it[1] }
         media = context.getExternalFilesDir("picks")
         say("asked: $steps media=$media")

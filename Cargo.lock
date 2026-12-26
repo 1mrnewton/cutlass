@@ -582,6 +582,7 @@ dependencies = [
  "cutlass-engine",
  "cutlass-eval",
  "cutlass-export",
+ "cutlass-files",
  "cutlass-flac",
  "cutlass-flac-container",
  "cutlass-font",
@@ -695,6 +696,7 @@ version = "0.10.0"
 dependencies = [
  "cutlass-agent",
  "cutlass-download",
+ "cutlass-files",
  "cutlass-settings",
  "serde_json",
 ]
@@ -710,6 +712,7 @@ dependencies = [
  "cutlass-encode",
  "cutlass-engine",
  "cutlass-eval",
+ "cutlass-files",
  "cutlass-logger",
  "cutlass-model",
  "cutlass-pcm",
@@ -862,6 +865,7 @@ version = "0.10.0"
 dependencies = [
  "cutlass-captions",
  "cutlass-effects",
+ "cutlass-files",
  "cutlass-fonts",
  "cutlass-logger",
  "cutlass-model",
@@ -966,6 +970,7 @@ dependencies = [
  "cutlass-encode",
  "cutlass-engine",
  "cutlass-eval",
+ "cutlass-files",
  "cutlass-flac",
  "cutlass-flac-container",
  "cutlass-gif",
@@ -1023,6 +1028,7 @@ dependencies = [
  "cutlass-engine",
  "cutlass-eval",
  "cutlass-export",
+ "cutlass-files",
  "cutlass-flac",
  "cutlass-flac-container",
  "cutlass-fonts",
@@ -1081,6 +1087,10 @@ dependencies = [
  "cutlass-theme",
  "uniffi",
 ]
+
+[[package]]
+name = "cutlass-files"
+version = "0.10.0"
 
 [[package]]
 name = "cutlass-flac"
@@ -1212,6 +1222,7 @@ dependencies = [
 name = "cutlass-logger"
 version = "0.10.0"
 dependencies = [
+ "cutlass-files",
  "log",
 ]
 
@@ -1554,6 +1565,7 @@ dependencies = [
 name = "cutlass-settings"
 version = "0.10.0"
 dependencies = [
+ "cutlass-files",
  "serde",
  "serde_json",
 ]
@@ -1582,6 +1594,7 @@ dependencies = [
  "cutlass-container",
  "cutlass-decode",
  "cutlass-encode",
+ "cutlass-files",
  "cutlass-gif",
  "cutlass-lottie",
  "cutlass-model",
@@ -1613,6 +1626,7 @@ dependencies = [
 name = "cutlass-store"
 version = "0.10.0"
 dependencies = [
+ "cutlass-files",
  "cutlass-model",
  "cutlass-motion",
  "serde",
@@ -1676,6 +1690,7 @@ dependencies = [
  "cutlass-engine",
  "cutlass-eval",
  "cutlass-export",
+ "cutlass-files",
  "cutlass-h264",
  "cutlass-isobmff",
  "cutlass-jpeg",

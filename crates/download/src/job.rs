@@ -27,12 +27,15 @@ pub enum Priority {
 /// What `storage` asks this crate to fetch.
 ///
 /// `checksum` is absent for a preview until the host provides one.
+/// `bytes` is how long the file is, when the caller knows: a server that
+/// says or sends otherwise is refused before its bytes fill the disk.
 /// The partial stays at `destination` until `storage` publishes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Job {
     pub url: String,
     pub destination: PathBuf,
     pub checksum: Option<Checksum>,
+    pub bytes: Option<u64>,
     pub priority: Priority,
 }
 
@@ -49,6 +52,7 @@ mod tests {
             url: "https://example.test/poster.mp4".to_owned(),
             destination: PathBuf::from("incoming/poster"),
             checksum: None,
+            bytes: None,
             priority: Priority::Visible,
         };
         assert!(preview.checksum.is_none());
@@ -57,6 +61,7 @@ mod tests {
             url: preview.url.clone(),
             destination: preview.destination.clone(),
             checksum: Some(Checksum::of(b"package")),
+            bytes: Some(7),
             priority: Priority::Background,
         };
         assert_ne!(package.checksum, preview.checksum);

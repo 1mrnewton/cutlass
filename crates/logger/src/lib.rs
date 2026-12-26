@@ -257,7 +257,7 @@ pub fn export(directory: &Path, destination: &Path) -> std::io::Result<()> {
     let mut partial = name.to_os_string();
     partial.push(".partial");
     let partial = destination.with_file_name(partial);
-    let written = File::create(&partial)
+    let written = cutlass_files::create_fresh(&partial)
         .and_then(|mut file| file.write_all(&bytes).and_then(|()| file.sync_all()))
         .and_then(|()| fs::rename(&partial, destination));
     if written.is_err() {
@@ -1033,7 +1033,12 @@ mod tests {
         let out = env.temp.path.join("export").join("all.log");
         assert!(export(&env.temp.path, &out).is_err());
         fs::create_dir_all(out.parent().unwrap()).unwrap();
+        let mine = env.temp.path.join("mine");
+        fs::write(&mine, "mine").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&mine, out.with_file_name("all.log.partial")).unwrap();
         export(&env.temp.path, &out).unwrap();
+        assert_eq!(fs::read_to_string(&mine).unwrap(), "mine");
         let text = fs::read_to_string(&out).unwrap();
         assert!(text.starts_with("older\n"));
         assert!(text.ends_with(&fs::read_to_string(&path).unwrap()));

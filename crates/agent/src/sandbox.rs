@@ -161,16 +161,40 @@ impl ProcessExecutor {
 
 impl SandboxExecutor for ProcessExecutor {
     fn execute(&mut self, source: &str, input_json: &str) -> Result<String, SandboxError> {
-        let scratch = std::env::temp_dir().join(format!(
-            "cutlass-sandbox-{}-{}",
-            std::process::id(),
-            next_call()
-        ));
-        std::fs::create_dir_all(&scratch).map_err(|error| failed(error.to_string()))?;
+        let scratch =
+            scratch_folder(&std::env::temp_dir()).map_err(|error| failed(error.to_string()))?;
         let result = self.run_in(&scratch, source, input_json);
         let _ = std::fs::remove_dir_all(&scratch);
         result
     }
+}
+
+/// A new folder in `temp` for one call, open to this user only. Another user
+/// can guess its name and be there first in a shared temp folder, and what
+/// is already there is never used.
+fn scratch_folder(temp: &std::path::Path) -> std::io::Result<PathBuf> {
+    #[cfg(unix)]
+    let builder = {
+        let mut builder = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder
+    };
+    #[cfg(not(unix))]
+    let builder = std::fs::DirBuilder::new();
+    let mut last = std::io::ErrorKind::AlreadyExists.into();
+    for _ in 0..64 {
+        let path = temp.join(format!(
+            "cutlass-sandbox-{}-{}",
+            std::process::id(),
+            next_call()
+        ));
+        match builder.create(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => last = error,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(last)
 }
 
 fn failed(message: String) -> SandboxError {
@@ -594,10 +618,38 @@ impl Scan<'_> {
 mod tests {
     use cutlass_settings::Settings;
 
+    #[cfg(unix)]
+    use super::scratch_folder;
     use super::{
         LocalSandbox, OnlineSandbox, Sandbox, SandboxError, SandboxExecutor, SandboxPolicy,
         SandboxRoute, route_for,
     };
+
+    #[cfg(unix)]
+    #[test]
+    fn a_scripts_folder_is_new_and_open_to_this_user_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp =
+            std::env::temp_dir().join(format!("cutlass-scratch-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        std::fs::create_dir_all(&temp).unwrap();
+        let first = scratch_folder(&temp).unwrap();
+        let mode = std::fs::metadata(&first).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0);
+        // Someone else is already at the next names.
+        let name = first.file_name().unwrap().to_str().unwrap();
+        let (stem, number) = name.rsplit_once('-').unwrap();
+        let number: u64 = number.parse().unwrap();
+        for next in number + 1..number + 9 {
+            std::fs::create_dir(temp.join(format!("{stem}-{next}"))).unwrap();
+        }
+        let second = scratch_folder(&temp).unwrap();
+        let taken = second.file_name().unwrap().to_str().unwrap();
+        let taken: u64 = taken.rsplit_once('-').unwrap().1.parse().unwrap();
+        assert!(taken > number + 8);
+        std::fs::remove_dir_all(&temp).unwrap();
+    }
 
     struct Counting {
         calls: u32,

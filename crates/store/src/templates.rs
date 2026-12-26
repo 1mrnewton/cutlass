@@ -10,7 +10,7 @@
 //! template itself is never changed.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cutlass_model::{
@@ -23,7 +23,7 @@ use serde_json::{Map, Value};
 
 use crate::folder::read_existing;
 use crate::json::parse_struct;
-use crate::projects::{claim_folder, copy_tree, unix_millis};
+use crate::projects::{claim_folder, copy_tree, folder_stem, numbered, unix_millis};
 use crate::{Folder, StoreError};
 
 /// The file that makes a project folder a template.
@@ -173,7 +173,15 @@ pub fn save_as_template(
 /// A project with no slots is refused: there would be nothing to fill. A
 /// linked file outside the project, at any depth of compound clips, is
 /// copied into the template's `Resources`, so the template carries every
-/// file it plays. On any failure nothing is left under `root`.
+/// file it plays: a clip's file for playing backward and a background
+/// picture as much as a video or a sound. So every file a saved template
+/// names is one [`plays_only_own_files`] lets it play. It carries no media
+/// it does not play: a file that was
+/// imported and never placed, taken off the timeline, or deleted from the
+/// library is left out with its material and its library row, and nothing
+/// says where on the author's disk a file or the cover came from, as a
+/// template is made to be handed to other people. On any failure nothing
+/// is left under `root`.
 pub fn save_as_template_with(
     project: &Path,
     root: &Path,
@@ -193,13 +201,23 @@ pub fn save_as_template_with(
     let made = (|| {
         copy_tree(project, &target)?;
         let mut copied = Folder::read(&target)?;
-        carry_linked_media(&mut copied, &target)?;
+        // First, so a linked file no clip plays is never copied in.
+        let unplayed = crate::unplayed::leave_out_unplayed(&mut copied, &target)?;
+        let carried = carry_linked_media(&mut copied, &target)?;
+        crate::author_paths::forget_author_paths(&mut copied, &carried);
+        // What is saved here is what using, drawing and sharing it ask for.
+        if !plays_only_own_files(&copied.draft) {
+            return Err(outside(&target));
+        }
         if let Some(sound) = save.sound {
             set_slot_sound(&mut copied.draft, sound);
         }
         name.clone_into(&mut copied.draft.name);
         copied.draft.update_time = unix_millis();
         copied.save(&target)?;
+        for file in unplayed {
+            fs::remove_file(&file).map_err(|error| io(&file, &error))?;
+        }
         write_info(
             &target,
             &TemplateInfo {
@@ -253,8 +271,10 @@ pub fn list_templates(root: &Path) -> Vec<ListedTemplate> {
     let Ok(entries) = fs::read_dir(root) else {
         return Vec::new();
     };
+    // A name that starts with a dot is a copy being unpacked or packed.
     let mut templates: Vec<ListedTemplate> = entries
         .flatten()
+        .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
         .filter_map(|entry| listed_template(&entry.path()))
         .collect();
     templates.sort_by(|left, right| {
@@ -286,23 +306,38 @@ pub struct TemplateInside {
 pub fn template_inside(template: &Path, project: &Path) -> Result<TemplateInside, StoreError> {
     let info = read_info(template)?;
     let mut draft = Folder::read(template)?.draft;
+    if !plays_only_own_files(&draft) {
+        return Err(outside(template));
+    }
+    // Where a freeze or a cover came from is a file outside the template too.
+    crate::author_paths::forget_in_draft(&mut draft, &[], 0);
     let resources = project.join(crate::folder::RESOURCES_DIR);
     let mut copied: Vec<PathBuf> = Vec::new();
     let carried = (|| {
         let mut carried: Vec<(String, String)> = Vec::new();
-        for path in media_paths(&mut draft) {
-            if path.is_empty() || Path::new(path.as_str()).is_absolute() {
+        for Named { path, needed } in media_paths(&mut draft) {
+            if path.is_empty() {
                 continue;
             }
             if let Some((_, stored)) = carried.iter().find(|(from, _)| from == path) {
                 path.clone_from(stored);
                 continue;
             }
-            let source = template.join(path.as_str());
-            let Some(file_name) = source.file_name().filter(|_| source.is_file()) else {
+            // The template's draft came from someone else: a file it names
+            // is taken only from the template's own folder.
+            let source = match own_file(template, path.as_str()) {
+                // A background picture that is not there draws nothing.
+                Err(StoreError::MissingMedia { .. }) if !needed => {
+                    path.clear();
+                    continue;
+                }
+                found => found?,
+            };
+            let Some(file_name) = source.file_name() else {
                 return Err(StoreError::MissingMedia { path: source });
             };
-            fs::create_dir_all(&resources).map_err(|error| io(&resources, &error))?;
+            cutlass_files::folder_inside(project, crate::folder::RESOURCES_DIR)
+                .map_err(|error| io(&resources, &error))?;
             let copy = free_file(&resources, &file_name.to_string_lossy());
             fs::copy(&source, &copy).map_err(|error| io(&copy, &error))?;
             let stored = copy.file_name().map_or_else(String::new, |name| {
@@ -393,16 +428,111 @@ fn set_slot_sound(draft: &mut Draft, sound: bool) {
     }
 }
 
-/// Every video and sound file path `draft` plays, at any depth of
-/// compound clips.
-fn media_paths(draft: &mut Draft) -> Vec<&mut String> {
-    let materials = &mut draft.materials;
-    let mut paths: Vec<&mut String> = materials
+/// Whether `stored` is a path of plain parts: not absolute, with no `..`,
+/// drive or server name, so joined to a folder it stays under it.
+fn plain_relative(stored: &str) -> bool {
+    !stored.contains('\0')
+        && Path::new(stored)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
+}
+
+fn outside(template: &Path) -> StoreError {
+    StoreError::Io {
+        path: template.to_path_buf(),
+        message: "the template names a file outside its own folder".to_owned(),
+    }
+}
+
+/// The file a template's draft names as `stored`, inside the template's
+/// folder. A template is someone else's file, so a path that is absolute,
+/// climbs out with `..` or leaves through a link is refused: nothing of
+/// the user's own is ever read for a template. A file that is not there
+/// is missing media.
+fn own_file(template: &Path, stored: &str) -> Result<PathBuf, StoreError> {
+    if !plain_relative(stored) {
+        return Err(outside(template));
+    }
+    let source = template.join(stored);
+    if !source.is_file() {
+        return Err(StoreError::MissingMedia { path: source });
+    }
+    let root = template
+        .canonicalize()
+        .map_err(|error| io(template, &error))?;
+    let real = source.canonicalize().map_err(|error| io(&source, &error))?;
+    if real.starts_with(&root) {
+        Ok(source)
+    } else {
+        Err(outside(template))
+    }
+}
+
+/// Refuse the template at `template` if its draft names a file to play
+/// outside its own folder; see [`plays_only_own_files`].
+pub(crate) fn names_only_own_files(template: &Path) -> Result<(), StoreError> {
+    if plays_only_own_files(&Folder::read(template)?.draft) {
+        Ok(())
+    } else {
+        Err(outside(template))
+    }
+}
+
+/// Whether every file `draft` plays, at any depth of compound clips, is
+/// named by a path that stays in the draft's own folder: its videos and
+/// sounds, a clip's file for playing backward, and a background picture.
+///
+/// A template is someone else's file, and drawing its card opens what it
+/// plays, so this is asked before any of it is opened: on Windows only to
+/// open `\\server\share\a.mp4` signs the user in to that server. A path that
+/// is absolute on any system is refused on all of them. A file that is
+/// merely missing is not looked for here.
+#[must_use]
+pub fn plays_only_own_files(draft: &Draft) -> bool {
+    let own = |path: &String| !crate::author_paths::on_a_disk(path) && plain_relative(path);
+    let materials = &draft.materials;
+    materials
         .videos
-        .iter_mut()
-        .map(|video| &mut video.path)
-        .chain(materials.audios.iter_mut().map(|audio| &mut audio.path))
-        .collect();
+        .iter()
+        .all(|video| own(&video.path) && own(&video.reverse_path))
+        && materials.audios.iter().all(|audio| own(&audio.path))
+        && materials
+            .canvases
+            .iter()
+            .all(|canvas| own(&canvas.image) && own(&canvas.album_image))
+        && materials
+            .drafts
+            .iter()
+            .filter_map(|compound| compound.draft.as_deref())
+            .all(plays_only_own_files)
+}
+
+/// A file path a draft plays.
+struct Named<'a> {
+    path: &'a mut String,
+    /// Whether a clip cannot play without the file. A background picture
+    /// is not needed: one that is missing draws nothing.
+    needed: bool,
+}
+
+/// Every file path `draft` plays, at any depth of compound clips: its
+/// videos and sounds, a clip's file for playing backward, and a background
+/// picture. These are the paths [`plays_only_own_files`] looks at.
+fn media_paths(draft: &mut Draft) -> Vec<Named<'_>> {
+    let materials = &mut draft.materials;
+    let mut paths = Vec::new();
+    let mut name = |path, needed| paths.push(Named { path, needed });
+    for video in &mut materials.videos {
+        name(&mut video.path, true);
+        name(&mut video.reverse_path, true);
+    }
+    for audio in &mut materials.audios {
+        name(&mut audio.path, true);
+    }
+    for canvas in &mut materials.canvases {
+        name(&mut canvas.image, false);
+        name(&mut canvas.album_image, false);
+    }
     for compound in &mut materials.drafts {
         if let Some(inner) = compound.draft.as_deref_mut() {
             paths.extend(media_paths(inner));
@@ -435,22 +565,48 @@ fn write_info(path: &Path, info: &TemplateInfo) -> Result<(), StoreError> {
     crate::atomic::write_atomic(&file, &bytes).map_err(|error| io(&file, &error))
 }
 
-/// Copy every video or sound the draft plays from outside the folder into
-/// its `Resources`, and point the material at the copy.
-fn carry_linked_media(folder: &mut Folder, target: &Path) -> Result<(), StoreError> {
+/// Copy every file the draft plays from outside the folder into its
+/// `Resources`, and point the material at the copy. Each file's path
+/// before and now is returned.
+///
+/// A file that cannot be carried, because it is missing or its path is
+/// another system's or climbs out of the folder, is refused by its name:
+/// saved as it is, the template would be one that cannot be used. A
+/// background picture that cannot be found, here or in the folder, is
+/// forgotten instead, as it draws nothing in the project either.
+fn carry_linked_media(
+    folder: &mut Folder,
+    target: &Path,
+) -> Result<Vec<(String, String)>, StoreError> {
     let resources = target.join(crate::folder::RESOURCES_DIR);
     let mut carried: Vec<(String, String)> = Vec::new();
-    for path in media_paths(&mut folder.draft) {
+    for Named { path, needed } in media_paths(&mut folder.draft) {
+        if path.is_empty() {
+            continue;
+        }
         if let Some((_, stored)) = carried.iter().find(|(from, _)| from == path) {
             path.clone_from(stored);
             continue;
         }
         let source = PathBuf::from(path.as_str());
-        if path.is_empty() || !source.is_absolute() {
+        let found = if source.is_absolute() {
+            source.is_file()
+        } else if crate::author_paths::on_a_disk(path) || !plain_relative(path) {
+            false
+        } else if needed {
+            // A file of the folder's own, there or not as in the project.
             continue;
-        }
-        if !source.is_file() {
-            return Err(StoreError::MissingMedia { path: source });
+        } else if target.join(&source).is_file() {
+            continue;
+        } else {
+            false
+        };
+        if !found {
+            if needed {
+                return Err(StoreError::MissingMedia { path: source });
+            }
+            path.clear();
+            continue;
         }
         let Some(file_name) = source.file_name() else {
             return Err(StoreError::MissingMedia { path: source });
@@ -471,36 +627,25 @@ fn carry_linked_media(folder: &mut Folder, target: &Path) -> Result<(), StoreErr
         carried.push((path.clone(), stored.clone()));
         *path = stored;
     }
-    Ok(())
+    Ok(carried)
 }
 
 /// Make the first free folder under `root` for `name`: the name made safe
 /// for a folder, then "… 2", "… 3", …. It is empty and the caller's own.
 pub(crate) fn new_folder(root: &Path, name: &str) -> Result<PathBuf, StoreError> {
-    let stem: String = name
-        .chars()
-        .map(|c| {
-            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() {
-                '-'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let stem = stem.trim().trim_start_matches('.').trim();
-    let stem = if stem.is_empty() { "Template" } else { stem };
-    claim_folder(root, |index| {
-        if index == 1 {
-            stem.to_owned()
-        } else {
-            format!("{stem} {index}")
-        }
-    })
-    .map(|(_, path)| path)
+    let name = crate::names::made_portable(name.trim().trim_start_matches('.').trim());
+    let stem = folder_stem(&name, "Template");
+    claim_folder(root, |index| numbered(&stem, index)).map(|(_, path)| path)
 }
 
+/// The first free place in `folder` for a file called `name`, the name made
+/// one that every system takes, as a template is passed between them.
 fn free_file(folder: &Path, name: &str) -> PathBuf {
-    let path = Path::new(name);
+    let mut name = crate::names::made_portable(name);
+    if name.is_empty() {
+        "media".clone_into(&mut name);
+    }
+    let path = Path::new(&name);
     let stem = path.file_stem().map_or_else(
         || "media".to_owned(),
         |stem| stem.to_string_lossy().into_owned(),
@@ -509,9 +654,9 @@ fn free_file(folder: &Path, name: &str) -> PathBuf {
         .extension()
         .map(|extension| format!(".{}", extension.to_string_lossy()))
         .unwrap_or_default();
-    let mut candidate = folder.join(name);
+    let mut candidate = folder.join(&name);
     let mut index = 2;
-    while candidate.exists() {
+    while cutlass_files::is_taken(&candidate) {
         candidate = folder.join(format!("{stem} {index}{extension}"));
         index += 1;
     }
@@ -538,7 +683,8 @@ mod tests {
 
     use super::{
         TEMPLATE_FILE, TemplateSave, delete_template, list_templates, listed_template,
-        save_as_template, save_as_template_with, template_inside, use_template,
+        plays_only_own_files, save_as_template, save_as_template_with, template_inside,
+        use_template,
     };
     use crate::{Folder, StoreError};
 
@@ -598,6 +744,28 @@ mod tests {
         path
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_templates_media_is_not_copied_through_a_link_in_the_project() {
+        use std::os::unix::fs::symlink;
+        let temp = Temp::new();
+        let saved = project(&temp.path, true, None);
+        let template =
+            save_as_template(&saved, &temp.path.join("templates"), "Trip", "Travel").unwrap();
+        let (target, home) = (temp.path.join("target"), temp.path.join("home"));
+        fs::create_dir_all(target.join("Resources")).unwrap();
+        fs::create_dir(&home).unwrap();
+        // A link at nothing yet, at the name the copy would take.
+        symlink(home.join("startup"), target.join("Resources/beach.mp4")).unwrap();
+        template_inside(&template, &target).unwrap();
+        assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
+        // The whole folder a link out of the project.
+        fs::remove_dir_all(target.join("Resources")).unwrap();
+        symlink(&home, target.join("Resources")).unwrap();
+        assert!(template_inside(&template, &target).is_err());
+        assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
+    }
+
     #[test]
     fn a_project_saves_as_a_template_with_its_media_and_lists() {
         let temp = Temp::new();
@@ -619,6 +787,676 @@ mod tests {
         // The project itself is left as it was.
         assert_eq!(Folder::read(&project).unwrap().draft.name, "Trip");
         assert!(!project.join(TEMPLATE_FILE).exists());
+    }
+
+    /// Every file under `folder`, as its path from it and its bytes.
+    fn files_under(folder: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut files = Vec::new();
+        let mut folders = vec![folder.to_path_buf()];
+        while let Some(next) = folders.pop() {
+            for entry in fs::read_dir(&next).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    let name = path.strip_prefix(folder).unwrap().display().to_string();
+                    files.push((name, fs::read(&path).unwrap()));
+                }
+            }
+        }
+        files.sort();
+        files
+    }
+
+    fn holds(files: &[(String, Vec<u8>)], needle: &str) -> bool {
+        let needle = needle.as_bytes();
+        files.iter().any(|(name, bytes)| {
+            name.contains(std::str::from_utf8(needle).unwrap())
+                || bytes.windows(needle.len()).any(|part| part == needle)
+        })
+    }
+
+    /// The project of [`project`] with media it does not play: a file
+    /// whose library card was deleted, a file imported and never placed,
+    /// a sound no clip uses, and a second material for the file it plays.
+    fn project_with_unplayed(root: &Path) -> PathBuf {
+        use cutlass_model::{BinPath, MaterialAudio, VirtualStore};
+
+        let path = project(root, true, None);
+        let resources = path.join("Resources");
+        fs::write(resources.join("private-deleted.mp4"), b"DELETED-BYTES").unwrap();
+        fs::write(resources.join("never-placed.mp4"), b"NEVER-BYTES").unwrap();
+        fs::write(resources.join("unused-sound.m4a"), b"SOUND-BYTES").unwrap();
+        let mut folder = Folder::read(&path).unwrap();
+        for (id, file) in [
+            ("gone", "Resources/private-deleted.mp4"),
+            ("never", "Resources/never-placed.mp4"),
+            ("twin", "Resources/beach.mp4"),
+        ] {
+            let mut video = MaterialVideo::new(id);
+            video.kind = MetaType::Video.as_str().to_owned();
+            video.path = file.to_owned();
+            folder.draft.materials.videos.push(video);
+        }
+        let sound = MaterialAudio {
+            id: "hum".into(),
+            path: "Resources/unused-sound.m4a".to_owned(),
+            ..MaterialAudio::default()
+        };
+        folder.draft.materials.audios.push(sound);
+        // As deleting a card from the library leaves it: a hidden row.
+        let mut store = VirtualStore::default();
+        store.paths.push(BinPath {
+            id: "gone".to_owned(),
+            path: "Resources/private-deleted.mp4".to_owned(),
+            is_hidden: true,
+            ..BinPath::default()
+        });
+        store.paths.push(BinPath {
+            id: "v".to_owned(),
+            path: "Resources/beach.mp4".to_owned(),
+            ..BinPath::default()
+        });
+        folder.virtual_store = Some(store);
+        folder.save(&path).unwrap();
+        path
+    }
+
+    /// A project with a linked clip and everything else that remembers
+    /// where a file came from: a cover picked from disk, at two depths, a
+    /// freeze, hidden library cards and hand-picked proxies.
+    fn project_with_paths(root: &Path) -> PathBuf {
+        use cutlass_model::{BinPath, COVER_FILE, Cover, FreezeInfo, MaterialDraft, VirtualStore};
+
+        let private = root.join("Family-private");
+        fs::create_dir_all(&private).unwrap();
+        let linked = private.join("dive.mp4");
+        fs::write(&linked, b"linked").unwrap();
+        let stored = linked.to_string_lossy().into_owned();
+        let picked = private.join("kids-2026.jpg").display().to_string();
+        let path = project(root, true, Some(&linked));
+        fs::write(path.join(COVER_FILE), b"cover").unwrap();
+        let mut folder = Folder::read(&path).unwrap();
+        folder.draft.cover = Some(Cover::Image {
+            path: picked.clone(),
+        });
+        folder.draft.materials.videos[0].freeze = Some(FreezeInfo {
+            source_material_id: "w".to_owned(),
+            source_material_path: stored.clone(),
+            reverse_material_path: "C:\\Family-private\\back.mp4".to_owned(),
+            ..FreezeInfo::default()
+        });
+        let mut inner = Draft::empty("inner");
+        inner.cover = Some(Cover::Image { path: picked });
+        folder.draft.materials.drafts.push(MaterialDraft {
+            id: "group".into(),
+            draft: Some(Box::new(inner)),
+            ..MaterialDraft::default()
+        });
+        folder.draft.tracks[0].segments.push(Segment::new(
+            "g",
+            "group",
+            TimeRange::new(4_000_000, 1_000_000),
+        ));
+        let mut store = VirtualStore::default();
+        store.paths.push(BinPath {
+            id: "w".to_owned(),
+            path: stored.clone(),
+            is_hidden: true,
+            ..BinPath::default()
+        });
+        folder.virtual_store = Some(store);
+        let mut proxies = folder.proxies();
+        proxies.side = Some(720);
+        proxies.files.insert(stored, true);
+        proxies
+            .files
+            .insert("Resources/beach.mp4".to_owned(), false);
+        proxies
+            .files
+            .insert("/Volumes/Family-private/old.mp4".to_owned(), true);
+        folder.set_proxies(&proxies);
+        folder.save(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_template_says_nothing_of_where_its_authors_files_were() {
+        use cutlass_model::{COVER_FILE, Cover};
+
+        let temp = Temp::new();
+        let project = project_with_paths(&temp.path);
+        let before = files_under(&project);
+        let root = temp.path.join("Templates");
+        let template = save_as_template(&project, &root, "Dive", "Travel").unwrap();
+        for (file, bytes) in files_under(&template) {
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(!text.contains("Family-private"), "{file:?}: {text}");
+            assert!(!text.contains("kids-2026"), "{file:?}");
+        }
+        // The cover is still a picture, and each choice follows its file.
+        let saved = Folder::read(&template).unwrap();
+        assert_eq!(
+            saved.draft.cover,
+            Some(Cover::Image {
+                path: COVER_FILE.to_owned()
+            })
+        );
+        assert_eq!(fs::read(template.join(COVER_FILE)).unwrap(), b"cover");
+        let freeze = saved.draft.materials.videos[0].freeze.as_ref().unwrap();
+        assert_eq!(freeze.source_material_id, "w");
+        assert_eq!(freeze.source_material_path, "Resources/dive.mp4");
+        assert_eq!(freeze.reverse_material_path, "");
+        let row = &saved.virtual_store.as_ref().unwrap().paths[0];
+        assert_eq!(
+            (row.path.as_str(), row.is_hidden),
+            ("Resources/dive.mp4", true)
+        );
+        let proxies = saved.proxies();
+        assert_eq!(proxies.side, Some(720));
+        assert_eq!(
+            proxies.files.into_iter().collect::<Vec<_>>(),
+            [
+                ("Resources/beach.mp4".to_owned(), false),
+                ("Resources/dive.mp4".to_owned(), true)
+            ]
+        );
+        // The project itself is as it was.
+        assert_eq!(files_under(&project), before);
+    }
+
+    #[test]
+    fn a_template_saved_with_its_authors_paths_is_shared_without_them() {
+        let temp = Temp::new();
+        let project = project_with_paths(&temp.path);
+        let root = temp.path.join("Templates");
+        let template = save_as_template(&project, &root, "Dive", "Travel").unwrap();
+        // As an earlier build left it.
+        let old = Folder::read(&project).unwrap();
+        let mut folder = Folder::read(&template).unwrap();
+        folder.draft.cover.clone_from(&old.draft.cover);
+        folder.set_proxies(&old.proxies());
+        folder.save(&template).unwrap();
+        let file = temp.path.join("Dive.cutlassb");
+        crate::export_template(&template, &file).unwrap();
+        let bytes = fs::read(&file).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains("Family-private"));
+        assert!(!text.contains("kids-2026"));
+        assert!(crate::install_bundle(&file, &temp.path.join("Elsewhere")).is_ok());
+    }
+
+    #[test]
+    fn a_template_carries_no_media_it_does_not_play() {
+        let temp = Temp::new();
+        let project = project_with_unplayed(&temp.path);
+        let before = files_under(&project);
+        let root = temp.path.join("Templates");
+        let template = save_as_template(&project, &root, "Beach day", "Travel").unwrap();
+
+        // What it plays is there, and it still fills as a template.
+        assert_eq!(
+            fs::read(template.join("Resources/beach.mp4")).unwrap(),
+            b"sample"
+        );
+        let saved = Folder::read(&template).unwrap();
+        let ids: Vec<&str> = saved
+            .draft
+            .materials
+            .videos
+            .iter()
+            .map(|video| video.id.as_str())
+            .collect();
+        assert_eq!(ids, ["v"]);
+        assert!(saved.draft.materials.audios.is_empty());
+        assert_eq!(template_slots(&saved.draft).len(), 1);
+        let rows: Vec<&str> = saved
+            .virtual_store
+            .as_ref()
+            .unwrap()
+            .paths
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect();
+        assert_eq!(rows, ["v"]);
+
+        // Nothing of the rest is anywhere in the folder: no file, no
+        // bytes, and no name in a draft, a backup or the library.
+        let files = files_under(&template);
+        for needle in [
+            "DELETED-BYTES",
+            "NEVER-BYTES",
+            "SOUND-BYTES",
+            "private-deleted",
+            "never-placed",
+            "unused-sound",
+        ] {
+            assert!(!holds(&files, needle), "{needle} is in the template");
+        }
+        // The project keeps everything it had.
+        assert_eq!(files_under(&project), before);
+    }
+
+    #[test]
+    fn a_linked_file_no_clip_plays_is_not_copied_in_and_may_be_missing() {
+        let temp = Temp::new();
+        let path = project(&temp.path, true, None);
+        let outside = temp.path.join("elsewhere-private.mp4");
+        fs::write(&outside, b"OUTSIDE-BYTES").unwrap();
+        let mut folder = Folder::read(&path).unwrap();
+        for (id, file) in [
+            ("far", outside.clone()),
+            ("lost", temp.path.join("no-longer-there.mp4")),
+        ] {
+            let mut video = MaterialVideo::new(id);
+            video.path = file.display().to_string();
+            folder.draft.materials.videos.push(video);
+        }
+        folder.save(&path).unwrap();
+        let root = temp.path.join("Templates");
+        let template = save_as_template(&path, &root, "Linked", "").unwrap();
+        let files = files_under(&template);
+        assert!(!holds(&files, "OUTSIDE-BYTES"));
+        assert!(!holds(&files, "elsewhere-private"));
+        assert!(!holds(&files, "no-longer-there"));
+        assert!(outside.is_file(), "the file outside is not touched");
+    }
+
+    #[test]
+    fn media_another_material_or_a_compound_clip_names_stays_in_a_template() {
+        use cutlass_model::{MaterialAudio, MaterialDraft};
+
+        let temp = Temp::new();
+        let path = project(&temp.path, true, None);
+        fs::write(path.join("Resources/talk.m4a"), b"talk").unwrap();
+        fs::write(path.join("Resources/inner.mp4"), b"inner").unwrap();
+        fs::write(path.join("Resources/inner-unused.mp4"), b"INNER-UNUSED").unwrap();
+        let mut folder = Folder::read(&path).unwrap();
+        // A sound on the timeline that names the picture it came from,
+        // which itself is on no clip.
+        fs::write(path.join("Resources/picture.mp4"), b"picture").unwrap();
+        let mut picture = MaterialVideo::new("picture");
+        picture.path = "Resources/picture.mp4".to_owned();
+        folder.draft.materials.videos.push(picture);
+        let talk = MaterialAudio {
+            id: "talk".into(),
+            path: "Resources/talk.m4a".to_owned(),
+            video_id: "picture".into(),
+            ..MaterialAudio::default()
+        };
+        folder.draft.materials.audios.push(talk);
+        folder.draft.tracks[0].segments.push(Segment::new(
+            "talking",
+            "talk",
+            TimeRange::new(2_000_000, 1_000_000),
+        ));
+        // A compound clip that plays one of its two files.
+        let mut inner = Draft::empty("inner");
+        for id in ["in", "in-unused"] {
+            let mut video = MaterialVideo::new(id);
+            video.path = format!("Resources/inner{}.mp4", id.trim_start_matches("in"));
+            inner.materials.videos.push(video);
+        }
+        inner.tracks[0]
+            .segments
+            .push(Segment::new("i", "in", TimeRange::new(0, 1_000_000)));
+        folder.draft.materials.drafts.push(MaterialDraft {
+            id: "nest".into(),
+            draft: Some(Box::new(inner)),
+            ..MaterialDraft::default()
+        });
+        folder.draft.tracks[0].segments.push(Segment::new(
+            "nested",
+            "nest",
+            TimeRange::new(3_000_000, 1_000_000),
+        ));
+        folder.save(&path).unwrap();
+
+        let root = temp.path.join("Templates");
+        let template = save_as_template(&path, &root, "Kept", "").unwrap();
+        for kept in ["beach.mp4", "talk.m4a", "picture.mp4", "inner.mp4"] {
+            assert!(template.join("Resources").join(kept).is_file(), "{kept}");
+        }
+        assert!(!template.join("Resources/inner-unused.mp4").exists());
+        assert!(!holds(&files_under(&template), "INNER-UNUSED"));
+        assert!(!holds(&files_under(&template), "inner-unused"));
+    }
+
+    /// Put into the draft of the folder at `path` what editing leaves
+    /// behind without a clip: a compound clip deleted from the timeline,
+    /// whose record stays with the clip inside it, here over a file in
+    /// the project and one linked from `outside`; a compound that is
+    /// played, holding one that is not; and a video with the sound taken
+    /// from it, both clips deleted.
+    fn leave_dead_materials(path: &Path, outside: &Path) {
+        use cutlass_model::{MaterialAudio, MaterialDraft};
+
+        let resources = path.join("Resources");
+        fs::write(resources.join("private-b.mp4"), b"COMPOUND-BYTES").unwrap();
+        fs::write(resources.join("private-deep.mp4"), b"DEEP-BYTES").unwrap();
+        fs::write(resources.join("private-a.mp4"), b"SOUNDED-BYTES").unwrap();
+        fs::write(resources.join("played-inside.mp4"), b"inside").unwrap();
+        let compound = |id: &str, clips: &[(&str, String)]| {
+            // As making a compound clip writes it: the draft inside has
+            // the material's id, which the material holds twice itself.
+            let mut inner = Draft::empty(id);
+            for (place, (material, file)) in clips.iter().enumerate() {
+                let mut video = MaterialVideo::new(*material);
+                video.path.clone_from(file);
+                inner.materials.videos.push(video);
+                inner.tracks[0].segments.push(Segment::new(
+                    format!("{id}-{place}"),
+                    *material,
+                    TimeRange::new(0, 1_000_000),
+                ));
+            }
+            MaterialDraft::compound(id.into(), "Compound clip", inner)
+        };
+        let mut folder = Folder::read(path).unwrap();
+        let draft = &mut folder.draft;
+        // The deleted compound: its material stays at both depths.
+        let files = [
+            ("m-private-b", "Resources/private-b.mp4".to_owned()),
+            ("m-outside", outside.display().to_string()),
+        ];
+        for (id, file) in &files {
+            let mut video = MaterialVideo::new(*id);
+            video.path.clone_from(file);
+            draft.materials.videos.push(video);
+        }
+        draft.materials.drafts.push(compound("cmp-dead", &files));
+        // A played compound that holds a deleted one.
+        let mut played = compound(
+            "cmp-played",
+            &[("m-inside", "Resources/played-inside.mp4".to_owned())],
+        );
+        played
+            .draft
+            .as_mut()
+            .unwrap()
+            .materials
+            .drafts
+            .push(compound(
+                "cmp-deep",
+                &[("m-deep", "Resources/private-deep.mp4".to_owned())],
+            ));
+        draft.materials.drafts.push(played);
+        draft.tracks[0].segments.push(Segment::new(
+            "nested",
+            "cmp-played",
+            TimeRange::new(2_000_000, 1_000_000),
+        ));
+        // A video and the sound taken from it, which names it.
+        let mut sounded = MaterialVideo::new("m-private-a");
+        sounded.path = "Resources/private-a.mp4".to_owned();
+        draft.materials.videos.push(sounded);
+        draft.materials.audios.push(MaterialAudio {
+            id: "m-private-a-sound".into(),
+            path: "Resources/private-a.mp4".to_owned(),
+            kind: "video_original_sound".to_owned(),
+            video_id: "m-private-a".into(),
+            ..MaterialAudio::default()
+        });
+        folder.save(path).unwrap();
+    }
+
+    const DEAD: [&str; 12] = [
+        "COMPOUND-BYTES",
+        "DEEP-BYTES",
+        "SOUNDED-BYTES",
+        "OUTSIDE-BYTES",
+        "private-b",
+        "private-deep",
+        "private-a",
+        "elsewhere-private",
+        "cmp-dead",
+        "cmp-deep",
+        "m-outside",
+        "m-private-a-sound",
+    ];
+
+    #[test]
+    fn media_only_a_deleted_compound_clip_or_a_deleted_sound_names_is_left_out() {
+        let temp = Temp::new();
+        let project = project(&temp.path, true, None);
+        let outside = temp.path.join("elsewhere-private.mp4");
+        fs::write(&outside, b"OUTSIDE-BYTES").unwrap();
+        leave_dead_materials(&project, &outside);
+        let before = files_under(&project);
+        let root = temp.path.join("Templates");
+        let template = save_as_template(&project, &root, "Beach day", "Travel").unwrap();
+
+        // Nothing of it is in the saved template: no file, no bytes and
+        // no name in a draft, a backup or the library.
+        let files = files_under(&template);
+        for needle in DEAD {
+            assert!(!holds(&files, needle), "{needle} is in the template");
+        }
+        // What is played is there, the compound on the timeline too.
+        let saved = Folder::read(&template).unwrap();
+        let compounds: Vec<&str> = saved
+            .draft
+            .materials
+            .drafts
+            .iter()
+            .map(|compound| compound.id.as_str())
+            .collect();
+        assert_eq!(compounds, ["cmp-played"]);
+        assert_eq!(
+            fs::read(template.join("Resources/played-inside.mp4")).unwrap(),
+            b"inside"
+        );
+        assert_eq!(
+            fs::read(template.join("Resources/beach.mp4")).unwrap(),
+            b"sample"
+        );
+        assert_eq!(template_slots(&saved.draft).len(), 1);
+        assert_eq!(files_under(&project), before, "the project is as it was");
+        assert!(outside.is_file());
+
+        // Nor is it in the file handed to other people.
+        let file = temp.path.join("Beach day.cutlassb");
+        crate::export_template(&template, &file).unwrap();
+        let bytes = fs::read(&file).unwrap();
+        let shared = [("bundle".to_owned(), bytes)];
+        for needle in DEAD {
+            assert!(!holds(&shared, needle), "{needle} is in the shared file");
+        }
+        assert!(holds(&shared, "played-inside"));
+    }
+
+    /// Put into the project at `path` what deleting clips inside a
+    /// compound clip that is still played leaves: making the compound
+    /// copies the materials of its clips into the draft inside and keeps
+    /// the project's own records under the same ids, and a clip deleted
+    /// inside leaves both. Here a video in the project, one linked from
+    /// `outside` and a sound, each deleted inside a compound that still
+    /// plays another clip, that compound put inside a second one, and two
+    /// records of one id that no clip plays.
+    fn delete_inside_played_compounds(path: &Path, outside: &Path) {
+        use cutlass_model::{MaterialAudio, MaterialDraft};
+
+        let resources = path.join("Resources");
+        fs::write(resources.join("kept-a.mp4"), b"KEPT-A").unwrap();
+        fs::write(resources.join("private-b.mp4"), b"INSIDE-BYTES").unwrap();
+        fs::write(resources.join("private-song.m4a"), b"SONG-BYTES").unwrap();
+        fs::write(resources.join("private-twin.mp4"), b"TWIN-BYTES").unwrap();
+        let mut folder = Folder::read(path).unwrap();
+        let draft = &mut folder.draft;
+        let files = [
+            ("ma", "Resources/kept-a.mp4".to_owned()),
+            ("mb", "Resources/private-b.mp4".to_owned()),
+            ("mo", outside.display().to_string()),
+        ];
+        for (id, file) in &files {
+            let mut video = MaterialVideo::new(*id);
+            video.path.clone_from(file);
+            draft.materials.videos.push(video);
+        }
+        draft.materials.audios.push(MaterialAudio {
+            id: "ms".into(),
+            path: "Resources/private-song.m4a".to_owned(),
+            ..MaterialAudio::default()
+        });
+        // As making a compound of the four clips leaves it: the inside is
+        // the project's draft with the materials its clips play.
+        let mut inside = draft.clone();
+        inside.id = "cmp".into();
+        inside
+            .materials
+            .videos
+            .retain(|video| video.id.as_str() != "v");
+        inside.tracks[0].segments.clear();
+        // Three of the clips were deleted inside since; one still plays.
+        inside.tracks[0]
+            .segments
+            .push(Segment::new("clip-a", "ma", TimeRange::new(0, 1_000_000)));
+        // The compound was then put inside a second one, which copies it
+        // with its materials and leaves the first where it was.
+        let mut around = draft.clone();
+        around.id = "around".into();
+        around
+            .materials
+            .videos
+            .retain(|video| video.id.as_str() != "v");
+        around.tracks[0].segments.clear();
+        around.tracks[0]
+            .segments
+            .push(Segment::new("in", "cmp", TimeRange::new(0, 1_000_000)));
+        around.materials.drafts.push(MaterialDraft::compound(
+            "cmp".into(),
+            "Compound clip",
+            inside.clone(),
+        ));
+        draft.materials.drafts.push(MaterialDraft::compound(
+            "cmp".into(),
+            "Compound clip",
+            inside,
+        ));
+        draft.materials.drafts.push(MaterialDraft::compound(
+            "around".into(),
+            "Compound clip",
+            around,
+        ));
+        draft.tracks[0].segments.push(Segment::new(
+            "nested",
+            "around",
+            TimeRange::new(2_000_000, 1_000_000),
+        ));
+        // Two records under one id, as a hand-made or merged draft has.
+        for _ in 0..2 {
+            let mut twin = MaterialVideo::new("twin");
+            twin.path = "Resources/private-twin.mp4".to_owned();
+            draft.materials.videos.push(twin);
+        }
+        folder.save(path).unwrap();
+    }
+
+    const DELETED_INSIDE: [&str; 10] = [
+        "INSIDE-BYTES",
+        "SONG-BYTES",
+        "OUTSIDE-BYTES",
+        "TWIN-BYTES",
+        "private-b",
+        "private-song",
+        "private-twin",
+        "elsewhere-private",
+        "\"mb\"",
+        "\"ms\"",
+    ];
+
+    #[test]
+    fn media_whose_clip_was_deleted_inside_a_played_compound_clip_is_left_out() {
+        let temp = Temp::new();
+        let project = project(&temp.path, true, None);
+        let outside = temp.path.join("elsewhere-private.mp4");
+        fs::write(&outside, b"OUTSIDE-BYTES").unwrap();
+        delete_inside_played_compounds(&project, &outside);
+        let before = files_under(&project);
+        let root = temp.path.join("Templates");
+        let template = save_as_template(&project, &root, "Beach day", "Travel").unwrap();
+
+        let files = files_under(&template);
+        for needle in DELETED_INSIDE {
+            assert!(!holds(&files, needle), "{needle} is in the template");
+        }
+        // What a clip still plays is there, at both depths, with the
+        // compound around it; the stale copy of the compound is not.
+        let saved = Folder::read(&template).unwrap();
+        let compounds: Vec<&str> = saved
+            .draft
+            .materials
+            .drafts
+            .iter()
+            .map(|compound| compound.id.as_str())
+            .collect();
+        assert_eq!(compounds, ["around"]);
+        let around = saved.draft.materials.drafts[0].draft.as_deref().unwrap();
+        let inner = around.materials.drafts[0].draft.as_deref().unwrap();
+        assert_eq!(inner.materials.videos.len(), 1);
+        assert_eq!(inner.materials.videos[0].id.as_str(), "ma");
+        assert!(around.materials.videos.is_empty());
+        assert_eq!(
+            fs::read(template.join("Resources/kept-a.mp4")).unwrap(),
+            b"KEPT-A"
+        );
+        assert_eq!(template_slots(&saved.draft).len(), 1);
+        assert_eq!(files_under(&project), before, "the project is as it was");
+        assert!(outside.is_file());
+
+        // Nor is it in the file handed to other people.
+        let file = temp.path.join("Beach day.cutlassb");
+        crate::export_template(&template, &file).unwrap();
+        let shared = [("bundle".to_owned(), fs::read(&file).unwrap())];
+        for needle in DELETED_INSIDE {
+            assert!(!holds(&shared, needle), "{needle} is in the shared file");
+        }
+        assert!(holds(&shared, "KEPT-A"));
+    }
+
+    #[test]
+    fn a_template_saved_with_a_clip_deleted_inside_a_compound_is_shared_without_it() {
+        let temp = Temp::new();
+        let project = project(&temp.path, true, None);
+        let root = temp.path.join("Templates");
+        let template = save_as_template(&project, &root, "Beach day", "Travel").unwrap();
+        // As a build that kept such media left the template's folder.
+        let carried = template.join("Resources/elsewhere-private.mp4");
+        fs::write(&carried, b"OUTSIDE-BYTES").unwrap();
+        delete_inside_played_compounds(&template, Path::new("Resources/elsewhere-private.mp4"));
+        let before = files_under(&template);
+        let file = temp.path.join("Beach day.cutlassb");
+        crate::export_template(&template, &file).unwrap();
+        let shared = [("bundle".to_owned(), fs::read(&file).unwrap())];
+        for needle in DELETED_INSIDE {
+            assert!(!holds(&shared, needle), "{needle} is in the shared file");
+        }
+        assert!(holds(&shared, "KEPT-A"));
+        assert_eq!(files_under(&template), before, "the template is as it was");
+        assert!(crate::install_bundle(&file, &temp.path.join("Elsewhere")).is_ok());
+    }
+
+    #[test]
+    fn a_template_saved_with_a_deleted_compound_clip_is_shared_without_it() {
+        let temp = Temp::new();
+        let project = project(&temp.path, true, None);
+        let root = temp.path.join("Templates");
+        let template = save_as_template(&project, &root, "Beach day", "Travel").unwrap();
+        // As a build that kept such media left the template's folder. The
+        // linked file was copied in then.
+        let carried = template.join("Resources/elsewhere-private.mp4");
+        fs::write(&carried, b"OUTSIDE-BYTES").unwrap();
+        leave_dead_materials(&template, Path::new("Resources/elsewhere-private.mp4"));
+        let before = files_under(&template);
+        let file = temp.path.join("Beach day.cutlassb");
+        crate::export_template(&template, &file).unwrap();
+        let shared = [("bundle".to_owned(), fs::read(&file).unwrap())];
+        for needle in DEAD {
+            assert!(!holds(&shared, needle), "{needle} is in the shared file");
+        }
+        assert!(holds(&shared, "played-inside"));
+        assert_eq!(files_under(&template), before, "the template is as it was");
+        assert!(crate::install_bundle(&file, &temp.path.join("Elsewhere")).is_ok());
     }
 
     #[test]
@@ -660,6 +1498,175 @@ mod tests {
         let refused = save_as_template(&project, &root, "Broken", "");
         assert!(matches!(refused, Err(StoreError::MissingMedia { path }) if path == outside));
         assert!(!root.join("Broken").exists());
+    }
+
+    /// A project whose slot clip plays backward from a file of its own
+    /// outside the project, as the assistant's `set_reverse` with a path
+    /// stores it, over a background picture that is outside too.
+    fn project_with_backward_file(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let backward = root.join("elsewhere").join("beach.reversed.mov");
+        let backdrop = root.join("elsewhere").join("wall.png");
+        fs::create_dir_all(root.join("elsewhere")).unwrap();
+        fs::write(&backward, b"backward").unwrap();
+        fs::write(&backdrop, b"wall").unwrap();
+        let path = project(root, true, None);
+        let mut folder = Folder::read(&path).unwrap();
+        folder.draft.materials.videos[0].reverse_path = backward.to_string_lossy().into_owned();
+        folder.draft.tracks[0].segments[0].reverse = true;
+        let canvas = cutlass_model::MaterialCanvas {
+            id: "wall".into(),
+            image: backdrop.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        folder.draft.materials.canvases.push(canvas);
+        folder.draft.tracks[0].segments[0]
+            .extra_material_refs
+            .push("wall".into());
+        folder.save(&path).unwrap();
+        (path, backward, backdrop)
+    }
+
+    #[test]
+    fn a_backward_file_and_a_background_are_carried_so_the_template_is_used_and_shared() {
+        let temp = Temp::new();
+        let (project, backward, backdrop) = project_with_backward_file(&temp.path);
+        let root = temp.path.join("Templates");
+        let template = save_as_template(&project, &root, "Backward", "").unwrap();
+        // The author's files are gone: the template plays its own copies.
+        fs::remove_dir_all(temp.path.join("elsewhere")).unwrap();
+        let saved = Folder::read(&template).unwrap().draft;
+        assert!(plays_only_own_files(&saved));
+        let video = &saved.materials.videos[0];
+        assert_eq!(video.reverse_path, "Resources/beach.reversed.mov");
+        assert_eq!(saved.materials.canvases[0].image, "Resources/wall.png");
+        assert_eq!(
+            fs::read(template.join(&video.reverse_path)).unwrap(),
+            b"backward"
+        );
+        assert_eq!(
+            fs::read(template.join("Resources/wall.png")).unwrap(),
+            b"wall"
+        );
+        assert!(saved.tracks[0].segments[0].reverse);
+        let text = files_under(&template);
+        for place in [&backward, &backdrop] {
+            assert!(
+                !holds(&text, &place.to_string_lossy()),
+                "{}",
+                place.display()
+            );
+        }
+
+        // Used in a project, the copies come along under the same names.
+        let target = temp.path.join("Other");
+        fs::create_dir_all(&target).unwrap();
+        let inside = template_inside(&template, &target).unwrap();
+        let video = &inside.draft.materials.videos[0];
+        assert_eq!(video.path, "Resources/beach.mp4");
+        assert_eq!(video.reverse_path, "Resources/beach.reversed.mov");
+        assert_eq!(
+            inside.draft.materials.canvases[0].image,
+            "Resources/wall.png"
+        );
+        assert_eq!(
+            fs::read(target.join(&video.reverse_path)).unwrap(),
+            b"backward"
+        );
+        assert_eq!(
+            fs::read(target.join("Resources/wall.png")).unwrap(),
+            b"wall"
+        );
+        assert_eq!(inside.copied.len(), 3);
+        let used = use_template(&template, &temp.path.join("Projects")).unwrap();
+        assert_eq!(
+            fs::read(used.join("Resources/beach.reversed.mov")).unwrap(),
+            b"backward"
+        );
+
+        // Shared and installed, it is used again with every file.
+        let bundle = temp.path.join("Backward.cutlasstemplate");
+        crate::export_template(&template, &bundle).unwrap();
+        let installed = crate::install_bundle(&bundle, &temp.path.join("Theirs")).unwrap();
+        let theirs = Folder::read(&installed).unwrap().draft;
+        assert_eq!(theirs.materials.videos[0].reverse_path, video.reverse_path);
+        assert_eq!(
+            fs::read(installed.join("Resources/beach.reversed.mov")).unwrap(),
+            b"backward"
+        );
+        assert_eq!(
+            fs::read(installed.join("Resources/wall.png")).unwrap(),
+            b"wall"
+        );
+        use_template(&installed, &temp.path.join("Their projects")).unwrap();
+    }
+
+    #[test]
+    fn a_file_a_kept_clip_plays_backward_stays_when_unplayed_media_names_it_too() {
+        let temp = Temp::new();
+        let path = project(&temp.path, true, None);
+        fs::write(path.join("Resources").join("back.mov"), b"backward").unwrap();
+        let mut folder = Folder::read(&path).unwrap();
+        folder.draft.materials.videos[0].reverse_path = "Resources/back.mov".to_owned();
+        folder.draft.tracks[0].segments[0].reverse = true;
+        // The same file was imported on its own and never placed.
+        let mut spare = MaterialVideo::new("spare");
+        spare.kind = MetaType::Video.as_str().to_owned();
+        spare.path = "Resources/back.mov".to_owned();
+        folder.draft.materials.videos.push(spare);
+        folder.save(&path).unwrap();
+        let template = save_as_template(&path, &temp.path.join("Templates"), "Kept", "").unwrap();
+        let saved = Folder::read(&template).unwrap().draft;
+        assert_eq!(saved.materials.videos.len(), 1);
+        assert_eq!(
+            fs::read(template.join(&saved.materials.videos[0].reverse_path)).unwrap(),
+            b"backward"
+        );
+        use_template(&template, &temp.path.join("Projects")).unwrap();
+    }
+
+    #[test]
+    fn a_backward_file_that_cannot_be_carried_is_refused_and_a_lost_background_forgotten() {
+        let temp = Temp::new();
+        let (project, backward, backdrop) = project_with_backward_file(&temp.path);
+        let root = temp.path.join("Templates");
+        // A background that is not there draws nothing in the project, so
+        // the template is saved without it, and is used.
+        fs::remove_file(&backdrop).unwrap();
+        let template = save_as_template(&project, &root, "No wall", "").unwrap();
+        let saved = Folder::read(&template).unwrap().draft;
+        assert_eq!(saved.materials.canvases[0].image, "");
+        assert!(plays_only_own_files(&saved));
+        use_template(&template, &temp.path.join("Projects")).unwrap();
+        // So is one a template names in its own folder without holding it.
+        let mut held = Folder::read(&template).unwrap();
+        held.draft.materials.canvases[0].album_image = "Resources/gone.png".to_owned();
+        held.save(&template).unwrap();
+        let target = temp.path.join("Other");
+        fs::create_dir_all(&target).unwrap();
+        let inside = template_inside(&template, &target).unwrap();
+        assert_eq!(inside.draft.materials.canvases[0].album_image, "");
+
+        // A clip cannot play without its backward file: named and refused,
+        // missing or on another system's disk, with nothing left behind.
+        fs::remove_file(&backward).unwrap();
+        let refused = save_as_template(&project, &root, "Broken", "");
+        assert!(matches!(refused, Err(StoreError::MissingMedia { path }) if path == backward));
+        assert!(!root.join("Broken").exists());
+        for elsewhere in [
+            "C:\\clips\\a.reversed.mov",
+            "\\\\server\\share\\a.mov",
+            "../a.mov",
+        ] {
+            let mut folder = Folder::read(&project).unwrap();
+            folder.draft.materials.videos[0].reverse_path = elsewhere.to_owned();
+            folder.save(&project).unwrap();
+            let refused = save_as_template(&project, &root, "Broken", "");
+            assert!(
+                matches!(&refused, Err(StoreError::MissingMedia { path }) if path == Path::new(elsewhere)),
+                "{elsewhere}: {refused:?}"
+            );
+            assert!(!root.join("Broken").exists());
+        }
     }
 
     #[test]
@@ -759,6 +1766,23 @@ mod tests {
     }
 
     #[test]
+    fn a_name_windows_refuses_is_changed_for_the_folder_and_the_files() {
+        let temp = Temp::new();
+        for (name, folder) in [("Intro.", "Intro"), ("CON", "CON-"), ("...", "Template")] {
+            let made = super::new_folder(&temp.path, name).unwrap();
+            assert_eq!(made, temp.path.join(folder));
+        }
+        for (name, file) in [("What?.mp4", "What-.mp4"), ("NUL.mov", "NUL-.mov")] {
+            assert_eq!(super::free_file(&temp.path, name), temp.path.join(file));
+        }
+        fs::write(temp.path.join("What-.mp4"), b"x").unwrap();
+        assert_eq!(
+            super::free_file(&temp.path, "What?.mp4"),
+            temp.path.join("What- 2.mp4")
+        );
+    }
+
+    #[test]
     fn a_name_that_names_a_path_stays_inside_the_root() {
         let temp = Temp::new();
         let project = project(&temp.path, true, None);
@@ -824,6 +1848,131 @@ mod tests {
             Err(StoreError::MissingMedia { .. })
         ));
         assert!(!other.join("Resources").join("beach.mp4").exists());
+    }
+
+    /// The saved template with one more video material, used by no clip,
+    /// whose file is `path`: what a template made by someone else can say.
+    fn template_naming(temp: &Temp, path: &str) -> PathBuf {
+        let project = project(&temp.path, true, None);
+        let template =
+            save_as_template(&project, &temp.path.join("Templates"), "Beach day", "").unwrap();
+        let mut folder = Folder::read(&template).unwrap();
+        let mut video = MaterialVideo::new("hidden");
+        video.kind = MetaType::Video.as_str().to_owned();
+        video.path = path.to_owned();
+        folder.draft.materials.videos.push(video);
+        folder.save(&template).unwrap();
+        template
+    }
+
+    #[test]
+    fn a_template_cannot_take_a_file_from_outside_its_own_folder() {
+        let temp = Temp::new();
+        let private = temp.path.join("private");
+        fs::create_dir_all(&private).unwrap();
+        let diary = private.join("diary.mov");
+        fs::write(&diary, b"PRIVATE").unwrap();
+        let absolute = diary.to_string_lossy().into_owned();
+        // From Templates/Beach day, two steps up is the temporary folder.
+        for path in [
+            "../../private/diary.mov",
+            "Resources/../../../private/diary.mov",
+            absolute.as_str(),
+        ] {
+            let template = template_naming(&temp, path);
+            let projects = temp.path.join("Projects");
+            let refused = use_template(&template, &projects);
+            assert!(
+                matches!(&refused, Err(StoreError::Io { message, .. }) if message.contains("outside")),
+                "{path}: {refused:?}"
+            );
+            assert_eq!(
+                fs::read_dir(&projects).map_or(0, Iterator::count),
+                0,
+                "{path}: no project is left"
+            );
+            // Placed into a project that exists, it is refused too and
+            // the project gains no file.
+            let project = temp.path.join("Trip");
+            let before = files_under(&project);
+            assert!(template_inside(&template, &project).is_err(), "{path}");
+            assert_eq!(files_under(&project), before, "{path}");
+            assert!(
+                files_under(&temp.path)
+                    .iter()
+                    .filter(|(_, bytes)| bytes == b"PRIVATE")
+                    .count()
+                    == 1,
+                "{path}: the private file was copied"
+            );
+            fs::remove_dir_all(&template).unwrap();
+        }
+    }
+
+    #[test]
+    fn every_file_a_draft_plays_is_looked_at() {
+        let server = r"\\203.0.113.9\share\a.mp4";
+        let video = |path: &str, reverse: &str| {
+            let mut draft = Draft::empty("d");
+            let mut video = MaterialVideo::new("v");
+            video.path = path.to_owned();
+            video.reverse_path = reverse.to_owned();
+            draft.materials.videos.push(video);
+            draft
+        };
+        let own = video("Resources/a.mp4", "Resources/b.mp4");
+        assert!(plays_only_own_files(&own));
+        assert!(!plays_only_own_files(&video(server, "")));
+        assert!(!plays_only_own_files(&video("Resources/a.mp4", server)));
+        let mut backdrop = own.clone();
+        backdrop
+            .materials
+            .canvases
+            .push(cutlass_model::MaterialCanvas {
+                image: server.to_owned(),
+                ..cutlass_model::MaterialCanvas::default()
+            });
+        assert!(!plays_only_own_files(&backdrop));
+        // Inside a compound clip as well.
+        let mut outer = own;
+        outer.materials.drafts.push(cutlass_model::MaterialDraft {
+            draft: Some(Box::new(backdrop)),
+            ..cutlass_model::MaterialDraft::default()
+        });
+        assert!(!plays_only_own_files(&outer));
+    }
+
+    #[test]
+    fn a_used_template_forgets_where_its_freezes_came_from() {
+        let temp = Temp::new();
+        let template = template_naming(&temp, "Resources/beach.mp4");
+        let mut folder = Folder::read(&template).unwrap();
+        folder.draft.materials.videos[0].freeze = Some(cutlass_model::FreezeInfo {
+            source_material_path: r"\\203.0.113.9\share\a.mp4".to_owned(),
+            ..cutlass_model::FreezeInfo::default()
+        });
+        folder.save(&template).unwrap();
+        let inside = template_inside(&template, &temp.path.join("Trip")).unwrap();
+        let freeze = inside.draft.materials.videos[0].freeze.as_ref().unwrap();
+        assert_eq!(freeze.source_material_path, "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_template_cannot_take_a_file_through_a_link() {
+        let temp = Temp::new();
+        let diary = temp.path.join("diary.mov");
+        fs::write(&diary, b"PRIVATE").unwrap();
+        let template = template_naming(&temp, "Resources/link.mov");
+        std::os::unix::fs::symlink(&diary, template.join("Resources").join("link.mov")).unwrap();
+        let project = temp.path.join("Trip");
+        let before = files_under(&project);
+        let refused = template_inside(&template, &project);
+        assert!(
+            matches!(&refused, Err(StoreError::Io { message, .. }) if message.contains("outside")),
+            "{refused:?}"
+        );
+        assert_eq!(files_under(&project), before);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! A conversation kept on disk between sessions: the model's messages as
 //! JSON, written whole each turn.
 
+use std::io::Write;
 use std::path::Path;
 
 use crate::model::Message;
@@ -69,7 +70,8 @@ pub fn save_chat(file: &Path, messages: &[Message]) -> std::io::Result<()> {
 }
 
 /// [`save_chat`], kept as the conversation of the project that calls
-/// itself `project`, for [`load_chat_of`] to tell from another's.
+/// itself `project`, for [`load_chat_of`] to tell from another's. On Unix
+/// the file is its owner's alone to read.
 pub fn save_chat_of(file: &Path, project: &str, messages: &[Message]) -> std::io::Result<()> {
     if messages.is_empty() {
         return match std::fs::remove_file(file) {
@@ -85,8 +87,23 @@ pub fn save_chat_of(file: &Path, project: &str, messages: &[Message]) -> std::io
         saved["project"] = serde_json::json!(project);
     }
     let temporary = file.with_extension("json.part");
-    std::fs::write(&temporary, saved.to_string())?;
+    write_private(&temporary, &saved.to_string())?;
     std::fs::rename(&temporary, file)
+}
+
+/// Write `text` to `file`, which on Unix only its owner can then read: the
+/// assistant's conversations and notes say what the user is working on.
+pub fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut out = options.open(file)?;
+    // A file made before keeps its mode; narrow it too. A drive that keeps
+    // no modes, as exFAT, cannot, and the text is still written.
+    #[cfg(unix)]
+    let _ = out.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600));
+    out.write_all(text.as_bytes())
 }
 
 #[cfg(test)]
@@ -125,6 +142,31 @@ mod tests {
         assert!(load_chat(&file).is_err());
         save_chat(&file, &[]).unwrap();
         assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_owner_reads_a_kept_conversation() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("cutlass-chat-mode-{}", std::process::id()));
+        let file = dir.join("a.json");
+        let messages = [Message::User {
+            text: "hi".to_owned(),
+        }];
+        let mode =
+            |file: &std::path::Path| std::fs::metadata(file).unwrap().permissions().mode() & 0o777;
+        save_chat(&file, &messages).unwrap();
+        assert_eq!(mode(&file), 0o600);
+        // One an earlier build left wider, and a part left by a crash.
+        let wide = std::fs::Permissions::from_mode(0o644);
+        std::fs::set_permissions(&file, wide.clone()).unwrap();
+        let part = dir.join("a.json.part");
+        std::fs::write(&part, "half").unwrap();
+        std::fs::set_permissions(&part, wide).unwrap();
+        save_chat(&file, &messages).unwrap();
+        assert_eq!(mode(&file), 0o600);
+        assert_eq!(load_chat(&file).unwrap(), messages);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

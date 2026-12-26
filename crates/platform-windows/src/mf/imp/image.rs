@@ -36,17 +36,45 @@ const IID_WIC_FACTORY: Guid = Guid {
     data3: 0x4314,
     data4: [0x9C, 0x77, 0x54, 0xD7, 0xA9, 0x35, 0xFF, 0x70],
 };
-const CONTAINER_PNG: Guid = Guid {
-    data1: 0x1B7C_FAF4,
-    data2: 0x713F,
-    data3: 0x473C,
-    data4: [0xBB, 0xCD, 0x61, 0x37, 0x42, 0x5F, 0xAE, 0xAF],
+const IID_DECODER: Guid = Guid {
+    data1: 0x9EDD_E9E7,
+    data2: 0x8DEE,
+    data3: 0x47EA,
+    data4: [0x99, 0xDF, 0xE6, 0xFA, 0xF2, 0xED, 0x44, 0xBF],
 };
-const CONTAINER_JPEG: Guid = Guid {
-    data1: 0x19E4_A5AA,
-    data2: 0x5662,
-    data3: 0x4FC5,
-    data4: [0xA0, 0xC0, 0x17, 0x58, 0x02, 0x8E, 0x10, 0x57],
+const IID_ENCODER: Guid = Guid {
+    data1: 0x0000_0103,
+    data2: 0xA8F2,
+    data3: 0x4877,
+    data4: [0xBA, 0x0A, 0xFD, 0x2B, 0x66, 0x45, 0xFB, 0x94],
+};
+// Windows' own codecs, made by class. Asked by format, the factory may give
+// any codec a program has installed, which would then run in here on files
+// from anywhere; its vendor argument is only a preference:
+// <https://learn.microsoft.com/en-us/windows/win32/wic/-wic-guids-clsids>.
+const CLSID_PNG_DECODER: Guid = Guid {
+    data1: 0x389E_A17B,
+    data2: 0x5078,
+    data3: 0x4CDE,
+    data4: [0xB6, 0xEF, 0x25, 0xC1, 0x51, 0x75, 0xC7, 0x51],
+};
+const CLSID_JPEG_DECODER: Guid = Guid {
+    data1: 0x9456_A480,
+    data2: 0xE88B,
+    data3: 0x43EA,
+    data4: [0x9E, 0x73, 0x0B, 0x2D, 0x9B, 0x71, 0xB1, 0xCA],
+};
+const CLSID_PNG_ENCODER: Guid = Guid {
+    data1: 0x2794_9969,
+    data2: 0x876A,
+    data3: 0x41D7,
+    data4: [0x94, 0x47, 0x56, 0x8F, 0x6A, 0x35, 0xA4, 0xDC],
+};
+const CLSID_JPEG_ENCODER: Guid = Guid {
+    data1: 0x1A34_F5C1,
+    data2: 0x4A5A,
+    data3: 0x46DC,
+    data4: [0xB6, 0x44, 0x1F, 0x45, 0x67, 0xE7, 0xA6, 0x76],
 };
 const RGBA8: Guid = Guid {
     data1: 0xF5C7_AD2D,
@@ -201,17 +229,15 @@ impl Encoder for StillEncoder {
 pub fn decode_bytes(bytes: &[u8]) -> Result<StillImage, CodecError> {
     let factory = factory()?;
     let stream = memory_stream(bytes)?;
-    let mut raw = ptr::null_mut();
-    let code = com!(
-        factory.raw(),
+    let decoder = create(decoder_class(bytes)?, &IID_DECODER)?;
+    check(com!(
+        decoder.raw(),
         4,
-        fn(*mut c_void, *const Guid, u32, *mut *mut c_void),
+        fn(*mut c_void, u32),
         stream.raw(),
-        ptr::null(),
-        0,
-        &mut raw
-    );
-    let decoder = owned(code, raw).map_err(|_| not_a_picture())?;
+        0
+    ))
+    .map_err(|_| not_a_picture())?;
     let mut raw = ptr::null_mut();
     let code = com!(decoder.raw(), 13, fn(u32, *mut *mut c_void), 0, &mut raw);
     let frame = owned(code, raw).map_err(|_| not_a_picture())?;
@@ -270,9 +296,9 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<StillImage, CodecError> {
 pub fn encode_image(codec: CodecId, image: &StillImage) -> Result<Vec<u8>, CodecError> {
     let (width, height, wide, rgba) = still_rgba(image)?;
     picture_ok(width, height)?;
-    let container = match codec {
-        CodecId::Png => CONTAINER_PNG,
-        CodecId::Jpeg => CONTAINER_JPEG,
+    let class = match codec {
+        CodecId::Png => &CLSID_PNG_ENCODER,
+        CodecId::Jpeg => &CLSID_JPEG_ENCODER,
         _ => return Err(CodecError::Unsupported { what: "wic codec" }),
     };
     let factory = factory()?;
@@ -292,16 +318,7 @@ pub fn encode_image(codec: CodecId, image: &StillImage) -> Result<Vec<u8>, Codec
         &mut raw
     );
     let bitmap = owned(code, raw).map_err(|_| refused())?;
-    let mut raw = ptr::null_mut();
-    let code = com!(
-        factory.raw(),
-        8,
-        fn(*const Guid, *const Guid, *mut *mut c_void),
-        &container,
-        ptr::null(),
-        &mut raw
-    );
-    let encoder = owned(code, raw).map_err(|_| CodecError::Unsupported { what: "wic codec" })?;
+    let encoder = create(class, &IID_ENCODER)?;
     let stream = memory_stream(&[])?;
     check(com!(
         encoder.raw(),
@@ -354,19 +371,30 @@ pub fn encode_image(codec: CodecId, image: &StillImage) -> Result<Vec<u8>, Codec
 /// functions are called from threads that never opened a codec.
 fn factory() -> Result<Com, CodecError> {
     com::enter()?;
+    create(&CLSID_WIC_FACTORY, &IID_WIC_FACTORY)
+}
+
+/// Windows' own decoder for the format `bytes` start like. Any other is not
+/// one this codec opens.
+fn decoder_class(bytes: &[u8]) -> Result<&'static Guid, CodecError> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Ok(&CLSID_PNG_DECODER)
+    } else if bytes.starts_with(&[0xFF, 0xD8]) {
+        Ok(&CLSID_JPEG_DECODER)
+    } else {
+        Err(not_a_picture())
+    }
+}
+
+/// One object of `class`, as `interface`. COM must have been entered on
+/// this thread.
+fn create(class: &Guid, interface: &Guid) -> Result<Com, CodecError> {
     let mut raw = ptr::null_mut();
-    // SAFETY: COM was entered on this thread just above. Both GUIDs are
-    // statics, there is no outer object, and `raw` is a local that receives
-    // one `IWICImagingFactory` reference, which `owned` takes.
-    let code = unsafe {
-        CoCreateInstance(
-            &CLSID_WIC_FACTORY,
-            ptr::null_mut(),
-            1,
-            &IID_WIC_FACTORY,
-            &mut raw,
-        )
-    };
+    // SAFETY: every caller entered COM on this thread first, through
+    // `factory`. Both GUIDs outlive the call, there is no outer object, and
+    // `raw` is a local that receives one reference to `interface`, which
+    // `owned` takes.
+    let code = unsafe { CoCreateInstance(class, ptr::null_mut(), 1, interface, &mut raw) };
     owned(code, raw).map_err(|_| CodecError::Unsupported { what: "wic" })
 }
 

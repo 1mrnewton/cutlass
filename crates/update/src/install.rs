@@ -13,6 +13,15 @@ use std::process::{Command, Stdio};
 use crate::fetch::io;
 use crate::{Platform, UpdateError, Version};
 
+/// The code requirement a new `Cutlass.app` must meet before it replaces the
+/// one installed: signed with a Developer ID Application certificate of the
+/// team that releases Cutlass. The release's own checksum says nothing of who
+/// made the package, and a signature alone says only that someone did.
+pub const MAC_SIGNER: &str = "anchor apple generic \
+    and certificate 1[field.1.2.840.113635.100.6.2.6] exists \
+    and certificate leaf[field.1.2.840.113635.100.6.1.13] exists \
+    and certificate leaf[subject.OU] = \"FR82ZG29F6\"";
+
 /// Where the running app was installed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Installed {
@@ -165,12 +174,25 @@ impl Relaunch {
 }
 
 /// Install `package` (checked already) over `installed`, as `version`, and
-/// say what to run once process `pid` has quit.
+/// say what to run once process `pid` has quit. On macOS the new app must be
+/// signed by [`MAC_SIGNER`].
 pub fn install(
     installed: &Installed,
     package: &Path,
     version: &Version,
     pid: u32,
+) -> Result<Relaunch, UpdateError> {
+    install_signed(installed, package, version, pid, MAC_SIGNER)
+}
+
+/// [`install`], with `signer` as the code requirement a new macOS app must
+/// meet.
+pub fn install_signed(
+    installed: &Installed,
+    package: &Path,
+    version: &Version,
+    pid: u32,
+    signer: &str,
 ) -> Result<Relaunch, UpdateError> {
     if !package.is_file() {
         return Err(UpdateError::Install(format!(
@@ -180,7 +202,7 @@ pub fn install(
     }
     match installed {
         Installed::Bundle(bundle) => {
-            swap_bundle(package, bundle, version)?;
+            swap_bundle(package, bundle, version, signer)?;
             Ok(Relaunch::after(
                 pid,
                 &[
@@ -272,10 +294,15 @@ impl Drop for Mounted {
     }
 }
 
-/// Mount `dmg`, copy its `Cutlass.app` beside `bundle`, check its signature,
-/// version and identifier, and swap it in: the old bundle is renamed aside,
-/// the new one renamed in, the old one removed.
-fn swap_bundle(dmg: &Path, bundle: &Path, version: &Version) -> Result<(), UpdateError> {
+/// Mount `dmg`, copy its `Cutlass.app` beside `bundle`, check that `signer`
+/// signed it, its version and its identifier, and swap it in: the old bundle
+/// is renamed aside, the new one renamed in, the old one removed.
+fn swap_bundle(
+    dmg: &Path,
+    bundle: &Path,
+    version: &Version,
+    signer: &str,
+) -> Result<(), UpdateError> {
     let point = std::env::temp_dir().join(format!(
         "cutlass-update-{}-{}",
         std::process::id(),
@@ -321,6 +348,7 @@ fn swap_bundle(dmg: &Path, bundle: &Path, version: &Version) -> Result<(), Updat
             &[
                 OsStr::new("--verify"),
                 OsStr::new("--strict"),
+                OsStr::new(&format!("-R={signer}")),
                 staged.as_os_str(),
             ],
         )?;

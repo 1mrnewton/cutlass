@@ -33,7 +33,9 @@ pub fn get_text(transport: &dyn Transport, url: &str, limit: usize) -> Result<St
 }
 
 /// Read the feed at `feed_url` and say whether it offers something newer
-/// than `running` for `platform`.
+/// than `running` for `platform`. A feed read over https names its files
+/// over https too: a plain http address, which anyone on the way can
+/// answer, is refused.
 pub fn check(
     transport: &dyn Transport,
     feed_url: &str,
@@ -41,7 +43,23 @@ pub fn check(
     platform: Platform,
 ) -> Result<Option<Offer>, UpdateError> {
     let json = get_text(transport, feed_url, FEED_LIMIT)?;
-    offer(&json, running, platform)
+    let offer = offer(&json, running, platform)?;
+    if let Some(offer) = &offer
+        && secure(feed_url)
+        && let Some(asset) = [&offer.package, &offer.checksum]
+            .into_iter()
+            .find(|asset| !secure(&asset.url))
+    {
+        return Err(UpdateError::Feed(format!(
+            "{} is not offered over https",
+            asset.name
+        )));
+    }
+    Ok(offer)
+}
+
+fn secure(url: &str) -> bool {
+    url.starts_with("https://")
 }
 
 /// Fetch the offer's package into `folder/<version>/<name>` and check it
@@ -78,6 +96,7 @@ pub fn download<T: Transport>(
             url: offer.package.url.clone(),
             destination: partial.clone(),
             checksum: Some(checksum),
+            bytes: (offer.package.size > 0).then_some(offer.package.size),
             priority: Priority::Visible,
         })
         .map_err(|error| UpdateError::Network(error.to_string()))?;
@@ -141,8 +160,8 @@ mod tests {
 
     use cutlass_download::{Head, Transport};
 
-    use super::{file_name, get_text};
-    use crate::UpdateError;
+    use super::{check, file_name, get_text};
+    use crate::{Platform, UpdateError, Version};
 
     /// Serves one body in chunks, or fails.
     struct Canned {
@@ -201,6 +220,38 @@ mod tests {
             get_text(&offline, "u", 100),
             Err(UpdateError::Network(message)) if message == "connection refused"
         ));
+    }
+
+    #[test]
+    fn a_feed_over_https_may_not_name_a_file_over_http() {
+        let platform = Platform::Linux { arch: "x86_64" };
+        let running = Version::parse("0.1.0").unwrap();
+        let feed = |package: &str, sum: &str| {
+            let name = platform.asset_name();
+            let json = format!(
+                r#"{{"tag_name":"v0.2.0","assets":[
+                    {{"name":"{name}","browser_download_url":"{package}://host/a"}},
+                    {{"name":"{name}.sha256","browser_download_url":"{sum}://host/b"}}]}}"#
+            );
+            canned(Ok(json.as_bytes()))
+        };
+        let ask = |transport: &Canned, url: &str| check(transport, url, &running, platform);
+        assert!(
+            ask(&feed("https", "https"), "https://feed")
+                .unwrap()
+                .is_some()
+        );
+        for (package, sum) in [("http", "https"), ("https", "http")] {
+            assert!(
+                matches!(
+                    ask(&feed(package, sum), "https://feed"),
+                    Err(UpdateError::Feed(message)) if message.contains("https")
+                ),
+                "{package} {sum}"
+            );
+        }
+        // A test's own loopback feed is plain, and so are its files.
+        assert!(ask(&feed("http", "http"), "http://feed").unwrap().is_some());
     }
 
     #[test]

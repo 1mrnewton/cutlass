@@ -1615,9 +1615,9 @@ fn description(name: &str) -> &'static str {
              not show is refused). mcp_servers, skill_folders and shortcuts merge by entry: send \
              only the entries to add or change, each with its name, path or action, and \
              {\"name\":\"x\",\"remove\":true} to take one out. Turning on the cloud model, the \
-             online sandbox or a remote MCP server, changing a server's address or the cloud \
-             service, adding a program as a local server, adding a skill folder, or raising \
-             step_cap asks the user first."
+             online sandbox, running code on this computer or an MCP server, changing a \
+             server's address or the cloud service, adding a program as a local server, adding \
+             a skill folder, or raising step_cap asks the user first."
         }
         "player.seek" => {
             "Move the open player to a time in microseconds; a .png export draws that frame."
@@ -2130,11 +2130,13 @@ pub fn pending_approvals(current: &Settings, next: &Settings) -> Vec<ApprovalAct
 }
 
 /// The approvals a change the assistant (or another MCP client) asks for
-/// needs: [`pending_approvals`], and four more that the user's own
+/// needs: [`pending_approvals`], and eight more that the user's own
 /// Settings window does without, since there the user typed them. A new
-/// program to run as a local server, a new address for a remote server
-/// that is on, a new service for the cloud model's requests and key, and
-/// more rounds for a turn than the user set.
+/// program to run as a local server, a local server or the local sandbox
+/// the user has off turned on, a new address for a remote server that is
+/// on, a new service for the cloud model's requests and key, another
+/// cloud model for that key to pay for, more rounds for a turn than the
+/// user set, and update checks turned off.
 #[must_use]
 pub fn assistant_approvals(current: &Settings, next: &Settings) -> Vec<ApprovalAction> {
     let mut actions = pending_approvals(current, next);
@@ -2159,22 +2161,35 @@ pub fn assistant_approvals(current: &Settings, next: &Settings) -> Vec<ApprovalA
         if server.command.trim().is_empty() {
             continue;
         }
-        let known = current.mcp_servers.iter().any(|known| {
-            known.kind != McpServer::REMOTE
-                && known.command == server.command
-                && known.args == server.args
-        });
-        if !known {
-            let mut command = server.command.clone();
-            for arg in &server.args {
-                command.push(' ');
-                command.push_str(arg);
-            }
-            actions.push(ApprovalAction::RunLocalMcp {
-                server: server.name.clone(),
-                command,
-            });
+        let mut same = current
+            .mcp_servers
+            .iter()
+            .filter(|known| {
+                known.kind != McpServer::REMOTE
+                    && known.command == server.command
+                    && known.args == server.args
+            })
+            .peekable();
+        let known = same.peek().is_some();
+        // The switch is all that keeps a server the user named from
+        // running, so one they have off is theirs to turn on.
+        if known && (!server.enabled || same.any(|known| known.enabled)) {
+            continue;
         }
+        let mut command = server.command.clone();
+        for arg in &server.args {
+            command.push(' ');
+            command.push_str(arg);
+        }
+        let server = server.name.clone();
+        actions.push(if known {
+            ApprovalAction::EnableLocalMcp { server, command }
+        } else {
+            ApprovalAction::RunLocalMcp { server, command }
+        });
+    }
+    if next.sandbox.local && !current.sandbox.local {
+        actions.push(ApprovalAction::EnableLocalSandbox);
     }
     // The user sets how long a turn may run; a turn does not give itself
     // more. Fewer rounds, or the same, is no one's loss.
@@ -2196,6 +2211,17 @@ pub fn assistant_approvals(current: &Settings, next: &Settings) -> Vec<ApprovalA
             crate::anthropic::ANTHROPIC_URL.to_owned()
         };
         actions.push(ApprovalAction::ChangeCloudAddress { address });
+    }
+    // Asked with the cloud off too: the question that turns it on does not
+    // name the model. With no name the cloud model does not run.
+    let name = now.cloud_name.trim();
+    if !name.is_empty() && name != then.cloud_name.trim() {
+        actions.push(ApprovalAction::ChangeCloudModel {
+            name: name.to_owned(),
+        });
+    }
+    if current.updates.check && !next.updates.check {
+        actions.push(ApprovalAction::StopUpdateChecks);
     }
     actions
 }
@@ -5424,15 +5450,15 @@ mod tests {
             "",
             "http://127.0.0.1:9/mcp",
         ));
-        // The user added this one, turned off, in the Settings window.
+        // The user added this one in the Settings window, and has it on.
         initial
             .mcp_servers
-            .push(server("mine", false, McpServer::STDIO, "tool", ""));
+            .push(server("mine", true, McpServer::STDIO, "tool", ""));
         cutlass_settings::save(&temp.file(), 0, &initial).unwrap();
         let mut registry = open(&temp, Gate::refuse());
         assert_eq!(registry.settings.generation(), 1);
-        // Turning on a program the user already named does not ask, and
-        // neither does a plain setting or a shortcut.
+        // Renaming a program the user has on does not ask, and neither does
+        // a plain setting or a shortcut.
         let mut next = registry.settings.settings().clone();
         next.step_cap = 24;
         next.shortcuts.push(Shortcut {
@@ -5440,7 +5466,7 @@ mod tests {
             keys: "s".to_owned(),
             ..Shortcut::default()
         });
-        next.mcp_servers[1].enabled = true;
+        next.mcp_servers[1].name = "ours".to_owned();
         let text = registry
             .invoke(Invocation::SettingsSet {
                 expected: 1,
@@ -5452,13 +5478,13 @@ mod tests {
         let loaded = SettingsTool::open(registry.settings.path()).unwrap();
         assert_eq!(loaded.settings().step_cap, 24);
         assert_eq!(loaded.settings().shortcuts[0].action, "split");
-        assert!(loaded.settings().mcp_servers[1].enabled);
+        assert_eq!(loaded.settings().mcp_servers[1].name, "ours");
         // A program the settings do not hold asks, on or off, and so does
         // another command or other arguments for a known server.
         for (name, enabled, command, args) in [
             ("local", true, "other-tool", vec![]),
             ("local", false, "other-tool", vec![]),
-            ("mine", true, "tool", vec!["--all".to_owned()]),
+            ("ours", true, "tool", vec!["--all".to_owned()]),
         ] {
             let mut next = registry.settings.settings().clone();
             next.mcp_servers.retain(|known| known.name != name);
@@ -5496,6 +5522,70 @@ mod tests {
             .mcp_servers
             .push(server("typed", true, McpServer::STDIO, "typed-tool", ""));
         assert!(super::pending_approvals(registry.settings.settings(), &typed).is_empty());
+    }
+
+    #[test]
+    fn turning_on_what_the_user_has_off_asks() {
+        let temp = Temp::new();
+        let mut initial = Settings::default();
+        initial.mcp_servers.push(McpServer {
+            args: vec!["--all".to_owned()],
+            ..server("mine", false, McpServer::STDIO, "tool", "")
+        });
+        initial.sandbox.local = false;
+        cutlass_settings::save(&temp.file(), 0, &initial).unwrap();
+        let mut registry = open(&temp, Gate::refuse());
+        let run = |registry: &mut TestRegistry, name: &str, arguments: &str| {
+            registry.run_tool(&ToolCall {
+                id: "1".to_owned(),
+                name: name.to_owned(),
+                arguments: arguments.to_owned(),
+            })
+        };
+        for changes in [
+            r#"{"mcp_servers":[{"name":"mine","enabled":true}]}"#,
+            // Under another name it is the same program.
+            r#"{"mcp_servers":[{"name":"new","command":"tool","args":["--all"],"enabled":true}]}"#,
+            r#"{"sandbox":{"local":true}}"#,
+            // With the key gone the setting falls back to on.
+            r#"{"sandbox":{"local":null}}"#,
+        ] {
+            let set = format!(r#"{{"expected_generation":1,"changes":{changes}}}"#);
+            let refused = run(&mut registry, "settings.set", &set);
+            assert!(refused.is_error, "{changes}: {}", refused.content);
+            assert!(
+                refused.content.contains("needs the user's allow"),
+                "{changes}: {}",
+                refused.content
+            );
+        }
+        assert_eq!(registry.settings.generation(), 1);
+        assert_eq!(*registry.settings.settings(), initial);
+        let mine = |name: &str| ApprovalAction::EnableLocalMcp {
+            server: name.to_owned(),
+            command: "tool --all".to_owned(),
+        };
+        assert_eq!(
+            registry.approver.actions,
+            [
+                mine("mine"),
+                mine("new"),
+                ApprovalAction::EnableLocalSandbox,
+                ApprovalAction::EnableLocalSandbox,
+            ]
+        );
+        let called = run(&mut registry, "mcp.call", "mine\nping\n{}");
+        assert!(called.content.contains("disabled"), "{}", called.content);
+        assert_eq!(registry.mcp.transport().calls, 0);
+        // Turning either off, or leaving it off, is no one's to allow, and
+        // the user's own Settings window turns them on without asking.
+        let mut on = initial.clone();
+        on.mcp_servers[0].enabled = true;
+        on.sandbox.local = true;
+        assert!(super::assistant_approvals(&on, &initial).is_empty());
+        assert!(super::assistant_approvals(&initial, &initial).is_empty());
+        assert!(super::assistant_approvals(&on, &on).is_empty());
+        assert!(super::pending_approvals(&initial, &on).is_empty());
     }
 
     #[test]
@@ -5541,11 +5631,40 @@ mod tests {
                     address: "https://two.example/v1/chat/completions".to_owned()
                 }
         ));
-        // The model's name on the same service does not ask.
+        // Another model of the same service is paid for by the same key.
         let named = set(&mut registry, &|next| {
             next.model.cloud_name = "another-model".to_owned();
         });
-        assert_eq!(named.unwrap(), "generation=2");
+        assert!(matches!(
+            named,
+            Err(ToolError::Approval(refused))
+                if refused.action == ApprovalAction::ChangeCloudModel {
+                    name: "another-model".to_owned()
+                }
+        ));
+        let unwatched = set(&mut registry, &|next| next.updates.check = false);
+        assert!(matches!(
+            unwatched,
+            Err(ToolError::Approval(refused))
+                if refused.action == ApprovalAction::StopUpdateChecks
+        ));
+        assert_eq!(registry.settings.generation(), 1);
+        assert_eq!(*registry.settings.settings(), initial);
+        // The same name with spaces round it, no name, and update checks
+        // turned on ask nothing, nor does the user's own Settings window.
+        let mut next = initial.clone();
+        next.model.cloud_name = format!(" {} ", initial.model.cloud_name);
+        assert!(super::assistant_approvals(&initial, &next).is_empty());
+        next.model.cloud_name.clear();
+        assert!(super::assistant_approvals(&initial, &next).is_empty());
+        next.model.cloud_name = "another-model".to_owned();
+        next.updates.check = false;
+        assert_eq!(super::assistant_approvals(&initial, &next).len(), 2);
+        assert!(super::pending_approvals(&initial, &next).is_empty());
+        let checks_on = initial.clone();
+        let mut checks_off = initial.clone();
+        checks_off.updates.check = false;
+        assert!(super::assistant_approvals(&checks_off, &checks_on).is_empty());
         let stored = registry.settings.settings();
         assert_eq!(stored.mcp_servers[0].url, "https://one.example/mcp");
         assert_eq!(

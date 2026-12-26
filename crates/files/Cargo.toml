@@ -1,0 +1,12 @@
+[package]
+name = "cutlass-files"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Files written whole, and never through a link left where they go."
+
+[dependencies]
+
+[lints]
+workspace = true

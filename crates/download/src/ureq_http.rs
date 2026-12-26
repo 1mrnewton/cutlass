@@ -69,7 +69,8 @@ impl Http {
 
     /// POST `body` to `url` with `headers`. Any status is an answer; only a
     /// failure to reach the server or to read its body is an error. The
-    /// error never repeats a header, as one may carry a key.
+    /// error names the site alone and never a header or the rest of the
+    /// address, as any of them may carry a key.
     pub fn post(&self, url: &str, headers: &[(&str, &str)], body: &str) -> Result<Posted, String> {
         let mut request = self.agent.post(url);
         for (name, value) in headers {
@@ -77,7 +78,7 @@ impl Http {
         }
         let mut response = request
             .send(body)
-            .map_err(|error| format!("{url}: {error}"))?;
+            .map_err(|error| format!("{}: {error}", site(url)))?;
         let status = response.status().as_u16();
         let headers = response
             .headers()
@@ -94,7 +95,7 @@ impl Http {
             .with_config()
             .limit(64 * 1024 * 1024)
             .read_to_string()
-            .map_err(|error| format!("{url}: {error}"))?;
+            .map_err(|error| format!("{}: {error}", site(url)))?;
         Ok(Posted {
             status,
             headers,
@@ -106,6 +107,18 @@ impl Http {
 impl Default for Http {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// `url`'s scheme and host, without a user name, path or query.
+fn site(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    if scheme.is_empty() {
+        host.to_owned()
+    } else {
+        format!("{scheme}://{host}")
     }
 }
 
@@ -200,7 +213,7 @@ impl Transport for Http {
 
 #[cfg(test)]
 mod tests {
-    use super::{start_from_content_range, total_from_content_range};
+    use super::{Http, site, start_from_content_range, total_from_content_range};
 
     #[test]
     fn content_range_gives_the_start_and_the_total() {
@@ -208,5 +221,24 @@ mod tests {
         assert_eq!(total_from_content_range("bytes 0-0/*"), None);
         assert_eq!(start_from_content_range("bytes 100-199/1234"), Some(100));
         assert_eq!(start_from_content_range("items 1-2/3"), None);
+    }
+
+    #[test]
+    fn a_failed_post_names_the_site_and_no_key() {
+        assert_eq!(
+            site("https://me:pw@a.example:8/x/KEY?k=KEY#KEY"),
+            "https://a.example:8"
+        );
+        assert_eq!(site("https://a.example?k=KEY"), "https://a.example");
+        // Port 1 on this machine refuses the connection.
+        let error = Http::new()
+            .post(
+                "http://127.0.0.1:1/KEY/mcp?api_key=KEY",
+                &[("X-Key", "KEY")],
+                "{}",
+            )
+            .unwrap_err();
+        assert!(error.starts_with("http://127.0.0.1:1: "), "{error}");
+        assert!(!error.contains("KEY"), "{error}");
     }
 }

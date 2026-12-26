@@ -52,7 +52,7 @@ draft_query \"ops\" lists them all, and draft_query \"ops add_text set_position\
 For a bigger job (captions, removing pauses, motion graphics, a product demo, setting up a project), skill_load it first and follow it. \
 settings_get and settings_set read and change the app's own settings, not the project: its canvas, frame rate and clips are draft_apply requests. \
 player_look shows you the frame at a time as a picture: after a change to how things look (a title, a position, a color, an effect), look and fix what is off. \
-An ask may end with a note in brackets, [Editor now: ...]: where the playhead is, the clips the user selected and the clips at the playhead, each as id@start+length:track. \
+An ask may end with a note in brackets, [Editor now: ...]: where the playhead is, the clips the user selected and the clips at the playhead, each as id@start+length:track; an id written ? is an unusual one, so read the project or its track for it. \
 \"This\", \"here\" and \"the selected clip\" mean those. The note is from when the user asked, so read again once you have edited. \
 When done, say briefly what you changed.";
 

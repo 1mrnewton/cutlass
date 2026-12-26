@@ -164,6 +164,7 @@ fn job(url: &str, destination: &Path, checksum: Option<Checksum>) -> Job {
         url: url.to_owned(),
         destination: destination.to_path_buf(),
         checksum,
+        bytes: None,
         priority: Priority::Visible,
     }
 }

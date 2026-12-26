@@ -193,6 +193,23 @@ fn only_clips_with_a_tool_on_and_no_sound_yet_are_missing() {
     assert!(missing_sound(&draft, &root.0, &SegmentId::new("clip")).is_err());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_sound_is_not_written_through_a_link_left_beside_it() {
+    let (root, draft) = project("linked", noise());
+    let ask = missing_sounds(&draft, &root.0).remove(0);
+    let path = sound_file(&root.0, ask.clean.kind(), &ask.key(), &ask.range).unwrap();
+    let mine = root.0.join("mine");
+    std::fs::write(&mine, b"mine").unwrap();
+    std::os::unix::fs::symlink(&mine, path.with_extension("wav.part")).unwrap();
+    let layout = Layout {
+        rate: 48_000,
+        channels: 1,
+    };
+    assert_eq!(write_sound(&root.0, &ask, layout, &[0.5; 64]), Ok(path));
+    assert_eq!(std::fs::read(&mine).unwrap(), b"mine");
+}
+
 #[test]
 fn a_clip_inside_a_compound_clip_is_swept_too() {
     let (root, inner) = project("grouped", noise());

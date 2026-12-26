@@ -1,6 +1,7 @@
 //! Corners and Border under Position & Size: a video, photo or compound
 //! clip as a card. Each row keys on its own.
 
+use cutlass_i18n::t;
 use cutlass_model::ClipEdgeKey as Key;
 use egui::Ui;
 
@@ -35,7 +36,7 @@ pub(super) fn edge_rows(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorSta
                 ui,
                 state,
                 "clip-corners",
-                "Corners",
+                t!("inspector-edge-corners"),
                 edge.corners.round(),
                 0.0..=most,
                 pixels,
@@ -55,7 +56,7 @@ pub(super) fn edge_rows(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorSta
                 ui,
                 state,
                 "clip-border",
-                "Border",
+                t!("inspector-edge-border"),
                 edge.border_width.round(),
                 0.0..=BORDER,
                 pixels,
@@ -79,7 +80,15 @@ pub(super) fn edge_rows(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorSta
         ui,
         KeyedSetting::ClipEdge(Key::BorderColor),
         true,
-        |ui| color_row(ui, state, "clip-border-color", "Border color", &stored),
+        |ui| {
+            color_row(
+                ui,
+                state,
+                "clip-border-color",
+                t!("inspector-edge-border-color"),
+                &stored,
+            )
+        },
     );
     if let Some(color) = picked {
         send(shell, |shell| shell.set_clip_edge(None, None, Some(&color)));

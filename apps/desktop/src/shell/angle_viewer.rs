@@ -577,11 +577,7 @@ impl Shell {
     /// Show the angle with the number `key` on the page of the viewer. The
     /// keys show nothing while it is closed, and say what to open.
     pub fn show_angle_key(&mut self, key: usize) -> Result<(), ShellError> {
-        let none = || {
-            Err(ShellError::Unavailable(format!(
-                "angle {key} is not available"
-            )))
-        };
+        let none = || Err(ShellError::NotNow(format!("angle {key} is not available")));
         // With no multi-camera clip a number key is any stray key.
         if !self.has_multicam() {
             return none();

@@ -5,6 +5,8 @@ use egui::{
     Align, Color32, FontId, Frame, Key, Label, Layout, Margin, Rect, RichText, TextEdit, Ui, Vec2,
 };
 
+use cutlass_i18n::t;
+
 use crate::assistant::{Assistant, Entry};
 use crate::shell::Shell;
 use crate::{tokens, ui};
@@ -13,7 +15,9 @@ const FAILED: Color32 = Color32::from_rgb(0xff, 0x7a, 0x70);
 const DONE: Color32 = tokens::ACCENT;
 
 /// What the box says before anything is typed.
-pub const HINT: &str = "Ask Cutlass to edit…";
+pub fn hint() -> &'static str {
+    t!("assistant-hint")
+}
 
 /// How a step stands, which its mark shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,7 +53,9 @@ fn step_mark(state: StepState, rect: Rect, colour: Color32) -> Vec<egui::Shape> 
 }
 
 /// The button that takes the assistant's last turn back.
-pub const UNDO_TURN: &str = "Undo turn";
+pub fn undo_turn() -> &'static str {
+    t!("assistant-undo-turn")
+}
 
 /// The panel in `rect`.
 pub fn panel(shell: &mut Shell, ui: &mut Ui, assistant: &mut Assistant, rect: Rect) {
@@ -58,7 +64,7 @@ pub fn panel(shell: &mut Shell, ui: &mut Ui, assistant: &mut Assistant, rect: Re
     let ui = &mut column;
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new("Assistant")
+            RichText::new(t!("assistant-title"))
                 .size(14.0)
                 .strong()
                 .color(tokens::TEXT),
@@ -66,7 +72,7 @@ pub fn panel(shell: &mut Shell, ui: &mut Ui, assistant: &mut Assistant, rect: Re
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui
                 .add(ui::Button::icon("close"))
-                .on_hover_text("Close the assistant")
+                .on_hover_text(t!("assistant-close"))
                 .clicked()
             {
                 assistant.open = false;
@@ -74,7 +80,7 @@ pub fn panel(shell: &mut Shell, ui: &mut Ui, assistant: &mut Assistant, rect: Re
             if ui
                 .add_enabled(
                     !assistant.entries.is_empty(),
-                    ui::Button::new("New chat").text_size(12.0),
+                    ui::Button::new(t!("assistant-new-chat")).text_size(12.0),
                 )
                 .clicked()
             {
@@ -98,11 +104,9 @@ pub fn panel(shell: &mut Shell, ui: &mut Ui, assistant: &mut Assistant, rect: Re
             ui.set_width(ui.available_width());
             if assistant.entries.is_empty() {
                 ui.label(
-                    RichText::new(
-                        "Cutlass reads the project and edits it with its tools. Each edit is one undo step, and Undo turn takes a whole turn back.",
-                    )
-                    .size(12.0)
-                    .color(tokens::MUTED),
+                    RichText::new(t!("assistant-intro"))
+                        .size(12.0)
+                        .color(tokens::MUTED),
                 );
             }
             let mut decided = None;
@@ -118,7 +122,11 @@ pub fn panel(shell: &mut Shell, ui: &mut Ui, assistant: &mut Assistant, rect: Re
             if assistant.busy() && !assistant.asking() {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(RichText::new("Working…").size(12.0).color(tokens::MUTED));
+                    ui.label(
+                        RichText::new(t!("assistant-working"))
+                            .size(12.0)
+                            .color(tokens::MUTED),
+                    );
                 });
             }
         });
@@ -126,10 +134,8 @@ pub fn panel(shell: &mut Shell, ui: &mut Ui, assistant: &mut Assistant, rect: Re
     if can_undo_turn {
         ui.horizontal(|ui| {
             if ui
-                .add(ui::Button::new(UNDO_TURN).text_size(12.0))
-                .on_hover_text(
-                    "Put the project back to how the assistant's last turn found it. Undo brings its edits back.",
-                )
+                .add(ui::Button::new(undo_turn()).text_size(12.0))
+                .on_hover_text(t!("assistant-undo-turn-tip"))
                 .clicked()
             {
                 assistant.undo_turn(shell);
@@ -152,11 +158,14 @@ fn entry_row(ui: &mut Ui, index: usize, entry: &Entry) -> Option<bool> {
                 match allowed {
                     None => {
                         ui.horizontal(|ui| {
-                            if ui.add(ui::Button::new("Allow").text_size(12.0)).clicked() {
+                            if ui
+                                .add(ui::Button::new(t!("assistant-allow")).text_size(12.0))
+                                .clicked()
+                            {
                                 decided = Some(true);
                             }
                             if ui
-                                .add(ui::Button::new("Don't allow").text_size(12.0))
+                                .add(ui::Button::new(t!("assistant-deny")).text_size(12.0))
                                 .clicked()
                             {
                                 decided = Some(false);
@@ -164,10 +173,18 @@ fn entry_row(ui: &mut Ui, index: usize, entry: &Entry) -> Option<bool> {
                         });
                     }
                     Some(true) => {
-                        ui.label(RichText::new("Allowed").size(11.0).color(DONE));
+                        ui.label(
+                            RichText::new(t!("assistant-allowed"))
+                                .size(11.0)
+                                .color(DONE),
+                        );
                     }
                     Some(false) => {
-                        ui.label(RichText::new("Not allowed").size(11.0).color(FAILED));
+                        ui.label(
+                            RichText::new(t!("assistant-not-allowed"))
+                                .size(11.0)
+                                .color(FAILED),
+                        );
                     }
                 }
             });
@@ -260,12 +277,12 @@ fn command_box(shell: &Shell, ui: &mut Ui, assistant: &mut Assistant) {
             let response = crate::direction::edit(ui, &mut assistant.draft, &letters, |draft| {
                 TextEdit::multiline(draft)
                     .id_salt("assistant-box")
-                    .hint_text(HINT)
+                    .hint_text(hint())
                     .desired_rows(2)
                     .desired_width(f32::INFINITY)
                     .frame(Frame::NONE)
             });
-            crate::widgets::named_text(&response, "Message", &assistant.draft);
+            crate::widgets::named_text(&response, t!("assistant-message"), &assistant.draft);
             // Enter sends; Shift+Enter starts a new line.
             let enter = response.has_focus()
                 && ui.input(|input| input.key_pressed(Key::Enter) && !input.modifiers.shift);
@@ -277,7 +294,7 @@ fn command_box(shell: &Shell, ui: &mut Ui, assistant: &mut Assistant) {
                 if assistant.busy() {
                     if ui
                         .add(
-                            ui::Button::new("Stop")
+                            ui::Button::new(t!("assistant-stop"))
                                 .text_size(12.0)
                                 .min_size(Vec2::new(56.0, 24.0)),
                         )
@@ -290,7 +307,7 @@ fn command_box(shell: &Shell, ui: &mut Ui, assistant: &mut Assistant) {
                     let send = ui
                         .add_enabled(
                             ready,
-                            ui::Button::primary("Send")
+                            ui::Button::primary(t!("assistant-send"))
                                 .text_size(12.0)
                                 .min_size(Vec2::new(56.0, 24.0)),
                         )

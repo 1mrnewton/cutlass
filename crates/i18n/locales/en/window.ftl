@@ -1,7 +1,23 @@
-# What the main window says outside itself: in a box that the system shows, as the
-# window can show nothing of its own by then.
+# The window itself: the bar at its top and its own buttons on Windows and Linux, and
+# what it says outside itself.
 
-## When the graphics driver restarted
+## The bar at the window's top
+
+# Over the button that opens the assistant, the chat inside the app that edits when asked
+# to. $keys is its shortcut, such as Ctrl+J.
+window-assistant-tip = Ask Cutlass to edit ({ $keys })
+# Over the window's own button on Windows and Linux. Use the word of Windows.
+window-minimize = Minimize
+# Over the window's own button on Windows and Linux. Use the word of Windows.
+window-maximize = Maximize
+# Over the window's own button when the window fills the screen: makes it smaller again.
+# Use the words of Windows.
+window-restore = Restore Down
+# What a screen reader calls the window's own close button.
+window-close = Close the window
+
+## When the graphics driver restarted. The system shows these in a box, as the window
+## can show nothing of its own by then.
 
 # The title of that box. The graphics driver restarted while Cutlass was open, and
 # Cutlass can only close. Cutlass is the app's name: leave it as it is. Keep it to a

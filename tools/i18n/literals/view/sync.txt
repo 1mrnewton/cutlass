@@ -1,4 +1,0 @@
-Mute the video's own sound
-Sync
-Sync video and audio
-The clips move so the same sound plays at the same time in each. The video stays where it is.

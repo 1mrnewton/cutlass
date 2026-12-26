@@ -11,6 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use cutlass_engine::Thumb;
+use cutlass_i18n::t;
 use cutlass_model::{Cover, Micros};
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Ui, Vec2};
 
@@ -84,6 +85,7 @@ impl CoverDialog {
     pub(super) fn choose_image(&mut self, shell: &mut Shell, ctx: &egui::Context, path: PathBuf) {
         match shell.cover_image_preview(&path, LOCAL_ROWS) {
             Ok(picture) => {
+                // i18n: not shown: the texture's name, for egui's debug view.
                 self.image_texture = Some(upload(ctx, "cover local", &picture));
                 self.image = Some(path);
                 self.local = true;
@@ -122,7 +124,7 @@ pub(super) fn dialog(
         let path = dialog.image.clone().unwrap_or_default();
         dialog.choose_image(shell, ui.ctx(), path);
     }
-    let ((), end) = widgets::sheet(ui, "Select a cover", WIDTH, "Save", |ui| {
+    let ((), end) = widgets::sheet(ui, t!("cover-select"), WIDTH, t!("cover-save"), |ui| {
         body(shell, ui, dialog, pick_image);
     });
     match end {
@@ -133,7 +135,7 @@ pub(super) fn dialog(
                 match &dialog.image {
                     Some(path) => shell.set_cover_image(path),
                     None => {
-                        shell.set_notice("Choose a picture first".to_owned());
+                        shell.set_notice(t!("cover-choose-first"));
                         return;
                     }
                 }
@@ -182,7 +184,7 @@ fn body(shell: &mut Shell, ui: &mut Ui, dialog: &mut CoverDialog, pick_image: &m
                 ui.painter().text(
                     stage.center(),
                     Align2::CENTER_CENTER,
-                    "Choose a picture",
+                    t!("cover-choose-here"),
                     FontId::proportional(14.0),
                     if stage_response.hovered() {
                         tokens::TEXT
@@ -198,6 +200,7 @@ fn body(shell: &mut Shell, ui: &mut Ui, dialog: &mut CoverDialog, pick_image: &m
     } else {
         let (picture, version, pending) = shell.cover_frame(dialog.time);
         if version != dialog.frame_version {
+            // i18n: not shown: the texture's name, for egui's debug view.
             dialog.frame_texture = picture.map(|picture| upload(ui.ctx(), "cover frame", picture));
             dialog.frame_version = version;
         }
@@ -221,7 +224,7 @@ fn body(shell: &mut Shell, ui: &mut Ui, dialog: &mut CoverDialog, pick_image: &m
     let tabs = ui.horizontal(|ui| {
         ui.add_space(((width - tabs_width) / 2.0).max(0.0));
         crate::ui::Segmented::show(ui, |ui| {
-            for (local, name) in [(false, "Select from video"), (true, "Local")] {
+            for (local, name) in [(false, t!("cover-from-video")), (true, t!("cover-local"))] {
                 if ui
                     .add(crate::ui::Choice::new(dialog.local == local, name))
                     .clicked()
@@ -260,12 +263,12 @@ fn local_row(ui: &mut Ui, dialog: &CoverDialog, pick_image: &mut bool) {
             .as_deref()
             .and_then(Path::file_name)
             .map_or_else(
-                || "No picture chosen".to_owned(),
+                || t!("cover-none").to_owned(),
                 |name| name.to_string_lossy().into_owned(),
             );
         ui.label(egui::RichText::new(name).size(13.0).color(tokens::MUTED));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.add(crate::ui::Button::new("Choose picture")).clicked() {
+            if ui.add(crate::ui::Button::new(t!("cover-choose"))).clicked() {
                 *pick_image = true;
             }
         });
@@ -288,6 +291,7 @@ fn strip(shell: &mut Shell, ui: &mut Ui, dialog: &mut CoverDialog, aspect: f32) 
             .map(|picture| {
                 picture
                     .as_ref()
+                    // i18n: not shown: the texture's name, for egui's debug view.
                     .map(|picture| upload(ui.ctx(), "cover strip", picture))
             })
             .collect();
@@ -393,7 +397,7 @@ pub(super) fn paint_box(shell: &Shell, ui: &Ui, column: Rect) {
     let side = SIDE.min(column.height() - 12.0).max(28.0);
     let card = Rect::from_center_size(column.center(), Vec2::splat(side));
     let response = ui.interact(card, ui.scope_id().with("cover"), Sense::click());
-    widgets::named(&response, "Cover");
+    widgets::named(&response, t!("cover-box"));
     let painter = ui.painter();
     let radius = CornerRadius::same(6);
     let picture = shell
@@ -426,7 +430,7 @@ pub(super) fn paint_box(shell: &Shell, ui: &Ui, column: Rect) {
             painter.text(
                 foot.center(),
                 Align2::CENTER_CENTER,
-                "Cover",
+                t!("cover-box"),
                 FontId::proportional(10.0),
                 Color32::WHITE,
             );
@@ -476,7 +480,7 @@ pub(super) fn paint_box(shell: &Shell, ui: &Ui, column: Rect) {
             painter.text(
                 Pos2::new(card.center().x, card.top() + side * 0.72),
                 Align2::CENTER_CENTER,
-                "Cover",
+                t!("cover-box"),
                 FontId::proportional(11.0),
                 tokens::TEXT,
             );
@@ -486,9 +490,9 @@ pub(super) fn paint_box(shell: &Shell, ui: &Ui, column: Rect) {
         ui.ctx().data_mut(|data| data.insert_temp(open_id(), true));
     }
     response.on_hover_text(if picture.is_some() {
-        "Change the project's cover"
+        t!("cover-change-tip")
     } else {
-        "Pick the project's cover"
+        t!("cover-pick-tip")
     });
 }
 

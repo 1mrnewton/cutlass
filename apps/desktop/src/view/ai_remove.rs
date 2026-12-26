@@ -6,6 +6,7 @@
 //! the shell sends them here while this section started them.
 
 use cutlass_effects::DEFAULT_GROW;
+use cutlass_i18n::t;
 use egui::Ui;
 
 use crate::shell::{PickFor, Shell, remove_model_question, remove_models_here};
@@ -24,7 +25,7 @@ pub(super) fn ai_remove(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorSta
         ui,
         state,
         "ai-remove",
-        "AI remove",
+        t!("inspector-erase"),
         Some((on, on || shell.pick_enabled())),
         removal
             .as_ref()
@@ -54,13 +55,9 @@ pub(super) fn ai_remove(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorSta
     let models = remove_models_here();
     body(ui, |ui| {
         if picking {
-            note(
-                ui,
-                "Click what to remove on the preview a few times, across all of it: one \
-                 click can find only the part under it. Shift-click to take a part back.",
-            );
+            note(ui, t!("inspector-erase-picking"));
         } else if !shell.vision_model_ready() {
-            note(ui, "The selection model is not on this machine yet.");
+            note(ui, t!("inspector-erase-no-model"));
         }
         if !models {
             download_row(shell, ui);
@@ -73,7 +70,7 @@ pub(super) fn ai_remove(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorSta
                 ui,
                 state,
                 "removal-grow",
-                "Grow",
+                t!("inspector-erase-grow"),
                 (removal.grow * 100.0).round(),
                 0.0..=100.0,
                 |v| format!("{v:.0}"),
@@ -82,9 +79,12 @@ pub(super) fn ai_remove(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorSta
             }
         }
         ui.horizontal(|ui| {
-            row_label(ui, "Select");
+            row_label(ui, t!("inspector-erase-select"));
             if picking {
-                if ui.add(ui::Button::new("Done").text_size(12.0)).clicked() {
+                if ui
+                    .add(ui::Button::new(t!("inspector-erase-done")).text_size(12.0))
+                    .clicked()
+                {
                     if models {
                         send(shell, Shell::follow_picked);
                     } else {
@@ -94,15 +94,18 @@ pub(super) fn ai_remove(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorSta
             } else if ui
                 .add_enabled(
                     shell.pick_enabled() && !painting,
-                    ui::Button::new("Select object").text_size(12.0),
+                    ui::Button::new(t!("inspector-erase-select-object")).text_size(12.0),
                 )
-                .on_disabled_hover_text("Put the playhead on an unlocked video clip.")
+                .on_disabled_hover_text(t!("inspector-erase-select-tip"))
                 .clicked()
             {
                 send(shell, Shell::start_removal_picking);
             }
             if ui
-                .add_enabled(removal.is_some(), ui::Button::new("Clear").text_size(12.0))
+                .add_enabled(
+                    removal.is_some(),
+                    ui::Button::new(t!("inspector-erase-clear")).text_size(12.0),
+                )
                 .clicked()
             {
                 send(shell, Shell::clear_removal);
@@ -118,20 +121,20 @@ fn removed_state(shell: &mut Shell, ui: &mut Ui) {
     if let Some(done) = shell.remove_progress() {
         let left = shell.job().and_then(|job| job.left);
         let line = match left {
-            Some(left) => format!(
-                "Removing {:.0}%, about {} left",
-                done * 100.0,
-                super::spoken_duration(left)
+            Some(left) => t!(
+                "inspector-erase-progress-left",
+                percent = percent_done(done),
+                time = super::spoken_duration(left)
             ),
-            None => format!("Removing {:.0}%", done * 100.0),
+            None => t!("inspector-erase-progress", percent = percent_done(done)),
         };
         note(ui, &line);
     } else if !shell.removed_made() {
-        note(ui, "The clip shows as it was until the object is removed.");
+        note(ui, t!("inspector-erase-waiting"));
         ui.horizontal(|ui| {
             row_label(ui, "");
             if ui
-                .add(ui::Button::new("Remove now").text_size(12.0))
+                .add(ui::Button::new(t!("inspector-erase-now")).text_size(12.0))
                 .clicked()
             {
                 send(shell, Shell::make_removed);
@@ -141,11 +144,19 @@ fn removed_state(shell: &mut Shell, ui: &mut Ui) {
     }
 }
 
+/// How far a job is, `done` from 0 to 1, as a whole number of percent.
+fn percent_done(done: f32) -> i64 {
+    (f64::from(done) * 100.0).round() as i64
+}
+
 /// What the missing models are and a button that downloads them, or how
 /// far their download is.
 fn download_row(shell: &mut Shell, ui: &mut Ui) {
     if let Some(done) = shell.remove_model_progress() {
-        note(ui, &format!("Downloading the models {:.0}%", done * 100.0));
+        note(
+            ui,
+            &t!("inspector-erase-downloading", percent = percent_done(done)),
+        );
         return;
     }
     note(ui, &remove_model_question());
@@ -153,8 +164,8 @@ fn download_row(shell: &mut Shell, ui: &mut Ui) {
         row_label(ui, "");
         let free = shell.job().is_none();
         if ui
-            .add_enabled(free, ui::Button::new("Download").text_size(12.0))
-            .on_disabled_hover_text("Wait for the job that is running.")
+            .add_enabled(free, ui::Button::new(t!("common-download")).text_size(12.0))
+            .on_disabled_hover_text(t!("inspector-erase-wait"))
             .clicked()
         {
             send(shell, Shell::download_remove_models);

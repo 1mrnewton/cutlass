@@ -6,6 +6,7 @@
 //! looks without making the matte again.
 
 use cutlass_effects::{Matting, MattingMode, Stroke, StrokeStyle};
+use cutlass_i18n::t;
 use egui::{RichText, Ui, Vec2};
 
 use crate::shell::{
@@ -45,20 +46,20 @@ fn matte_state(shell: &mut Shell, ui: &mut Ui) {
         // seconds a frame, and the wait should say so.
         let left = shell.job().and_then(|job| job.left);
         let line = match left {
-            Some(left) => format!(
-                "Removing the background {:.0}%, about {} left",
-                done * 100.0,
-                super::spoken_duration(left)
+            Some(left) => t!(
+                "cutout-removing-left",
+                percent = super::percent(done),
+                time = super::spoken_duration(left)
             ),
-            None => format!("Removing the background {:.0}%", done * 100.0),
+            None => t!("cutout-removing", percent = super::percent(done)),
         };
         note(ui, &line);
     } else if !shell.matte_made() {
-        note(ui, "The clip shows uncut until its matte is made.");
+        note(ui, t!("cutout-uncut"));
         ui.horizontal(|ui| {
             row_label(ui, "");
             if ui
-                .add(ui::Button::new("Make matte").text_size(12.0))
+                .add(ui::Button::new(t!("cutout-make-matte")).text_size(12.0))
                 .clicked()
             {
                 send(shell, Shell::make_matte);
@@ -72,7 +73,10 @@ fn matte_state(shell: &mut Shell, ui: &mut Ui) {
 /// download is.
 fn download_row(shell: &mut Shell, ui: &mut Ui, custom: bool) {
     if let Some(done) = shell.matte_model_progress() {
-        note(ui, &format!("Downloading the model {:.0}%", done * 100.0));
+        note(
+            ui,
+            &t!("cutout-model-downloading", percent = super::percent(done)),
+        );
         return;
     }
     note(ui, matte_model_question(custom));
@@ -80,8 +84,8 @@ fn download_row(shell: &mut Shell, ui: &mut Ui, custom: bool) {
         row_label(ui, "");
         let free = shell.job().is_none();
         if ui
-            .add_enabled(free, ui::Button::new("Download").text_size(12.0))
-            .on_disabled_hover_text("Wait for the job that is running.")
+            .add_enabled(free, ui::Button::new(t!("common-download")).text_size(12.0))
+            .on_disabled_hover_text(t!("cutout-wait"))
             .clicked()
         {
             send(shell, |shell| shell.download_matte_model(custom));
@@ -97,7 +101,7 @@ fn edge_sliders(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, matt
         ui,
         state,
         "matting-feather",
-        "Feather edge",
+        t!("cutout-feather"),
         (feather * 100.0).round(),
         0.0..=100.0,
         |v| format!("{v:.0}"),
@@ -110,7 +114,7 @@ fn edge_sliders(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, matt
         ui,
         state,
         "matting-clean-up",
-        "Clean up edge",
+        t!("cutout-clean-up"),
         (clean_up * 100.0).round(),
         0.0..=100.0,
         |v| format!("{v:.0}"),
@@ -134,7 +138,7 @@ fn auto_removal(
         ui,
         state,
         "auto-removal",
-        "Auto removal",
+        t!("cutout-auto"),
         Some((on, on || auto_model_here())),
         false,
     );
@@ -149,10 +153,7 @@ fn auto_removal(
             download_row(shell, ui, false);
         }
         let Some(matting) = matting.filter(|_| on) else {
-            note(
-                ui,
-                "Take the background off from behind the person or object.",
-            );
+            note(ui, t!("cutout-auto-note"));
             return;
         };
         matte_state(shell, ui);
@@ -168,7 +169,7 @@ fn stroke(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, matting: O
         ui,
         state,
         "stroke",
-        "Stroke",
+        t!("cutout-stroke"),
         Some((worn.is_some(), matting.is_some())),
         false,
     );
@@ -185,10 +186,7 @@ fn stroke(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, matting: O
     }
     body(ui, |ui| {
         if matting.is_none() {
-            note(
-                ui,
-                "Turn Auto removal or Custom removal on to outline what is kept.",
-            );
+            note(ui, t!("cutout-stroke-off"));
             ui.add_enabled_ui(false, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::splat(8.0);
@@ -198,9 +196,9 @@ fn stroke(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, matting: O
                     }
                 });
                 ui.add_space(ROW_GAP);
-                later_slider(ui, "Size", 35.0);
-                later_slider(ui, "Spacing", 0.0);
-                later_slider(ui, "Object texture", 0.0);
+                later_slider(ui, t!("cutout-stroke-size"), 35.0);
+                later_slider(ui, t!("cutout-stroke-spacing"), 0.0);
+                later_slider(ui, t!("cutout-stroke-texture"), 0.0);
             });
             return;
         }
@@ -230,9 +228,17 @@ fn stroke(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, matting: O
         if let Some(stroke) = &worn {
             let value = |v: f64| (v * 100.0).round();
             let rows = [
-                ("stroke-size", "Size", value(stroke.size)),
-                ("stroke-spacing", "Spacing", value(stroke.spacing)),
-                ("stroke-texture", "Object texture", value(stroke.texture)),
+                ("stroke-size", t!("cutout-stroke-size"), value(stroke.size)),
+                (
+                    "stroke-spacing",
+                    t!("cutout-stroke-spacing"),
+                    value(stroke.spacing),
+                ),
+                (
+                    "stroke-texture",
+                    t!("cutout-stroke-texture"),
+                    value(stroke.texture),
+                ),
             ];
             for (index, (key, label, stored)) in rows.into_iter().enumerate() {
                 if let Some(moved) = slider(ui, state, key, label, stored, 0.0..=100.0, |v| {
@@ -248,7 +254,13 @@ fn stroke(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, matting: O
                     next = Some(Some(changed));
                 }
             }
-            if let Some(color) = color_row(ui, state, "stroke-color", "Color", &stroke.color) {
+            if let Some(color) = color_row(
+                ui,
+                state,
+                "stroke-color",
+                t!("inspector-color"),
+                &stroke.color,
+            ) {
                 next = Some(Some(Stroke {
                     color,
                     ..stroke.clone()
@@ -280,7 +292,7 @@ fn custom_removal(
         ui,
         state,
         "custom-removal",
-        "Custom removal",
+        t!("cutout-custom"),
         Some((on, on || shell.pick_enabled())),
         false,
     );
@@ -304,13 +316,9 @@ fn custom_removal(
     let follows = follow_model_here();
     body(ui, |ui| {
         if picking {
-            note(
-                ui,
-                "Click the object on the preview a few times, across all of it: one click \
-                 can find only the part under it. Shift-click to take a part out.",
-            );
+            note(ui, t!("cutout-custom-picking"));
         } else if !shell.vision_model_ready() {
-            note(ui, "The selection model is not on this machine yet.");
+            note(ui, t!("cutout-no-select-model"));
         }
         if !follows {
             download_row(shell, ui, true);
@@ -321,9 +329,12 @@ fn custom_removal(
             matte_state(shell, ui);
         }
         ui.horizontal(|ui| {
-            row_label(ui, "Select");
+            row_label(ui, t!("cutout-select"));
             if picking {
-                if ui.add(ui::Button::new("Done").text_size(12.0)).clicked() {
+                if ui
+                    .add(ui::Button::new(t!("cutout-select-done")).text_size(12.0))
+                    .clicked()
+                {
                     if follows {
                         send(shell, Shell::follow_picked);
                     } else {
@@ -333,16 +344,19 @@ fn custom_removal(
             } else if ui
                 .add_enabled(
                     shell.pick_enabled() && !painting,
-                    ui::Button::new("Select object").text_size(12.0),
+                    ui::Button::new(t!("cutout-select-object")).text_size(12.0),
                 )
-                .on_disabled_hover_text("Put the playhead on an unlocked video clip.")
+                .on_disabled_hover_text(t!("cutout-select-off"))
                 .clicked()
             {
                 send(shell, Shell::start_picking);
             }
             let clearable = inspection.selected || custom.is_some();
             if ui
-                .add_enabled(clearable, ui::Button::new("Clear").text_size(12.0))
+                .add_enabled(
+                    clearable,
+                    ui::Button::new(t!("cutout-clear")).text_size(12.0),
+                )
                 .clicked()
             {
                 if inspection.selected {
@@ -371,35 +385,48 @@ pub(super) fn pick_rows(
 ) {
     let free = shell.job().is_none() && shell.picking().is_none() && shell.painting().is_none();
     for (index, row) in rows.iter().enumerate() {
-        let what = match (row.clicks, row.strokes) {
-            (clicks, 0) => plural(clicks, "click"),
-            (0, strokes) => plural(strokes, "stroke"),
-            (clicks, strokes) => {
-                format!("{}, {}", plural(clicks, "click"), plural(strokes, "stroke"))
-            }
-        };
         ui.horizontal(|ui| {
-            row_label(ui, if index == 0 { "Picks" } else { "" });
-            let at = row
-                .at
-                .map_or_else(|| "off the clip".to_owned(), |at| shell.timecode_at(at));
-            ui.label(
-                RichText::new(format!("{at} · {what}"))
-                    .size(12.0)
-                    .color(tokens::MUTED),
+            row_label(ui, if index == 0 { t!("cutout-picks") } else { "" });
+            let at = row.at.map_or_else(
+                || t!("cutout-pick-off").to_owned(),
+                |at| shell.timecode_at(at),
             );
+            let line = match (row.clicks, row.strokes) {
+                (clicks, 0) => {
+                    let what = t!("cutout-pick-clicks", count = clicks);
+                    t!("cutout-pick-line", at = at, what = what)
+                }
+                (0, strokes) => {
+                    let what = t!("cutout-pick-strokes", count = strokes);
+                    t!("cutout-pick-line", at = at, what = what)
+                }
+                (clicks, strokes) => {
+                    let clicks = t!("cutout-pick-clicks", count = clicks);
+                    let strokes = t!("cutout-pick-strokes", count = strokes);
+                    t!(
+                        "cutout-pick-line-both",
+                        at = at,
+                        clicks = clicks,
+                        strokes = strokes
+                    )
+                }
+            };
+            ui.label(RichText::new(line).size(12.0).color(tokens::MUTED));
             if let Some(at) = row.at
                 && ui
-                    .add(ui::Button::new("Go to").text_size(12.0))
-                    .on_hover_text("Move the playhead to this pick.")
+                    .add(ui::Button::new(t!("cutout-pick-go")).text_size(12.0))
+                    .on_hover_text(t!("cutout-pick-go-tip"))
                     .clicked()
             {
                 shell.seek(at);
             }
             if ui
-                .add_enabled(free, ui::Button::new("Remove").text_size(12.0))
-                .on_hover_text("Take this pick out and make the clip again.")
-                .on_disabled_hover_text("Wait for the job, or finish picking or painting.")
+                .add_enabled(
+                    free,
+                    ui::Button::new(t!("cutout-pick-remove")).text_size(12.0),
+                )
+                .on_hover_text(t!("cutout-pick-remove-tip"))
+                .on_disabled_hover_text(t!("cutout-pick-remove-wait"))
                 .clicked()
             {
                 let frame = row.frame;
@@ -409,14 +436,6 @@ pub(super) fn pick_rows(
     }
     if !rows.is_empty() {
         ui.add_space(ROW_GAP);
-    }
-}
-
-fn plural(count: usize, word: &str) -> String {
-    if count == 1 {
-        format!("1 {word}")
-    } else {
-        format!("{count} {word}s")
     }
 }
 
@@ -430,17 +449,17 @@ pub(super) fn paint_by_hand(
     follows: bool,
     target: PickFor,
 ) {
-    ui.label(RichText::new("Paint by hand").size(12.0));
+    ui.label(RichText::new(t!("cutout-paint")).size(12.0));
     ui.add_space(4.0);
     let now = shell
         .painting()
         .filter(|_| shell.pick_for() == target)
         .map(|p| (p.smart, p.keep, p.size, p.brushes.len()));
     let brushes = [
-        ("Smart brush", true, true),
-        ("Smart eraser", true, false),
-        ("Brush", false, true),
-        ("Eraser", false, false),
+        (t!("cutout-smart-brush"), true, true),
+        (t!("cutout-smart-eraser"), true, false),
+        (t!("cutout-brush"), false, true),
+        (t!("cutout-eraser"), false, false),
     ];
     let mut chosen = None;
     ui.add_enabled_ui(follows, |ui| {
@@ -456,7 +475,7 @@ pub(super) fn paint_by_hand(
         });
     })
     .response
-    .on_disabled_hover_text("Painting needs the model that follows the object.");
+    .on_disabled_hover_text(t!("cutout-paint-needs-model"));
     if let Some((smart, keep)) = chosen {
         if now.is_none() {
             match target {
@@ -470,12 +489,12 @@ pub(super) fn paint_by_hand(
     let Some((_, _, size, strokes)) = now else {
         return;
     };
-    note(ui, "Paint over the preview.");
+    note(ui, t!("cutout-paint-note"));
     if let Some(value) = slider(
         ui,
         state,
         "brush-size",
-        "Size",
+        t!("cutout-brush-size"),
         (size * 100.0).round(),
         0.0..=100.0,
         |v| format!("{v:.0}"),
@@ -485,16 +504,25 @@ pub(super) fn paint_by_hand(
     ui.horizontal(|ui| {
         row_label(ui, "");
         if ui
-            .add_enabled(strokes > 0, ui::Button::new("Undo stroke").text_size(12.0))
+            .add_enabled(
+                strokes > 0,
+                ui::Button::new(t!("cutout-undo-stroke")).text_size(12.0),
+            )
             .clicked()
         {
             shell.undo_stroke();
         }
-        if ui.add(ui::Button::new("Cancel").text_size(12.0)).clicked() {
+        if ui
+            .add(ui::Button::new(t!("common-cancel")).text_size(12.0))
+            .clicked()
+        {
             shell.stop_painting();
         }
         if ui
-            .add_enabled(strokes > 0, ui::Button::new("Apply").text_size(12.0))
+            .add_enabled(
+                strokes > 0,
+                ui::Button::new(t!("cutout-paint-apply")).text_size(12.0),
+            )
             .clicked()
         {
             send(shell, Shell::apply_painting);
@@ -511,7 +539,7 @@ fn chroma_key(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspec
         ui,
         state,
         "chroma",
-        "Chroma key",
+        t!("cutout-chroma"),
         Some((key.is_some(), true)),
         key.is_some(),
     );
@@ -532,17 +560,21 @@ fn chroma_key(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspec
             body(ui, |ui| {
                 ui.add_enabled_ui(false, |ui| {
                     ui.horizontal(|ui| {
-                        row_label(ui, "Color picker");
-                        ui.label(RichText::new("Green").size(12.0).color(tokens::MUTED));
+                        row_label(ui, t!("cutout-key-color"));
+                        ui.label(
+                            RichText::new(t!("cutout-key-green"))
+                                .size(12.0)
+                                .color(tokens::MUTED),
+                        );
                     });
                     ui.add_space(ROW_GAP);
-                    later_slider(ui, "Intensity", KEY_STRENGTH * 100.0);
-                    later_slider(ui, "Shadow", 0.0);
-                    later_slider(ui, "Feather edge", 0.0);
-                    later_slider(ui, "Clean up edge", 0.0);
+                    later_slider(ui, t!("inspector-intensity"), KEY_STRENGTH * 100.0);
+                    later_slider(ui, t!("cutout-key-shadow"), 0.0);
+                    later_slider(ui, t!("cutout-feather"), 0.0);
+                    later_slider(ui, t!("cutout-clean-up"), 0.0);
                 })
                 .response
-                .on_disabled_hover_text("Switch Chroma key on to key out a colour.");
+                .on_disabled_hover_text(t!("cutout-chroma-off"));
             });
         }
         return;
@@ -558,12 +590,21 @@ fn chroma_key(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspec
     }
     body(ui, |ui| {
         let (strength, shadow) = (f64::from(key.strength), f64::from(key.shadow));
-        if let Some(color) = color_row(ui, state, "chroma-color", "Color picker", &key.hex()) {
+        if let Some(color) = color_row(
+            ui,
+            state,
+            "chroma-color",
+            t!("cutout-key-color"),
+            &key.hex(),
+        ) {
             send(shell, |shell| shell.set_chroma(&color, strength, shadow));
         }
         ui.horizontal(|ui| {
             row_label(ui, "");
-            for (name, hex) in [("Green", "#00ff00"), ("Blue", "#0000ff")] {
+            for (name, hex) in [
+                (t!("cutout-key-green"), "#00ff00"),
+                (t!("cutout-key-blue"), "#0000ff"),
+            ] {
                 if ui.add(ui::Button::new(name).text_size(12.0)).clicked() {
                     send(shell, |shell| shell.set_chroma(hex, strength, shadow));
                 }
@@ -576,7 +617,7 @@ fn chroma_key(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspec
                 ui,
                 state,
                 "chroma-strength",
-                "Intensity",
+                t!("inspector-intensity"),
                 (strength * 100.0).round(),
                 0.0..=100.0,
                 |v| format!("{v:.0}"),
@@ -590,7 +631,7 @@ fn chroma_key(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspec
                 ui,
                 state,
                 "chroma-shadow",
-                "Shadow",
+                t!("cutout-key-shadow"),
                 (shadow * 100.0).round(),
                 0.0..=100.0,
                 |v| format!("{v:.0}"),
@@ -606,7 +647,7 @@ fn chroma_key(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspec
             ui,
             state,
             "chroma-feather",
-            "Feather edge",
+            t!("cutout-feather"),
             (feather * 100.0).round(),
             0.0..=100.0,
             |v| format!("{v:.0}"),
@@ -619,7 +660,7 @@ fn chroma_key(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspec
             ui,
             state,
             "chroma-clean-up",
-            "Clean up edge",
+            t!("cutout-clean-up"),
             (clean_up * 100.0).round(),
             0.0..=100.0,
             |v| format!("{v:.0}"),

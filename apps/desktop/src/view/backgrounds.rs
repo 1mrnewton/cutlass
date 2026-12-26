@@ -1,6 +1,7 @@
 //! The drawn backgrounds in the inspector's Canvas section: a switch between
 //! a color and the designs, then the designs a section at a time.
 
+use cutlass_i18n::t;
 use egui::{Color32, Rect, Sense, Ui, Vec2};
 
 use crate::shell::Shell;
@@ -20,7 +21,11 @@ const TILE_PIXELS: u32 = (CATALOG_TILE * 2.0) as u32;
 pub(super) fn designs_shown(ui: &mut Ui, state: &mut InspectorState, drawn: bool) -> bool {
     let side = state.chips.entry(SIDE).or_insert(usize::from(drawn));
     ui::Segmented::show(ui, |ui| {
-        for (index, name) in ["Color", "Designs"].into_iter().enumerate() {
+        let sides = [
+            t!("inspector-backdrop-color"),
+            t!("inspector-backdrop-designs"),
+        ];
+        for (index, name) in sides.into_iter().enumerate() {
             if ui.add(ui::Choice::new(*side == index, name)).clicked() {
                 *side = index;
             }
@@ -47,6 +52,7 @@ pub(super) fn designs(
         .and_then(|preset| groups.iter().position(|group| *group == preset.group))
         .unwrap_or(0);
     let shown = state.chips.entry(GROUP).or_insert(start);
+    // i18n: not shown: the scroll area's own id.
     ui::Scroll::horizontal("canvas designs")
         .without_bar()
         .show(ui, |ui| {
@@ -106,6 +112,7 @@ fn design_tile(
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(CATALOG_TILE), Sense::click());
     let response = response.on_hover_text(&preset.name);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &preset.name));
+    // i18n: not shown: what the tile's picture is kept under.
     let key = format!("background {}", preset.name);
     if !state.tiles.contains_key(&key) && ui.is_rect_visible(rect) {
         let rgba = cutlass_backgrounds::draw(&preset.pattern, TILE_PIXELS, TILE_PIXELS);

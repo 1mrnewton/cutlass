@@ -42,7 +42,7 @@ pub use config::{
 };
 pub use cover::{COVER_ROWS, cover_image, picture_jpeg, write_cover};
 pub use cutlass_audio::{Levels, MAX_CEILING_DB, MIN_CEILING_DB};
-pub use format::MovieFormat;
+pub use format::{MovieFormat, codec_name};
 pub use mastering::{
     GainMeasure, LIMITER_CEILINGS, LOUDNESS_TARGETS, PlayGain, mastered_sound, measure_mix,
     mix_request,

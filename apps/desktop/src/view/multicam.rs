@@ -2,6 +2,7 @@
 //! of angles and how each was lined up, a slide by hand, the sound that is
 //! kept, and Flatten. And its rows in the clip menu.
 
+use cutlass_i18n::t;
 use cutlass_model::Micros;
 use egui::{RichText, Ui, Vec2};
 
@@ -17,6 +18,7 @@ pub(super) const ANGLE_ROW: &str = "angle:";
 const FARTHEST: f64 = 86_400.0e6;
 const PICKED: &str = "angle-slide";
 const UNIT: &str = "angle-slide-unit";
+// i18n: not shown: the key the typed amount is kept under.
 const AMOUNT: &str = "angle-slide amount";
 
 /// The ids and labels of the Angle submenu's rows.
@@ -28,13 +30,17 @@ pub(super) fn menu_rows(view: Option<&MulticamView>) -> Vec<(String, String)> {
         .enumerate()
         .map(|(place, angle)| {
             let label = match (angle.id == view.shown, angle.trouble, &angle.missing) {
-                (true, _, _) => format!("{} (showing)", angle.name),
-                (false, Some(trouble), _) => {
-                    format!("{} ({})", angle.name, trouble.short().to_lowercase())
-                }
-                (false, None, Some(missing)) => {
-                    format!("{} (no picture {})", angle.name, missing.short())
-                }
+                (true, _, _) => t!("multicam-angle-showing", name = angle.name.as_str()),
+                (false, Some(trouble), _) => t!(
+                    "multicam-angle-trouble",
+                    name = angle.name.as_str(),
+                    trouble = trouble.short().to_lowercase()
+                ),
+                (false, None, Some(missing)) => t!(
+                    "multicam-angle-no-picture",
+                    name = angle.name.as_str(),
+                    when = missing.short()
+                ),
                 (false, None, None) => angle.name.clone(),
             };
             (format!("{ANGLE_ROW}{place}"), label)
@@ -56,12 +62,18 @@ pub(super) fn row_angle<'a>(view: Option<&'a MulticamView>, row: &str) -> Option
 }
 
 /// What the edge two touching clips share does when dragged, for its hint.
-pub(super) fn edge_hint(cameras: bool) -> &'static str {
-    match (cameras, cfg!(target_os = "macos")) {
-        (true, true) => "Drag to move the cut. Hold Option to trim this clip alone",
-        (true, false) => "Drag to move the cut. Hold Alt to trim this clip alone",
-        (false, true) => "Drag to trim. Hold Option to move the cut between the two clips",
-        (false, false) => "Drag to trim. Hold Alt to move the cut between the two clips",
+pub(super) fn edge_hint(cameras: bool) -> String {
+    let hold = if cfg!(target_os = "macos") {
+        // i18n: not shown: a key's name, the same in every language.
+        "Option"
+    } else {
+        // i18n: not shown: a key's name, the same in every language.
+        "Alt"
+    };
+    if cameras {
+        t!("multicam-edge-cut", hold = hold)
+    } else {
+        t!("multicam-edge-trim", hold = hold)
     }
 }
 
@@ -81,6 +93,13 @@ fn missing_line(ui: &mut Ui, text: &str) {
     ui.add_space(ROW_GAP);
 }
 
+/// What an angle has none of while it was not recording.
+#[derive(Clone, Copy)]
+enum Lacks {
+    Picture,
+    Sound,
+}
+
 /// A dropdown of `angles` with `current` in it; the id of another one
 /// picked. `lacks` is what an angle has none of while it was not recording,
 /// said beside its name when this cut plays such a moment.
@@ -89,12 +108,12 @@ fn angle_box(
     salt: &str,
     angles: &[&AngleView],
     current: Option<&str>,
-    lacks: Option<&str>,
+    lacks: Option<Lacks>,
 ) -> Option<String> {
     let named = angles
         .iter()
         .find(|angle| Some(angle.id.as_str()) == current)
-        .map_or("None", |angle| angle.name.as_str());
+        .map_or(t!("multicam-angle-none"), |angle| angle.name.as_str());
     let mut picked = None;
     let width = ui.available_width();
     egui::ComboBox::from_id_salt(salt)
@@ -105,12 +124,21 @@ fn angle_box(
             for angle in angles {
                 let on = Some(angle.id.as_str()) == current;
                 let name = match (lacks, angle.trouble, &angle.missing) {
-                    (Some(_), Some(trouble), _) => {
-                        format!("{} ({})", angle.name, trouble.short().to_lowercase())
-                    }
-                    (Some(lacks), None, Some(missing)) => {
-                        format!("{} (no {lacks} {})", angle.name, missing.short())
-                    }
+                    (Some(_), Some(trouble), _) => t!(
+                        "multicam-angle-trouble",
+                        name = angle.name.as_str(),
+                        trouble = trouble.short().to_lowercase()
+                    ),
+                    (Some(Lacks::Picture), None, Some(missing)) => t!(
+                        "multicam-angle-no-picture",
+                        name = angle.name.as_str(),
+                        when = missing.short()
+                    ),
+                    (Some(Lacks::Sound), None, Some(missing)) => t!(
+                        "multicam-angle-no-sound",
+                        name = angle.name.as_str(),
+                        when = missing.short()
+                    ),
                     _ => angle.name.clone(),
                 };
                 if ui.add(ui::Choice::new(on, name.as_str()).wide()).clicked() && !on {
@@ -121,17 +149,11 @@ fn angle_box(
     picked
 }
 
-/// How another camera gets in: a row added inside the clip is not an angle,
-/// and would play under every cut.
-const ANGLES_FIXED: &str = "The angles are the clips picked when this was made. To add a camera, \
-                            pick all the recordings again, with the new one, and make another \
-                            multi-camera clip.";
-
 /// The Angles tab. Nothing in it folds away, so what is heard is always in
 /// sight.
 pub(super) fn angles_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
     let Some(view) = shell.multicam() else {
-        note(ui, "Pick one cut to see its angles.");
+        note(ui, t!("multicam-pick-one"));
         return;
     };
     if shell.angle_files_pending() {
@@ -142,13 +164,13 @@ pub(super) fn angles_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorSt
     if ui
         .add(
             ui::Button::new(if open {
-                "Close angle viewer"
+                t!("multicam-viewer-close")
             } else {
-                "Open angle viewer"
+                t!("multicam-viewer-open")
             })
             .text_size(12.0)
             .full_width()
-            .tip("See every angle beside the picture and switch while it plays"),
+            .tip(t!("multicam-viewer-tip")),
         )
         .clicked()
     {
@@ -157,13 +179,13 @@ pub(super) fn angles_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorSt
     ui.add_space(ROW_GAP);
     let pictures: Vec<&AngleView> = view.pictures().collect();
     let mut picked = None;
-    label_row(ui, "This cut shows", |ui| {
+    label_row(ui, t!("multicam-shows"), |ui| {
         picked = angle_box(
             ui,
             "angle-shown",
             &pictures,
             Some(&view.shown),
-            Some("picture"),
+            Some(Lacks::Picture),
         );
     });
     if let Some(angle) = picked {
@@ -171,33 +193,31 @@ pub(super) fn angles_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorSt
     }
     let shown = pictures.iter().find(|angle| angle.id == view.shown);
     if let Some(missing) = shown.and_then(|angle| angle.missing.as_ref()) {
-        missing_line(ui, &format!("No picture {} of this cut", missing.when()));
+        missing_line(ui, &t!("multicam-no-picture", when = missing.when()));
     }
     remove_cuts(shell, ui);
     sound(shell, ui, &view);
-    heading(ui, "Angles, in every cut of this clip");
+    heading(ui, t!("multicam-angles"));
     for (place, angle) in view.angles.iter().enumerate() {
         angle_row(shell, ui, state, place, angle);
     }
-    note(ui, ANGLES_FIXED);
+    // How another camera gets in: a row added inside the clip is not an angle,
+    // and would play under every cut.
+    note(ui, t!("multicam-angles-fixed"));
     slide(shell, ui, state, &view);
     ui.add_space(ROW_GAP);
     if ui
         .add(
-            ui::Button::new("Flatten")
+            ui::Button::new(t!("multicam-flatten"))
                 .text_size(12.0)
                 .full_width()
-                .tip("Turn the cuts into plain clips, with the sound on its own track"),
+                .tip(t!("multicam-flatten-tip")),
         )
         .clicked()
     {
         send(shell, Shell::flatten_multicam);
     }
-    note(
-        ui,
-        "Pre-process is off for a multi-camera clip: each cut shows its own angle, \
-         so one file cannot stand in for them all.",
-    );
+    note(ui, t!("multicam-no-preprocess"));
 }
 
 /// The way back from a cut: this one, or all of them.
@@ -205,13 +225,13 @@ fn remove_cuts(shell: &mut Shell, ui: &mut Ui) {
     type Remove = fn(&mut Shell) -> Result<(), ShellError>;
     let buttons: [(&str, &str, Remove); 2] = [
         (
-            "Remove the cut before",
-            "The cut before this one plays on to the end of it",
+            t!("multicam-remove-cut"),
+            t!("multicam-remove-cut-tip"),
             Shell::remove_cut,
         ),
         (
-            "Remove all cuts",
-            "One clip again, showing this cut's angle all through",
+            t!("multicam-remove-cuts"),
+            t!("multicam-remove-cuts-tip"),
             Shell::remove_cuts,
         ),
     ];
@@ -233,10 +253,10 @@ fn remove_cuts(shell: &mut Shell, ui: &mut Ui) {
 
 fn sound(shell: &mut Shell, ui: &mut Ui, view: &MulticamView) {
     let sounding: Vec<&AngleView> = view.angles.iter().filter(|angle| angle.sounds).collect();
-    heading(ui, "Sound");
+    heading(ui, t!("multicam-sound"));
     if sounding.is_empty() {
         ui.label(
-            RichText::new("None of the angles has sound.")
+            RichText::new(t!("multicam-sound-none"))
                 .size(12.0)
                 .color(tokens::TEXT),
         );
@@ -245,11 +265,15 @@ fn sound(shell: &mut Shell, ui: &mut Ui, view: &MulticamView) {
     let mut follow = None;
     ui::Segmented::show(ui, |ui| {
         for (choice, name, tip) in [
-            (false, "One angle", "The same sound under every cut"),
+            (
+                false,
+                t!("multicam-sound-one"),
+                t!("multicam-sound-one-tip"),
+            ),
             (
                 true,
-                "Follow the angle",
-                "Each cut plays the sound of the angle it shows",
+                t!("multicam-sound-follow"),
+                t!("multicam-sound-follow-tip"),
             ),
         ] {
             if ui
@@ -270,13 +294,13 @@ fn sound(shell: &mut Shell, ui: &mut Ui, view: &MulticamView) {
         return;
     }
     let mut picked = None;
-    label_row(ui, "Hear", |ui| {
+    label_row(ui, t!("multicam-hear"), |ui| {
         picked = angle_box(
             ui,
             "angle-heard",
             &sounding,
             view.sound.as_deref(),
-            Some("sound"),
+            Some(Lacks::Sound),
         );
     });
     if let Some(angle) = picked {
@@ -287,7 +311,7 @@ fn sound(shell: &mut Shell, ui: &mut Ui, view: &MulticamView) {
         .iter()
         .find(|angle| Some(&angle.id) == view.sound.as_ref());
     if let Some(missing) = heard.and_then(|angle| angle.missing.as_ref()) {
-        missing_line(ui, &format!("Silent {} of this cut", missing.when()));
+        missing_line(ui, &t!("multicam-silent", when = missing.when()));
     }
 }
 
@@ -299,13 +323,13 @@ fn turned_down(shell: &mut Shell, ui: &mut Ui, view: &MulticamView) {
         return;
     };
     let line = match more {
-        0 => format!("{first} is at volume 0, so it is not heard"),
-        more => format!("{first} and {more} more are at volume 0, so they are not heard"),
+        0 => t!("multicam-quiet", name = *first),
+        more => t!("multicam-quiet-more", name = *first, count = more),
     };
     missing_line(ui, &line);
-    let button = ui::Button::new("Turn up")
+    let button = ui::Button::new(t!("multicam-turn-up"))
         .text_size(12.0)
-        .tip("Give them the volume they had before");
+        .tip(t!("multicam-turn-up-tip"));
     if ui.add(button).clicked() {
         send(shell, |shell| shell.set_multicam_sound(None, view.follow));
     }
@@ -322,13 +346,14 @@ fn angle_row(
 ) {
     let typed = state
         .fields
+        // i18n: not shown: the key the typed name is kept under.
         .entry(format!("angle-name {}", angle.id))
         .or_default();
     let width = ui.available_width();
     let response = ui::Field::new(typed)
         .id_salt(("angle-name", angle.id.as_str()))
-        .name(format!("Name of angle {}", place + 1))
-        .hint("Name")
+        .name(t!("multicam-angle-name", number = place + 1))
+        .hint(t!("multicam-angle-name-hint"))
         .width(width)
         .text_size(12.0)
         .char_limit(cutlass_session::MAX_ANGLE_NAME)
@@ -347,12 +372,12 @@ fn angle_row(
     } else if !response.has_focus() {
         angle.name.clone_into(typed);
     }
-    let mut file = angle.file.clone();
-    file.push_str(&format!(
-        ", {} to {}",
-        shell.timecode_at(angle.starts),
-        shell.timecode_at(angle.ends)
-    ));
+    let file = t!(
+        "multicam-angle-file",
+        file = angle.file.as_str(),
+        start = shell.timecode_at(angle.starts),
+        end = shell.timecode_at(angle.ends)
+    );
     ui.add(
         egui::Label::new(RichText::new(&file).size(11.0).color(tokens::MUTED))
             .truncate()
@@ -380,18 +405,18 @@ fn angle_row(
 fn amount(shell: &Shell, typed: &str, frames: bool) -> Result<Micros, ShellError> {
     let wrong = |what: &str| Err(ShellError::Unavailable(what.to_owned()));
     let Ok(number) = typed.trim().parse::<f64>() else {
-        return wrong("type how far to slide the angle, as a number");
+        return wrong(t!("refusal-slide-typed"));
     };
     if !number.is_finite() || number <= 0.0 {
-        return wrong("type a number above 0");
+        return wrong(t!("refusal-slide-above-zero"));
     }
     #[allow(clippy::cast_possible_truncation)]
     let by = if frames {
         if number.fract() != 0.0 {
-            return wrong("type a whole number of frames");
+            return wrong(t!("refusal-slide-whole-frames"));
         }
         if number > FARTHEST {
-            return wrong("an angle slides up to a day at a time");
+            return wrong(t!("refusal-slide-too-far"));
         }
         shell.frames_long(number as i64)
     } else {
@@ -400,17 +425,17 @@ fn amount(shell: &Shell, typed: &str, frames: bool) -> Result<Micros, ShellError
     };
     #[allow(clippy::cast_precision_loss)]
     if by.0 as f64 > FARTHEST {
-        return wrong("an angle slides up to a day at a time");
+        return wrong(t!("refusal-slide-too-far"));
     }
     if by.0 == 0 {
-        return wrong("type a number above 0");
+        return wrong(t!("refusal-slide-above-zero"));
     }
     Ok(by)
 }
 
 /// Slide one angle beside the others by hand.
 fn slide(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, view: &MulticamView) {
-    heading(ui, "Slide an angle that is out of step");
+    heading(ui, t!("multicam-slide"));
     // The one this cut shows, until another is picked.
     let shown = view
         .angles
@@ -428,27 +453,28 @@ fn slide(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, view: &Mult
     };
     let every: Vec<&AngleView> = view.angles.iter().collect();
     let mut picked = None;
-    label_row(ui, "Angle", |ui| {
+    label_row(ui, t!("multicam-slide-angle"), |ui| {
         picked = angle_box(ui, "angle-slid", &every, Some(&angle.id), None);
     });
     if let Some(next) = picked.and_then(|id| view.angles.iter().position(|angle| angle.id == id)) {
         state.chips.insert(PICKED, next);
     }
     let frames = state.chips.get(UNIT).copied().unwrap_or_default() == 0;
-    label_row(ui, "By", |ui| {
+    label_row(ui, t!("multicam-slide-by"), |ui| {
         let typed = state
             .fields
             .entry(AMOUNT.to_owned())
             .or_insert_with(|| "1".to_owned());
         ui::Field::new(typed)
             .id_salt(AMOUNT)
-            .name("Slide by")
+            .name(t!("multicam-slide-by-field"))
             .width(48.0)
             .text_size(12.0)
             .char_limit(12)
             .show(ui);
         ui::Segmented::show(ui, |ui| {
-            for (unit, name) in ["Frames", "ms"].into_iter().enumerate() {
+            let units = [t!("multicam-slide-frames"), t!("multicam-slide-ms")];
+            for (unit, name) in units.into_iter().enumerate() {
                 if ui
                     .add(ui::Choice::new(frames == (unit == 0), name))
                     .clicked()
@@ -465,8 +491,16 @@ fn slide(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, view: &Mult
             ROW_HEIGHT,
         );
         for (is_later, name, tip) in [
-            (false, "Earlier", "Play this angle sooner beside the others"),
-            (true, "Later", "Play this angle later beside the others"),
+            (
+                false,
+                t!("multicam-slide-earlier"),
+                t!("multicam-slide-earlier-tip"),
+            ),
+            (
+                true,
+                t!("multicam-slide-later"),
+                t!("multicam-slide-later-tip"),
+            ),
         ] {
             if ui
                 .add(

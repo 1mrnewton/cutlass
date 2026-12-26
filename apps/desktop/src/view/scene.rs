@@ -13,6 +13,7 @@
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 
 use cutlass_editor::MapView;
+use cutlass_i18n::t;
 
 use crate::shell::Shell;
 use crate::tokens;
@@ -204,8 +205,22 @@ pub(super) fn steady_fit(
     }
 }
 
-/// The tabs' names and the views they show.
-const TABS: [(&str, MapView); 2] = [("Top", MapView::Top), ("Side", MapView::Side)];
+/// The tabs' names, what a screen reader calls them, and the views they
+/// show.
+fn tabs() -> [(&'static str, &'static str, MapView); 2] {
+    [
+        (
+            t!("viewer-scene-top"),
+            t!("viewer-scene-top-view"),
+            MapView::Top,
+        ),
+        (
+            t!("viewer-scene-side"),
+            t!("viewer-scene-side-view"),
+            MapView::Side,
+        ),
+    ]
+}
 
 /// Draw the map in `frame`'s bottom left corner and take its presses.
 pub(super) fn scene_layer(shell: &mut Shell, ui: &mut Ui, state: &mut SceneMapState, frame: Rect) {
@@ -326,9 +341,9 @@ pub(super) fn scene_layer(shell: &mut Shell, ui: &mut Ui, state: &mut SceneMapSt
         && picked(pos).is_some()
     {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-        response.on_hover_text("Drag to move it. Hold Shift for a fine move.");
+        response.on_hover_text(t!("viewer-scene-move-tip"));
     } else if response.hovered() {
-        response.on_hover_text("Pinch or Cmd-scroll to zoom. Double-click to fit.");
+        response.on_hover_text(t!("viewer-scene-zoom-tip"));
     }
     paint_map(shell, &painter, &map, fit, room, eye);
 }
@@ -392,7 +407,7 @@ fn title_row(ui: &mut Ui, painter: &egui::Painter, state: &mut SceneMapState, re
     let mut left = rect.left() + 10.0;
     let top = rect.top() + 6.0;
     let mut changed = false;
-    for (name, view) in TABS {
+    for (index, (name, spoken, view)) in tabs().into_iter().enumerate() {
         let on = state.view == view;
         let width = painter
             .layout_no_wrap(name.to_owned(), font.clone(), tokens::TEXT)
@@ -404,12 +419,10 @@ fn title_row(ui: &mut Ui, painter: &egui::Painter, state: &mut SceneMapState, re
         );
         let tab = ui.interact(
             hit,
-            ui.scope_id().with(("scene-map-tab", name)),
+            ui.scope_id().with(("scene-map-tab", index)),
             Sense::click(),
         );
-        tab.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::Tab, true, on, format!("{name} view"))
-        });
+        tab.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, spoken));
         let color = if on && !state.shut {
             tokens::TEXT
         } else {
@@ -445,7 +458,12 @@ fn title_row(ui: &mut Ui, painter: &egui::Painter, state: &mut SceneMapState, re
     );
     let fold = ui.interact(arrow, ui.scope_id().with("scene-map-fold"), Sense::click());
     fold.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, true, !state.shut, "Fold the map")
+        egui::WidgetInfo::selected(
+            egui::Role::Button,
+            true,
+            !state.shut,
+            t!("viewer-scene-fold"),
+        )
     });
     // Down when open, right when folded.
     let c = arrow.center();

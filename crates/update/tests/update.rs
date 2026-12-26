@@ -231,6 +231,27 @@ fn a_package_that_does_not_match_its_checksum_is_refused() {
 }
 
 #[test]
+fn a_package_longer_than_the_feed_says_is_refused_for_its_size() {
+    let platform = Platform::Windows { arch: "x86_64" };
+    let package = vec![7u8; 300_000];
+    let files = serve(files_for(platform, &package));
+    let json = feed(&files.base, "v0.2.0", platform, 1_000);
+    let feed_server = serve(HashMap::from([("/feed".to_owned(), json.into_bytes())]));
+    let running = Version::parse("0.1.0").unwrap();
+    let feed_url = format!("{}/feed", feed_server.base);
+    let offer = check(&Http::new(), &feed_url, &running, platform)
+        .unwrap()
+        .unwrap();
+    let folder = scratch("longer");
+    let error = download(Http::new(), &offer, &folder, &mut |_| {}, &|| false).unwrap_err();
+    assert!(
+        matches!(&error, UpdateError::Network(message) if message.contains("not the file's 1000")),
+        "{error}"
+    );
+    fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
 fn an_unreachable_or_missing_feed_is_a_network_error() {
     let running = Version::parse("0.1.0").unwrap();
     let empty = serve(HashMap::new());
@@ -330,7 +351,9 @@ mod macos {
     use std::{env, fs};
 
     use cutlass_download::Http;
-    use cutlass_update::{Installed, Platform, UpdateError, Version, check, download, install};
+    use cutlass_update::{
+        Installed, MAC_SIGNER, Platform, UpdateError, Version, check, download, install_signed,
+    };
 
     use super::{release, scratch};
 
@@ -416,12 +439,18 @@ mod macos {
         fs::remove_dir_all(&stage).unwrap();
     }
 
-    /// Feed, download and swap for `old_app` and the DMG holding `version`.
+    /// What the test apps meet, in place of the release's signer, whose
+    /// certificate no test has.
+    const TEST_SIGNER: &str = "info[CFBundleName] = Cutlass";
+
+    /// Feed, download and swap for `old_app` and the DMG holding `version`,
+    /// which `signer` must have signed.
     fn update_bundle(
         work: &Path,
         old_app: &Path,
         dmg: &Path,
         version: &str,
+        signer: &str,
     ) -> Result<PathBuf, UpdateError> {
         let installed_dir = work.join("Applications");
         fs::create_dir_all(&installed_dir).unwrap();
@@ -454,7 +483,7 @@ mod macos {
         let exe = bundle.join("Contents/MacOS/cutlass");
         let installed = Installed::detect(Platform::MacOs { arch: "aarch64" }, &exe, None)?;
         assert_eq!(installed, Installed::Bundle(bundle.clone()));
-        let relaunch = install(&installed, &downloaded, &offer.version, 99_999)?;
+        let relaunch = install_signed(&installed, &downloaded, &offer.version, 99_999, signer)?;
         assert_eq!(relaunch.args.last().unwrap(), bundle.as_os_str());
         assert!(relaunch.args.iter().any(|arg| arg == "/usr/bin/open"));
         Ok(bundle)
@@ -484,7 +513,7 @@ mod macos {
         let new = fake_app(&work.join("new"), "0.2.0", "com.scytheralpha.cutlassapp");
         let dmg = work.join("Cutlass.dmg");
         dmg_of(&new, &dmg);
-        let bundle = update_bundle(&work, &old, &dmg, "0.2.0").unwrap();
+        let bundle = update_bundle(&work, &old, &dmg, "0.2.0", TEST_SIGNER).unwrap();
         assert_eq!(plist(&bundle, "CFBundleShortVersionString"), "0.2.0");
         assert!(verified(&bundle));
         let said = Command::new(bundle.join("Contents/MacOS/cutlass"))
@@ -505,7 +534,7 @@ mod macos {
         let other = fake_app(&work.join("other"), "0.2.0", "com.example.other");
         let dmg = work.join("Other.dmg");
         dmg_of(&other, &dmg);
-        let error = update_bundle(&work, &old, &dmg, "0.2.0").unwrap_err();
+        let error = update_bundle(&work, &old, &dmg, "0.2.0", TEST_SIGNER).unwrap_err();
         assert!(error.to_string().contains("com.example.other"), "{error}");
         let bundle = work.join("Applications/Cutlass.app");
         assert_eq!(plist(&bundle, "CFBundleShortVersionString"), "0.1.0");
@@ -517,7 +546,7 @@ mod macos {
         let new = fake_app(&work.join("new"), "0.2.0", "com.scytheralpha.cutlassapp");
         let dmg = work.join("Cutlass.dmg");
         dmg_of(&new, &dmg);
-        let error = update_bundle(&work, &old, &dmg, "0.3.0").unwrap_err();
+        let error = update_bundle(&work, &old, &dmg, "0.3.0", TEST_SIGNER).unwrap_err();
         assert!(error.to_string().contains("0.2.0, not 0.3.0"), "{error}");
         assert_eq!(plist(&bundle, "CFBundleShortVersionString"), "0.1.0");
 
@@ -529,10 +558,41 @@ mod macos {
         )
         .unwrap();
         dmg_of(&new, &dmg);
-        let error = update_bundle(&work, &old, &dmg, "0.2.0").unwrap_err();
+        let error = update_bundle(&work, &old, &dmg, "0.2.0", TEST_SIGNER).unwrap_err();
         assert!(error.to_string().contains("codesign"), "{error}");
         assert_eq!(plist(&bundle, "CFBundleShortVersionString"), "0.1.0");
         fs::remove_dir_all(&work).unwrap();
+    }
+
+    #[test]
+    fn a_dmg_someone_else_signed_leaves_the_bundle() {
+        let work = scratch("macos-signer");
+        let old = fake_app(&work.join("old"), "0.1.0", "com.scytheralpha.cutlassapp");
+        // Right name, version and identifier, and a signature that holds:
+        // all of that is the attacker's to write.
+        let new = fake_app(&work.join("new"), "0.2.0", "com.scytheralpha.cutlassapp");
+        assert!(verified(&new));
+        let dmg = work.join("Cutlass.dmg");
+        dmg_of(&new, &dmg);
+        let error = update_bundle(&work, &old, &dmg, "0.2.0", MAC_SIGNER).unwrap_err();
+        assert!(error.to_string().contains("requirement"), "{error}");
+        let bundle = work.join("Applications/Cutlass.app");
+        assert_eq!(plist(&bundle, "CFBundleShortVersionString"), "0.1.0");
+        assert!(leftovers(&work.join("Applications")).is_empty());
+        fs::remove_dir_all(&work).unwrap();
+    }
+
+    /// An Apple app has a sound signature too, and is not from the team.
+    #[test]
+    fn the_release_signer_is_a_requirement_codesign_reads() {
+        let out = Command::new("/usr/bin/codesign")
+            .args(["--verify", "--strict", &format!("-R={MAC_SIGNER}")])
+            .arg("/System/Applications/Calculator.app")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success());
+        assert!(said.contains("failed to satisfy"), "{said}");
     }
 
     /// The real desktop bundles: `CUTLASS_UPDATE_OLD_APP` (a Cutlass.app)
@@ -545,7 +605,7 @@ mod macos {
         let dmg = PathBuf::from(env::var("CUTLASS_UPDATE_NEW_DMG").unwrap());
         let version = env::var("CUTLASS_UPDATE_NEW_VERSION").unwrap();
         let work = scratch("real");
-        let bundle = update_bundle(&work, &old, &dmg, &version).unwrap();
+        let bundle = update_bundle(&work, &old, &dmg, &version, MAC_SIGNER).unwrap();
         assert_eq!(plist(&bundle, "CFBundleShortVersionString"), version);
         assert!(verified(&bundle));
         assert!(leftovers(&work.join("Applications")).is_empty());

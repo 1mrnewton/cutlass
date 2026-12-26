@@ -341,6 +341,7 @@ impl<D: Downloader> Storage<D> {
                     url: request.url.clone(),
                     destination: destination.clone(),
                     checksum: request.checksum,
+                    bytes: None,
                     priority: request.priority,
                 })
                 .map_err(download_error)?;

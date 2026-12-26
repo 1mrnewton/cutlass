@@ -5,7 +5,10 @@ use cutlass_decode::{
 use cutlass_encode::{CpuFrame, EncodeFactory, Encoder, FrameInput, FrameTime, PlatformFrame};
 
 use super::com;
-use super::video::{open_decoder, open_decoder_on, open_encoder, open_encoder_on};
+use super::transform::Transform;
+use super::video::{
+    HELD_UNITS, VideoDecoder, open_decoder, open_decoder_on, open_encoder, open_encoder_on,
+};
 use crate::nal;
 
 fn video_params(width: u32, height: u32) -> CodecParams {
@@ -283,6 +286,399 @@ fn a_size_the_gpu_has_no_decoder_for_is_decoded_in_software() {
         eprintln!("h264 {width}x{height}: the driver decodes it {decodes}, opened on gpu {on_gpu}");
         assert!(decodes || !on_gpu, "{width}x{height}");
     }
+}
+
+/// The driver is asked about the size the file names. A stream that is in
+/// truth another size, one the driver has no decoder for, is handed to the
+/// GPU all the same, and its pictures then come from software.
+#[test]
+fn a_stream_of_another_size_than_its_file_names_gives_every_picture() {
+    let mut encoder = open_encoder(&video_params(64, 48)).expect("encode open");
+    let packets = encode(encoder.as_mut(), 64, 48, 6);
+    let mut params = video_params(320, 240);
+    params.extra = config(&packets);
+    let mut decoder = open_decoder_on(&params, true).expect("decode open");
+    let opened_on_gpu = decoder.hardware();
+    let pictures = decode_all(&mut decoder, &packets);
+    eprintln!(
+        "opened on gpu {opened_on_gpu}, ended on gpu {}",
+        decoder.hardware()
+    );
+    let shown: Vec<_> = pictures
+        .iter()
+        .map(|picture| (picture.pts(), picture.info().width, picture.info().height))
+        .collect();
+    let expected: Vec<_> = (0..6).map(|pts| (pts, 64, 48)).collect();
+    assert_eq!(shown, expected);
+}
+
+/// A stand-in for a GPU decoder that takes every unit without a word and
+/// gives no picture for the first `silent` of them, then one sample for
+/// each later unit, with that unit's time: what the Microsoft decoder did
+/// on an NVIDIA card with an H.264 stream 48 pixels high.
+#[repr(C)]
+struct Mute {
+    table: *const [com::Slot; 26],
+    silent: usize,
+    taken: std::cell::Cell<usize>,
+    ready: std::cell::RefCell<Option<com::Com>>,
+}
+
+/// `MFT_OUTPUT_DATA_BUFFER`.
+#[repr(C)]
+struct OutputBuffer {
+    stream: u32,
+    sample: *mut std::ffi::c_void,
+    status: u32,
+    events: *mut std::ffi::c_void,
+}
+
+/// The `IMFTransform` slots a decoder calls on a transform that is not
+/// asynchronous and provides its own samples. Every other slot says it is
+/// not there.
+fn mute_table() -> [com::Slot; 26] {
+    use std::ffi::c_void;
+    use std::mem::{ManuallyDrop, transmute};
+
+    /// `E_NOTIMPL`.
+    const ABSENT: i32 = 0x8000_4001_u32 as i32;
+
+    extern "system" fn absent(_: *mut c_void) -> i32 {
+        ABSENT
+    }
+    extern "system" fn counted(_: *mut c_void) -> i32 {
+        1
+    }
+    extern "system" fn stream_info(
+        _: *mut c_void,
+        _: u32,
+        info: *mut com::OutputStreamInfo,
+    ) -> i32 {
+        // SAFETY: `com::output_stream_info` passes a local to fill.
+        unsafe { (*info).flags = com::MFT_OUTPUT_STREAM_PROVIDES_SAMPLES };
+        0
+    }
+    extern "system" fn message(_: *mut c_void, _: u32, _: usize) -> i32 {
+        0
+    }
+    extern "system" fn input(this: *mut c_void, _: u32, sample: *mut c_void, _: u32) -> i32 {
+        // SAFETY: the tests pass only their own `Mute`, which outlives its
+        // decoder and is used on one thread.
+        let mute = unsafe { &*this.cast::<Mute>() };
+        mute.taken.set(mute.taken.get() + 1);
+        if mute.taken.get() > mute.silent {
+            // The caller keeps its reference to the sample it hands in.
+            let unit = ManuallyDrop::new(com::Com::from_raw(sample).expect("sample"));
+            let time = com::sample_time(&unit).expect("time");
+            let picture = com::sample_from(&[0], time, 0).expect("sample");
+            *mute.ready.borrow_mut() = Some(picture);
+        }
+        0
+    }
+    extern "system" fn output(
+        this: *mut c_void,
+        _: u32,
+        _: u32,
+        buffers: *mut OutputBuffer,
+        _: *mut u32,
+    ) -> i32 {
+        // SAFETY: as in `input`.
+        let mute = unsafe { &*this.cast::<Mute>() };
+        match mute.ready.borrow_mut().take() {
+            Some(sample) => {
+                // The caller takes this reference over.
+                let sample = ManuallyDrop::new(sample);
+                // SAFETY: `com::process_output` passes one local buffer.
+                unsafe { (*buffers).sample = sample.raw() };
+                0
+            }
+            None => com::MF_E_TRANSFORM_NEED_MORE_INPUT,
+        }
+    }
+
+    // SAFETY: each slot is a function pointer that is called only through
+    // the signature it was written with, as `com!` names them. The slots
+    // left as `absent` take their caller's arguments in registers or in
+    // space the caller owns, and touch none of them.
+    let (absent, counted, stream_info, message, input, output) = unsafe {
+        (
+            transmute::<extern "system" fn(*mut c_void) -> i32, com::Slot>(absent),
+            transmute::<extern "system" fn(*mut c_void) -> i32, com::Slot>(counted),
+            transmute::<
+                extern "system" fn(*mut c_void, u32, *mut com::OutputStreamInfo) -> i32,
+                com::Slot,
+            >(stream_info),
+            transmute::<extern "system" fn(*mut c_void, u32, usize) -> i32, com::Slot>(message),
+            transmute::<extern "system" fn(*mut c_void, u32, *mut c_void, u32) -> i32, com::Slot>(
+                input,
+            ),
+            transmute::<
+                extern "system" fn(*mut c_void, u32, u32, *mut OutputBuffer, *mut u32) -> i32,
+                com::Slot,
+            >(output),
+        )
+    };
+    let mut table = [absent; 26];
+    (table[1], table[2]) = (counted, counted);
+    (table[7], table[23], table[24], table[25]) = (stream_info, message, input, output);
+    table
+}
+
+/// A software decoder for `params` with `mute` put in its place as the GPU
+/// decoder. `mute` must be let go after the decoder.
+fn decoder_on(params: &CodecParams, mute: &Mute) -> VideoDecoder {
+    let mut decoder = open_decoder_on(params, false).expect("decode open");
+    let mft = com::Com::from_raw((&raw const *mute).cast_mut().cast()).expect("object");
+    let mut transform = Transform::new(mft, true, None).expect("transform");
+    transform.start().expect("start");
+    decoder.stand_in(transform);
+    assert!(decoder.hardware());
+    decoder
+}
+
+/// A stream from the software encoder at a size every decoder takes, with
+/// the parameters to open its decoder.
+fn software_stream(frames: i64) -> (CodecParams, Vec<Packet>) {
+    let mut encoder = open_encoder_on(&video_params(96, 80), false).expect("encode open");
+    let packets = encode(&mut encoder, 96, 80, frames);
+    assert_eq!(packets.len() as i64, frames);
+    let mut params = video_params(96, 80);
+    params.extra = config(&packets);
+    (params, packets)
+}
+
+fn times(outputs: Vec<Output>) -> Vec<i64> {
+    outputs
+        .into_iter()
+        .map(|output| match output {
+            Output::Picture(picture) => picture.pts(),
+            Output::Audio(_) => panic!("picture"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_gpu_decoder_that_gives_no_picture_is_swapped_for_software_at_the_end() {
+    let (params, packets) = software_stream(6);
+    let table = mute_table();
+    let mute = Mute {
+        table: &table,
+        silent: usize::MAX,
+        taken: std::cell::Cell::new(0),
+        ready: std::cell::RefCell::default(),
+    };
+    let mut decoder = decoder_on(&params, &mute);
+    let mut shown = Vec::new();
+    for packet in &packets {
+        shown.extend(times(decoder.push(packet).expect("decode")));
+    }
+    assert!(shown.is_empty() && decoder.hardware());
+    shown.extend(times(decoder.drain().expect("drain")));
+    assert_eq!(shown, [0, 1, 2, 3, 4, 5]);
+    assert!(!decoder.hardware());
+    assert_eq!(mute.taken.get(), 6, "the GPU decoder was handed every unit");
+}
+
+/// The pictures the GPU decoder kept to itself come from software, and the
+/// late one it did give is not shown twice.
+#[test]
+fn a_gpu_decoder_whose_first_picture_is_late_is_swapped_for_software() {
+    let (params, packets) = software_stream(12);
+    let table = mute_table();
+    let mute = Mute {
+        table: &table,
+        silent: 8,
+        taken: std::cell::Cell::new(0),
+        ready: std::cell::RefCell::default(),
+    };
+    let mut decoder = decoder_on(&params, &mute);
+    let mut shown = Vec::new();
+    for packet in &packets[..9] {
+        shown.extend(times(decoder.push(packet).expect("decode")));
+    }
+    assert!(!decoder.hardware(), "swapped as the ninth unit went in");
+    for packet in &packets[9..] {
+        shown.extend(times(decoder.push(packet).expect("decode")));
+    }
+    shown.extend(times(decoder.drain().expect("drain")));
+    assert_eq!(shown, (0..12).collect::<Vec<_>>());
+    assert_eq!(mute.taken.get(), 9);
+}
+
+#[test]
+fn a_gpu_decoder_silent_for_too_many_units_is_swapped_before_the_end() {
+    let frames = HELD_UNITS as i64 + 6;
+    let (params, packets) = software_stream(frames);
+    let table = mute_table();
+    let mute = Mute {
+        table: &table,
+        silent: usize::MAX,
+        taken: std::cell::Cell::new(0),
+        ready: std::cell::RefCell::default(),
+    };
+    let mut decoder = decoder_on(&params, &mute);
+    let mut shown = Vec::new();
+    for packet in &packets[..HELD_UNITS] {
+        shown.extend(times(decoder.push(packet).expect("decode")));
+    }
+    assert!(shown.is_empty() && decoder.hardware());
+    shown.extend(times(decoder.push(&packets[HELD_UNITS]).expect("decode")));
+    assert!(!decoder.hardware());
+    assert!(!shown.is_empty(), "pictures come with no drain");
+    for packet in &packets[HELD_UNITS + 1..] {
+        shown.extend(times(decoder.push(packet).expect("decode")));
+    }
+    shown.extend(times(decoder.drain().expect("drain")));
+    assert_eq!(shown, (0..frames).collect::<Vec<_>>());
+}
+
+/// The parameter sets go in with the first unit, which here is no keyframe
+/// and is not kept. The software decoder is handed them again, as a file
+/// holds them once, apart from its units.
+#[test]
+fn units_kept_from_a_later_keyframe_go_to_software_with_the_sets() {
+    let (params, packets) = software_stream(6);
+    let packets: Vec<Packet> = packets
+        .into_iter()
+        .map(|packet| Packet {
+            side: Vec::new(),
+            ..packet
+        })
+        .collect();
+    let table = mute_table();
+    let mute = Mute {
+        table: &table,
+        silent: usize::MAX,
+        taken: std::cell::Cell::new(0),
+        ready: std::cell::RefCell::default(),
+    };
+    let mut decoder = decoder_on(&params, &mute);
+    let mut shown = times(decoder.push(&packets[1]).expect("decode"));
+    for packet in &packets {
+        shown.extend(times(decoder.push(packet).expect("decode")));
+    }
+    shown.extend(times(decoder.drain().expect("drain")));
+    assert_eq!(shown, [0, 1, 2, 3, 4, 5]);
+}
+
+#[test]
+fn units_from_before_a_reset_are_not_handed_to_software() {
+    let (params, packets) = software_stream(6);
+    let table = mute_table();
+    let mute = Mute {
+        table: &table,
+        silent: usize::MAX,
+        taken: std::cell::Cell::new(0),
+        ready: std::cell::RefCell::default(),
+    };
+    let mut decoder = decoder_on(&params, &mute);
+    for packet in &packets[..2] {
+        assert!(decoder.push(packet).expect("decode").is_empty());
+    }
+    decoder.reset();
+    assert!(decoder.drain().expect("drain").is_empty());
+    assert!(decoder.hardware(), "nothing was kept, so nothing was lost");
+    let shown: Vec<i64> = decode_all(&mut decoder, &packets)
+        .iter()
+        .map(PictureOutput::pts)
+        .collect();
+    assert_eq!(shown, [0, 1, 2, 3, 4, 5]);
+}
+
+/// Each picture the software decoder gives for the units kept is read by
+/// the size it came out under, as with a decoder that was never swapped.
+#[test]
+fn units_kept_across_a_change_of_size_keep_each_picture_whole() {
+    let mut packets = Vec::new();
+    for (start, (width, height)) in [(96, 80), (200, 120)].into_iter().enumerate() {
+        let mut encoder = open_encoder_on(&video_params(width, height), false).expect("open");
+        for mut packet in encode(&mut encoder, width, height, 3) {
+            packet.pts += start as i64 * 3;
+            packets.push(packet);
+        }
+    }
+    let table = mute_table();
+    let mute = Mute {
+        table: &table,
+        silent: usize::MAX,
+        taken: std::cell::Cell::new(0),
+        ready: std::cell::RefCell::default(),
+    };
+    let mut decoder = decoder_on(&video_params(96, 80), &mute);
+    let sizes: Vec<_> = decode_all(&mut decoder, &packets)
+        .iter()
+        .map(|picture| (picture.info().width, picture.info().height))
+        .collect();
+    assert_eq!(sizes, [[(96, 80); 3], [(200, 120); 3]].concat());
+}
+
+/// A decoder that gives the keyframe's picture first is left on the GPU,
+/// and what it was handed is kept no longer.
+#[test]
+fn a_gpu_decoder_that_starts_with_the_keyframe_stays() {
+    let (params, packets) = software_stream(4);
+    let table = mute_table();
+    let mute = Mute {
+        table: &table,
+        silent: 0,
+        taken: std::cell::Cell::new(0),
+        ready: std::cell::RefCell::default(),
+    };
+    let mut decoder = decoder_on(&params, &mute);
+    for packet in &packets {
+        // The stand-in's sample is no picture, so reading it fails; the
+        // decoder is still the one it was.
+        let _ = decoder.push(packet);
+        assert!(decoder.hardware());
+    }
+    assert_eq!(mute.taken.get(), 4);
+}
+
+/// A picture that is shown before the keyframe may come out first though it
+/// was handed in after it. Nothing was lost then, and the decoder stays.
+#[test]
+fn a_gpu_decoder_whose_first_picture_is_shown_before_the_keyframe_stays() {
+    let (params, mut packets) = software_stream(3);
+    for (packet, pts) in packets.iter_mut().zip([2, 0, 1]) {
+        packet.pts = pts;
+    }
+    let table = mute_table();
+    let mute = Mute {
+        table: &table,
+        silent: 1,
+        taken: std::cell::Cell::new(0),
+        ready: std::cell::RefCell::default(),
+    };
+    let mut decoder = decoder_on(&params, &mute);
+    for packet in &packets {
+        // As above, the stand-in's sample is no picture.
+        let _ = decoder.push(packet);
+        assert!(decoder.hardware());
+    }
+    assert_eq!(mute.taken.get(), 3);
+}
+
+/// A stream that is joined between two keyframes has no picture for the
+/// units before the second, on any decoder. The first picture is then that
+/// keyframe's, and the decoder stays.
+#[test]
+fn a_gpu_decoder_handed_units_before_its_first_keyframe_stays() {
+    let (params, packets) = software_stream(34);
+    assert!(packets[30].keyframe && !packets[28].keyframe && !packets[29].keyframe);
+    let table = mute_table();
+    let mute = Mute {
+        table: &table,
+        silent: 2,
+        taken: std::cell::Cell::new(0),
+        ready: std::cell::RefCell::default(),
+    };
+    let mut decoder = decoder_on(&params, &mute);
+    for packet in &packets[28..] {
+        // As above, the stand-in's sample is no picture.
+        let _ = decoder.push(packet);
+        assert!(decoder.hardware());
+    }
+    assert_eq!(mute.taken.get(), 6);
 }
 
 #[test]

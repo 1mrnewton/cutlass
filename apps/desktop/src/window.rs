@@ -3,6 +3,7 @@
 use crate::shell::Shell;
 use crate::tokens;
 use crate::view::{ViewState, show};
+use cutlass_i18n::t;
 
 /// eframe's wgpu setup, with the backend this platform should draw on.
 ///
@@ -301,18 +302,14 @@ impl DesktopWindow {
     fn close_without_graphics(&mut self, ctx: &egui::Context) {
         let saved = !self.shell.unsaved() || self.shell.save().is_ok();
         let work = if saved {
-            "Your project is saved."
+            t!("window-graphics-lost-saved")
         } else {
-            "Your latest changes could not be saved."
+            t!("window-graphics-lost-unsaved")
         };
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
-            .set_title("Cutlass has to close")
-            .set_description(format!(
-                "The graphics driver stopped and restarted, so Cutlass can no longer draw. \
-                 {work} Open Cutlass again to go on. If this keeps happening, update the \
-                 graphics driver."
-            ))
+            .set_title(t!("window-graphics-lost"))
+            .set_description(work)
             .show();
         // Past the close button's way back to the projects.
         self.view.quitting = true;

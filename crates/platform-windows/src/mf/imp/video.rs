@@ -29,6 +29,7 @@
 //! so the factory moves on to the Rust codec.
 
 use std::collections::VecDeque;
+use std::num::NonZero;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -36,9 +37,9 @@ use cutlass_decode::{
     CodecError, CodecId, CodecParams, ColorPrimaries, Decoder, Output, Packet, PictureInfo,
     PictureOutput, PixelFormat, SideData, Transfer,
 };
-use cutlass_encode::{AudioInput, Encoder, FrameInput, FrameTime, PictureInput};
+use cutlass_encode::{AudioInput, Encoder, FrameInput, FrameTime, Nv12Frame, PictureInput};
 
-use super::com::{self, Com, DeviceManager, Hresult};
+use super::com::{self, Com, DeviceManager, Hresult, TextureReader, TextureRows};
 use super::transform::{Taken, Transform};
 use super::turn::Turn;
 use crate::format::Guid;
@@ -321,6 +322,8 @@ pub struct VideoDecoder {
     sets: Vec<Vec<u8>>,
     send_sets: bool,
     transform: Transform,
+    /// Reads the pictures a decoder with a device leaves on its textures.
+    reader: TextureReader,
     picture: PictureSlot,
     timescale: u32,
     /// Whether a picture has come out yet. Until one has, a hardware
@@ -394,6 +397,8 @@ pub struct VideoEncoder {
     /// Times of the pictures handed in and not yet out, by their
     /// Media Foundation time, so a unit leaves with the caller's own clock.
     times: VecDeque<(i64, FrameTime)>,
+    /// Threads an RGBA picture is converted to NV12 on.
+    threads: usize,
     cancel: Arc<AtomicBool>,
 }
 
@@ -436,6 +441,7 @@ pub fn open_decoder_on(params: &CodecParams, hardware: bool) -> Result<VideoDeco
         sets,
         held: transform.hardware().then(Held::default),
         transform,
+        reader: TextureReader::default(),
         picture,
         timescale: 30,
         produced: false,
@@ -470,8 +476,63 @@ pub fn open_encoder_on(params: &CodecParams, hardware: bool) -> Result<VideoEnco
         attached: false,
         header: Vec::new(),
         times: VecDeque::new(),
+        threads: conversion_threads(
+            width,
+            height,
+            std::thread::available_parallelism().map_or(1, NonZero::get),
+        ),
         cancel: Arc::new(AtomicBool::new(false)),
     })
+}
+
+/// Pixels of a picture for each thread its conversion to NV12 is split
+/// over. The threads are started for each picture and the pictures after
+/// it are being decoded and drawn on the other cores meanwhile, so more
+/// threads than this do not export faster: on a 28-thread CPU an export of
+/// 1920 by 1080 pictures made 215 a second with one thread, 223 with two
+/// and 218 with four.
+const PIXELS_A_THREAD: u64 = 1_000_000;
+
+/// Most threads one picture is converted on. The same CPU exported 80
+/// pictures of 3840 by 2160 a second with one thread, 87 with two, 89 with
+/// four and 89 with eight.
+const MOST_THREADS: usize = 4;
+
+/// Threads the conversion of a `width` by `height` picture to NV12 is
+/// split over on a CPU with `cpus` threads: one for every
+/// [`PIXELS_A_THREAD`], no more than [`MOST_THREADS`] and no more than
+/// half of the CPU's.
+pub(super) fn conversion_threads(width: u32, height: u32, cpus: usize) -> usize {
+    let pixels = u64::from(width) * u64::from(height);
+    usize::try_from(pixels / PIXELS_A_THREAD)
+        .unwrap_or(MOST_THREADS)
+        .min(MOST_THREADS)
+        .min(cpus / 2)
+        .max(1)
+}
+
+/// A sample of the NV12 picture of `rgba`, for the transform to encode.
+/// The picture is converted in the sample's own memory, on `threads`
+/// threads: converted into memory of ours it would be copied there, and a
+/// 3840 by 2160 picture is 12 MB.
+pub(super) fn rgba_sample(
+    threads: usize,
+    (width, height): (u32, u32),
+    rgba: &[u8],
+    time: i64,
+    duration: i64,
+) -> Result<Com, CodecError> {
+    let layout = Layout::packed(width, height);
+    let len = layout.byte_len()?;
+    let luma = layout.stride * layout.rows;
+    let mut converted = Ok(());
+    let sample = com::sample_of(len, time, duration, |out| {
+        let (y, uv) = out.split_at_mut(luma);
+        let (y, uv) = ((y, layout.stride), (uv, layout.stride));
+        converted = nv12::write_rgba_on(threads, width, height, rgba, y, uv);
+    })
+    .map_err(|_| refused())?;
+    converted.map(|()| sample)
 }
 
 #[cfg(test)]
@@ -491,6 +552,14 @@ impl VideoDecoder {
     pub fn stand_in(&mut self, transform: Transform) {
         self.held = transform.hardware().then(Held::default);
         self.transform = transform;
+        // The staging texture belonged to the device that went.
+        self.reader = TextureReader::default();
+    }
+
+    /// As if no texture could be read: each picture comes through its
+    /// buffer's lock.
+    pub fn lock_pictures(&mut self) {
+        self.reader.refuse();
     }
 }
 
@@ -625,6 +694,8 @@ impl VideoDecoder {
             .iter()
             .find_map(|candidate| build_decoder(self.kind, candidate, &mut picture, &mut None).ok())
             .ok_or_else(malformed)?;
+        // The staging texture belonged to the device that went.
+        self.reader = TextureReader::default();
         self.picture = picture;
         self.send_sets = !self.sets.is_empty();
         self.held = None;
@@ -748,17 +819,33 @@ impl VideoDecoder {
         Ok(out)
     }
 
-    fn picture(&self, sample: &Com, slot: PictureSlot) -> Result<PictureOutput, CodecError> {
+    fn picture(&mut self, sample: &Com, slot: PictureSlot) -> Result<PictureOutput, CodecError> {
         let planar = self.planar;
-        let bytes = com::with_sample_bytes(sample, |bytes| {
-            let layout = slot.layout(bytes.len())?;
+        let convert = |layout: Layout, bytes: &[u8]| {
             if planar {
                 nv12::to_planar(layout, bytes)
             } else {
                 nv12::to_rgba(layout, bytes)
             }
-        })
-        .map_err(|_| malformed())??;
+        };
+        // A decoder with a device leaves the picture on a texture, and
+        // reading that is several times quicker than locking its buffer.
+        let mapped = self.transform.device().and_then(|device| {
+            self.reader.read(device, sample, |bytes, rows| {
+                convert(slot.on_texture(rows), bytes)
+            })
+        });
+        let bytes = match mapped {
+            Some(Ok(bytes)) => bytes,
+            unread => {
+                if unread.is_some() {
+                    // The texture is not laid out as the output type says.
+                    self.reader.refuse();
+                }
+                com::with_sample_bytes(sample, |bytes| convert(slot.layout(bytes.len())?, bytes))
+                    .map_err(|_| malformed())??
+            }
+        };
         let pts = com::sample_time(sample).map_or(0, |time| from_hns(time, self.timescale));
         let info = PictureInfo::new(
             slot.width & !1,
@@ -776,6 +863,17 @@ impl VideoDecoder {
 }
 
 impl PictureSlot {
+    /// The layout of the picture in rows mapped from its texture, where it
+    /// is the top left as it is in a buffer.
+    fn on_texture(self, mapped: TextureRows) -> Layout {
+        Layout {
+            width: self.width & !1,
+            height: self.height & !1,
+            stride: mapped.stride,
+            rows: mapped.rows,
+        }
+    }
+
     /// The layout of a buffer `len` bytes long. The software decoder pads
     /// its rows to the default stride. A Direct3D surface copies out with
     /// rows as wide as the frame. Whichever stride fills the buffer exactly
@@ -911,41 +1009,41 @@ impl Encoder for VideoEncoder {
         if frame.width() != self.width || frame.height() != self.height {
             return Err(CodecError::Unsupported { what: "frame" });
         }
-        let picture = match frame.pixel() {
-            PixelFormat::Rgba8 => nv12::from_rgba(self.width, self.height, frame.bytes())?,
-            PixelFormat::Yuv420p => nv12::from_planar(self.width, self.height, frame.bytes())?,
+        // An RGBA picture is converted further down, in the sample itself.
+        let planar = match frame.pixel() {
+            PixelFormat::Rgba8 => None,
+            PixelFormat::Yuv420p => {
+                Some(nv12::from_planar(self.width, self.height, frame.bytes())?)
+            }
             _ => {
                 return Err(CodecError::Unsupported {
                     what: "pixel format",
                 });
             }
         };
-        com::enter()?;
-        let time = frame.time();
-        if !self.started {
-            self.match_rate(time)?;
+        let (threads, size) = (self.threads, (self.width, self.height));
+        self.pushed(frame.time(), |hns, duration| match &planar {
+            Some(picture) => com::sample_from(picture, hns, duration).map_err(|_| refused()),
+            None => rgba_sample(threads, size, frame.bytes(), hns, duration),
+        })
+    }
+
+    fn takes_nv12(&self) -> bool {
+        true
+    }
+
+    /// The picture is in the transform's own layout, so it is copied into
+    /// a sample as it is, 12 MB for 3840 by 2160, and nothing is converted.
+    fn push_nv12(&mut self, input: &Nv12Frame) -> Result<Vec<Packet>, CodecError> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(CodecError::Cancelled);
         }
-        let hns = to_hns(time.pts(), time.timescale());
-        let sample = com::sample_from(&picture, hns, to_hns(time.duration(), time.timescale()))
-            .map_err(|_| refused())?;
-        let samples = match self.feed(&sample) {
-            Ok(samples) => samples,
-            Err(_) if self.transform.hardware() && !self.started => {
-                self.transform = first_encoder(
-                    self.kind,
-                    self.width,
-                    self.height,
-                    self.bitrate,
-                    self.rate,
-                    false,
-                )?;
-                self.feed(&sample).map_err(|_| refused())?
-            }
-            Err(_) => return Err(refused()),
-        };
-        self.started = true;
-        self.times.push_back((hns, time));
-        self.packets(&samples)
+        if input.width() != self.width || input.height() != self.height {
+            return Err(CodecError::Unsupported { what: "frame" });
+        }
+        self.pushed(input.time(), |hns, duration| {
+            com::sample_from(input.bytes(), hns, duration).map_err(|_| refused())
+        })
     }
 
     fn drain(&mut self) -> Result<Vec<Packet>, CodecError> {
@@ -998,6 +1096,41 @@ impl Encoder for VideoEncoder {
 }
 
 impl VideoEncoder {
+    /// Encode the picture shown at `time`, which `sample` makes the
+    /// transform's sample of from its start and its length, both in units
+    /// of 100 ns.
+    fn pushed(
+        &mut self,
+        time: FrameTime,
+        sample: impl FnOnce(i64, i64) -> Result<Com, CodecError>,
+    ) -> Result<Vec<Packet>, CodecError> {
+        com::enter()?;
+        if !self.started {
+            self.match_rate(time)?;
+        }
+        let hns = to_hns(time.pts(), time.timescale());
+        let duration = to_hns(time.duration(), time.timescale());
+        let sample = sample(hns, duration)?;
+        let samples = match self.feed(&sample) {
+            Ok(samples) => samples,
+            Err(_) if self.transform.hardware() && !self.started => {
+                self.transform = first_encoder(
+                    self.kind,
+                    self.width,
+                    self.height,
+                    self.bitrate,
+                    self.rate,
+                    false,
+                )?;
+                self.feed(&sample).map_err(|_| refused())?
+            }
+            Err(_) => return Err(refused()),
+        };
+        self.started = true;
+        self.times.push_back((hns, time));
+        self.packets(&samples)
+    }
+
     /// Rate control budgets bits per picture, so the transform is rebuilt
     /// at the rate the first picture's duration names.
     fn match_rate(&mut self, time: FrameTime) -> Result<(), CodecError> {

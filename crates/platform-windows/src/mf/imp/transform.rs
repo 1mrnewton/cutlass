@@ -97,7 +97,7 @@ pub struct Transform {
     /// Shuts the transform down, for one an `IMFActivate` made.
     _activated: Option<Activated>,
     /// Dropped after the transform that holds it.
-    _device: Option<DeviceManager>,
+    device: Option<DeviceManager>,
     /// Taken as a hardware encoder is let go and given up last, after the
     /// driver has closed it.
     closing: Option<Turn>,
@@ -129,7 +129,7 @@ impl Transform {
             size: 0,
             hardware,
             _activated: None,
-            _device: device,
+            device,
             closing: None,
         })
     }
@@ -154,6 +154,12 @@ impl Transform {
     /// that is asynchronous.
     fn turn(&self) -> Option<Turn> {
         self.events.is_some().then(Turn::take)
+    }
+
+    /// The Direct3D device a decoder was handed, whose textures hold its
+    /// pictures.
+    pub fn device(&self) -> Option<&Com> {
+        self.device.as_ref().map(DeviceManager::device)
     }
 
     /// Read the output stream's sample rules after its type is set.

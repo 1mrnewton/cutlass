@@ -149,6 +149,80 @@ impl CpuFrame {
         &self.bytes
     }
 
+    /// The picture's pixels, for a caller that fills the same memory with
+    /// its next picture once an encoder has taken this one.
+    #[must_use]
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+
+    #[must_use]
+    pub fn time(&self) -> FrameTime {
+        self.time
+    }
+}
+
+/// One picture as NV12, the layout hardware encoders take: a full-size
+/// plane of luma, a byte a pixel, then one plane of Cb and Cr by turns, a
+/// pair for every 2×2 block of pixels. Rows are tightly packed, and a
+/// chroma row is as long as a luma row. The samples are BT.709 in limited
+/// range, and width and height are even.
+///
+/// An encoder that takes one ([`Encoder::takes_nv12`]) converts nothing:
+/// a caller whose pictures come off a GPU has it make them in this layout,
+/// which is three eighths the bytes of RGBA to read back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Nv12Frame {
+    width: u32,
+    height: u32,
+    bytes: Vec<u8>,
+    time: FrameTime,
+}
+
+impl Nv12Frame {
+    pub fn new(
+        width: u32,
+        height: u32,
+        bytes: Vec<u8>,
+        time: FrameTime,
+    ) -> Result<Self, CodecError> {
+        // As many bytes as planar 4:2:0, in another order.
+        let len = picture_len(width, height, PixelFormat::Yuv420p)?;
+        if bytes.len() != len {
+            return Err(CodecError::InvalidApi {
+                what: "picture length",
+            });
+        }
+        Ok(Self {
+            width,
+            height,
+            bytes,
+            time,
+        })
+    }
+
+    #[must_use]
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    #[must_use]
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// The picture's samples, for a caller that fills the same memory with
+    /// its next picture once an encoder has taken this one.
+    #[must_use]
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+
     #[must_use]
     pub fn time(&self) -> FrameTime {
         self.time
@@ -321,6 +395,22 @@ pub trait Encoder: Send {
 
     fn push_frame(&mut self, input: &FrameInput) -> Result<Vec<Packet>, CodecError>;
 
+    /// Whether [`Self::push_nv12`] takes pictures. The answer is the same
+    /// for the encoder's whole life, so a caller asks once and makes every
+    /// picture as NV12 or every picture as RGBA.
+    fn takes_nv12(&self) -> bool {
+        false
+    }
+
+    /// Encode one picture given as NV12. It is coded as
+    /// [`Self::push_frame`] codes the RGBA picture those samples were
+    /// converted from. An encoder whose [`Self::takes_nv12`] is false
+    /// refuses it.
+    fn push_nv12(&mut self, input: &Nv12Frame) -> Result<Vec<Packet>, CodecError> {
+        let _ = (self, input);
+        Err(CodecError::Unsupported { what: "nv12 input" })
+    }
+
     fn drain(&mut self) -> Result<Vec<Packet>, CodecError>;
 
     fn reset(&mut self);
@@ -472,8 +562,8 @@ pub fn request_cancel(flag: &AtomicBool) {
 #[cfg(test)]
 mod tests {
     use super::{
-        AudioInput, CpuFrame, EncodeFactory, Encoder, FrameInput, FrameTime, PlatformFrame,
-        VideoEncoder, VideoInput,
+        AudioInput, CpuFrame, EncodeFactory, Encoder, FrameInput, FrameTime, Nv12Frame,
+        PlatformFrame, VideoEncoder, VideoInput,
     };
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -834,6 +924,65 @@ mod tests {
     }
 
     #[test]
+    fn an_nv12_picture_is_a_byte_a_pixel_and_half_as_many_of_chroma() {
+        let bytes: Vec<u8> = (0..4 * 2 * 3 / 2).collect();
+        let memory = bytes.as_ptr();
+        let picture = Nv12Frame::new(4, 2, bytes.clone(), time(3)).expect("nv12");
+        assert_eq!((picture.width(), picture.height()), (4, 2));
+        assert_eq!(picture.bytes(), bytes);
+        assert_eq!(picture.time(), time(3));
+        // The memory handed over is the memory handed back.
+        let back = Nv12Frame::new(4, 2, bytes, time(3))
+            .expect("nv12")
+            .into_bytes();
+        assert_eq!(back.as_ptr(), memory);
+
+        for len in [0, 11, 13, 4 * 2 * 4] {
+            assert_eq!(
+                Nv12Frame::new(4, 2, vec![0; len], time(0)),
+                Err(CodecError::InvalidApi {
+                    what: "picture length"
+                }),
+                "{len} bytes"
+            );
+        }
+        // A chroma pair is of a 2 by 2 block: an odd edge has none.
+        for (width, height) in [(3_u32, 2_u32), (2, 3), (1, 1)] {
+            let len = (width * height * 3).div_ceil(2) as usize;
+            assert_eq!(
+                Nv12Frame::new(width, height, vec![0; len], time(0)),
+                Err(CodecError::InvalidApi {
+                    what: "chroma size"
+                }),
+                "{width} by {height}"
+            );
+        }
+        assert!(Nv12Frame::new(0, 2, Vec::new(), time(0)).is_err());
+    }
+
+    #[test]
+    fn an_encoder_takes_no_nv12_picture_unless_it_says_it_does() {
+        let mut factory = EncodeFactory::new();
+        factory.register(CodecId::Mjpeg, open_stamp);
+        let mut encoder = factory
+            .open(&mjpeg(2, 2, PixelFormat::Rgba8))
+            .expect("open");
+        assert!(!encoder.takes_nv12());
+        let picture = Nv12Frame::new(2, 2, vec![0; 6], time(0)).expect("nv12");
+        assert_eq!(
+            encoder.push_nv12(&picture),
+            Err(CodecError::Unsupported { what: "nv12 input" })
+        );
+        // It goes on with the pictures it does take.
+        let cpu = CpuFrame::new(2, 2, PixelFormat::Rgba8, vec![4; 16], time(1)).expect("rgba");
+        let expected = packet(cpu.bytes().to_vec(), cpu.time());
+        assert_eq!(
+            encoder.push_frame(&FrameInput::Cpu(cpu)).expect("rgba"),
+            vec![expected]
+        );
+    }
+
+    #[test]
     fn a_picture_the_encoder_rejects_adds_nothing() {
         let mut factory = EncodeFactory::new();
         factory.register(CodecId::Mjpeg, open_stamp);
@@ -906,6 +1055,17 @@ mod tests {
         let packets = encoder.push(&AudioInput { pcm }).expect("pcm");
         assert_eq!(packets.len(), 1);
         assert_eq!(packets[0].data, 0.5f32.to_bits().to_le_bytes());
+    }
+
+    #[test]
+    fn a_picture_hands_back_the_pixels_it_was_made_of() {
+        let pixels = vec![9, 8, 7, 6];
+        let memory = pixels.as_ptr();
+        let back = CpuFrame::new(1, 1, PixelFormat::Rgba8, pixels, time(0))
+            .expect("rgba")
+            .into_bytes();
+        assert_eq!(back, [9, 8, 7, 6]);
+        assert_eq!(back.as_ptr(), memory, "the same memory, not a copy");
     }
 
     #[test]

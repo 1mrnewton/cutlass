@@ -38,6 +38,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 cutlass-aac = { path = "../codecs/aac", version = "0.9.2" }
 cutlass-ac3 = { path = "../codecs/ac3", version = "0.9.2" }
 cutlass-alac = { path = "../codecs/alac", version = "0.9.2" }
+cutlass-color = { path = "../color", version = "0.9.2" }
 cutlass-flac = { path = "../codecs/flac", version = "0.9.2" }
 cutlass-glb = { path = "../glb", version = "0.9.2", features = ["test-support"] }
 cutlass-gif = { path = "../codecs/gif", version = "0.9.2" }

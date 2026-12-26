@@ -5,6 +5,11 @@
 //! headers: `IUnknown` is 0 to 2, `IMFAttributes` 3 to 32, `IMFSample` and
 //! `IMFMediaType` continue from 33, `IMFMediaBuffer` and `IMFTransform` start
 //! at 3. [`Com`] owns one reference and releases it on drop.
+//!
+//! The same holds for the few Direct3D 11 calls that read a decoded picture
+//! back, whose slots follow `d3d11.h`: `ID3D11DeviceChild` is 3 to 6,
+//! `ID3D11Resource` 7 to 9, and `ID3D11Device` and `ID3D11DeviceContext`
+//! are counted from their first method.
 
 use std::ffi::{CStr, c_char, c_void};
 use std::mem::{transmute, transmute_copy};
@@ -270,6 +275,25 @@ pub const D3D11_DECODER_PROFILE_HEVC_VLD_MAIN: Guid = guid(
     [0xBC, 0xC3, 0x09, 0xF2, 0xA1, 0x16, 0x0C, 0xC0],
 );
 
+const IID_IUNKNOWN: Guid = guid(
+    0x0000_0000,
+    0x0000,
+    0x0000,
+    [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+);
+const IID_IMF_DXGI_BUFFER: Guid = guid(
+    0xE717_4CFA,
+    0x1C9E,
+    0x48B1,
+    [0x88, 0x66, 0x62, 0x62, 0x26, 0xBF, 0xC2, 0x58],
+);
+const IID_ID3D11_TEXTURE_2D: Guid = guid(
+    0x6F15_AAF2,
+    0xD208,
+    0x4E89,
+    [0x9A, 0xB4, 0x48, 0x95, 0x35, 0xD3, 0x4F, 0x9C],
+);
+
 pub const MF_MEDIA_TYPE_VIDEO: Guid = fourcc(b"vids");
 pub const MF_MEDIA_TYPE_AUDIO: Guid = fourcc(b"auds");
 pub const MF_VIDEO_FORMAT_H264: Guid = fourcc(b"H264");
@@ -440,6 +464,22 @@ macro_rules! com {
 
 pub(super) use com;
 
+/// As [`com!`], for a method that returns nothing.
+macro_rules! com_void {
+    ($object:expr, $index:expr, fn($($arg:ty),*), $($value:expr),* $(,)?) => {{
+        type Method = unsafe extern "system" fn(*mut c_void, $($arg),*);
+        let object: *mut c_void = $object;
+        // SAFETY: as in `com!`. The caller passes the raw pointer of a live
+        // `Com`, and picks `$index` and the argument types as that
+        // interface's slot and signature in the Windows SDK header, where
+        // the method returns `void`.
+        unsafe {
+            let method: Method = transmute(vslot(object, $index));
+            method(object, $($value),*)
+        }
+    }};
+}
+
 pub(super) unsafe fn vslot(object: *mut c_void, index: usize) -> Slot {
     // SAFETY: the caller passes a live COM interface pointer, whose first
     // word points at its vtable, and an `index` inside that vtable.
@@ -471,8 +511,11 @@ struct OutputDataBuffer {
 pub struct Com(*mut c_void);
 
 // SAFETY: the Microsoft codec transforms and the Media Foundation sample,
-// buffer, and type objects are free-threaded. Each `Com` is reached through
-// `&mut` of the codec that owns it, so one thread calls it at a time.
+// buffer, and type objects are free-threaded, and so are a Direct3D 11
+// device and its textures. The device's context is not, so
+// `DeviceManager::create` sets the device multithread protected before
+// anything is done with it. Each `Com` is reached through `&mut` of the
+// codec that owns it, so one thread calls it at a time.
 unsafe impl Send for Com {}
 
 impl Com {
@@ -693,17 +736,28 @@ pub fn set_blob(attributes: &Com, key: &Guid, value: &[u8]) -> Result<(), Hresul
 
 /// A sample holding one buffer with a copy of `bytes`.
 pub fn sample_from(bytes: &[u8], time: i64, duration: i64) -> Result<Com, Hresult> {
-    let sample = empty_sample(bytes.len())?;
+    sample_of(bytes.len(), time, duration, |out| {
+        out.copy_from_slice(bytes);
+    })
+}
+
+/// A sample holding one buffer of `len` bytes that `fill` writes, so a
+/// picture is made in the memory the transform reads and is not copied
+/// there. `fill` is to write every byte: the memory is new, and what it
+/// holds is not known.
+pub fn sample_of(
+    len: usize,
+    time: i64,
+    duration: i64,
+    fill: impl FnOnce(&mut [u8]),
+) -> Result<Com, Hresult> {
+    let sample = empty_sample(len)?;
     let buffer = contiguous(&sample)?;
     {
         let mut lock = Locked::new(&buffer)?;
-        let out = lock.bytes_mut();
-        if out.len() < bytes.len() {
-            return Err(MF_E_NOTACCEPTING);
-        }
-        out[..bytes.len()].copy_from_slice(bytes);
+        fill(lock.bytes_mut().get_mut(..len).ok_or(MF_E_NOTACCEPTING)?);
     }
-    let len = u32::try_from(bytes.len()).map_err(|_| MF_E_NOTACCEPTING)?;
+    let len = u32::try_from(len).map_err(|_| MF_E_NOTACCEPTING)?;
     check(com!(buffer.raw(), 6, fn(u32), len))?;
     check(com!(sample.raw(), 36, fn(i64), time))?;
     check(com!(sample.raw(), 38, fn(i64), duration.max(0)))?;
@@ -1165,6 +1219,11 @@ impl DeviceManager {
         code >= 0 && count > 0
     }
 
+    /// The device itself, whose textures a decoder's pictures are on.
+    pub fn device(&self) -> &Com {
+        &self.device
+    }
+
     /// Hand the device to a transform with `MFT_MESSAGE_SET_D3D_MANAGER`.
     pub fn attach(&self, transform: &Com) -> Result<(), Hresult> {
         message_with(
@@ -1172,6 +1231,288 @@ impl DeviceManager {
             MFT_MESSAGE_SET_D3D_MANAGER,
             self.manager.raw() as usize,
         )
+    }
+}
+
+/// `DXGI_FORMAT_NV12`.
+const NV12_TEXTURE: u32 = 103;
+/// `D3D11_USAGE_STAGING`.
+const USAGE_STAGING: u32 = 3;
+/// `D3D11_CPU_ACCESS_READ`.
+const CPU_ACCESS_READ: u32 = 0x2_0000;
+/// `D3D11_MAP_READ`.
+const MAP_READ: u32 = 1;
+
+/// `D3D11_TEXTURE2D_DESC`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(super) struct TextureDesc {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) mips: u32,
+    pub(super) slices: u32,
+    pub(super) format: u32,
+    pub(super) samples: u32,
+    pub(super) quality: u32,
+    pub(super) usage: u32,
+    pub(super) bind: u32,
+    pub(super) cpu_access: u32,
+    pub(super) misc: u32,
+}
+
+/// `D3D11_MAPPED_SUBRESOURCE`.
+#[repr(C)]
+pub(super) struct MappedRows {
+    pub(super) data: *mut u8,
+    pub(super) row_pitch: u32,
+    pub(super) depth_pitch: u32,
+}
+
+/// Where an NV12 picture sits in the bytes [`TextureReader::read`] lends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextureRows {
+    /// Bytes from one row to the next, in both planes.
+    pub stride: usize,
+    /// Rows of the Y plane. The chroma plane starts right after them.
+    pub rows: usize,
+}
+
+/// Reads a hardware decoder's pictures straight from its textures.
+///
+/// A decoder with a Direct3D device gives each picture as a buffer on one
+/// slice of a texture. Locking that buffer has Media Foundation bring the
+/// picture to memory, and where it was measured (an NVIDIA card, 1080p and
+/// 4K H.264) the lock took 8 to 10 ms a picture, whichever kind of lock was
+/// asked for. Copying the slice to a staging texture kept here and mapping
+/// that took under 1 ms at 1080p and 2.3 ms at 4K on the same machine.
+///
+/// Anything this cannot read it leaves alone, and the caller locks the
+/// buffer as before: a software decoder's memory buffer, a texture that is
+/// not NV12, a texture on a device other than the one the decoder was
+/// handed. A texture that fails to read once is not tried again.
+#[derive(Default)]
+pub struct TextureReader {
+    staging: Option<Staging>,
+    refused: bool,
+}
+
+/// The texture each picture is copied to, kept from picture to picture.
+struct Staging {
+    texture: Com,
+    context: Com,
+    width: u32,
+    height: u32,
+}
+
+impl Staging {
+    fn new(device: &Com, width: u32, height: u32) -> Result<Self, Hresult> {
+        let desc = TextureDesc {
+            width,
+            height,
+            mips: 1,
+            slices: 1,
+            format: NV12_TEXTURE,
+            samples: 1,
+            quality: 0,
+            usage: USAGE_STAGING,
+            bind: 0,
+            cpu_access: CPU_ACCESS_READ,
+            misc: 0,
+        };
+        let mut raw = ptr::null_mut();
+        // `ID3D11Device::CreateTexture2D`, with no first contents.
+        let code = com!(
+            device.raw(),
+            5,
+            fn(*const TextureDesc, *const c_void, *mut *mut c_void),
+            &desc,
+            ptr::null(),
+            &mut raw
+        );
+        let texture = owned(code, raw)?;
+        let mut raw = ptr::null_mut();
+        // `ID3D11Device::GetImmediateContext`.
+        com_void!(device.raw(), 40, fn(*mut *mut c_void), &mut raw);
+        let context = Com::from_raw(raw).ok_or(E_FAIL)?;
+        Ok(Self {
+            texture,
+            context,
+            width,
+            height,
+        })
+    }
+}
+
+/// Unmaps the staging texture when the borrowed rows go.
+struct Unmap<'a>(&'a Staging);
+
+impl Drop for Unmap<'_> {
+    fn drop(&mut self) {
+        // `ID3D11DeviceContext::Unmap`.
+        com_void!(
+            self.0.context.raw(),
+            15,
+            fn(*mut c_void, u32),
+            self.0.texture.raw(),
+            0
+        );
+    }
+}
+
+impl TextureReader {
+    /// Lend the NV12 picture `sample` holds on one of `device`'s textures to
+    /// `read`, as rows mapped from a copy of it. `None` when there is no
+    /// such texture or it could not be read: the caller then reads the
+    /// sample's bytes through its buffer's lock.
+    pub fn read<T>(
+        &mut self,
+        device: &Com,
+        sample: &Com,
+        read: impl FnOnce(&[u8], TextureRows) -> T,
+    ) -> Option<T> {
+        if self.refused {
+            return None;
+        }
+        let (texture, slice, desc) = picture_texture(sample, device)?;
+        let lent = self.lend(device, &texture, slice, desc, read);
+        // What stopped this picture stops the next one too.
+        if lent.is_none() {
+            self.refuse();
+        }
+        lent
+    }
+
+    /// Read every later picture through its buffer's lock.
+    pub fn refuse(&mut self) {
+        self.refused = true;
+        self.staging = None;
+    }
+
+    fn lend<T>(
+        &mut self,
+        device: &Com,
+        texture: &Com,
+        slice: u32,
+        desc: TextureDesc,
+        read: impl FnOnce(&[u8], TextureRows) -> T,
+    ) -> Option<T> {
+        let fits = |staging: &Staging| staging.width == desc.width && staging.height == desc.height;
+        if !self.staging.as_ref().is_some_and(fits) {
+            // The old one is let go before the new one is made.
+            self.staging = None;
+            self.staging = Some(Staging::new(device, desc.width, desc.height).ok()?);
+        }
+        let staging = self.staging.as_ref()?;
+        // `ID3D11DeviceContext::CopySubresourceRegion`, the whole slice.
+        com_void!(
+            staging.context.raw(),
+            46,
+            fn(*mut c_void, u32, u32, u32, u32, *mut c_void, u32, *const c_void),
+            staging.texture.raw(),
+            0,
+            0,
+            0,
+            0,
+            texture.raw(),
+            slice,
+            ptr::null()
+        );
+        let mut mapped = MappedRows {
+            data: ptr::null_mut(),
+            row_pitch: 0,
+            depth_pitch: 0,
+        };
+        // `ID3D11DeviceContext::Map`, which waits for the copy.
+        check(com!(
+            staging.context.raw(),
+            14,
+            fn(*mut c_void, u32, u32, u32, *mut MappedRows),
+            staging.texture.raw(),
+            0,
+            MAP_READ,
+            0,
+            &mut mapped
+        ))
+        .ok()?;
+        let _unmap = Unmap(staging);
+        let stride = mapped.row_pitch as usize;
+        let rows = desc.height as usize;
+        if mapped.data.is_null() || stride < desc.width as usize {
+            return None;
+        }
+        let len = stride.checked_mul(rows + rows / 2)?;
+        // SAFETY: Map gave `data`, which stays readable until Unmap in the
+        // drop of `_unmap`, after `read` returns. A Direct3D 11 staging
+        // texture of this format holds the row pitch times its height and a
+        // half in bytes, the Y plane and then the chroma plane; Microsoft's
+        // `DXGI_FORMAT` page says so under `DXGI_FORMAT_NV12`. The height is
+        // even, as `picture_texture` checked.
+        let bytes = unsafe { std::slice::from_raw_parts(mapped.data, len) };
+        #[cfg(test)]
+        TEXTURE_READS.with(|reads| reads.set(reads.get() + 1));
+        Some(read(bytes, TextureRows { stride, rows }))
+    }
+}
+
+// Pictures read from a texture on this thread, for a test to count.
+#[cfg(test)]
+thread_local! {
+    pub(super) static TEXTURE_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The texture and slice that `sample`'s one buffer is on, when it is an
+/// NV12 texture of `device`.
+fn picture_texture(sample: &Com, device: &Com) -> Option<(Com, u32, TextureDesc)> {
+    let mut count = 0_u32;
+    // `IMFSample::GetBufferCount` and `GetBufferByIndex`.
+    check(com!(sample.raw(), 39, fn(*mut u32), &mut count)).ok()?;
+    if count != 1 {
+        return None;
+    }
+    let mut raw = ptr::null_mut();
+    let code = com!(sample.raw(), 40, fn(u32, *mut *mut c_void), 0, &mut raw);
+    let buffer = owned(code, raw).ok()?;
+    let surface = buffer.query(&IID_IMF_DXGI_BUFFER).ok()?;
+    let mut raw = ptr::null_mut();
+    // `IMFDXGIBuffer::GetResource` and `GetSubresourceIndex`.
+    let code = com!(
+        surface.raw(),
+        3,
+        fn(*const Guid, *mut *mut c_void),
+        &IID_ID3D11_TEXTURE_2D,
+        &mut raw
+    );
+    let texture = owned(code, raw).ok()?;
+    let mut slice = 0_u32;
+    check(com!(surface.raw(), 4, fn(*mut u32), &mut slice)).ok()?;
+    let mut desc = TextureDesc::default();
+    // `ID3D11Texture2D::GetDesc`.
+    com_void!(texture.raw(), 10, fn(*mut TextureDesc), &mut desc);
+    let even = |size: u32| size >= 2 && size.is_multiple_of(2);
+    let readable = desc.format == NV12_TEXTURE
+        && desc.samples == 1
+        && even(desc.width)
+        && even(desc.height)
+        && desc
+            .mips
+            .checked_mul(desc.slices)
+            .is_some_and(|subresources| slice < subresources);
+    if !readable {
+        return None;
+    }
+    let mut raw = ptr::null_mut();
+    // `ID3D11DeviceChild::GetDevice`.
+    com_void!(texture.raw(), 3, fn(*mut *mut c_void), &mut raw);
+    let owner = Com::from_raw(raw)?;
+    same_object(&owner, device).then_some((texture, slice, desc))
+}
+
+/// Whether two interface pointers are on one object, which COM answers by
+/// their `IUnknown`.
+fn same_object(one: &Com, other: &Com) -> bool {
+    match (one.query(&IID_IUNKNOWN), other.query(&IID_IUNKNOWN)) {
+        (Ok(one), Ok(other)) => one.raw() == other.raw(),
+        _ => false,
     }
 }
 

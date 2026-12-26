@@ -15,6 +15,7 @@ mod http;
 mod job;
 #[cfg(feature = "http")]
 mod model;
+mod queue;
 mod room;
 mod turn;
 #[cfg(feature = "http")]

@@ -10,14 +10,32 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use crate::bounded::Bounded;
+use crate::queue::Queue;
 use crate::{
     Checksum, DownloadError, Downloader, Job, JobId, Priority, Progress, Transport, hash_file,
 };
 
-/// How many times one piece is tried before the transfer fails.
-const TRIES: usize = 3;
+/// How long one piece waits before each try after its first, so it is tried
+/// five times before the transfer fails. A line that is back within 3.75
+/// seconds costs the wait and nothing else. With no wait every try failed
+/// in the moment the line went, and a connection refused for a tenth of a
+/// second ended a whole download.
+const WAITS: [Duration; 4] = [
+    Duration::from_millis(250),
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+];
+
+/// How often a wait between tries looks whether the transfer was stopped.
+const LOOK: Duration = Duration::from_millis(20);
+
+/// How many files a [`Fetcher`] fetches at once unless it is told another
+/// number ([`Fetcher::at_once`]).
+const AT_ONCE: usize = 2;
 
 /// The piece map's first line, so an older or foreign file is not trusted.
 const MAP_MAGIC: &str = "cutlass pieces 1";
@@ -224,30 +242,48 @@ impl Transfer {
 /// Downloads over a [`Transport`]: pieces over several connections, a piece
 /// map saved beside the partial, resume after a restart, and the checksum
 /// checked before [`Progress::Finished`]. Publishing stays `storage`'s step.
+///
+/// Only so many files are fetched at once ([`Self::at_once`]). The rest
+/// wait their turn: a row on screen before a file nothing shows, and of two
+/// alike the one asked for first.
 pub struct Fetcher<T: Transport> {
     transport: Arc<T>,
     connections: usize,
     piece: u64,
+    queue: Arc<Queue>,
     next: u64,
     transfers: HashMap<JobId, Transfer>,
 }
 
 impl<T: Transport> Fetcher<T> {
-    /// Four connections and 1 MiB pieces.
+    /// Four connections a file, 1 MiB pieces, and two files at once.
     pub fn new(transport: T) -> Self {
         Self::with(transport, 4, 1 << 20)
     }
 
     /// `connections` at once for a row on screen (half of them, at least
-    /// one, for a background file), `piece` bytes a request.
+    /// one, for a background file), `piece` bytes a request, and two files
+    /// at once.
     pub fn with(transport: T, connections: usize, piece: u64) -> Self {
         Self {
             transport: Arc::new(transport),
             connections: connections.max(1),
             piece: piece.max(1),
+            queue: Queue::new(AT_ONCE),
             next: 1,
             transfers: HashMap::new(),
         }
+    }
+
+    /// Fetch `files` at once, at least one, in place of two. A file asked
+    /// for beyond that waits its turn and touches nothing until then; its
+    /// progress meanwhile is [`Progress::Partial`], and it can be paused,
+    /// cancelled and discarded as any other. A file that is being fetched
+    /// is not stopped to make room for a later one.
+    #[must_use]
+    pub fn at_once(self, files: usize) -> Self {
+        self.queue.at_once(files);
+        self
     }
 
     fn run(&self, job: &Job, shared: &Arc<Shared>) -> JoinHandle<()> {
@@ -259,7 +295,13 @@ impl<T: Transport> Fetcher<T> {
             Priority::Background => self.connections.div_ceil(2),
         };
         let piece = self.piece;
+        let waiting = self.queue.enter(job.priority);
         thread::spawn(move || {
+            // Stopped before its turn came, it has touched nothing. The turn
+            // is given back when this ends, whichever way.
+            let Some(_turn) = waiting.turn(&shared.stop) else {
+                return;
+            };
             let transport = Bounded::new(transport, job.bytes);
             drop_longer(&job);
             let outcome = fetch(&transport, &job, &shared, connections, piece);
@@ -440,7 +482,25 @@ fn attempt<T: Transport>(
     }
 }
 
-/// One connection: take a missing piece, fetch it, write it, mark it.
+/// Wait `long`, or until the transfer is stopped: `false` when it was. The
+/// stop flag is looked at every [`LOOK`], so a wait holds up neither a
+/// pause nor a failure on another connection.
+fn rest(shared: &Shared, long: Duration) -> bool {
+    let until = Instant::now() + long;
+    loop {
+        if shared.stop.load(Ordering::SeqCst) {
+            return false;
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return true;
+        }
+        thread::sleep(left.min(LOOK));
+    }
+}
+
+/// One connection: take a missing piece, fetch it, write it, mark it. A
+/// piece that does not come is tried again after each of [`WAITS`].
 fn connection<T: Transport>(
     transport: &T,
     job: &Job,
@@ -463,7 +523,10 @@ fn connection<T: Transport>(
             .span(index);
         let mut last = String::new();
         let mut fetched = false;
-        for _ in 0..TRIES {
+        for wait in std::iter::once(Duration::ZERO).chain(WAITS) {
+            if !rest(shared, wait) {
+                return;
+            }
             let mut bytes = Vec::with_capacity(usize::try_from(end - start).unwrap_or(0));
             let result = transport.get(&job.url, Some((start, end)), &mut |chunk| {
                 bytes.extend_from_slice(chunk);
@@ -638,6 +701,11 @@ impl<T: Transport> Downloader for Fetcher<T> {
 
 impl<T: Transport> Drop for Fetcher<T> {
     fn drop(&mut self) {
+        // Every file first, so that none takes the turn of one stopped
+        // before it and starts only to be stopped.
+        for transfer in self.transfers.values() {
+            transfer.shared.stop.store(true, Ordering::SeqCst);
+        }
         for transfer in self.transfers.values_mut() {
             transfer.halt();
         }

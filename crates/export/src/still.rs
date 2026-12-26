@@ -249,16 +249,28 @@ fn webp(
 /// `bytes` into `path`, on the disk before the call returns, so a crash
 /// after the rename cannot leave an empty picture.
 pub(crate) fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
-    let mut file = fs::File::create(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
+    cutlass_files::write_fresh(path, bytes)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use cutlass_decode::Decoder;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_picture_is_not_written_through_a_link_at_its_hidden_name() {
+        let dir = std::env::temp_dir().join(format!("cutlass-still-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (mine, part) = (dir.join("mine"), dir.join(".cover.part"));
+        fs::write(&mine, b"mine").unwrap();
+        std::os::unix::fs::symlink(&mine, &part).unwrap();
+        write_synced(&part, b"picture").unwrap();
+        assert_eq!(fs::read(&mine).unwrap(), b"mine");
+        assert_eq!(fs::read(&part).unwrap(), b"picture");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_look_is_scaled_down_to_its_limits_and_never_up() {

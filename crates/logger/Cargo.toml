@@ -12,6 +12,7 @@ autobins = false
 public-release = []
 
 [dependencies]
+cutlass-files = { path = "../files", version = "0.10.0" }
 # Other crates (wgpu, eframe) report through the `log` facade.
 log = { version = "0.4.34", features = ["std"] }
 

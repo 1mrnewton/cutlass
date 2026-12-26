@@ -10,6 +10,7 @@ description = "The sticker catalog: Cutlass's drawn stickers and the sets downlo
 cutlass-container = { path = "../container", version = "0.10.0" }
 cutlass-decode = { path = "../decode", version = "0.10.0" }
 cutlass-encode = { path = "../encode", version = "0.10.0" }
+cutlass-files = { path = "../files", version = "0.10.0" }
 cutlass-lottie = { path = "../lottie", version = "0.10.0" }
 cutlass-model = { path = "../model", version = "0.10.0" }
 cutlass-png = { path = "../codecs/png", version = "0.10.0" }

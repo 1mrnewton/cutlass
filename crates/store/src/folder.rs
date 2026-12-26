@@ -729,15 +729,23 @@ pub(crate) fn write_bytes(root: &Path, path: &Path, bytes: &[u8]) -> Result<(), 
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
     }
-    crate::atomic::write_atomic(path, bytes).map_err(|error| io_error(path, error))
+    crate::atomic::write_atomic_under(root, path, bytes).map_err(|error| io_error(path, error))
 }
 
 /// A single path component. `.`, `..`, a separator, or a null byte cannot be joined.
 fn component_ok(name: &str) -> bool {
+    component_ok_on(name, cfg!(windows))
+}
+
+/// [`component_ok`] on Windows or elsewhere. On Windows `C:name` joined to a
+/// folder leaves it for drive C, and `name:stream` is a hidden part of
+/// another file, so a colon is refused there. Elsewhere it is a letter like
+/// any other, and a project that has one still opens.
+fn component_ok_on(name: &str, windows: bool) -> bool {
     if name.is_empty() || name == "." || name == ".." {
         return false;
     }
-    !name.contains('/') && !name.contains('\\') && !name.contains('\0')
+    !name.contains(['/', '\\', '\0']) && !(windows && name.contains(':'))
 }
 
 pub(crate) fn require_component(name: &str) -> Result<(), StoreError> {
@@ -1072,6 +1080,7 @@ mod tests {
         assert!(!root.join("outside").exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_timeline_symlink_outside_the_folder_is_refused() {
         let temp = Temp::new();
@@ -1150,6 +1159,54 @@ mod tests {
         assert!(!root.join("outside").exists());
         assert!(!root.join("project.json").exists());
         assert!(!root.join("Timelines").exists());
+    }
+
+    #[test]
+    fn a_colon_in_a_component_is_refused_on_windows_only() {
+        for name in ["C:outside", "C:", "D:..", "main:stream"] {
+            assert!(!super::component_ok_on(name, true), "{name}");
+            assert!(super::component_ok_on(name, false), "{name}");
+        }
+        for windows in [true, false] {
+            assert!(super::component_ok_on("3F2A-main", windows));
+            for name in ["", ".", "..", "a/b", "a\\b", "a\0b"] {
+                assert!(!super::component_ok_on(name, windows), "{name:?}");
+            }
+        }
+    }
+
+    /// The names that reach a path when a project is opened: the main
+    /// timeline and the others in `project.json`, and the draft's own id
+    /// when there is no such file.
+    #[test]
+    fn opening_reads_no_timeline_outside_the_folder_through_a_drive_name() {
+        let temp = Temp::new();
+        for (at, main, other, listed) in [
+            ("main", "C:outside", "C:outside", true),
+            ("other", "D", "C:outside", true),
+            ("alone", "C:outside", "", false),
+        ] {
+            let root = temp.path.join(at);
+            fs::create_dir_all(&root).unwrap();
+            fs::write(
+                root.join("draft_info.json"),
+                crate::write_draft(&Draft::empty(main)).unwrap(),
+            )
+            .unwrap();
+            if listed {
+                let project = serde_json::json!({
+                    "main_timeline_id": main,
+                    "timelines": [{ "id": other }],
+                });
+                fs::write(root.join("project.json"), project.to_string()).unwrap();
+            }
+            let opened = open(&root);
+            let refused = matches!(
+                &opened,
+                Err(StoreError::PathEscapes { name }) if name == "C:outside"
+            );
+            assert_eq!(refused, cfg!(windows), "{at}: {opened:?}");
+        }
     }
 
     #[test]
@@ -1310,6 +1367,7 @@ mod tests {
         assert!(root.join("Timelines/D/draft_info.json").is_file());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_deleted_mark_does_not_remove_a_folder_outside_the_project() {
         let temp = Temp::new();

@@ -118,12 +118,8 @@ impl MovieLayout {
 /// The part file, created or emptied, open for writing and for the reading
 /// a muxer does when it moves what it wrote.
 fn create(part: &Path) -> Result<BufWriter<File>, ExportError> {
-    File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(part)
+    // Made new, so a link left at the hidden name is not written through.
+    cutlass_files::create_fresh(part)
         .map(BufWriter::new)
         .map_err(file)
 }
@@ -422,7 +418,7 @@ pub fn write_animation(
     )
     .and_then(|result| {
         let bytes = mux.bytes().ok_or(ExportError::Container)?;
-        let mut out = BufWriter::new(File::create(&part).map_err(file)?);
+        let mut out = create(&part)?;
         out.write_all(bytes).map_err(file)?;
         finish(out)?;
         fs::rename(&part, destination).map_err(file)?;
@@ -805,8 +801,14 @@ mod tests {
             prores: crate::ProresProfile::Standard,
         };
         let path = dir.join("cut.gif");
+        // A link left at the hidden name is not written through.
+        let mine = dir.join("mine");
+        std::fs::write(&mine, b"mine").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&mine, part_path(&path).unwrap()).unwrap();
         let result = write_animation(&sources, &request, true, &path, &mut |_, _| true).unwrap();
         assert_eq!(result.frames.len(), 4);
+        assert_eq!(std::fs::read(&mine).unwrap(), b"mine");
         let bytes = std::fs::read(&path).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(&bytes[..6], b"GIF89a");

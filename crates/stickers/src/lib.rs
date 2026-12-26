@@ -261,13 +261,13 @@ impl Sticker {
     /// project: `Resources/` and [`Self::file_name`].
     pub fn write_into(&self, project: &std::path::Path) -> Result<String, String> {
         let stored = format!("Resources/{}", self.file_name());
-        let file = project.join(&stored);
-        if !file.is_file() {
+        if !project.join(&stored).is_file() {
             let bytes = self.bytes()?;
-            if let Some(folder) = file.parent() {
-                std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
-            }
-            std::fs::write(&file, bytes).map_err(|error| error.to_string())?;
+            cutlass_files::folder_inside(project, "Resources")
+                .and_then(|folder| {
+                    cutlass_files::replace_here(&folder.join(self.file_name()), &bytes)
+                })
+                .map_err(|error| error.to_string())?;
         }
         Ok(stored)
     }
@@ -377,6 +377,31 @@ mod tests {
             let problems = load_sets(&folder());
             assert!(problems.is_empty(), "{problems:?}");
         });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sticker_is_not_written_through_a_link_in_the_project() {
+        use std::os::unix::fs::symlink;
+        ready();
+        let folder = std::env::temp_dir().join(format!("cutlass-sticker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let (project, home) = (folder.join("project"), folder.join("home"));
+        std::fs::create_dir_all(project.join("Resources")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let sticker = &stickers()[0];
+        let file = project.join("Resources").join(sticker.file_name());
+        // A link at nothing yet, where the sticker goes.
+        symlink(home.join("startup"), &file).unwrap();
+        sticker.write_into(&project).unwrap();
+        assert!(!home.join("startup").exists());
+        assert!(!file.is_symlink() && file.is_file());
+        // The whole folder a link out of the project.
+        std::fs::remove_dir_all(project.join("Resources")).unwrap();
+        symlink(&home, project.join("Resources")).unwrap();
+        assert!(sticker.write_into(&project).is_err());
+        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

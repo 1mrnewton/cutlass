@@ -131,17 +131,14 @@ impl OwnSticker {
     /// project, `Resources/own-sticker-.../...`.
     pub fn write_into(&self, project: &Path) -> Result<String, String> {
         let bytes = self.bytes()?;
-        let stored = format!(
-            "Resources/{OWN_FOLDER_PREFIX}{:016x}/{}",
-            fnv(&bytes),
-            self.file_name()
-        );
-        let file = project.join(&stored);
-        if !file.is_file() {
-            if let Some(folder) = file.parent() {
-                std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
-            }
-            std::fs::write(&file, bytes).map_err(|error| error.to_string())?;
+        let folder = format!("Resources/{OWN_FOLDER_PREFIX}{:016x}", fnv(&bytes));
+        let stored = format!("{folder}/{}", self.file_name());
+        if !project.join(&stored).is_file() {
+            cutlass_files::folder_inside(project, &folder)
+                .and_then(|folder| {
+                    cutlass_files::replace_here(&folder.join(self.file_name()), &bytes)
+                })
+                .map_err(|error| error.to_string())?;
         }
         Ok(stored)
     }

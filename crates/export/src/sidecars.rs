@@ -3,7 +3,6 @@
 //! SRT and plain text carry the words. Font, shadow, and motion stay out of
 //! the file. ASS is refused.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use cutlass_model::{Draft, MaterialRef, MaterialText, Segment, TimeRange};
@@ -55,7 +54,8 @@ pub fn write_sidecar(dir: &Path, file_name: &str, text: &str) -> Result<PathBuf,
     if parent_canon != dir_canon {
         return Err(ExportError::Path);
     }
-    fs::write(&path, text).map_err(|error| ExportError::Io(error.to_string()))?;
+    cutlass_files::replace_here(&path, text.as_bytes())
+        .map_err(|error| ExportError::Io(error.to_string()))?;
     Ok(path)
 }
 
@@ -310,6 +310,17 @@ mod tests {
         let path = write_sidecar(&dir, &name, "1\n").expect("write");
         assert_eq!(fs::read_to_string(&path).expect("read"), "1\n");
         assert!(path.starts_with(&dir));
+        // Written again, it replaces a link at its name.
+        #[cfg(unix)]
+        {
+            let mine = dir.join("mine");
+            fs::write(&mine, "mine").expect("mine");
+            fs::remove_file(&path).expect("remove");
+            std::os::unix::fs::symlink(&mine, &path).expect("link");
+            write_sidecar(&dir, &name, "2\n").expect("write");
+            assert_eq!(fs::read_to_string(&mine).expect("mine"), "mine");
+            assert_eq!(fs::read_to_string(&path).expect("read"), "2\n");
+        }
         assert_eq!(
             write_sidecar(&dir, "../secret.srt", "nope"),
             Err(ExportError::Path)

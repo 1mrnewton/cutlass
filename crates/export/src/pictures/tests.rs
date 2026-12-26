@@ -1,3 +1,4 @@
+use std::fs::File;
 use std::path::PathBuf;
 
 use cutlass_codec::ContainerId;
@@ -83,6 +84,11 @@ fn grey(k: u64) -> Vec<u8> {
 fn pictures_handed_in_come_back_in_order_at_their_size_and_rate() {
     let temp = Temp::new("round-trip");
     let path = temp.0.join("enhanced.mp4");
+    // A link left at the hidden name is not written through.
+    let mine = temp.0.join("mine");
+    fs::write(&mine, b"mine").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&mine, part_path(&path).unwrap()).unwrap();
     let mut heard = Vec::new();
     write_pictures(
         &encoders(),
@@ -97,6 +103,7 @@ fn pictures_handed_in_come_back_in_order_at_their_size_and_rate() {
     .unwrap();
     assert_eq!(heard, vec![(1, 4), (2, 4), (3, 4), (4, 4)]);
     assert!(!part_path(&path).unwrap().exists());
+    assert_eq!(fs::read(&mine).unwrap(), b"mine");
     let readers = readers();
     let mut media = readers.open(&path).unwrap();
     assert_eq!(media.info().duration, Some(Micros(400_000)));

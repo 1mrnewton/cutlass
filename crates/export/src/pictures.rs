@@ -7,7 +7,7 @@
 //! written beside its destination under a hidden part name and moved there
 //! only once it is finished, as [`crate::write_movie`] does.
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
@@ -170,7 +170,7 @@ fn write_part(
     params.bitrate = movie.bitrate;
     tag_encoder(&mut params);
     let mut encoder = encoders.open(&params).map_err(ExportError::Encoder)?;
-    let file = File::create(part).map_err(io)?;
+    let file = cutlass_files::create_fresh(part).map_err(io)?;
     let mut mux = Mp4Mux::with_brand(BufWriter::new(file), FileBrand::Mp4);
     let size = FrameSize::try_new(movie.width, movie.height).map_err(|_| ExportError::Canvas)?;
     let track = mux

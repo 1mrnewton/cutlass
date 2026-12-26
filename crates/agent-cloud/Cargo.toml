@@ -9,6 +9,7 @@ description = "The assistant's cloud model with the user's own key."
 [dependencies]
 cutlass-agent = { path = "../agent", version = "0.10.0" }
 cutlass-download = { path = "../download", version = "0.10.0", features = ["http"] }
+cutlass-files = { path = "../files", version = "0.10.0" }
 cutlass-settings = { path = "../settings", version = "0.10.0" }
 serde_json = "1.0.154"
 

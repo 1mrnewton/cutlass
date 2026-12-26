@@ -13,3 +13,7 @@ window-graphics-lost-saved = The graphics driver stopped and restarted, so Cutla
 # The text of that box when the latest changes could not be saved first. The same
 # sentences as window-graphics-lost-saved but the second.
 window-graphics-lost-unsaved = The graphics driver stopped and restarted, so Cutlass can no longer draw. Your latest changes could not be saved. Open Cutlass again to go on. If this keeps happening, update the graphics driver.
+# The text of that box when the window ended before it could save and the last changes
+# were still waiting to be saved. The same sentences as window-graphics-lost-saved but
+# the second.
+window-graphics-lost-maybe-unsaved = The graphics driver stopped and restarted, so Cutlass can no longer draw. Changes from the last moment may not be saved. Open Cutlass again to go on. If this keeps happening, update the graphics driver.

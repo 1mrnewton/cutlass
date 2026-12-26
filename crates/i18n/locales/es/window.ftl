@@ -6,3 +6,6 @@ window-graphics-lost-saved = El controlador gráfico se detuvo y se reinició, a
 
 # en: 29f4d3e9
 window-graphics-lost-unsaved = El controlador gráfico se detuvo y se reinició, así que Cutlass ya no puede dibujar. No se pudieron guardar tus últimos cambios. Vuelve a abrir Cutlass para continuar. Si sigue ocurriendo, actualiza el controlador gráfico.
+
+# en: 90fc94dc
+window-graphics-lost-maybe-unsaved = El controlador gráfico se detuvo y se reinició, así que Cutlass ya no puede dibujar. Puede que los cambios del último momento no se hayan guardado. Vuelve a abrir Cutlass para continuar. Si sigue ocurriendo, actualiza el controlador gráfico.

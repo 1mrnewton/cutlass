@@ -6,3 +6,6 @@ window-graphics-lost-saved = グラフィックドライバが停止して再起
 
 # en: 29f4d3e9
 window-graphics-lost-unsaved = グラフィックドライバが停止して再起動したため、Cutlassは描画を続けられません。最新の変更は保存できませんでした。続けるには、Cutlassを開き直してください。繰り返し起こる場合は、グラフィックドライバを更新してください。
+
+# en: 90fc94dc
+window-graphics-lost-maybe-unsaved = グラフィックドライバが停止して再起動したため、Cutlassは描画を続けられません。直前の変更は保存されていない可能性があります。続けるには、Cutlassを開き直してください。繰り返し起こる場合は、グラフィックドライバを更新してください。

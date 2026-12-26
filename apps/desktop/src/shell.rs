@@ -3418,6 +3418,13 @@ impl Shell {
             .is_some_and(|lost| lost.load(std::sync::atomic::Ordering::Relaxed))
     }
 
+    /// What [`Self::graphics_lost`] reads, for what cannot ask the shell,
+    /// such as a panic hook. `None` before [`Self::draw_without_waiting`].
+    #[must_use]
+    pub fn graphics_lost_flag(&self) -> Option<Arc<std::sync::atomic::AtomicBool>> {
+        self.graphics_lost.clone()
+    }
+
     /// The preview as a GPU texture and its size, or `None` before
     /// [`Self::attach_gpu`]. A frame already on the canvas is not drawn again.
     pub fn preview_texture(&mut self) -> Result<Option<(egui::TextureId, [u32; 2])>, ShellError> {

@@ -40,6 +40,7 @@ mod model_bend;
 mod model_ground;
 mod model_room;
 mod model_store;
+mod nv12;
 mod on_use;
 mod package;
 mod picture;
@@ -153,6 +154,9 @@ pub struct Renderer {
     /// Held while a thread sends a model to the GPU ahead of its frame.
     sending: std::sync::Mutex<()>,
     show: on_use::OnUse<show::Show>,
+    /// The pass that reads a canvas back as NV12. An export goes without
+    /// it, by RGBA.
+    nv12: on_use::OnUse<nv12::Nv12>,
     import: Option<SurfaceImport>,
     pool: std::sync::Arc<pool::Pool>,
     /// The instance and adapter [`Renderer::headless`] opened the device on.
@@ -284,6 +288,10 @@ impl Renderer {
             let device = device.clone();
             on_use::OnUse::new("show", move || show::Show::new(&device))
         };
+        let nv12 = {
+            let device = device.clone();
+            on_use::OnUse::guarded("nv12", move || nv12::Nv12::new(&device))
+        };
         Self {
             device,
             queue,
@@ -306,6 +314,7 @@ impl Renderer {
             models: model_store::Store::new(model_store::MAX_BYTES),
             sending: std::sync::Mutex::new(()),
             show,
+            nv12,
             import: None,
             pool,
             opened: None,
@@ -1358,6 +1367,36 @@ impl Renderer {
         canvas.read_into(&self.device, &|commands| self.submit(commands), bytes)
     }
 
+    /// Whether [`Renderer::read_nv12_into`] reads a canvas of `width` by
+    /// `height`: both are even, as the chroma of NV12 needs, a picture
+    /// half as tall again is one this device draws, and the pass is built.
+    /// Asking builds it, the first time.
+    #[must_use]
+    pub fn reads_nv12(&self, width: u32, height: u32) -> bool {
+        nv12::drawn_size(&self.device, width, height).is_some() && self.nv12.ready().is_some()
+    }
+
+    /// `canvas` as NV12 in `bytes`, in place of what that held: its rows
+    /// with one byte of luma a pixel, then half as many rows of Cb and Cr
+    /// by turns, a pair for every 2 by 2 block, with no padding. Every
+    /// byte is the one the CPU gives converting the RGBA of
+    /// [`Renderer::read`] (BT.709 in limited range, the alpha left out),
+    /// but the picture is converted on the GPU and what is copied off it
+    /// is three eighths as long.
+    ///
+    /// # Errors
+    /// When [`Renderer::reads_nv12`] is false of the canvas's size, the
+    /// GPU fails the copy or the buffer cannot be mapped; `bytes` then
+    /// holds nothing of use.
+    pub fn read_nv12_into(&self, canvas: &Canvas, bytes: &mut Vec<u8>) -> Result<(), RenderError> {
+        let Some(pass) = self.nv12.ready() else {
+            return Err(RenderError::Readback(
+                "the NV12 pass is turned off".to_owned(),
+            ));
+        };
+        canvas.read_nv12_into(&self.device, pass, &|commands| self.submit(commands), bytes)
+    }
+
     /// Every one of `canvases` as [`Renderer::read`] gives it, copied in one
     /// pass and read after a single wait for the GPU.
     ///
@@ -1670,6 +1709,110 @@ mod tests {
             renderer.read_into(&canvas, &mut small).unwrap();
             assert!(small == read);
         }
+    }
+
+    /// A `width` by `height` picture for the NV12 tests: one grey, the
+    /// corners of the colour cube in stripes, or noise, premultiplied.
+    fn nv12_picture(width: u32, height: u32, kind: u32) -> Vec<u8> {
+        let mut state = 0x9E37_79B9_u32 ^ (width * 31 + height * 17 + kind);
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state >> 24) as u8
+        };
+        (0..width * height)
+            .flat_map(|at| match kind {
+                // Black, white and the greys that round each way.
+                0..=3 => [[0, 0, 0, 255], [255; 4], [127, 127, 127, 255], [128; 4]][kind as usize],
+                // The corners of the colour cube, where chroma is at its
+                // ends, a column each.
+                4 => {
+                    let corner = at % width % 8;
+                    let of = |bit: u32| if corner & bit == 0 { 0 } else { 255 };
+                    [of(1), of(2), of(4), 255]
+                }
+                _ => {
+                    let alpha = if kind == 5 { 255 } else { next() };
+                    [
+                        next().min(alpha),
+                        next().min(alpha),
+                        next().min(alpha),
+                        alpha,
+                    ]
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_canvas_read_as_nv12_is_the_cpu_conversion_of_its_rgba() {
+        let Some(renderer) = renderer() else { return };
+        // A row of 256 bytes is not padded in the buffer it is read back
+        // through and the others are; 130 and 258 are an odd count of
+        // chroma pairs.
+        for (width, height) in [(2_u32, 2_u32), (6, 4), (256, 6), (130, 74), (258, 38)] {
+            assert!(renderer.reads_nv12(width, height));
+            let canvas = renderer.canvas(width, height).unwrap();
+            for kind in 0..8 {
+                let pixels = nv12_picture(width, height, kind);
+                let layer = Rgba {
+                    width,
+                    height,
+                    bytes: &pixels,
+                };
+                renderer
+                    .draw(
+                        &canvas,
+                        &[Layer::Rgba(layer, Placement::canvas(width, height))],
+                    )
+                    .unwrap();
+                let rgba = renderer.read(&canvas).unwrap();
+                assert!(rgba == pixels, "{width} by {height}, picture {kind}");
+                let converted = cutlass_color::nv12::from_rgba(width, height, &rgba).unwrap();
+                // The picture before is in the memory handed over, and
+                // nothing of it is left.
+                let mut nv12 = vec![7_u8; converted.len() + 100];
+                let (memory, capacity) = (nv12.as_ptr(), nv12.capacity());
+                renderer.read_nv12_into(&canvas, &mut nv12).unwrap();
+                let differ = nv12.iter().zip(&converted).filter(|(a, b)| a != b).count();
+                assert!(
+                    nv12.len() == converted.len() && differ == 0,
+                    "{width} by {height}, picture {kind}: {differ} bytes differ, {} long for {}",
+                    nv12.len(),
+                    converted.len()
+                );
+                assert_eq!((nv12.as_ptr(), nv12.capacity()), (memory, capacity));
+            }
+            // The canvas reads as RGBA as before, after it was read as NV12.
+            let last = nv12_picture(width, height, 7);
+            assert!(renderer.read(&canvas).unwrap() == last);
+        }
+    }
+
+    #[test]
+    fn a_canvas_with_an_odd_edge_or_too_tall_is_not_read_as_nv12() {
+        let Some(renderer) = renderer() else { return };
+        let limit = renderer.device().limits().max_texture_dimension_2d;
+        // Half as tall again as the tallest even canvas the device draws
+        // is past its textures.
+        let tall = limit - limit % 2;
+        for (width, height) in [(3_u32, 2_u32), (2, 3), (5, 5), (2, tall)] {
+            assert!(!renderer.reads_nv12(width, height), "{width} by {height}");
+        }
+        assert!(renderer.reads_nv12(2, tall / 3 * 2 - tall / 3 * 2 % 2));
+        let canvas = renderer.canvas(3, 2).unwrap();
+        renderer.draw(&canvas, &[]).unwrap();
+        let mut bytes = Vec::new();
+        assert!(matches!(
+            renderer.read_nv12_into(&canvas, &mut bytes),
+            Err(crate::RenderError::Size {
+                width: 3,
+                height: 2
+            })
+        ));
+        // The canvas still reads as RGBA.
+        assert_eq!(renderer.read(&canvas).unwrap().len(), 3 * 2 * 4);
     }
 
     /// Two YUV layers and one RGBA layer over a 4x2 canvas.

@@ -19,7 +19,7 @@ use cutlass_codec::{
 use cutlass_container::{Mux, MuxStatus, NewStream, TrackDuration, TrackId, Trim};
 use cutlass_encode::{
     AudioInput, ChannelLayout, CodecParams, CpuFrame, EncodeFactory, Encoder, FrameInput,
-    FrameTime, Packet as AccessPacket, Pcm, PixelFormat,
+    FrameTime, Nv12Frame, Packet as AccessPacket, Pcm, PixelFormat,
 };
 use cutlass_eval::{
     AudioError, ClipPcm, ClockKind, Device, EvalError, Fonts, Frame, MixWindow, Nests, OpenClips,
@@ -78,7 +78,10 @@ struct Evaluated {
     /// The size of the pixels: the canvas's, or the output's for a picture
     /// drawn larger than the canvas.
     size: (u32, u32),
-    rgba: Vec<u8>,
+    /// RGBA, or NV12 when `nv12` is set.
+    pixels: Vec<u8>,
+    /// Set only for a picture of a run that asked for NV12 ([`Kept::nv12`]).
+    nv12: bool,
 }
 
 /// The muxed file and the pictures eval returned.
@@ -962,7 +965,9 @@ struct Drawn {
     /// The size of the pixels: the canvas's, or the output's for a picture
     /// drawn larger than the canvas.
     size: (u32, u32),
-    rgba: Vec<u8>,
+    /// RGBA, or NV12 when `nv12` is set.
+    pixels: Vec<u8>,
+    nv12: bool,
 }
 
 /// What the encoder gave when it took one picture. An encoder may hold
@@ -981,6 +986,11 @@ struct Kept {
     /// No more of these than the pictures between the drawing and the
     /// encoder: each was one of them, and each picture drawn takes one.
     spare: Vec<Vec<u8>>,
+    /// The size whose pictures are read back as NV12, for an encoder that
+    /// takes it: the GPU converts them and a third as many bytes and a bit
+    /// are copied off it, 12 MB in place of 33 MB at 3840 by 2160. `None`
+    /// reads every picture as RGBA.
+    nv12: Option<(u32, u32)>,
 }
 
 impl Kept {
@@ -1026,22 +1036,50 @@ impl Encoding {
     /// memory its pixels were in, for the next picture to be drawn in.
     fn coded(self, video: &mut dyn Encoder, drawn: Drawn) -> (Coded, Vec<u8>) {
         let (width, height) = drawn.size;
-        if (width, height) == self.output {
-            return self.pushed(video, drawn.index, drawn.rgba);
+        if drawn.nv12 {
+            return self.pushed_nv12(video, drawn);
         }
-        let coded = scale_rgba(width, height, &drawn.rgba, self.output.0, self.output.1)
+        if (width, height) == self.output {
+            return self.pushed(video, drawn.index, drawn.pixels);
+        }
+        let coded = scale_rgba(width, height, &drawn.pixels, self.output.0, self.output.1)
             .and_then(|scaled| self.pushed(video, drawn.index, scaled).0);
-        (coded, drawn.rgba)
+        (coded, drawn.pixels)
+    }
+
+    /// The time in the file of the picture of frame `index`.
+    fn time(self, index: i64) -> Result<FrameTime, ExportError> {
+        index
+            .checked_sub(self.origin)
+            .ok_or(ExportError::Limit)
+            .and_then(|shown| video_time(self.rate, shown))
+    }
+
+    /// `drawn`, an NV12 picture, given to `video` as it is, and its
+    /// memory handed back. It is of the output's size: only a run whose
+    /// every picture is drawn at that size asks for NV12.
+    fn pushed_nv12(self, video: &mut dyn Encoder, drawn: Drawn) -> (Coded, Vec<u8>) {
+        if drawn.size != self.output {
+            let size = ExportError::Picture("canvas size".to_owned());
+            return (Err(size), drawn.pixels);
+        }
+        let timing = match self.time(drawn.index) {
+            Ok(timing) => timing,
+            Err(error) => return (Err(error), drawn.pixels),
+        };
+        match Nv12Frame::new(drawn.size.0, drawn.size.1, drawn.pixels, timing) {
+            Ok(picture) => {
+                let coded = video.push_nv12(&picture).map_err(ExportError::Encoder);
+                (coded, picture.into_bytes())
+            }
+            Err(error) => (Err(ExportError::Encoder(error)), Vec::new()),
+        }
     }
 
     /// `rgba`, of the output's size, given to `video` as frame `index`,
     /// and handed back.
     fn pushed(self, video: &mut dyn Encoder, index: i64, rgba: Vec<u8>) -> (Coded, Vec<u8>) {
-        let timing = index
-            .checked_sub(self.origin)
-            .ok_or(ExportError::Limit)
-            .and_then(|shown| video_time(self.rate, shown));
-        let timing = match timing {
+        let timing = match self.time(index) {
             Ok(timing) => timing,
             Err(error) => return (Err(error), rgba),
         };
@@ -1150,7 +1188,10 @@ where
         total,
     };
     let mut clips = OpenClips::new();
-    let mut kept = Kept::default();
+    let mut kept = Kept {
+        nv12: read_as_nv12(file.run.draft, file.run.renderer, &*video, output),
+        ..Kept::default()
+    };
     let two_threads = if one_thread() {
         None
     } else {
@@ -1177,6 +1218,26 @@ where
         }
     }
     Ok(file.frames)
+}
+
+/// The size whose pictures this export reads back as NV12, if it does
+/// ([`Kept::nv12`]): `video` takes NV12, the pictures are drawn on a GPU
+/// that reads a canvas back that way, and the file is of the canvas's
+/// size, so every picture is drawn at the size it is written at. A file
+/// smaller than the canvas is averaged down from RGBA, and one larger has
+/// pictures drawn at either size, so both stay RGBA.
+fn read_as_nv12(
+    draft: &Draft,
+    renderer: Option<&Renderer>,
+    video: &dyn Encoder,
+    output: (u32, u32),
+) -> Option<(u32, u32)> {
+    let canvas = (
+        u32::try_from(draft.canvas_config.width).ok()?,
+        u32::try_from(draft.canvas_config.height).ok()?,
+    );
+    (canvas == output && video.takes_nv12() && renderer?.reads_nv12(output.0, output.1))
+        .then_some(output)
 }
 
 /// Whether this export keeps to one thread. Only a test asks for that, to
@@ -1352,7 +1413,8 @@ where
         Drawn {
             index,
             size: evaluated.size,
-            rgba: evaluated.rgba,
+            pixels: evaluated.pixels,
+            nv12: evaluated.nv12,
         },
     ))
 }
@@ -1514,8 +1576,9 @@ fn evaluated_frame<D: Device>(input: FrameInputs<'_, D>) -> Result<Evaluated, Ex
         }
         None => {
             clips.set_shown_scale(1.0);
-            frame_in(&snapshot, time, device, media, clips, 0, root)
-                .map_err(|error| map_eval(draft, error))?
+            let frame = frame_in(&snapshot, time, device, media, clips, 0, root)
+                .map_err(|error| map_eval(draft, error))?;
+            Read { frame, nv12: false }
         }
     };
     // A clip whose file is there and did not open was left out of this
@@ -1528,8 +1591,15 @@ fn evaluated_frame<D: Device>(input: FrameInputs<'_, D>) -> Result<Evaluated, Ex
             failed.cause
         )));
     }
-    let picture = wait_export_frame::<D::Error>(time, ready_at, picture)
-        .map_err(|error| map_eval(draft, error))?;
+    let nv12 = picture.nv12;
+    let picture = if nv12 {
+        // The export's clock keeps a late picture, as it does below, and
+        // what it checks of one is that it is as long as RGBA.
+        picture.frame
+    } else {
+        wait_export_frame::<D::Error>(time, ready_at, picture.frame)
+            .map_err(|error| map_eval(draft, error))?
+    };
     if (picture.extent.width, picture.extent.height) != size {
         return Err(ExportError::Picture("canvas size".to_owned()));
     }
@@ -1540,7 +1610,8 @@ fn evaluated_frame<D: Device>(input: FrameInputs<'_, D>) -> Result<Evaluated, Ex
             height,
         },
         size,
-        rgba: picture.rgba,
+        pixels: picture.rgba,
+        nv12,
     })
 }
 
@@ -1572,7 +1643,7 @@ pub(crate) fn still_rgba<D: Device>(
     Ok((
         evaluated.frame.width,
         evaluated.frame.height,
-        evaluated.rgba,
+        evaluated.pixels,
     ))
 }
 
@@ -1611,7 +1682,7 @@ pub(crate) fn small_rgba(
         return Ok((
             evaluated.frame.width,
             evaluated.frame.height,
-            evaluated.rgba,
+            evaluated.pixels,
         ));
     };
     let snapshot = Snapshot::with_fonts(sources.draft, sources.fonts);
@@ -1645,26 +1716,44 @@ fn small_size(width: u32, height: u32, rows: u32) -> (u32, u32) {
     cutlass_render::preview_size((width, height), scale)
 }
 
+/// A picture as it was read back or composed.
+struct Read {
+    /// Its size and its bytes, which are NV12 and not RGBA when `nv12` is
+    /// set.
+    frame: Frame,
+    nv12: bool,
+}
+
 /// `layers` drawn on the GPU at `size` and read back, on the canvas and
-/// into the memory `kept` has from the pictures before.
+/// into the memory `kept` has from the pictures before: as NV12 when the
+/// run asked for that of pictures of this size, and as RGBA if not.
 fn drawn(
     renderer: &Renderer,
     layers: &cutlass_eval::FrameLayers,
     size: (u32, u32),
     kept: &mut Kept,
-) -> Result<Frame, ExportError> {
-    let mut rgba = kept.spare.pop().unwrap_or_default();
+) -> Result<Read, ExportError> {
+    let mut pixels = kept.spare.pop().unwrap_or_default();
+    let nv12 = kept.nv12 == Some(size);
     let canvas = kept.canvas(renderer, size)?;
     renderer
         .draw_frame_scaled(canvas, layers)
         .map_err(drawing)?;
-    renderer.read_into(canvas, &mut rgba).map_err(drawing)?;
-    Ok(Frame {
-        extent: Extent {
-            width: size.0,
-            height: size.1,
+    if nv12 {
+        renderer.read_nv12_into(canvas, &mut pixels)
+    } else {
+        renderer.read_into(canvas, &mut pixels)
+    }
+    .map_err(drawing)?;
+    Ok(Read {
+        frame: Frame {
+            extent: Extent {
+                width: size.0,
+                height: size.1,
+            },
+            rgba: pixels,
         },
-        rgba,
+        nv12,
     })
 }
 
@@ -2013,6 +2102,7 @@ mod tests {
 
     mod kept;
     mod multicam;
+    mod nv12;
     mod threads;
 
     struct Stamp {
@@ -5106,8 +5196,8 @@ mod tests {
             kept: None,
         })
         .expect("drawn");
-        assert!(bare.rgba.iter().all(|byte| *byte == 0));
-        assert_ne!(bare.rgba, drawn.rgba);
-        assert!(drawn.rgba.iter().any(|byte| *byte != 0));
+        assert!(bare.pixels.iter().all(|byte| *byte == 0));
+        assert_ne!(bare.pixels, drawn.pixels);
+        assert!(drawn.pixels.iter().any(|byte| *byte != 0));
     }
 }

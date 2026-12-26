@@ -190,7 +190,7 @@ fn every_cut_of_a_long_run_is_drawn_with_few_files_left_to_open() {
             kept: None,
         })
         .unwrap_or_else(|error| panic!("cut {place}: {error}"))
-        .rgba
+        .pixels
     };
     let first = picture(0, &mut clips);
     assert!(

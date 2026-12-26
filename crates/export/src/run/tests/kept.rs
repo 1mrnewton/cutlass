@@ -161,7 +161,8 @@ fn the_encoder_s_side_hands_back_the_memory_of_each_picture() {
     let drawn = Drawn {
         index: 0,
         size: (4, 2),
-        rgba,
+        pixels: rgba,
+        nv12: false,
     };
     let (coded, back) = encoding.coded(&mut video, drawn);
     assert_eq!(coded.expect("coded").len(), 1);
@@ -174,7 +175,8 @@ fn the_encoder_s_side_hands_back_the_memory_of_each_picture() {
     let drawn = Drawn {
         index: 1,
         size: (8, 4),
-        rgba,
+        pixels: rgba,
+        nv12: false,
     };
     let (coded, larger) = encoding.coded(&mut video, drawn);
     assert_eq!(coded.expect("coded").len(), 1);
@@ -188,7 +190,8 @@ fn the_encoder_s_side_hands_back_the_memory_of_each_picture() {
     let drawn = Drawn {
         index: 2,
         size: (4, 2),
-        rgba,
+        pixels: rgba,
+        nv12: false,
     };
     let (coded, refused) = encoding.coded(&mut video, drawn);
     assert!(coded.is_err());
@@ -239,7 +242,7 @@ fn a_picture_is_drawn_on_the_canvas_kept_and_read_into_the_memory_kept() {
             kept: Some(kept),
         })
         .expect("picture")
-        .rgba
+        .pixels
     };
 
     let first = picture(0, &mut kept);

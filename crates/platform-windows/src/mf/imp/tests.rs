@@ -2,7 +2,9 @@ use cutlass_decode::{
     CodecError, CodecId, CodecParams, ColorPrimaries, DecodeFactory, Decoder, Output, Packet,
     PictureOutput, PictureSamples, PixelFormat, SideData,
 };
-use cutlass_encode::{CpuFrame, EncodeFactory, Encoder, FrameInput, FrameTime, PlatformFrame};
+use cutlass_encode::{
+    CpuFrame, EncodeFactory, Encoder, FrameInput, FrameTime, Nv12Frame, PlatformFrame,
+};
 
 use super::com;
 use super::video::{
@@ -68,6 +70,86 @@ fn an_rgba_picture_is_converted_in_the_sample_the_encoder_is_handed() {
         // A picture of another size is refused, and nothing is handed on.
         assert!(rgba_sample(1, (width, height), &rgba[4..], 0, 1).is_err());
     }
+}
+
+/// A picture with an edge that moves from one frame to the next, so the
+/// pictures after the first are not copies of it.
+fn moving(width: u32, height: u32, pts: i64) -> Vec<u8> {
+    (0..height)
+        .flat_map(|y| (0..width).map(move |x| (x, y)))
+        .flat_map(|(x, y)| {
+            let lit = i64::from(x) < 40 + pts * 16;
+            let shade = ((x * 3 + y * 5) % 200) as u8;
+            if lit {
+                [230, shade, 20, 255]
+            } else {
+                [shade, 30, 200 - shade, 255]
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn an_nv12_picture_is_coded_as_the_rgba_picture_it_was_converted_from() {
+    let (width, height) = (320_u32, 240_u32);
+    for hardware in [false, true] {
+        let mut by_rgba = open_encoder_on(&video_params(width, height), hardware).expect("open");
+        let mut by_nv12 = open_encoder_on(&video_params(width, height), hardware).expect("open");
+        assert!(by_nv12.takes_nv12());
+        let (mut from_rgba, mut from_nv12) = (Vec::new(), Vec::new());
+        for pts in 0..6 {
+            let time = FrameTime::new(pts, 1, 30).expect("time");
+            let rgba = moving(width, height, pts);
+            let nv12 = cutlass_color::nv12::from_rgba(width, height, &rgba).expect("nv12");
+            let rgba = CpuFrame::new(width, height, PixelFormat::Rgba8, rgba, time).expect("rgba");
+            let nv12 = Nv12Frame::new(width, height, nv12, time).expect("nv12");
+            from_rgba.extend(by_rgba.push_frame(&FrameInput::Cpu(rgba)).expect("rgba"));
+            from_nv12.extend(by_nv12.push_nv12(&nv12).expect("nv12"));
+        }
+        from_rgba.extend(by_rgba.drain().expect("drain"));
+        from_nv12.extend(by_nv12.drain().expect("drain"));
+        assert_eq!(from_nv12.len(), 6, "hardware {hardware}");
+        assert!(config(&from_nv12) == config(&from_rgba) && !config(&from_nv12).is_empty());
+        let shape = |packets: &[Packet]| -> Vec<(i64, i64, u32, bool)> {
+            packets
+                .iter()
+                .map(|packet| {
+                    (
+                        packet.pts,
+                        packet.duration,
+                        packet.timescale,
+                        packet.keyframe,
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(shape(&from_nv12), shape(&from_rgba), "hardware {hardware}");
+        // The software encoder gives the same bytes for the same samples
+        // each time; a hardware one is not held to that here.
+        if !by_nv12.hardware() && !by_rgba.hardware() {
+            assert!(from_nv12 == from_rgba, "the same pictures, coded apart");
+        }
+    }
+}
+
+#[test]
+fn an_nv12_picture_of_another_size_or_after_a_stop_is_refused() {
+    let mut encoder = open_encoder(&video_params(320, 240)).expect("open");
+    let time = FrameTime::new(0, 1, 30).expect("time");
+    let small = Nv12Frame::new(64, 48, vec![128; 64 * 48 * 3 / 2], time).expect("small");
+    assert_eq!(
+        encoder.push_nv12(&small),
+        Err(CodecError::Unsupported { what: "frame" })
+    );
+    // It takes one of its own size after.
+    let own = Nv12Frame::new(320, 240, vec![128; 320 * 240 * 3 / 2], time).expect("own");
+    let mut packets = encoder.push_nv12(&own).expect("own size");
+    packets.extend(encoder.drain().expect("drain"));
+    assert_eq!(packets.len(), 1);
+    encoder
+        .cancel_flag()
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(encoder.push_nv12(&own), Err(CodecError::Cancelled));
 }
 
 #[test]

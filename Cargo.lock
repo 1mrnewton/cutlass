@@ -978,6 +978,7 @@ dependencies = [
  "cutlass-avi",
  "cutlass-caf",
  "cutlass-codec",
+ "cutlass-color",
  "cutlass-container",
  "cutlass-decode",
  "cutlass-encode",
@@ -1564,6 +1565,7 @@ name = "cutlass-render"
 version = "0.9.1"
 dependencies = [
  "cutlass-codec",
+ "cutlass-color",
  "cutlass-compositor",
  "cutlass-container",
  "cutlass-decode",

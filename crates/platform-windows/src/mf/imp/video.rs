@@ -36,7 +36,7 @@ use cutlass_decode::{
     CodecError, CodecId, CodecParams, ColorPrimaries, Decoder, Output, Packet, PictureInfo,
     PictureOutput, PixelFormat, SideData, Transfer,
 };
-use cutlass_encode::{AudioInput, Encoder, FrameInput, FrameTime, PictureInput};
+use cutlass_encode::{AudioInput, Encoder, FrameInput, FrameTime, Nv12Frame, PictureInput};
 
 use super::com::{self, Com, DeviceManager, Hresult, TextureReader, TextureRows};
 use super::transform::{Taken, Transform};
@@ -829,38 +829,29 @@ impl Encoder for VideoEncoder {
                 });
             }
         };
-        com::enter()?;
-        let time = frame.time();
-        if !self.started {
-            self.match_rate(time)?;
+        let (threads, size) = (self.threads, (self.width, self.height));
+        self.pushed(frame.time(), |hns, duration| match &planar {
+            Some(picture) => com::sample_from(picture, hns, duration).map_err(|_| refused()),
+            None => rgba_sample(threads, size, frame.bytes(), hns, duration),
+        })
+    }
+
+    fn takes_nv12(&self) -> bool {
+        true
+    }
+
+    /// The picture is in the transform's own layout, so it is copied into
+    /// a sample as it is, 12 MB for 3840 by 2160, and nothing is converted.
+    fn push_nv12(&mut self, input: &Nv12Frame) -> Result<Vec<Packet>, CodecError> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(CodecError::Cancelled);
         }
-        let hns = to_hns(time.pts(), time.timescale());
-        let duration = to_hns(time.duration(), time.timescale());
-        let sample = match &planar {
-            Some(picture) => com::sample_from(picture, hns, duration).map_err(|_| refused())?,
-            None => {
-                let size = (self.width, self.height);
-                rgba_sample(self.threads, size, frame.bytes(), hns, duration)?
-            }
-        };
-        let samples = match self.feed(&sample) {
-            Ok(samples) => samples,
-            Err(_) if self.transform.hardware() && !self.started => {
-                self.transform = first_encoder(
-                    self.kind,
-                    self.width,
-                    self.height,
-                    self.bitrate,
-                    self.rate,
-                    false,
-                )?;
-                self.feed(&sample).map_err(|_| refused())?
-            }
-            Err(_) => return Err(refused()),
-        };
-        self.started = true;
-        self.times.push_back((hns, time));
-        self.packets(&samples)
+        if input.width() != self.width || input.height() != self.height {
+            return Err(CodecError::Unsupported { what: "frame" });
+        }
+        self.pushed(input.time(), |hns, duration| {
+            com::sample_from(input.bytes(), hns, duration).map_err(|_| refused())
+        })
     }
 
     fn drain(&mut self) -> Result<Vec<Packet>, CodecError> {
@@ -913,6 +904,41 @@ impl Encoder for VideoEncoder {
 }
 
 impl VideoEncoder {
+    /// Encode the picture shown at `time`, which `sample` makes the
+    /// transform's sample of from its start and its length, both in units
+    /// of 100 ns.
+    fn pushed(
+        &mut self,
+        time: FrameTime,
+        sample: impl FnOnce(i64, i64) -> Result<Com, CodecError>,
+    ) -> Result<Vec<Packet>, CodecError> {
+        com::enter()?;
+        if !self.started {
+            self.match_rate(time)?;
+        }
+        let hns = to_hns(time.pts(), time.timescale());
+        let duration = to_hns(time.duration(), time.timescale());
+        let sample = sample(hns, duration)?;
+        let samples = match self.feed(&sample) {
+            Ok(samples) => samples,
+            Err(_) if self.transform.hardware() && !self.started => {
+                self.transform = first_encoder(
+                    self.kind,
+                    self.width,
+                    self.height,
+                    self.bitrate,
+                    self.rate,
+                    false,
+                )?;
+                self.feed(&sample).map_err(|_| refused())?
+            }
+            Err(_) => return Err(refused()),
+        };
+        self.started = true;
+        self.times.push_back((hns, time));
+        self.packets(&samples)
+    }
+
     /// Rate control budgets bits per picture, so the transform is rebuilt
     /// at the rate the first picture's duration names.
     fn match_rate(&mut self, time: FrameTime) -> Result<(), CodecError> {

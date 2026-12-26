@@ -278,7 +278,7 @@ fn places(draft: &Draft) -> Vec<(TrackType, Vec<Segment>)> {
 fn alike(act: impl Fn(&mut Harness<'_, Window>, f32)) -> Harness<'static, Window> {
     let mut english = window("en");
     let play = |harness: &Harness<'_, Window>| {
-        let quality = harness.get_by_role_and_label(Role::Button, "Preview quality");
+        let quality = harness.get_by_role_and_label(Role::Button, t!("viewer-quality"));
         quality.rect()
     };
     let was = play(&english);
@@ -548,12 +548,12 @@ fn the_preview_and_its_buttons_do_what_they_do_in_english() {
     });
     // The quality menu opens beside its button and takes its own clicks.
     let quality = window
-        .get_by_role_and_label(Role::Button, "Preview quality")
+        .get_by_role_and_label(Role::Button, t!("viewer-quality"))
         .rect();
     click(&mut window, quality.center());
     picture(&mut window, "quality-ar");
     let low = window
-        .get_by_role_and_label(Role::RadioButton, "Low quality")
+        .get_by_role_and_label(Role::RadioButton, t!("viewer-quality-low"))
         .rect();
     assert!((low.center().x - quality.center().x).abs() < 300.0);
     click(&mut window, low.center());
@@ -683,7 +683,7 @@ fn a_change_of_direction_is_whole_at_once_both_ways() {
     let english = (shapes(&harness), harness.output().shapes.len());
     let assistant = |harness: &Harness<'_, Window>| {
         harness
-            .get_by_role_and_label(Role::Button, "Assistant")
+            .get_by_role_and_label(Role::Button, t!("settings-tab-assistant"))
             .rect()
     };
     let right = assistant(&harness).center();
@@ -695,11 +695,11 @@ fn a_change_of_direction_is_whole_at_once_both_ways() {
             left.x < 400.0 && right.x > SCREEN.x - 400.0,
             "{left:?}, {right:?}"
         );
-        assert!(text(&harness, "Assistant").contains(left));
+        assert!(text(&harness, t!("settings-tab-assistant")).contains(left));
         speak("en");
         harness.step();
         assert_eq!(assistant(&harness).center(), right);
-        assert!(text(&harness, "Assistant").contains(right));
+        assert!(text(&harness, t!("settings-tab-assistant")).contains(right));
     }
     harness.run_steps(4);
     assert_eq!(harness.output().shapes.len(), english.1);
@@ -718,7 +718,10 @@ fn a_change_of_direction_is_whole_at_once_both_ways() {
     step(&mut harness, button(here, PointerButton::Primary, true));
     step(&mut harness, button(here, PointerButton::Primary, false));
     harness.run_steps(3);
-    assert!(!all_of(&harness, "Send").is_empty(), "the assistant opened");
+    assert!(
+        !all_of(&harness, t!("assistant-send")).is_empty(),
+        "the assistant opened"
+    );
     picture(&mut harness, "assistant-ar");
 }
 
@@ -727,6 +730,7 @@ fn the_window_is_turned_over_but_not_its_timeline() {
     let _turn = Turn::new();
     let mut english = window("en");
     picture(&mut english, "window-en");
+    let export = t!("common-export");
     let mut arabic = window("ar");
     picture(&mut arabic, "window-ar");
     // The library is at the right, the export button at the left, and the
@@ -735,7 +739,7 @@ fn the_window_is_turned_over_but_not_its_timeline() {
         assert_eq!(all_of(&english, words), all_of(&arabic, words), "{words}");
     }
     assert_eq!(ruler(&english), ruler(&arabic));
-    let (was, is) = (text(&english, "Export"), text(&arabic, "Export"));
+    let (was, is) = (text(&english, export), text(&arabic, t!("common-export")));
     assert!(
         was.left() > SCREEN.x - 280.0 && is.right() < 280.0,
         "{was:?}, {is:?}"
@@ -794,12 +798,13 @@ fn the_other_pages_open_where_they_are_drawn() {
     let at = text(&harness, "missing.mp4").center() + vec2(60.0, 20.0);
     click(&mut harness, at);
     assert_eq!(harness.state().shell.selection(), [SegmentId::new("over")]);
+    let (speed, adjust) = (t!("inspector-tab-speed"), t!("inspector-tab-adjust"));
     for (tab, page, name) in [
-        ("Speed", Some("Curve"), "speed"),
-        ("Adjust", Some("Curves"), "curves"),
-        ("Adjust", Some("Color wheel"), "wheels"),
-        ("Animation", None, "animation"),
-        ("Audio", None, "audio"),
+        (speed, Some(t!("inspector-speed-page-curve")), "speed"),
+        (adjust, Some(t!("inspector-page-curves")), "curves"),
+        (adjust, Some(t!("inspector-page-wheels")), "wheels"),
+        (t!("inspector-tab-animation"), None, "animation"),
+        (t!("inspector-tab-audio"), None, "audio"),
     ] {
         press(&mut harness, tab);
         if let Some(page) = page {
@@ -807,14 +812,18 @@ fn the_other_pages_open_where_they_are_drawn() {
         }
         picture(&mut harness, &format!("inspector-{name}-ar"));
     }
-    for shelf in ["Text", "Shapes", "Stickers"] {
+    for (shelf, name) in [
+        (t!("library-text"), "Text"),
+        (t!("library-shapes"), "Shapes"),
+        (t!("library-stickers"), "Stickers"),
+    ] {
         press(&mut harness, shelf);
-        picture(&mut harness, &format!("shelf-{shelf}-ar"));
+        picture(&mut harness, &format!("shelf-{name}-ar"));
     }
-    press(&mut harness, "Cover");
+    press(&mut harness, t!("cover-box"));
     picture(&mut harness, "cover-ar");
     harness.key_press(Key::Escape);
     harness.run_steps(4);
-    press(&mut harness, "Export");
+    press(&mut harness, t!("common-export"));
     picture(&mut harness, "export-ar");
 }

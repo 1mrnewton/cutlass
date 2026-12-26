@@ -360,6 +360,15 @@ pub fn template_inside(template: &Path, project: &Path) -> Result<TemplateInside
         // So do the videos AI remove filled, or what was taken out of its
         // clips is back in them.
         copied.extend(crate::removed::carry_removed(template, project)?);
+        // And what else was made for its clips' files: the camera paths
+        // Stabilize steadies by, the subjects Auto reframe follows, the
+        // faces Retouch found and the copies Enhance, Remove flicker and
+        // the like play. Without them a clip kept as the template has it
+        // is drawn plain, with nothing to say so.
+        copied.extend(crate::stable::carry_camera_paths(template, project)?);
+        copied.extend(crate::reframe::carry_subject_paths(template, project)?);
+        copied.extend(crate::faces::carry_faces(template, project)?);
+        copied.extend(crate::enhance::carry_copies(template, project)?);
         Ok(())
     })();
     if let Err(error) = carried {
@@ -1875,6 +1884,156 @@ mod tests {
             Err(StoreError::MissingMedia { .. })
         ));
         assert!(!other.join("Resources").join("beach.mp4").exists());
+    }
+
+    /// What was made for `Resources/beach.mp4` of the project at `project`
+    /// and is kept there, in the order [`keep_made`] keeps it: the camera
+    /// path Stabilize steadies it by, the subject Auto reframe follows, the
+    /// faces Retouch found and the copy Remove flicker plays.
+    fn made_in(project: &Path) -> [Option<String>; 4] {
+        use crate::{find_enhanced, load_camera_path, load_faces, load_subject_path};
+
+        let keys = made_keys(project);
+        [
+            load_camera_path(project, &keys.0).map(|path| format!("{path:?}")),
+            load_subject_path(project, &keys.1).map(|path| format!("{path:?}")),
+            load_faces(project, &keys.2).map(|faces| format!("{faces:?}")),
+            find_enhanced(project, &keys.3, &TimeRange::new(0, 4_000_000))
+                .map(|(copy, _)| fs::read_to_string(copy).unwrap()),
+        ]
+    }
+
+    /// What each thing made for `Resources/beach.mp4` of the project at
+    /// `project` is kept under.
+    fn made_keys(
+        project: &Path,
+    ) -> (
+        crate::StableKey,
+        crate::ReframeKey,
+        crate::FacesKey,
+        crate::EnhanceKey,
+    ) {
+        let source = project.join("Resources").join("beach.mp4");
+        let whole = TimeRange::new(0, 4_000_000);
+        (
+            crate::StableKey {
+                source: source.clone(),
+                start: whole.start,
+                duration: whole.duration,
+                rate: 30.0,
+            },
+            crate::ReframeKey {
+                source: source.clone(),
+                range: whole.clone(),
+                model: "subject".into(),
+                rate: 5.0,
+            },
+            crate::FacesKey {
+                source: source.clone(),
+                range: whole,
+                model: "faces".into(),
+                rate: 10.0,
+            },
+            crate::EnhanceKey {
+                source,
+                level: 0,
+                denoise: 0,
+                deflicker: 2,
+                interpolate: 0,
+                motion_blur: String::new(),
+                model: "flicker".into(),
+                rate: 30.0,
+            },
+        )
+    }
+
+    /// Keep in the project at `project` what [`made_in`] reads back.
+    fn keep_made(project: &Path) {
+        use cutlass_motion::{Face, FaceTrack, Move, Path as CameraPath, Seen, Subject};
+
+        let keys = made_keys(project);
+        let camera = CameraPath {
+            width: 640,
+            height: 360,
+            rate: 30.0,
+            moves: (0..8)
+                .map(|n| Move {
+                    dx: f64::from(n) * 0.5,
+                    dy: -0.25,
+                    turn: 0.001,
+                    scale: 1.0,
+                    confidence: 0.75,
+                })
+                .collect(),
+        };
+        crate::save_camera_path(project, &keys.0, &camera).unwrap();
+        let subject = crate::SubjectPath {
+            width: 640,
+            height: 360,
+            subjects: vec![Subject {
+                x: 0.25,
+                y: 0.5,
+                weight: 0.75,
+            }],
+        };
+        crate::save_subject_path(project, &keys.1, &subject).unwrap();
+        let seen = Seen {
+            x0: 0.25,
+            y0: 0.25,
+            x1: 0.5,
+            y1: 0.75,
+            score: 0.875,
+            points: [
+                (0.3125, 0.375),
+                (0.4375, 0.375),
+                (0.375, 0.5),
+                (0.3125, 0.625),
+                (0.4375, 0.625),
+            ],
+        };
+        let faces = crate::ClipFaces {
+            width: 640,
+            height: 360,
+            track: FaceTrack {
+                samples: vec![vec![Face { id: 0, seen }]],
+            },
+        };
+        crate::save_faces(project, &keys.2, &faces).unwrap();
+        let copy = crate::enhanced_file(project, &keys.3, &TimeRange::new(0, 4_000_000)).unwrap();
+        fs::write(copy, b"without flicker").unwrap();
+    }
+
+    #[test]
+    fn a_project_made_from_a_template_keeps_stabilize_auto_reframe_and_remove_flicker() {
+        let temp = Temp::new();
+        let project = project(&temp.path, true, None);
+        keep_made(&project);
+        let made = made_in(&project);
+        assert!(made.iter().all(Option::is_some), "kept in the project");
+        let template =
+            save_as_template(&project, &temp.path.join("Templates"), "Trip", "").unwrap();
+        let used = use_template(&template, &temp.path.join("Projects")).unwrap();
+        let [camera, subject, faces, copy] = made_in(&used);
+        assert_eq!(camera, made[0], "Stabilize's camera path");
+        assert_eq!(subject, made[1], "Auto reframe's subject");
+        assert_eq!(faces, made[2], "Retouch's faces");
+        assert_eq!(copy, made[3], "Remove flicker's copy");
+
+        // Put in a project that is there, they come too, and are among
+        // what a caller that does not place the template takes back out.
+        let other = temp.path.join("Other");
+        fs::create_dir_all(&other).unwrap();
+        let inside = template_inside(&template, &other).unwrap();
+        assert_eq!(made_in(&other), made);
+        let copied: Vec<PathBuf> = inside
+            .copied
+            .iter()
+            .map(|file| file.canonicalize().unwrap())
+            .collect();
+        let resources = other.canonicalize().unwrap().join("Resources");
+        for (file, _) in files_under(&resources) {
+            assert!(copied.contains(&resources.join(&file)), "{file}");
+        }
     }
 
     /// The saved template with one more video material, used by no clip,

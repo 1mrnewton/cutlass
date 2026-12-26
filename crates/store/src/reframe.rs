@@ -144,6 +144,13 @@ pub fn load_subject_path(project: &Path, key: &ReframeKey) -> Option<SubjectPath
         .find_map(|file| load_from(&project, file))
 }
 
+/// Copy the subject paths of the project or template at `from` into the
+/// project at `to`, as mattes are copied (`matte.rs`), and return the
+/// copies.
+pub(crate) fn carry_subject_paths(from: &Path, to: &Path) -> Result<Vec<PathBuf>, StoreError> {
+    crate::matte::carry_made_as(from, to, REFRAME_DIR, "json")
+}
+
 /// The path kept in `file`, as [`load_subject_path`] reads it.
 fn load_from(project: &Path, file: &Path) -> Option<SubjectPath> {
     stay_inside(project, file).ok()?;

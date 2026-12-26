@@ -1675,7 +1675,6 @@ name = "cutlass-update"
 version = "0.10.0"
 dependencies = [
  "cutlass-download",
- "cutlass-files",
  "serde",
  "serde_json",
 ]

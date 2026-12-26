@@ -2709,9 +2709,9 @@ mod tests {
     fn a_settings_change_holds_from_the_next_call_and_bad_bytes_do_not_end_the_session() {
         let project = Project::new("settle");
         // The settings are a file of this test's own, not the user's.
-        let settings = project.0.join("settings-home").join("settings.json");
-        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
-        let (client, heard, host) = typed_host_with(&project.0, &settings);
+        let file = project.0.join("settings-home").join("settings.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let (client, heard, host) = typed_host_with(&project.0, &file);
         client.send(b"\xff\xfe not text\n".to_vec()).unwrap();
         client
             .send(call_line(1, "settings_get", json!({})))
@@ -2733,10 +2733,17 @@ mod tests {
         let off = heard.answer(3, || {});
         assert_eq!(off["result"]["isError"], true, "{}", said(&off));
         assert!(said(&off).contains("running code is off"), "{}", said(&off));
+        // Turning it back on is the user's to allow, and no one is here to.
         client
             .send(call_line(4, "settings_set", set(true, generation + 1)))
             .unwrap();
-        assert_eq!(heard.answer(4, || {})["result"]["isError"], false);
+        let refused = heard.answer(4, || {});
+        assert_eq!(refused["result"]["isError"], true, "{}", said(&refused));
+        // The user turns it on in the Cutlass window.
+        let mut loaded = cutlass_settings::load(&file).unwrap();
+        assert!(!loaded.settings.sandbox.local);
+        loaded.settings.sandbox.local = true;
+        cutlass_settings::save(&file, loaded.generation, &loaded.settings).unwrap();
         client
             .send(call_line(5, "sandbox_run", json!({"source": "1 + 1"})))
             .unwrap();

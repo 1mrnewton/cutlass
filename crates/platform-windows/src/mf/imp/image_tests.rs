@@ -212,6 +212,17 @@ fn hostile_and_truncated_files_fail_closed() {
     }
 }
 
+/// Windows opens a BMP too, but only the two formats here are asked for, so
+/// no other installed codec is ever run on a file.
+#[test]
+fn another_format_is_not_opened() {
+    let mut bmp = b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x01\0\0\0\x01\0\0\0".to_vec();
+    bmp.extend(b"\x01\0\x18\0\0\0\0\0\x04\0\0\0");
+    bmp.extend([0; 16]);
+    bmp.extend([1, 2, 3, 0]);
+    assert!(decode_bytes(&bmp).is_err());
+}
+
 #[test]
 fn indexed_and_empty_input_are_refused() {
     let mut encoder = open_encoder(&params(CodecId::Png)).expect("open");

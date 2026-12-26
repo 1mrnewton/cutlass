@@ -52,6 +52,14 @@ const HNS: i128 = 10_000_000;
 /// Pictures between keyframes, as VideoToolbox is asked for.
 const KEYFRAME_INTERVAL: u32 = 30;
 
+/// Units a hardware decoder may take from a keyframe on with no picture to
+/// show for them before it is given up on. Neither codec holds more than
+/// sixteen pictures back, and a picture may come as two fields.
+pub(super) const HELD_UNITS: usize = 64;
+
+/// The most bytes of such units that are kept: four of the largest packets.
+const HELD_BYTES: usize = 4 * limits::MAX_PACKET;
+
 /// The two codecs this module runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -119,6 +127,16 @@ impl Kind {
             Self::H264 => kind == 5,
             Self::Hevc => matches!(kind, 16..=21),
         }
+    }
+
+    /// Whether an Annex B unit holds a keyframe.
+    fn has_keyframe(self, unit: &[u8]) -> bool {
+        nal::annex_b(unit).is_ok_and(|nals| {
+            nals.iter().any(|nal| {
+                self.nal_type(&nal.bytes)
+                    .is_some_and(|kind| self.is_keyframe(kind))
+            })
+        })
     }
 
     /// Parameter sets and NAL length size from an `avcC` or `hvcC`.
@@ -313,7 +331,43 @@ pub struct VideoDecoder {
     /// (<https://learn.microsoft.com/en-us/windows/uwp/gaming/handling-device-lost-scenarios>),
     /// so the next reset, which starts on a keyframe, goes to software.
     failed: bool,
+    /// What a hardware decoder has been handed and not yet answered, until
+    /// its first picture. `None` once that picture has come, and in software.
+    held: Option<Held>,
 }
+
+/// One unit as it was handed to the transform.
+struct Unit {
+    bytes: Vec<u8>,
+    time: i64,
+    duration: i64,
+}
+
+/// The units a hardware decoder has taken from its first keyframe on, kept
+/// until its first picture shows that none was lost.
+///
+/// A decoder may take units and say nothing while it gives no picture for
+/// them. With an H.264 stream 48 pixels high on an NVIDIA RTX PRO 6000
+/// (driver 32.0.16.2147), the Microsoft decoder took eight units in silence,
+/// went on by itself from the ninth, and never gave the first eight
+/// pictures; a stream of eight units or fewer gave none, drained or not.
+/// Nothing is refused there, so the units are kept, and they are handed to
+/// the software decoder when the first picture is not that of the keyframe.
+#[derive(Default)]
+struct Held {
+    units: Vec<Unit>,
+    bytes: usize,
+}
+
+impl Held {
+    /// Whether more is kept than a decoder that works leaves unanswered.
+    fn full(&self) -> bool {
+        self.units.len() > HELD_UNITS || self.bytes > HELD_BYTES
+    }
+}
+
+/// The samples a decoder gave, and the slots their pictures are read by.
+type Decoded = (Vec<Taken>, Vec<PictureSlot>);
 
 /// Where the picture sits in the transform's output buffers.
 #[derive(Clone, Copy, Default)]
@@ -380,6 +434,7 @@ pub fn open_decoder_on(params: &CodecParams, hardware: bool) -> Result<VideoDeco
         length_size,
         send_sets: !sets.is_empty(),
         sets,
+        held: transform.hardware().then(Held::default),
         transform,
         picture,
         timescale: 30,
@@ -430,6 +485,13 @@ impl VideoDecoder {
     pub fn fail(&mut self) {
         self.failed = true;
     }
+
+    /// Put `transform` in the place of the decoder that was opened, as the
+    /// GPU decoder when it says it is one.
+    pub fn stand_in(&mut self, transform: Transform) {
+        self.held = transform.hardware().then(Held::default);
+        self.transform = transform;
+    }
 }
 
 #[cfg(test)]
@@ -454,25 +516,20 @@ impl Decoder for VideoDecoder {
         }
         let mut unit = self.annex_b(&packet.data)?;
         if self.send_sets {
-            let sets: Vec<Nal> = self.sets.iter().cloned().map(nal_of).collect();
-            let mut with_sets = nal::to_annex_b(&sets);
-            with_sets.append(&mut unit);
-            unit = with_sets;
+            unit = self.behind_sets(unit);
         }
         let timescale = if packet.timescale == 0 {
             30
         } else {
             packet.timescale
         };
-        let sample = com::sample_from(
-            &unit,
-            to_hns(packet.pts, timescale),
-            to_hns(packet.duration, timescale),
-        )
-        .map_err(|_| malformed())?;
+        let time = to_hns(packet.pts, timescale);
+        let duration = to_hns(packet.duration, timescale);
+        let sample = com::sample_from(&unit, time, duration).map_err(|_| malformed())?;
         self.timescale = timescale;
+        self.hold(unit, time, duration);
         let mut slots = vec![self.picture];
-        let samples = match self.feed(&sample, &mut slots) {
+        let mut samples = match self.feed(&sample, &mut slots) {
             Ok(samples) => samples,
             Err(_) if self.transform.hardware() && !self.produced => {
                 self.fall_back()?;
@@ -487,6 +544,13 @@ impl Decoder for VideoDecoder {
             }
         };
         self.send_sets = false;
+        if self.lost(&samples, false)
+            && let Some(again) = self.again()?
+        {
+            (samples, slots) = again;
+        } else if !samples.is_empty() {
+            self.held = None;
+        }
         self.pictures(&samples, &slots)
     }
 
@@ -499,7 +563,21 @@ impl Decoder for VideoDecoder {
             .map_err(|_| malformed());
         self.failed |= samples.is_err() && self.transform.hardware();
         self.keep(&slots);
-        self.pictures(&samples?, &slots)
+        let mut samples = samples?;
+        if self.lost(&samples, true)
+            && let Some(again) = self.again()?
+        {
+            (samples, slots) = again;
+            let before = slots.len().saturating_sub(1);
+            let rest = self
+                .transform
+                .drain(&mut |mft| next_slot(mft, &mut slots))
+                .map_err(|_| malformed())?;
+            samples.extend(rest.into_iter().map(|taken| taken.after(before)));
+        } else if !samples.is_empty() {
+            self.held = None;
+        }
+        self.pictures(&samples, &slots)
     }
 
     fn reset(&mut self) {
@@ -512,6 +590,10 @@ impl Decoder for VideoDecoder {
         }
         self.transform.flush();
         self.send_sets = !self.sets.is_empty();
+        // What was handed in before the flush is no part of what comes next.
+        if let Some(held) = &mut self.held {
+            *held = Held::default();
+        }
     }
 }
 
@@ -545,7 +627,84 @@ impl VideoDecoder {
             .ok_or_else(malformed)?;
         self.picture = picture;
         self.send_sets = !self.sets.is_empty();
+        self.held = None;
         Ok(())
+    }
+
+    /// The unit behind the parameter sets of the configuration.
+    fn behind_sets(&self, mut unit: Vec<u8>) -> Vec<u8> {
+        let sets: Vec<Nal> = self.sets.iter().cloned().map(nal_of).collect();
+        let mut with_sets = nal::to_annex_b(&sets);
+        with_sets.append(&mut unit);
+        with_sets
+    }
+
+    /// Keep a unit handed to a hardware decoder that has given no picture
+    /// yet. Keeping starts at a keyframe, as no decoder gives a picture for
+    /// what comes before one.
+    fn hold(&mut self, unit: Vec<u8>, time: i64, duration: i64) {
+        let Some(held) = &self.held else {
+            return;
+        };
+        let first = held.units.is_empty();
+        if first && !self.kind.has_keyframe(&unit) {
+            return;
+        }
+        // The sets went in with an earlier unit, which is not kept.
+        let bytes = if first && !self.send_sets {
+            self.behind_sets(unit)
+        } else {
+            unit
+        };
+        if let Some(held) = &mut self.held {
+            held.bytes += bytes.len();
+            held.units.push(Unit {
+                bytes,
+                time,
+                duration,
+            });
+        }
+    }
+
+    /// Whether the hardware decoder lost pictures of the units kept: its
+    /// first picture is later than the keyframe it was handed first, or it
+    /// has none at all at the end of the stream (`ended`) or with too many
+    /// units kept.
+    fn lost(&self, samples: &[Taken], ended: bool) -> bool {
+        let Some(held) = &self.held else {
+            return false;
+        };
+        let Some(keyframe) = held.units.first() else {
+            return false;
+        };
+        match samples.first() {
+            Some(first) => com::sample_time(&first.sample).is_some_and(|time| time > keyframe.time),
+            None => ended || held.full(),
+        }
+    }
+
+    /// Swap the hardware decoder for software and hand that every unit kept,
+    /// for the pictures the hardware one never gave. `None` when there is no
+    /// software decoder: the hardware one stays, with what it did give.
+    fn again(&mut self) -> Result<Option<Decoded>, CodecError> {
+        let Some(held) = self.held.take() else {
+            return Ok(None);
+        };
+        if self.fall_back().is_err() {
+            return Ok(None);
+        }
+        let mut slots = vec![self.picture];
+        let mut samples = Vec::new();
+        for unit in &held.units {
+            let sample =
+                com::sample_from(&unit.bytes, unit.time, unit.duration).map_err(|_| malformed())?;
+            let before = slots.len().saturating_sub(1);
+            let taken = self.feed(&sample, &mut slots).map_err(|_| malformed())?;
+            samples.extend(taken.into_iter().map(|taken| taken.after(before)));
+        }
+        // The first unit kept carries the sets.
+        self.send_sets = false;
+        Ok(Some((samples, slots)))
     }
 
     /// The unit with start codes. Length framing is tried first, as on

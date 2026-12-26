@@ -73,6 +73,17 @@ pub struct Taken {
     pub changes: usize,
 }
 
+impl Taken {
+    /// The same sample, as one that came out `before` stream changes later:
+    /// for a call that goes on from where an earlier call stopped.
+    pub fn after(self, before: usize) -> Self {
+        Self {
+            changes: self.changes + before,
+            ..self
+        }
+    }
+}
+
 pub struct Transform {
     mft: Com,
     events: Option<Com>,

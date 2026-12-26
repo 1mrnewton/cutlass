@@ -7,19 +7,19 @@ license.workspace = true
 description = "VideoToolbox, AudioToolbox, ImageIO, and Core ML."
 
 [dependencies]
-cutlass-decode = { path = "../decode", version = "0.9.2" }
-cutlass-encode = { path = "../encode", version = "0.9.2" }
-cutlass-color = { path = "../color", version = "0.9.2" }
+cutlass-decode = { path = "../decode", version = "0.10.0" }
+cutlass-encode = { path = "../encode", version = "0.10.0" }
+cutlass-color = { path = "../color", version = "0.10.0" }
 
 [dev-dependencies]
-cutlass-mpeg4 = { path = "../codecs/mpeg4", version = "0.9.2" }
+cutlass-mpeg4 = { path = "../codecs/mpeg4", version = "0.10.0" }
 pollster = "1.0"
 
 # The preview imports a decoded IOSurface into the renderer's Metal device,
 # the Core Audio queue plays the shared held stream, and Core ML runs a
 # converted model.
 [target.'cfg(target_vendor = "apple")'.dependencies]
-cutlass-audio-stream = { path = "../audio-stream", version = "0.9.2" }
+cutlass-audio-stream = { path = "../audio-stream", version = "0.10.0" }
 wgpu = "30.0.1"
 objc2 = "0.6"
 objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLAllocation", "MTLDevice", "MTLPixelFormat", "MTLResource", "MTLTexture"] }

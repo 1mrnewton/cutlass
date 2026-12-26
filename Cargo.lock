@@ -129,7 +129,7 @@ dependencies = [
 
 [[package]]
 name = "assistant-bench"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-agent",
  "cutlass-editor",
@@ -553,7 +553,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "cutlass"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "ctrlc",
  "cutlass-aac",
@@ -656,7 +656,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-aac"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-decode",
  "cutlass-encode",
@@ -664,7 +664,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-ac3"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
  "cutlass-container",
@@ -675,7 +675,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-adts"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
  "cutlass-container",
@@ -683,7 +683,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-agent"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-agent",
  "cutlass-effects",
@@ -700,7 +700,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-agent-cloud"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-agent",
  "cutlass-download",
@@ -711,7 +711,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-ai"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-audio",
  "cutlass-codec",
@@ -733,7 +733,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-aiff"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
  "cutlass-container",
@@ -741,7 +741,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-alac"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
  "cutlass-container",
@@ -752,7 +752,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-audio"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
  "cutlass-ml",
@@ -762,11 +762,11 @@ dependencies = [
 
 [[package]]
 name = "cutlass-audio-stream"
-version = "0.9.2"
+version = "0.10.0"
 
 [[package]]
 name = "cutlass-av1"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-decode",
  "cutlass-encode",
@@ -775,7 +775,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-avi"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
  "cutlass-container",
@@ -784,7 +784,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-backgrounds"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-decode",
  "cutlass-encode",
@@ -796,7 +796,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-caf"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
  "cutlass-container",
@@ -806,7 +806,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-captions"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-model",
  "cutlass-text",
@@ -814,18 +814,18 @@ dependencies = [
 
 [[package]]
 name = "cutlass-codec"
-version = "0.9.2"
+version = "0.10.0"
 
 [[package]]
 name = "cutlass-color"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
 ]
 
 [[package]]
 name = "cutlass-compositor"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-gpu",
  "cutlass-model",
@@ -835,14 +835,14 @@ dependencies = [
 
 [[package]]
 name = "cutlass-container"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
 ]
 
 [[package]]
 name = "cutlass-content"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-download",
  "ring",
@@ -852,14 +852,14 @@ dependencies = [
 
 [[package]]
 name = "cutlass-decode"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
 ]
 
 [[package]]
 name = "cutlass-download"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-download",
  "serde",
@@ -870,7 +870,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-editor"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-captions",
  "cutlass-effects",
@@ -885,7 +885,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-effects"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-decode",
  "cutlass-jpeg",
@@ -898,14 +898,14 @@ dependencies = [
 
 [[package]]
 name = "cutlass-encode"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
 ]
 
 [[package]]
 name = "cutlass-engine"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-audio",
  "cutlass-codec",
@@ -929,7 +929,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-eval"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-audio",
  "cutlass-avi",
@@ -968,7 +968,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-export"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-aac",
  "cutlass-ac3",
@@ -1019,7 +1019,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-ffi"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-aac",
  "cutlass-ac3",
@@ -1098,7 +1098,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-ffi-bindings"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-ffi",
  "cutlass-logger",
@@ -1108,11 +1108,11 @@ dependencies = [
 
 [[package]]
 name = "cutlass-files"
-version = "0.9.2"
+version = "0.10.0"
 
 [[package]]
 name = "cutlass-flac"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-decode",
  "cutlass-encode",
@@ -1120,7 +1120,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-flac-container"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
  "cutlass-container",
@@ -1131,18 +1131,18 @@ dependencies = [
 
 [[package]]
 name = "cutlass-font"
-version = "0.9.2"
+version = "0.10.0"
 
 [[package]]
 name = "cutlass-fonts"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-font",
 ]
 
 [[package]]
 name = "cutlass-generated"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-lottie",
  "cutlass-model",
@@ -1151,7 +1151,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-gif"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-decode",
  "cutlass-encode",
@@ -1159,7 +1159,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-glb"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-decode",
  "cutlass-encode",
@@ -1172,11 +1172,11 @@ dependencies = [
 
 [[package]]
 name = "cutlass-gpu"
-version = "0.9.2"
+version = "0.10.0"
 
 [[package]]
 name = "cutlass-h264"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-decode",
  "cutlass-encode",
@@ -1185,11 +1185,11 @@ dependencies = [
 
 [[package]]
 name = "cutlass-h264-kernels"
-version = "0.9.2"
+version = "0.10.0"
 
 [[package]]
 name = "cutlass-h264-pgo"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-decode",
  "cutlass-encode",
@@ -1198,7 +1198,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-heic"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-container",
  "cutlass-decode",
@@ -1209,7 +1209,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-hevc"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
  "cutlass-container",
@@ -1223,7 +1223,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-i18n"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-logger",
  "fluent-bundle",
@@ -1233,11 +1233,11 @@ dependencies = [
 
 [[package]]
 name = "cutlass-icons"
-version = "0.9.2"
+version = "0.10.0"
 
 [[package]]
 name = "cutlass-isobmff"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
  "cutlass-container",
@@ -1245,7 +1245,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-jpeg"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-decode",
  "cutlass-encode",
@@ -1253,7 +1253,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-licenses"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1261,7 +1261,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-logger"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-files",
  "log",
@@ -1269,14 +1269,14 @@ dependencies = [
 
 [[package]]
 name = "cutlass-lottie"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "cutlass-matroska"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
  "cutlass-container",
@@ -1284,7 +1284,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-mjpeg"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-decode",
  "cutlass-encode",
@@ -1293,7 +1293,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-ml"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-simd",
  "rayon",
@@ -1301,7 +1301,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-ml-gpu"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-ml",
  "half",
@@ -1311,7 +1311,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-model"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1319,14 +1319,14 @@ dependencies = [
 
 [[package]]
 name = "cutlass-motion"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-jpeg",
 ]
 
 [[package]]
 name = "cutlass-mp3"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-decode",
  "cutlass-encode",
@@ -1335,7 +1335,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-mp3-container"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
  "cutlass-container",
@@ -1343,7 +1343,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-mpeg2"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
  "cutlass-container",
@@ -1354,7 +1354,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-mpeg4"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
  "cutlass-container",
@@ -1365,7 +1365,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-mpegts"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-adts",
  "cutlass-codec",
@@ -1375,7 +1375,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-ogg"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
  "cutlass-container",
@@ -1383,7 +1383,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-opus"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
  "cutlass-container",
@@ -1395,7 +1395,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-pcm"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-decode",
  "cutlass-encode",
@@ -1403,7 +1403,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-picks"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-download",
  "cutlass-effects",
@@ -1419,7 +1419,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-picture"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-gpu",
  "cutlass-model",
@@ -1427,7 +1427,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-platform-android"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-audio-stream",
  "cutlass-av1",
@@ -1441,7 +1441,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-platform-apple"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "block2 0.6.2",
  "cutlass-audio-stream",
@@ -1459,14 +1459,14 @@ dependencies = [
 
 [[package]]
 name = "cutlass-platform-linux"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-audio-stream",
 ]
 
 [[package]]
 name = "cutlass-platform-windows"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-aac",
  "cutlass-audio-stream",
@@ -1479,7 +1479,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-playback"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-audio",
  "cutlass-audio-stream",
@@ -1510,7 +1510,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-png"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-decode",
  "cutlass-encode",
@@ -1518,11 +1518,11 @@ dependencies = [
 
 [[package]]
 name = "cutlass-pool"
-version = "0.9.2"
+version = "0.10.0"
 
 [[package]]
 name = "cutlass-probe"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-adts",
  "cutlass-aiff",
@@ -1547,7 +1547,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-prores"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
  "cutlass-container",
@@ -1560,7 +1560,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-render"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
  "cutlass-compositor",
@@ -1589,14 +1589,14 @@ dependencies = [
 
 [[package]]
 name = "cutlass-renderer-software"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-gpu",
 ]
 
 [[package]]
 name = "cutlass-riff"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
  "cutlass-container",
@@ -1604,7 +1604,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-session"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-effects",
  "cutlass-model",
@@ -1615,7 +1615,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-settings"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-files",
  "serde",
@@ -1624,11 +1624,11 @@ dependencies = [
 
 [[package]]
 name = "cutlass-simd"
-version = "0.9.2"
+version = "0.10.0"
 
 [[package]]
 name = "cutlass-speech"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-aac",
  "cutlass-audio",
@@ -1649,7 +1649,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-stickers"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-container",
  "cutlass-decode",
@@ -1667,7 +1667,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-still"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
  "cutlass-container",
@@ -1675,7 +1675,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-storage"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-download",
  "serde",
@@ -1684,7 +1684,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-store"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-files",
  "cutlass-model",
@@ -1696,7 +1696,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-text"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-decode",
  "cutlass-font",
@@ -1710,11 +1710,11 @@ dependencies = [
 
 [[package]]
 name = "cutlass-theme"
-version = "0.9.2"
+version = "0.10.0"
 
 [[package]]
 name = "cutlass-transcription"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-container",
  "cutlass-decode",
@@ -1732,7 +1732,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-update"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-download",
  "cutlass-files",
@@ -1742,7 +1742,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-vision"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
  "cutlass-container",
@@ -1773,7 +1773,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-voice"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-download",
  "cutlass-logger",
@@ -1784,7 +1784,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-vorbis"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
  "cutlass-container",
@@ -1795,7 +1795,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-vp8"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
  "cutlass-container",
@@ -1806,7 +1806,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-vp9"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
  "cutlass-container",
@@ -1818,7 +1818,7 @@ dependencies = [
 
 [[package]]
 name = "cutlass-webp"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
  "cutlass-container",
@@ -1903,7 +1903,7 @@ dependencies = [
 
 [[package]]
 name = "editor-bench"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-codec",
  "cutlass-eval",
@@ -2620,7 +2620,7 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "i18n"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-i18n",
  "fluent-syntax",
@@ -2632,7 +2632,7 @@ dependencies = [
 
 [[package]]
 name = "icongen"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-icons",
 ]
@@ -2971,7 +2971,7 @@ dependencies = [
 
 [[package]]
 name = "licenses"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "serde_json",
 ]
@@ -3023,7 +3023,7 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
 name = "media-bench"
-version = "0.9.2"
+version = "0.10.0"
 dependencies = [
  "cutlass-aac",
  "cutlass-ac3",

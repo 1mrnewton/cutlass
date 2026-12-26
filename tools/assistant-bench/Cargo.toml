@@ -13,11 +13,11 @@ license.workspace = true
 description = "Scores a model on real editing asks through the assistant's loop and tools."
 
 [dependencies]
-cutlass-agent = { path = "../../crates/agent", version = "0.9.2", features = ["script"] }
-cutlass-editor = { path = "../../crates/editor", version = "0.9.2" }
-cutlass-model = { path = "../../crates/model", version = "0.9.2" }
-cutlass-session = { path = "../../crates/session", version = "0.9.2" }
-cutlass-settings = { path = "../../crates/settings", version = "0.9.2" }
+cutlass-agent = { path = "../../crates/agent", version = "0.10.0", features = ["script"] }
+cutlass-editor = { path = "../../crates/editor", version = "0.10.0" }
+cutlass-model = { path = "../../crates/model", version = "0.10.0" }
+cutlass-session = { path = "../../crates/session", version = "0.10.0" }
+cutlass-settings = { path = "../../crates/settings", version = "0.10.0" }
 serde_json = "1.0.154"
 
 [lints]

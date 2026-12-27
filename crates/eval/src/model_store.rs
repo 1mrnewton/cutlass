@@ -226,8 +226,15 @@ fn work(path: &Path, stamp: Stamp, job: Arc<Job>) {
 /// a job to wait for. With `wait` a file nobody has read is read on this
 /// thread, else on one of its own.
 fn ask(path: &Path, stamp: Stamp, wait: bool) -> Asked {
+    ask_in(locked(store()), path, stamp, wait)
+}
+
+/// [`ask`] of a store already locked, by who has just looked in it for
+/// something else: between two locks a reader could end, and with nobody
+/// holding the model the file would be read again.
+fn ask_in(found: MutexGuard<'_, Store>, path: &Path, stamp: Stamp, wait: bool) -> Asked {
     let job = {
-        let mut store = locked(store());
+        let mut store = found;
         if let Some((known, entry)) = store.files.get(path)
             && *known == stamp
         {
@@ -324,10 +331,11 @@ pub fn model_motions(path: &Path) -> Option<Arc<[ModelMotion]>> {
     let Some(stamp) = Stamp::of(path) else {
         return Some(Arc::default());
     };
-    if let Some(known) = known_motions(path, stamp) {
+    let store = locked(store());
+    if let Some(known) = known_motions(&store, path, stamp) {
         return Some(known);
     }
-    match ask(path, stamp, false) {
+    match ask_in(store, path, stamp, false) {
         Asked::Made(Ok(model)) => Some(ModelMotion::all(&model)),
         Asked::Made(Err(_)) => Some(Arc::default()),
         Asked::Reading(_) => None,
@@ -342,10 +350,15 @@ pub fn model_motions(path: &Path) -> Option<Arc<[ModelMotion]>> {
 /// person who added it.
 pub fn read_model_motions(path: &Path) -> Result<Arc<[ModelMotion]>, String> {
     let stamp = Stamp::of(path).ok_or(MISSING)?;
-    if let Some(known) = known_motions(path, stamp) {
+    let store = locked(store());
+    if let Some(known) = known_motions(&store, path, stamp) {
         return Ok(known);
     }
-    read_model(path).map(|model| ModelMotion::all(&model))
+    let made = match ask_in(store, path, stamp, true) {
+        Asked::Made(made) => made,
+        Asked::Reading(job) => job.wait(),
+    };
+    made.map(|model| ModelMotion::all(&model))
 }
 
 /// The 3D model at `path`, read here if nobody has it, for a caller that can
@@ -362,8 +375,7 @@ pub fn read_model(path: &Path) -> Result<Arc<Model>, String> {
     }
 }
 
-fn known_motions(path: &Path, stamp: Stamp) -> Option<Arc<[ModelMotion]>> {
-    let store = locked(store());
+fn known_motions(store: &Store, path: &Path, stamp: Stamp) -> Option<Arc<[ModelMotion]>> {
     let (known, motions) = store.motions.get(path)?;
     (*known == stamp).then(|| Arc::clone(motions))
 }

@@ -431,3 +431,21 @@ fn a_picker_is_never_kept_waiting_for_a_models_animations() {
     );
     assert!(model_motions(&gone).unwrap().is_empty());
 }
+
+/// A picker that asks just as the file has been read finds its animations:
+/// it once looked for them, and asked for the file, as two steps, and the
+/// file was read again when its reader ended between the two.
+#[test]
+fn a_picker_that_asks_as_the_reading_ends_has_the_file_read_once() {
+    let folder = Folder::new();
+    let bytes = moving(&[("Run", 1.0)]).bytes();
+    for index in 0..400 {
+        let path = folder.file(&format!("{index}.glb"), &bytes);
+        std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| while model_motions(&path).is_none() {});
+            }
+        });
+        assert_eq!(reads(&path), 1, "file {index}");
+    }
+}

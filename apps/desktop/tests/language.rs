@@ -284,7 +284,15 @@ fn each_way_of_changing_the_language_is_kept_over_a_restart() {
     let mut harness = restart(harness);
     assert_eq!(shown_in(&harness), before);
 
-    let asked = if picked == language("ja") { "ar" } else { "ja" };
+    // One this computer has the letters for: a Linux without fonts for
+    // Japanese or Arabic still draws French.
+    let asked = ["ja", "ar", "fr"]
+        .into_iter()
+        .find(|tag| {
+            let faces = harness.state().shell.window_faces();
+            ![picked, system()].contains(&language(tag)) && draws(language(tag), faces)
+        })
+        .unwrap_or("es");
     let done = set_by_assistant(&mut harness, &bench, asked);
     assert!(!done.is_error, "{}", done.content);
     harness.run_steps(4);

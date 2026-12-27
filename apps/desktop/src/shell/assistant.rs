@@ -509,9 +509,10 @@ impl Shell {
         let run = self.run_agent_tool_in(call, allowed);
         match &run.wants {
             Some(action) => cutlass_logger::info!(
-                "assistant tool {}{} waits for the user's allow: {action:?}",
+                "assistant tool {}{} waits for the user's allow: {}",
                 call.name,
-                call_id(call)
+                call_id(call),
+                action.name()
             ),
             None => log_tool_call("assistant", call, &run.outcome, started.elapsed()),
         }

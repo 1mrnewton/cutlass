@@ -166,23 +166,19 @@ pub fn rename_project(path: &Path, name: &str) -> Result<(), StoreError> {
 
 /// Copy the project at `path` beside it, named "… copy" (then "… copy
 /// 2", …) in a new folder, and return the new folder. Its media is copied
-/// too: a project keeps its files inside its folder.
+/// too: a project keeps its files inside its folder. A name no folder can
+/// have, such as one with a date's slashes, stays the copy's name; its
+/// folder gets [`folder_stem`].
 pub fn duplicate_project(path: &Path) -> Result<PathBuf, StoreError> {
     let folder = Folder::read(path)?;
     let root = path.parent().ok_or_else(|| StoreError::Io {
         path: path.to_path_buf(),
         message: "the project has no parent folder".to_owned(),
     })?;
-    let stem = format!("{} copy", folder.draft.name);
-    let numbered = |index: u32| {
-        if index == 1 {
-            stem.clone()
-        } else {
-            format!("{stem} {index}")
-        }
-    };
-    let (index, copy) = claim_folder(root, numbered)?;
-    let name = numbered(index);
+    let name = format!("{} copy", folder.draft.name);
+    let stem = folder_stem(&name, "Project copy");
+    let (index, copy) = claim_folder(root, |index| numbered(&stem, index))?;
+    let name = numbered(&name, index);
     if let Err(error) = copy_tree(path, &copy) {
         let _ = fs::remove_dir_all(&copy);
         return Err(error);
@@ -203,6 +199,34 @@ pub fn duplicate_project(path: &Path) -> Result<PathBuf, StoreError> {
         return Err(error);
     }
     Ok(copy)
+}
+
+/// `stem` for the first of a name, then "… 2", "… 3", ….
+pub(crate) fn numbered(stem: &str, index: u32) -> String {
+    if index == 1 {
+        stem.to_owned()
+    } else {
+        format!("{stem} {index}")
+    }
+}
+
+/// `name` as one folder's name: what a path or a file system reads as more
+/// than a letter becomes a dash, and it does not start with a dot, so it
+/// cannot lead out of the folder it is made in. `empty` when nothing is
+/// left.
+pub(crate) fn folder_stem(name: &str, empty: &str) -> String {
+    let stem: String = name
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let stem = stem.trim().trim_start_matches('.').trim();
+    if stem.is_empty() { empty } else { stem }.to_owned()
 }
 
 /// Make the first folder under `root` whose name is free, trying
@@ -237,7 +261,9 @@ pub(crate) fn claim_folder(
 /// with [`claim_folder`]. A link is not
 /// followed: it would reach outside the project. The hold on the folder
 /// stays with it, and so does the undo history: a copy starts fresh, and
-/// what was deleted from the project does not travel with it.
+/// the edits undone or deleted in the project do not travel with it. Every
+/// other file does, played or not: a template leaves those out itself,
+/// with [`crate::unplayed`].
 pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<(), StoreError> {
     let io = |path: &Path, error: std::io::Error| StoreError::Io {
         path: path.to_path_buf(),
@@ -469,6 +495,35 @@ mod tests {
         fs::create_dir(&notes).unwrap();
         assert!(delete_project(&notes).is_err());
         assert!(notes.exists());
+    }
+
+    #[test]
+    fn a_project_named_like_a_path_is_copied_beside_itself_under_its_own_name() {
+        let temp = Temp::new();
+        let root = temp.path.join("Projects");
+        let first = create_project(&root).unwrap();
+        for (name, folder) in [
+            ("Mum 60th 12/04", "Mum 60th 12-04 copy"),
+            ("../../Escaped", "-..-Escaped copy"),
+            ("/tmp/x", "-tmp-x copy"),
+            ("a\\b:c", "a-b-c copy"),
+        ] {
+            rename_project(&first, name).unwrap();
+            let copy = duplicate_project(&first).unwrap();
+            assert_eq!(copy, root.join(folder));
+            assert_eq!(
+                Folder::read(&copy).unwrap().draft.name,
+                format!("{name} copy")
+            );
+            let again = duplicate_project(&first).unwrap();
+            assert_eq!(again, root.join(format!("{folder} 2")));
+            assert_eq!(
+                Folder::read(&again).unwrap().draft.name,
+                format!("{name} copy 2")
+            );
+        }
+        assert_eq!(list_projects(&root).len(), 9);
+        assert_eq!(fs::read_dir(&temp.path).unwrap().count(), 1);
     }
 
     #[test]

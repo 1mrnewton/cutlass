@@ -58,6 +58,7 @@ members = [
     "crates/eval",
     "crates/export",
     "crates/ffi",
+    "crates/files",
     "crates/ffi-bindings",
     "crates/font",
     "crates/fonts",

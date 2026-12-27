@@ -26,6 +26,22 @@ pub mod prefetch;
 pub mod quant;
 pub mod sad16;
 pub mod sad8;
+#[cfg(test)]
+mod wrap_tests;
+
+/// Whether `rows` rows of `w` samples, `stride` apart with the first at
+/// `at`, lie in a buffer of `len`. The kernels go by this alone when they
+/// read and write through pointers, so a stride too large to multiply is
+/// refused, not wrapped to one that fits.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+#[inline(always)]
+fn rows_fit(len: usize, at: usize, stride: usize, w: usize, rows: usize) -> bool {
+    rows.checked_sub(1)
+        .and_then(|below| below.checked_mul(stride))
+        .and_then(|last| last.checked_add(at))
+        .and_then(|last| last.checked_add(w))
+        .is_some_and(|end| end <= len)
+}
 
 /// Whether the CPU has AVX2. Checked once.
 #[must_use]

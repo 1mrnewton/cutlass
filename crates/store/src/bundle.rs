@@ -14,6 +14,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -42,18 +43,42 @@ pub struct BundleInfo {
 
 /// Write the template at `template` as one bundle file at `file`. The
 /// file is written aside and moved into place, so a failure leaves no
-/// half file.
+/// half file. The bundle holds what the template plays and no more: media
+/// no clip uses, with its material and its library row, and the files in
+/// `Resources` no draft names stay out of it. The template's own folder
+/// is not changed.
 pub fn export_template(template: &Path, file: &Path) -> Result<(), StoreError> {
+    export_template_at(template, file, SystemTime::now())
+}
+
+/// [`export_template`] at the time `now`, by which a sharing copy left
+/// behind is told from one in use.
+fn export_template_at(template: &Path, file: &Path, now: SystemTime) -> Result<(), StoreError> {
     let listed = listed_template(template).ok_or_else(|| StoreError::Io {
         path: template.to_path_buf(),
         message: "the folder is not a template".to_owned(),
     })?;
-    let mut members: Vec<(String, PathBuf)> = Vec::new();
-    collect(template, template, &mut members)?;
-    members.sort();
+    // A link is refused before anything is written.
+    collect(template, template, &mut Vec::new())?;
+    // What goes out is a copy with only what the template plays: a
+    // template saved before that was kept to, or one made by hand, may
+    // hold media its clips do not use, and the pictures made from footage.
+    let root = template.parent().ok_or_else(|| StoreError::Io {
+        path: template.to_path_buf(),
+        message: "the template has no folder above it".to_owned(),
+    })?;
+    sweep_left_behind(root, now);
+    let (_, shared) = claim_folder(root, |index| {
+        format!("{SHARING}{}-{index}", std::process::id())
+    })?;
     let aside = file.with_extension(format!("{BUNDLE_EXTENSION}.part"));
     let written = (|| {
-        let mut out = fs::File::create(&aside).map_err(|error| io(&aside, &error))?;
+        crate::projects::copy_tree(template, &shared)?;
+        crate::unplayed::shared_only(&shared)?;
+        let mut members: Vec<(String, PathBuf)> = Vec::new();
+        collect(&shared, &shared, &mut members)?;
+        members.sort();
+        let mut out = cutlass_files::create_fresh(&aside).map_err(|error| io(&aside, &error))?;
         let info = BundleInfo {
             format_version: BUNDLE_FORMAT_VERSION,
             kind: "template".to_owned(),
@@ -81,10 +106,40 @@ pub fn export_template(template: &Path, file: &Path) -> Result<(), StoreError> {
         out.sync_all().map_err(|error| io(&aside, &error))?;
         fs::rename(&aside, file).map_err(|error| io(file, &error))
     })();
+    let _ = fs::remove_dir_all(&shared);
     if written.is_err() {
         let _ = fs::remove_file(&aside);
     }
     written
+}
+
+/// How the copy a template is shared from is named, beside the templates.
+const SHARING: &str = ".sharing-";
+
+/// How old a sharing copy is before it is taken for one left behind.
+const LEFT_BEHIND: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Remove the sharing copies under `root` that an export stopped part way
+/// left behind: the app was closed or the computer went off before the
+/// copy was removed. One changed within the last day at `now` may belong
+/// to an export still running, here or in another window, and stays.
+fn sweep_left_behind(root: &Path, now: SystemTime) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let ours = entry.file_name().to_string_lossy().starts_with(SHARING)
+            && entry.file_type().is_ok_and(|kind| kind.is_dir());
+        let old = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|changed| now.duration_since(changed).ok())
+            .is_some_and(|age| age > LEFT_BEHIND);
+        if ours && old {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// Unpack the bundle at `file` into `root` as a new template folder, and
@@ -137,6 +192,11 @@ pub fn install_bundle(file: &Path, root: &Path) -> Result<PathBuf, StoreError> {
                 .strip_prefix(FOLDER)
                 .and_then(safe_relative)
                 .ok_or_else(|| refused("the bundle names a file outside its template"))?;
+            if cfg!(windows) && !portable_path(&relative) {
+                return Err(refused(
+                    "the template holds a file whose name Windows does not allow",
+                ));
+            }
             let target = aside.join(&relative);
             match member.kind {
                 Kind::Folder => {
@@ -161,6 +221,10 @@ pub fn install_bundle(file: &Path, root: &Path) -> Result<PathBuf, StoreError> {
         let info = info.ok_or_else(|| refused("the bundle is empty"))?;
         let listed = listed_template(&aside)
             .ok_or_else(|| refused("the bundle's folder is not a template"))?;
+        // The draft inside is as untrusted as the member names: a file it
+        // plays is one of the bundle's own, never one of this computer's.
+        crate::templates::names_only_own_files(&aside)
+            .map_err(|_| refused("the bundle's template names a file outside its folder"))?;
         let name = if listed.name.trim().is_empty() {
             info.name
         } else {
@@ -243,6 +307,17 @@ fn safe_relative(name: &str) -> Option<PathBuf> {
     path.components()
         .all(|part| matches!(part, Component::Normal(_)))
         .then(|| path.to_path_buf())
+}
+
+/// Whether every part of `path` is a name Windows takes as that file: a
+/// template from a Mac may hold others, and one made to do harm may hide a
+/// file in another's stream or write to a device.
+fn portable_path(path: &Path) -> bool {
+    path.components().all(|part| {
+        part.as_os_str()
+            .to_str()
+            .is_some_and(crate::names::portable)
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -393,14 +468,15 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, SystemTime};
 
     use cutlass_model::{
         Draft, MaterialVideo, MetaType, Segment, SlotTakes, TemplateMark, TimeRange,
     };
 
-    use super::{BLOCK, export_template, install_bundle, is_bundle, write_member};
-    use crate::Folder;
+    use super::{BLOCK, collect, export_template, install_bundle, is_bundle, write_member};
     use crate::templates::{list_templates, save_as_template};
+    use crate::{Folder, StoreError};
 
     struct Temp {
         path: PathBuf,
@@ -475,6 +551,125 @@ mod tests {
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert!(names.iter().all(|name| !name.starts_with('.')), "{names:?}");
+    }
+
+    #[test]
+    fn a_sharing_copy_left_behind_is_removed_once_it_is_a_day_old() {
+        let temp = Temp::new();
+        let made = template(&temp);
+        let root = made.parent().unwrap();
+        // As an export stopped part way leaves it, and a folder of the
+        // user's that only looks alike.
+        let left = root.join(".sharing-4242-0");
+        fs::create_dir_all(left.join("Resources")).unwrap();
+        fs::write(left.join("Resources/beach.mp4"), b"sample").unwrap();
+        fs::write(root.join(".sharing-notes.txt"), b"mine").unwrap();
+        let now = SystemTime::now();
+        super::sweep_left_behind(root, now + Duration::from_secs(60 * 60));
+        assert!(left.is_dir(), "an export may still be running");
+        super::sweep_left_behind(root, now + Duration::from_secs(25 * 60 * 60));
+        assert!(!left.exists());
+        assert!(root.join(".sharing-notes.txt").is_file());
+        assert!(made.is_dir());
+        // An export clears what it finds and leaves none of its own.
+        fs::create_dir_all(&left).unwrap();
+        export_template(&made, &temp.path.join("Beach day.cutlassb")).unwrap();
+        let hidden: Vec<String> = fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".sharing-") && name != ".sharing-notes.txt")
+            .collect();
+        assert_eq!(hidden, [".sharing-4242-0"], "a fresh copy is not swept");
+        // A day on, the export itself removes it.
+        let later = now + Duration::from_secs(25 * 60 * 60);
+        super::export_template_at(&made, &temp.path.join("Later.cutlassb"), later).unwrap();
+        assert!(!left.exists(), "an export sweeps what was left behind");
+        assert!(made.is_dir());
+    }
+
+    #[test]
+    fn a_bundle_holds_only_what_the_template_plays() {
+        use cutlass_model::{BinPath, VirtualStore};
+
+        let temp = Temp::new();
+        let made = template(&temp);
+        // A template as one saved before unplayed media was left out, or
+        // edited by hand: a file no clip uses, with its hidden library
+        // row, and a copy made from footage.
+        fs::write(made.join("Resources/private-deleted.mp4"), b"DELETED-BYTES").unwrap();
+        fs::create_dir_all(made.join("Resources/video_removed")).unwrap();
+        fs::write(
+            made.join("Resources/video_removed/00ff-0-100.mp4"),
+            b"MADE-FROM-FOOTAGE",
+        )
+        .unwrap();
+        fs::write(made.join("Resources/left-behind.mov"), b"NO-MATERIAL").unwrap();
+        let mut folder = Folder::read(&made).unwrap();
+        let mut video = MaterialVideo::new("gone");
+        video.path = "Resources/private-deleted.mp4".to_owned();
+        folder.draft.materials.videos.push(video);
+        let mut store = VirtualStore::default();
+        store.paths.push(BinPath {
+            id: "gone".to_owned(),
+            path: "Resources/private-deleted.mp4".to_owned(),
+            is_hidden: true,
+            ..BinPath::default()
+        });
+        folder.virtual_store = Some(store);
+        folder.save(&made).unwrap();
+        let before: Vec<PathBuf> = {
+            let mut names: Vec<PathBuf> = fs::read_dir(made.join("Resources"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            names.sort();
+            names
+        };
+
+        let file = temp.path.join("Beach day.cutlassb");
+        export_template(&made, &file).unwrap();
+        let bytes = fs::read(&file).unwrap();
+        for needle in [
+            "DELETED-BYTES",
+            "MADE-FROM-FOOTAGE",
+            "NO-MATERIAL",
+            "private-deleted",
+            "video_removed",
+            "left-behind",
+        ] {
+            assert!(
+                !bytes
+                    .windows(needle.len())
+                    .any(|part| part == needle.as_bytes()),
+                "{needle} is in the bundle"
+            );
+        }
+        // What it plays came through, and it installs as a template.
+        let installed = install_bundle(&file, &temp.path.join("Elsewhere")).unwrap();
+        assert_eq!(
+            fs::read(installed.join("Resources/beach.mp4")).unwrap(),
+            vec![7_u8; 1300]
+        );
+        assert_eq!(list_templates(&temp.path.join("Elsewhere")).len(), 1);
+        // The template itself is as it was, and no copy is left beside it.
+        let after: Vec<PathBuf> = {
+            let mut names: Vec<PathBuf> = fs::read_dir(made.join("Resources"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(after, before);
+        assert_eq!(
+            fs::read(made.join("Resources/private-deleted.mp4")).unwrap(),
+            b"DELETED-BYTES"
+        );
+        let beside: Vec<String> = fs::read_dir(temp.path.join("Templates"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(beside, ["Beach day"]);
     }
 
     /// A bundle of `bundle.json` and then `members`, each a name and its
@@ -564,12 +759,102 @@ mod tests {
         assert_eq!(left, 0);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_link_left_beside_the_shared_file_is_not_written_through() {
+        let temp = Temp::new();
+        let made = template(&temp);
+        let mine = temp.path.join("mine");
+        fs::write(&mine, b"mine").unwrap();
+        let file = temp.path.join("Shared.cutlassb");
+        std::os::unix::fs::symlink(&mine, temp.path.join("Shared.cutlassb.part")).unwrap();
+        export_template(&made, &file).unwrap();
+        assert_eq!(fs::read(&mine).unwrap(), b"mine");
+        assert!(file.is_file());
+    }
+
+    #[test]
+    fn a_bundle_whose_draft_names_a_file_outside_it_is_refused() {
+        let temp = Temp::new();
+        let private = temp.path.join("private");
+        fs::create_dir_all(&private).unwrap();
+        fs::write(private.join("diary.mov"), b"PRIVATE").unwrap();
+        let absolute = private.join("diary.mov").to_string_lossy().into_owned();
+        let made = template(&temp);
+        let good = r#"{"format_version":1,"kind":"template","name":"X"}"#;
+        for (at, path) in [
+            "../../private/diary.mov",
+            absolute.as_str(),
+            // Another system's absolute paths, refused on this one too.
+            r"\\203.0.113.9\share\a.mp4",
+            "//203.0.113.9/share/a.mp4",
+            r"C:\private\diary.mov",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // The template as someone else could pack it by hand: one more
+            // video material, on no clip, whose file is not the bundle's.
+            let hostile = temp.path.join(format!("hostile-{at}"));
+            fs::create_dir_all(&hostile).unwrap();
+            crate::projects::copy_tree(&made, &hostile).unwrap();
+            let mut folder = Folder::read(&hostile).unwrap();
+            let mut video = MaterialVideo::new("hidden");
+            video.kind = MetaType::Video.as_str().to_owned();
+            video.path = path.to_owned();
+            folder.draft.materials.videos.push(video);
+            folder.save(&hostile).unwrap();
+            let mut files = Vec::new();
+            collect(&hostile, &hostile, &mut files).unwrap();
+            let bytes: Vec<(String, Vec<u8>)> = files
+                .iter()
+                .map(|(name, file)| (format!("template/{name}"), fs::read(file).unwrap()))
+                .collect();
+            let members: Vec<(&str, &[u8])> = bytes
+                .iter()
+                .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+                .collect();
+            let file = temp.path.join(format!("hostile-{at}.cutlassb"));
+            bundle(&file, good, &members);
+            let root = temp.path.join(format!("Installed-{at}"));
+            let refused = install_bundle(&file, &root);
+            assert!(
+                matches!(&refused, Err(StoreError::Io { message, .. }) if message.contains("outside")),
+                "{path}: {refused:?}"
+            );
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 0, "{path}");
+            // The same bundle without that material installs.
+            let mut files = Vec::new();
+            collect(&made, &made, &mut files).unwrap();
+            let bytes: Vec<(String, Vec<u8>)> = files
+                .iter()
+                .map(|(name, file)| (format!("template/{name}"), fs::read(file).unwrap()))
+                .collect();
+            let members: Vec<(&str, &[u8])> = bytes
+                .iter()
+                .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+                .collect();
+            bundle(&file, good, &members);
+            assert!(install_bundle(&file, &root).is_ok(), "{path}");
+        }
+    }
+
     #[test]
     fn a_folder_that_is_not_a_template_is_not_exported() {
         let temp = Temp::new();
         let file = temp.path.join("x.cutlassb");
         assert!(export_template(&temp.path, &file).is_err());
         assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_path_windows_reads_another_way_is_told_apart() {
+        for path in ["Resources/clip.mp4", "draft.json", "Resources/a b/.temp"] {
+            assert!(super::portable_path(Path::new(path)), "{path}");
+        }
+        for path in ["Resources/a:b.mp4", "NUL", "Resources/con.mp4", "a./clip"] {
+            assert!(!super::portable_path(Path::new(path)), "{path}");
+        }
     }
 
     #[test]

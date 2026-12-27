@@ -160,8 +160,12 @@ fn encode(generation: u64, settings: &Settings, path: &Path) -> Result<Vec<u8>, 
     Ok(bytes)
 }
 
+/// Replace the file in one step, so a full disk or a crash leaves the
+/// settings as they were. On Unix the file is its owner's alone, and one an
+/// earlier build left wider becomes so: the arguments and addresses of the
+/// MCP servers in it often hold a key.
 fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), SettingsError> {
-    fs::write(path, bytes).map_err(|error| io_error(path, error))
+    cutlass_files::replace_private(path, bytes).map_err(|error| io_error(path, error))
 }
 
 fn json_error(path: &Path, message: impl Into<String>) -> SettingsError {
@@ -249,6 +253,22 @@ mod tests {
         assert_eq!(value["playback"]["scrub_audio"], true);
     }
 
+    /// Written over, the file would be cut short by a full disk. A second
+    /// name for the old file shows it was put aside and not written.
+    #[test]
+    fn a_save_never_writes_over_the_settings_there() {
+        let temp = Temp::new();
+        let path = temp.path.join("settings.json");
+        save(&path, 0, &Settings::default()).unwrap();
+        let before = fs::read(&path).unwrap();
+        let old = temp.path.join("old");
+        fs::hard_link(&path, &old).unwrap();
+        save(&path, 1, &Settings::default()).unwrap();
+        assert_eq!(load(&path).unwrap().generation, 2);
+        assert_eq!(fs::read(&old).unwrap(), before);
+        assert_eq!(fs::read_dir(&temp.path).unwrap().count(), 2);
+    }
+
     #[test]
     fn a_stale_generation_writes_nothing() {
         let temp = Temp::new();
@@ -321,6 +341,21 @@ mod tests {
             assert!(matches!(error, SettingsError::Json { .. }));
             assert_eq!(fs::read(&path).unwrap(), before);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_owner_reads_a_saved_file_even_one_left_wider() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = Temp::new();
+        let path = temp.path.join("settings.json");
+        let mode = || fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        save(&path, 0, &Settings::default()).unwrap();
+        assert_eq!(mode(), 0o600);
+        // As a build before this one wrote it.
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        save(&path, 1, &Settings::default()).unwrap();
+        assert_eq!(mode(), 0o600);
     }
 
     #[test]

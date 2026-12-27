@@ -115,7 +115,9 @@ pub(crate) fn write_in(
         reason: error.to_string(),
     };
     let (stored, destination) = reserve_in(root, name)?;
-    std::fs::write(&destination, bytes).map_err(io)?;
+    cutlass_files::create_new(&destination)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, bytes))
+        .map_err(io)?;
     Ok((stored, destination))
 }
 
@@ -148,15 +150,14 @@ fn free_slot(root: &Path, name: &str) -> Result<(String, PathBuf), FfiError> {
     let io = |error: std::io::Error| FfiError::Refused {
         reason: error.to_string(),
     };
-    let resources = root.join("Resources");
-    std::fs::create_dir_all(&resources).map_err(io)?;
+    let resources = cutlass_files::folder_inside(root, "Resources").map_err(io)?;
     let (stem, extension) = match name.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() => (stem, Some(extension)),
         _ => (name, None),
     };
     let mut candidate = name.to_owned();
     let mut n = 1_u32;
-    while resources.join(&candidate).exists() {
+    while cutlass_files::is_taken(&resources.join(&candidate)) {
         n = n.saturating_add(1);
         candidate = match extension {
             Some(extension) => format!("{stem} {n}.{extension}"),
@@ -330,6 +331,8 @@ pub(crate) fn fresh(taken: &HashSet<String>, prefix: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Probed, imported};
+    #[cfg(unix)]
+    use super::{copy_in, write_in};
     use cutlass_model::MetaType;
     use cutlass_session::ImportedMedium;
 
@@ -341,6 +344,35 @@ mod tests {
             duration: 1_000_000,
             has_audio,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_written_through_a_link_in_the_project() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+        let temp = std::env::temp_dir().join(format!("cutlass-ffi-links-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp);
+        let (project, home) = (temp.join("project"), temp.join("home"));
+        fs::create_dir_all(project.join("Resources")).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        let photo = temp.join("photo.png");
+        fs::write(&photo, b"photo").unwrap();
+        // Links at nothing yet, at the names the files would take.
+        for name in ["photo.png", "drawn.png"] {
+            symlink(home.join(name), project.join("Resources").join(name)).unwrap();
+        }
+        let (_, copy) = copy_in(&project, &photo).unwrap();
+        let (_, drawn) = write_in(&project, "drawn.png", b"drawn").unwrap();
+        assert_eq!(fs::read(copy).unwrap(), b"photo");
+        assert_eq!(fs::read(drawn).unwrap(), b"drawn");
+        // The whole folder a link out of the project.
+        fs::remove_dir_all(project.join("Resources")).unwrap();
+        symlink(&home, project.join("Resources")).unwrap();
+        assert!(copy_in(&project, &photo).is_err());
+        assert!(write_in(&project, "drawn.png", b"drawn").is_err());
+        assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
+        fs::remove_dir_all(&temp).unwrap();
     }
 
     #[test]

@@ -637,12 +637,17 @@ jobs:
             fi
           fi
           echo "$nsis" >> "$GITHUB_PATH"
+      - name: Check what the installer deletes
+        run: python -m unittest discover -s scripts -p "test_*.py"
       - name: Package
         run: python scripts/windows_installer.py ${{ env.CARGO_TARGET_DIR || 'target' }}/release/cutlass.exe dist/Cutlass-setup.exe
       - name: Install, smoke test and uninstall
         shell: pwsh
         run: |
           $dir = "$env:RUNNER_TEMP\CutlassInstall"
+          # A models folder of the person's own, in the folder they picked.
+          $own = "$dir\models\mine\own.txt"
+          New-Item -Force -ItemType File -Path $own | Out-Null
           Start-Process -Wait -FilePath dist\Cutlass-setup.exe -ArgumentList "/S", "/D=$dir"
           if (!(Test-Path "$dir\cutlass.exe")) { throw "nothing was installed" }
           if (!(Test-Path "HKCU:\Software\Classes\Directory\shell\Cutlass\command")) { throw "no Open in Cutlass" }
@@ -650,6 +655,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "the smoke test failed" }
           Start-Process -Wait -FilePath "$dir\uninstall.exe" -ArgumentList "/S", "_?=$dir"
           if (Test-Path "$dir\cutlass.exe") { throw "the uninstaller left cutlass.exe" }
+          if (Test-Path "$dir\models\track") { throw "the uninstaller left a model" }
+          if (!(Test-Path $own)) { throw "a file of the person's own was deleted" }
+          Remove-Item -Recurse -Force $dir
           if (Test-Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Cutlass") { throw "the uninstaller left its key" }
       - uses: actions/upload-artifact@v4
         with:

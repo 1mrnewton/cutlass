@@ -927,7 +927,7 @@ fn write_still(
     let part = file.with_extension("part");
     let stored =
         |error: std::io::Error| EnhanceJobError::Store(format!("{}: {error}", file.display()));
-    std::fs::write(&part, &bytes).map_err(stored)?;
+    cutlass_files::write_fresh(&part, &bytes).map_err(stored)?;
     std::fs::rename(&part, &file).map_err(|error| {
         let _ = std::fs::remove_file(&part);
         stored(error)

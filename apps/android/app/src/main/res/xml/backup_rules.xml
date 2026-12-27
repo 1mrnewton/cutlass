@@ -1,13 +1,17 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+   The rules of data_extraction_rules.xml, for Android 11 and older. One
+   list serves both ways there: the whole Cutlass folder is named only for a
+   move to a new phone. Change both files together.
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <include domain="file" path="Cutlass/settings.json" />
+    <include domain="file" path="Cutlass/Presets/" />
+    <include domain="sharedpref" path="hints.xml" />
+    <include
+        domain="file"
+        path="Cutlass/"
+        requireFlags="deviceToDeviceTransfer" />
+    <exclude domain="file" path="Cutlass/Cache/" />
+    <exclude domain="file" path="Cutlass/Logs/" />
 </full-backup-content>

@@ -162,3 +162,46 @@ fn a_templates_card_is_drawn_at_its_cover_and_plays_a_preview_across_it() {
     // A project has no preview.
     assert!(Shell::template_preview(&project).is_empty());
 }
+
+/// A template that got into the folder some other way than a bundle, or
+/// before bundles were checked, is still someone else's file.
+#[test]
+fn a_template_naming_a_file_elsewhere_gets_no_card_from_it() {
+    let temp = Temp::new();
+    movie_project(&temp.path);
+    std::fs::write(
+        temp.path.join(cutlass_store::TEMPLATE_FILE),
+        br#"{"format_version":1,"name":"Found"}"#,
+    )
+    .unwrap();
+    assert!(cutlass_store::listed_template(&temp.path).is_some());
+    let pattern =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates/engine/fixtures/pattern.png");
+    let resources = temp.path.join("Resources");
+    std::fs::create_dir_all(&resources).unwrap();
+    std::fs::copy(&pattern, resources.join("pattern.png")).unwrap();
+    let place = |stored: &str| {
+        let mut folder = Folder::read(&temp.path).unwrap();
+        let mut photo = cutlass_model::MaterialVideo::new("photo");
+        photo.kind = "photo".to_owned();
+        photo.path = stored.to_owned();
+        photo.width = 64;
+        photo.height = 32;
+        photo.duration = cutlass_model::Micros(10_800_000_000);
+        folder.draft.materials.videos = vec![photo];
+        let first = &mut folder.draft.tracks[0].segments[0];
+        first.material_id = "photo".into();
+        first.source_range = Some(cutlass_model::TimeRange::new(0, 1_000_000));
+        std::thread::sleep(Duration::from_millis(20));
+        folder.save(&temp.path).unwrap();
+    };
+    let mut desktop = shell();
+
+    place(&pattern.display().to_string());
+    assert_eq!(settled(&mut desktop, &temp.path), None);
+    assert!(Shell::template_preview(&temp.path).is_empty());
+
+    // The same picture in the template's own folder is drawn.
+    place("Resources/pattern.png");
+    assert!(settled(&mut desktop, &temp.path).is_some());
+}

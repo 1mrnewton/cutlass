@@ -5,6 +5,9 @@ use std::process::ExitCode;
 use cutlass::cli::Command;
 
 fn main() -> ExitCode {
+    // Before anything opens the GPU. Refused, the usual search stays.
+    #[cfg(windows)]
+    let _ = cutlass_platform_windows::keep_libraries_to_the_system();
     let command = cutlass::cli::parse(std::env::args_os().skip(1));
     match &command {
         // Answered on the terminal: no log, no window, no project.

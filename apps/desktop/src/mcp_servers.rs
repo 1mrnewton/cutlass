@@ -47,6 +47,43 @@ impl McpServers {
     }
 }
 
+/// `error` without the address of a remote `server`: it is told to the
+/// model and written to the log, and a key is often part of an address.
+fn hidden(error: McpError, server: &McpServer) -> McpError {
+    match error {
+        McpError::Transport(message) if server.kind == McpServer::REMOTE => {
+            McpError::Transport(without_address(&message, server.url.trim()))
+        }
+        other => other,
+    }
+}
+
+/// `text` with `url`, and every part of it long enough to be a key, taken
+/// out: a server's own error page often repeats the path it was asked for.
+fn without_address(text: &str, url: &str) -> String {
+    const HIDDEN: &str = "(address hidden)";
+    /// Shorter parts are words such as `mcp` or `sse`.
+    const KEY: usize = 8;
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host_ends = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (host, path) = rest.split_at(host_ends);
+    let site = &url[..url.len() - path.len()];
+    let mut parts = vec![url, site, rest, host];
+    if path.len() > 1 {
+        parts.push(path);
+    }
+    parts.extend(
+        rest.split(|letter: char| !(letter.is_alphanumeric() || "-_.~+".contains(letter)))
+            .filter(|part| part.len() >= KEY),
+    );
+    // The longest first, so no part of one is left behind.
+    parts.retain(|part| !part.is_empty());
+    parts.sort_by_key(|part| std::cmp::Reverse(part.len()));
+    parts
+        .iter()
+        .fold(text.to_owned(), |text, part| text.replace(part, HIDDEN))
+}
+
 /// Whether `a` and `b` reach the same server the same way.
 fn same_place(a: &McpServer, b: &McpServer) -> bool {
     a.kind == b.kind && a.command == b.command && a.args == b.args && a.url == b.url
@@ -63,19 +100,21 @@ impl McpTransport for McpServers {
                 .ok_or_else(|| McpError::Unknown {
                     name: server_name.to_owned(),
                 })?;
-            let wire = Wire::start(&server)?;
+            let wire = Wire::start(&server).map_err(|error| hidden(error, &server))?;
             cutlass_logger::info!("mcp server {server_name} started ({})", server.kind);
             self.live.insert(
                 server_name.to_owned(),
                 (server, McpConnection::new(wire, server_name)),
             );
         }
-        let Some((_, connection)) = self.live.get_mut(server_name) else {
+        let Some((server, connection)) = self.live.get_mut(server_name) else {
             return Err(McpError::Unknown {
                 name: server_name.to_owned(),
             });
         };
-        let answer = connection.call(tool, arguments);
+        let answer = connection
+            .call(tool, arguments)
+            .map_err(|error| hidden(error, server));
         if let Err(error) = &answer
             && connection.wire_mut().broken()
         {
@@ -240,10 +279,11 @@ impl Remote {
         // Tool arguments go to this address: over https, or in the clear
         // only to this machine.
         if !(url.starts_with("https://") || on_this_machine(url)) {
-            return Err(McpError::Transport(format!(
+            return Err(McpError::Transport(
                 "the server's address must start with https:// (or http:// for one on this \
-                 machine), not {url}"
-            )));
+                 machine)"
+                    .to_owned(),
+            ));
         }
         Ok(Self {
             http: cutlass_download::Http::patient(ANSWER_WITHIN),
@@ -280,10 +320,16 @@ impl Remote {
                 self.broken = true;
             }
             return Err(McpError::Transport(format!(
-                "{} answered {}: {}",
-                self.url,
+                "the server answered {}: {}",
                 posted.status,
-                posted.body.chars().take(300).collect::<String>()
+                // Hidden before it is cut, or the cut could leave half a key.
+                without_address(
+                    &posted.body.chars().take(4_000).collect::<String>(),
+                    &self.url
+                )
+                .chars()
+                .take(300)
+                .collect::<String>()
             )));
         }
         let events = posted
@@ -296,27 +342,36 @@ impl Remote {
     fn receive(&mut self) -> Result<String, McpError> {
         self.answers
             .pop_front()
-            .ok_or_else(|| McpError::Transport(format!("{} sent no answer", self.url)))
+            .ok_or_else(|| McpError::Transport("the server sent no answer".to_owned()))
     }
 }
 
-/// Whether `url` is plain http to a loopback address.
+/// Whether `url` is plain http to a loopback address. Its host and port
+/// must be written plainly: a name and password before an `@`, as in
+/// `http://localhost:1@example.com`, make the host something other than what
+/// the address begins with.
 fn on_this_machine(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("http://") else {
         return false;
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = match authority.strip_prefix('[') {
-        // An IPv6 address in brackets, with or without a port.
-        Some(bracketed) => bracketed.split(']').next().unwrap_or_default(),
-        None => authority
-            .rsplit_once(':')
-            .map_or(authority, |(host, _)| host),
+    // An IPv6 address is in brackets.
+    let split = match authority.strip_prefix('[') {
+        Some(bracketed) => bracketed.split_once(']'),
+        None => Some(authority.split_at(authority.find(':').unwrap_or(authority.len()))),
     };
-    host == "localhost"
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
+    let Some((host, port)) = split else {
+        return false;
+    };
+    let plain_port = port.is_empty()
+        || port
+            .strip_prefix(':')
+            .is_some_and(|port| port.bytes().all(|byte| byte.is_ascii_digit()));
+    plain_port
+        && (host == "localhost"
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|address| address.is_loopback()))
 }
 
 /// The JSON-RPC messages in a reply body: one object, a batch, or the
@@ -420,6 +475,7 @@ done
         for (name, url) in [
             ("clear", "http://example.com/mcp"),
             ("spoof", "http://localhost.example.com/mcp"),
+            ("password", "http://localhost:1@example.invalid/mcp"),
             ("file", "ftp://example.com/mcp"),
         ] {
             settings.mcp_servers.push(McpServer {
@@ -432,7 +488,7 @@ done
         }
         let mut servers = McpServers::default();
         servers.configure(&settings.mcp_servers);
-        for name in ["clear", "spoof", "file"] {
+        for name in ["clear", "spoof", "password", "file"] {
             let error = servers.call(name, "tools/list", "").unwrap_err();
             assert!(error.to_string().contains("https://"), "{name}: {error}");
         }
@@ -440,11 +496,112 @@ done
             ("http://127.0.0.1:8080/mcp", true),
             ("http://localhost/mcp", true),
             ("http://[::1]:9000/mcp", true),
+            ("http://127.0.0.1", true),
+            ("http://localhost:8080?key=a@b", true),
             ("http://10.0.0.5/mcp", false),
+            ("http://localhost@example.com/mcp", false),
+            ("http://127.0.0.1:80@example.com:80/mcp", false),
+            ("http://[::1]@example.com/mcp", false),
+            ("http://[::1].example.com/mcp", false),
+            ("http://[::1", false),
+            ("http://localhost:1\\@example.com/mcp", false),
+            ("http://:80/mcp", false),
             ("https://127.0.0.1/mcp", false),
         ] {
             assert_eq!(super::on_this_machine(url), local, "{url}");
         }
+    }
+
+    /// Answer each request on a loopback port with `reply` in turn, then
+    /// close, and return the port.
+    fn answering(replies: Vec<String>) -> u16 {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for reply in replies {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let _ = stream.read(&mut [0_u8; 4096]);
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn a_failed_call_never_tells_the_servers_address() {
+        const KEY: &str = "sk-SECRET-9f3a";
+        let reply = |status: &str, body: &str| {
+            format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        let page = format!("Cannot POST /{KEY}/mcp?api_key={KEY} ({KEY})");
+        // The key lies across the 300 characters an error keeps.
+        let cut = format!("{}{KEY}", "x".repeat(293));
+        for (what, replies, says) in [
+            ("nothing listens", None, "refused"),
+            (
+                "a refusal",
+                Some(reply("401 Unauthorized", &page)),
+                "answered 401",
+            ),
+            (
+                "a long page",
+                Some(reply("404 Not Found", &cut)),
+                "answered 404",
+            ),
+            ("no answer", Some(reply("200 OK", "")), "sent no answer"),
+            (
+                "an error from the server",
+                Some(reply(
+                    "200 OK",
+                    &format!(
+                        r#"{{"jsonrpc":"2.0","id":1,"error":{{"code":-1,"message":"bad key {KEY}"}}}}"#
+                    ),
+                )),
+                "bad key",
+            ),
+        ] {
+            let port = replies.map_or(1, |reply| answering(vec![reply]));
+            let mut settings = Settings::default();
+            settings.mcp_servers.push(McpServer {
+                name: "far".to_owned(),
+                enabled: true,
+                kind: McpServer::REMOTE.to_owned(),
+                url: format!("http://127.0.0.1:{port}/{KEY}/mcp?api_key={KEY}"),
+                ..McpServer::default()
+            });
+            let mut servers = McpServers::default();
+            servers.configure(&settings.mcp_servers);
+            let error = servers.call("far", "tools/list", "").unwrap_err();
+            let error = error.to_string();
+            assert!(error.contains(says), "{what}: {error}");
+            assert!(!error.contains("sk-SEC"), "{what}: {error}");
+            assert!(!error.contains("127.0.0.1"), "{what}: {error}");
+        }
+    }
+
+    #[test]
+    fn an_address_is_taken_out_whole_and_in_parts() {
+        let url = "https://me:hunter2pass@far.example.com/v1/tok_12345678?k=a%2Fbcdefghij";
+        for text in [
+            url,
+            "https://me:hunter2pass@far.example.com",
+            "far.example.com",
+            "/v1/tok_12345678?k=a%2Fbcdefghij",
+            "tok_12345678",
+            "hunter2pass",
+        ] {
+            let out = super::without_address(&format!("<{text}>"), url);
+            assert_eq!(out, "<(address hidden)>", "{text}");
+        }
+        assert_eq!(super::without_address("not found", "https://"), "not found");
+        assert_eq!(super::without_address("a/b", "https://a.example/"), "a/b");
     }
 
     #[test]

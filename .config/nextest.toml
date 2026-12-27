@@ -23,3 +23,9 @@ package(cutlass) & (
 )
 '''
 test-group = 'wgpu-render'
+
+# This one times a frame, so it has the computer to itself: beside other
+# tests that draw, the same frame took 426 ms on the Windows runner.
+[[profile.default.overrides]]
+filter = 'package(cutlass-render) & test(=retouch::tests::a_1080p_frame_costs_a_bounded_time)'
+threads-required = 'num-test-threads'

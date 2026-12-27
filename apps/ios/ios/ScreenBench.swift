@@ -62,6 +62,7 @@ import UIKit
 /// - `memory`: a memory warning from the system, and the way to the
 ///   background, close the clips the preview holds open and let the voice
 ///   model go, and what is on screen is drawn again after.
+/// - `ruler`: the ruler has its labels right after each jump of a fast scroll.
 /// - `taps`: play tapped again right after a pause plays, and a pause right
 ///   after play leaves nothing playing.
 /// - `loops`: a template's page plays over and over, and keeps the screen on
@@ -277,6 +278,7 @@ enum ScreenBench {
             case "memory": await memory(model)
             case "missing": await missing(hands)
             case "taps": await taps(model)
+            case "ruler": await ruler(model)
             case "loops": await loops(model)
             case "unsaved": await unsaved(hands, says: "Photos did not take the movie")
             case "noaccess": await unsaved(hands, says: "Photos access is off")
@@ -318,6 +320,38 @@ enum ScreenBench {
         await nap(2)
         model.selectedClip = nil
         await nap(0.5)
+    }
+
+    // MARK: The ruler
+
+    /// Close in, so the project is many screens long, time jumps most of a
+    /// screen at a time, as a hard flick moves it from one frame to the next.
+    private static func ruler(_ model: EditorModel) async {
+        let screen = model.lastHalfWidth * 2
+        for _ in 0..<4 {
+            model.zoom(from: model.pixelSize, by: 2, width: screen)
+            await nap(0.3)
+        }
+        let step = Int64(screen * 0.8 / model.pixelSize)
+        var (jumps, bare) = (0, 0)
+        for pass in 0..<10 {
+            var at: Int64 = 0
+            while at < model.durationUs {
+                model.seek(pass.isMultiple(of: 2) ? at : model.durationUs - at)
+                await nap(0.016)
+                let reach = Int64(model.lastHalfWidth / model.pixelSize)
+                let first = model.ticks.first?.timeUs ?? .max
+                let last = model.ticks.last?.timeUs ?? .min
+                jumps += 1
+                // Two labels at least in sight, and ticks to both sides.
+                let from = max(model.playheadUs - reach, 0)
+                let seen = model.ticks.filter { $0.major && (from...(model.playheadUs + reach)).contains($0.timeUs) }
+                if seen.count < 2 || first > from || last < model.playheadUs + reach { bare += 1 }
+                at += step
+            }
+        }
+        expect(jumps >= 50, "time jumped \(jumps) times")
+        expect(bare == 0, "the ruler was short of the screen's edge after \(bare) of them")
     }
 
     // MARK: Play

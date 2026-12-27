@@ -400,12 +400,16 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     /** The strip sliding on after a swipe. */
     private var coasting: Job? = null
 
-    /** The window the ticks and tiles cover, and the edit they were read for. */
+    /** A window of the strip, and the zoom and edit it was read for. */
     private data class StripWindow(val from: Long, val to: Long, val pixelSize: Double, val edit: Int)
 
+    /** The window the tiles cover. */
     private var stripWindow: StripWindow? = null
 
-    /** The tiles of the window last read, and the zoom and cut `films` and `ticks` were laid out at. */
+    /** The window the ticks cover. */
+    private var rulerWindow: StripWindow? = null
+
+    /** The tiles of the window last read, and the zoom and cut `films` were laid out at. */
     private var readFilm = emptyMap<String, List<Tile>>()
     private var layoutOf: Pair<Double, Int>? = null
 
@@ -583,7 +587,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     /**
      * The timeline starts sliding under a finger: until [stopMoving], the
      * preview shows a clip's last decoded picture instead of waiting for a
-     * far jump to decode, so the strip's ruler and filmstrips, read on the
+     * far jump to decode, so the strip's filmstrips and waves, read on the
      * same Rust thread, keep up with a fast swipe.
      */
     fun startMoving() {
@@ -1937,6 +1941,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         lastHalfWidth = halfWidth
         // At rest nothing is read: it would start again what was given back. [wake] reads.
         if (rested) return
+        refreshRuler()
         if (stripReading) {
             stripAgain = true
             return
@@ -1962,15 +1967,14 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         stripReading = true
         rust.send({ queue ->
             val editor = queue.editor
-            Triple(
-                editor.ruler(size, wideFrom, wideTo),
+            Pair(
                 editor.film(wideFrom, wideTo, size, FILM_HEIGHT).associate { it.clipId to it.tiles },
                 editor.waves(wideFrom, wideTo, size).associateBy { it.clipId },
             )
         }) { read ->
             stripReading = false
-            read.onSuccess { (ruler, film, wave) ->
-                keepLayout(size, edit, ruler, film)
+            read.onSuccess { (film, wave) ->
+                keepLayout(size, edit, film)
                 waves = wave
                 fetchThumbs()
             }.onFailure {
@@ -1981,6 +1985,30 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
                 stripAgain = false
                 refreshStrip(lastHalfWidth)
             }
+        }
+    }
+
+    /**
+     * Work out the ticks when the strip leaves the window they cover, or the
+     * zoom or the cut changes. Rust needs the zoom alone for them and
+     * answers at once, so this does not wait for the tiles, which queue
+     * behind a picture being decoded: a fast scroll ran past its last label.
+     */
+    private fun refreshRuler() {
+        val reach = (lastHalfWidth / pixelSize).toLong()
+        rulerWindow?.let { window ->
+            if (window.pixelSize == pixelSize && window.edit == edits &&
+                window.from <= (playheadUs - 2 * reach).coerceAtLeast(0) && window.to >= playheadUs + 2 * reach
+            ) {
+                return
+            }
+        }
+        val from = (playheadUs - 3 * reach).coerceAtLeast(0)
+        val to = playheadUs + 3 * reach
+        val editor = opened ?: return
+        runCatching { editor.ruler(pixelSize, from, to) }.onSuccess {
+            rulerWindow = StripWindow(from, to, pixelSize, edits)
+            ticks = it
         }
     }
 
@@ -2064,27 +2092,19 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     }
 
     /**
-     * Lay the window just read over the ticks and tiles already laid out at
+     * Lay the window just read over the tiles already laid out at
      * the same zoom and cut, so a part of the cut seen before draws at once
      * when the strip comes back to it: the next window read waits its turn
      * on the editor thread, behind a picture being decoded, for up to a
      * second where it takes 5 to 15 ms.
      */
-    private fun keepLayout(size: Double, edit: Int, ruler: List<Tick>, film: Map<String, List<Tile>>) {
+    private fun keepLayout(size: Double, edit: Int, film: Map<String, List<Tile>>) {
         readFilm = film
-        val same = layoutOf == Pair(size, edit) && films.values.sumOf { it.size } + ticks.size < MAX_LAID_OUT
+        val same = layoutOf == Pair(size, edit) && films.values.sumOf { it.size } < MAX_LAID_OUT
         layoutOf = Pair(size, edit)
         if (!same) {
-            ticks = ruler
             films = film
             return
-        }
-        ticks = if (ruler.isEmpty()) {
-            ticks
-        } else {
-            val from = ruler.first().timeUs
-            val to = ruler.last().timeUs
-            (ticks.filter { it.timeUs < from || it.timeUs > to } + ruler).sortedBy { it.timeUs }
         }
         val laid = films.toMutableMap()
         for ((id, tiles) in film) {

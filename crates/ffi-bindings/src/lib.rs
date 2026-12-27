@@ -9,13 +9,13 @@
 #![forbid(unsafe_code)]
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::UNIX_EPOCH;
 
 use cutlass_ffi::{Drag, FfiError, Home, PhoneHost, Spot};
-use cutlass_ffi::{Micros, SegmentId};
+use cutlass_ffi::{FrameRate, Micros, SegmentId};
 
 uniffi::setup_scaffolding!();
 
@@ -2200,6 +2200,9 @@ pub struct Editor {
     host: Option<JoinHandle<()>>,
     /// The Cutlass folder the project is in, where the speech model is.
     home: Home,
+    /// The project's rate after the last job, for the ruler: the strip asks
+    /// for it as it scrolls, and must not wait behind a picture decoding.
+    rate: Arc<Mutex<FrameRate>>,
 }
 
 impl Drop for Editor {
@@ -3535,7 +3538,8 @@ impl Editor {
         from_us: i64,
         to_us: i64,
     ) -> Result<Vec<Tick>, EditorError> {
-        let ticks = self.run(move |host| host.ruler(pixel_size, Micros(from_us), Micros(to_us)))?;
+        let rate = *self.rate.lock().unwrap_or_else(PoisonError::into_inner);
+        let ticks = cutlass_ffi::ruler(rate, pixel_size, Micros(from_us), Micros(to_us));
         Ok(ticks
             .into_iter()
             .map(|tick| Tick {
@@ -3774,6 +3778,8 @@ impl Editor {
         let speech_home = home.clone();
         let (jobs, inbox) = mpsc::channel::<Job>();
         let (opened, answer) = mpsc::sync_channel(1);
+        let rate = Arc::new(Mutex::new(FrameRate::FPS_30));
+        let kept_rate = Arc::clone(&rate);
         let host = std::thread::Builder::new()
             .name("cutlass-editor".to_owned())
             .spawn(move || {
@@ -3781,6 +3787,7 @@ impl Editor {
                 let bundle = PathBuf::from(bundle);
                 let mut host = match open(&bundle, &cache) {
                     Ok(mut host) => {
+                        keep_rate(&kept_rate, &host);
                         host.open_audio(device_audio());
                         host.keep_looks_file(looks);
                         host.keep_effects_folder(effect_presets);
@@ -3795,6 +3802,7 @@ impl Editor {
                 // The loop ends when the editor is dropped.
                 while let Ok(job) = inbox.recv() {
                     job(&mut host);
+                    keep_rate(&kept_rate, &host);
                 }
             })
             .map_err(|error| EditorError::Failed {
@@ -3805,6 +3813,7 @@ impl Editor {
             jobs: Some(jobs),
             host: Some(host),
             home: speech_home,
+            rate,
         }))
     }
 }
@@ -3836,19 +3845,28 @@ impl Editor {
         let name = cutlass_ffi::timing::short_name(std::any::type_name_of_val(&job));
         let sent = std::time::Instant::now();
         let (reply, answer) = mpsc::sync_channel(1);
+        let rate = Arc::clone(&self.rate);
         self.jobs
             .as_ref()
             .ok_or_else(closed)?
             .send(Box::new(move |host| {
                 cutlass_ffi::timing::record(("queue wait", name), sent.elapsed());
                 let _timer = cutlass_ffi::timing::Timer::start(("call", name));
-                let _ = reply.send(job(host));
+                let answer = job(host);
+                // Before the answer, so the ruler asked for next has it.
+                keep_rate(&rate, host);
+                let _ = reply.send(answer);
             }))
             .map_err(|_| closed())?;
         let answer = answer.recv().map_err(|_| closed());
         cutlass_ffi::timing::record(("caller blocked", name), sent.elapsed());
         answer
     }
+}
+
+/// Keep the rate of the project `host` has open in `rate`.
+fn keep_rate(rate: &Mutex<FrameRate>, host: &PhoneHost) {
+    *rate.lock().unwrap_or_else(PoisonError::into_inner) = host.ruler_rate();
 }
 
 /// The view at `layer` the preview is shown on.
@@ -4318,6 +4336,28 @@ mod tests {
         assert!(waited_for, "the save was not waiting");
         drop(editor);
         assert_eq!(ready, Ok(false));
+    }
+
+    #[test]
+    fn the_ruler_is_read_while_the_editor_is_busy() {
+        use std::time::Duration;
+        let temp = Temp::new();
+        let editor = temp.open();
+        let (go, wait) = mpsc::channel::<()>();
+        editor
+            .post(move |_| {
+                let _ = wait.recv_timeout(Duration::from_secs(20));
+            })
+            .unwrap();
+        let (send, answer) = mpsc::channel();
+        let asked = Arc::clone(&editor);
+        std::thread::spawn(move || send.send(asked.ruler(0.000_05, 0, 2_000_000)));
+        let ticks = answer.recv_timeout(Duration::from_secs(5));
+        // Let the editor go on before anything can fail.
+        drop(go);
+        let ticks = ticks.expect("the ruler waited for the editor").unwrap();
+        assert_eq!(ticks[0].label.as_deref(), Some("00:00"));
+        assert!(ticks.last().unwrap().time_us > 1_000_000);
     }
 
     #[test]

@@ -122,9 +122,9 @@ pub use cutlass_effects::MattingMode;
 pub use cutlass_effects::{bundled_look, look_poster};
 pub use cutlass_export::{LIMITER_CEILINGS, LOUDNESS_TARGETS, video_bitrate};
 pub use cutlass_logger::InitError as LogError;
-pub use cutlass_model::Reframe;
 pub use cutlass_model::{CleanVoice, FillChannel, Normalize, VoiceChange};
 pub use cutlass_model::{EffectTarget, TrackType};
+pub use cutlass_model::{FrameRate, Reframe};
 pub use cutlass_model::{PatternChange, SlotTakes, TemplateRules};
 pub use cutlass_picks::bench::{Bench as PickBench, profile_auto, time_pick_model};
 pub use cutlass_picks::select::SelectModel;
@@ -199,7 +199,7 @@ pub use speech::{
 pub use speed::{PhoneSpeed, PhoneSpeedPreset, speed_presets};
 pub use stable::PhoneSteadying;
 pub use stage::PhoneStage;
-pub use strip::{PhoneFilm, PhoneTick, PhoneTile, PhoneWave, Strip};
+pub use strip::{PhoneFilm, PhoneTick, PhoneTile, PhoneWave, Strip, ruler};
 pub use strip_touch::{
     DropSpot, Dropped, Grab, HeldLook, HeldPlace, HeldStart, StripAdd, StripLine, StripRow,
     StripRows, StripTouch, Tick,
@@ -1900,7 +1900,13 @@ impl PhoneHost {
     /// microsecond.
     #[must_use]
     pub fn ruler(&self, pixel_size: f64, from: Micros, to: Micros) -> Vec<PhoneTick> {
-        strip::ruler(self.draft(), pixel_size, from, to)
+        ruler(self.ruler_rate(), pixel_size, from, to)
+    }
+
+    /// The rate [`Self::ruler`] counts frames at, for [`ruler`].
+    #[must_use]
+    pub fn ruler_rate(&self) -> FrameRate {
+        strip::ruler_rate(self.draft())
     }
 
     /// `pixel_size` times `factor`, held inside what the cut and a row

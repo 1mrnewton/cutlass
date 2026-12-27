@@ -66,11 +66,18 @@ pub struct PhoneWave {
 /// picks its step for a wide window; a phone strip is about a quarter as wide.
 pub const LABEL_DENSITY: f64 = 4.0;
 
-/// The ticks from `from` through `to` at `pixel_size`, at the draft's rate,
-/// with labels [`LABEL_DENSITY`] times closer than the desktop's.
+/// The rate a draft's ruler counts frames at.
 #[must_use]
-pub fn ruler(draft: &Draft, pixel_size: f64, from: Micros, to: Micros) -> Vec<PhoneTick> {
-    let rate = draft.frame_rate().unwrap_or(FrameRate::FPS_30);
+pub fn ruler_rate(draft: &Draft) -> FrameRate {
+    draft.frame_rate().unwrap_or(FrameRate::FPS_30)
+}
+
+/// The ticks from `from` through `to` at `pixel_size`, at a draft's
+/// [`ruler_rate`], with labels [`LABEL_DENSITY`] times closer than the
+/// desktop's. It needs nothing else of the draft, so a phone's strip can ask
+/// while the editor is busy.
+#[must_use]
+pub fn ruler(rate: FrameRate, pixel_size: f64, from: Micros, to: Micros) -> Vec<PhoneTick> {
     ruler_ticks(rate, false, pixel_size * LABEL_DENSITY, from, to)
         .into_iter()
         .map(|tick| PhoneTick {

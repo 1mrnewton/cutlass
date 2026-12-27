@@ -298,8 +298,8 @@ final class EditorModel {
     /// The times whose clips the strip draws: the window last read, which
     /// reaches a screen at least past each side of the one in sight.
     private(set) var clipWindow: ClosedRange<Int64>?
-    /// The tiles of the window last read, and the zoom and cut `films` and
-    /// `ticks` were laid out at.
+    /// The tiles of the window last read, and the zoom and cut `films` were
+    /// laid out at.
     private var readFilm: [String: [Tile]] = [:]
     private var layoutOf: (size: Double, edit: Int)?
     /// Counts the project's changes, so a panel showing a clip rereads it.
@@ -518,7 +518,7 @@ final class EditorModel {
 
     /// The timeline starts sliding under a finger: until `stopMoving`, the
     /// preview shows a clip's last decoded picture instead of waiting for a
-    /// far jump to decode, so the strip's ruler and filmstrips, read on the
+    /// far jump to decode, so the strip's filmstrips and waves, read on the
     /// same Rust thread, keep up with a fast swipe.
     func startMoving() {
         guard !moving else { return }
@@ -2055,6 +2055,11 @@ final class EditorModel {
         // Read off the main thread; the tiles of clips an edit kept show
         // until the new ones land.
         stripWindow = (wide.from, wide.to, pixelSize, edits)
+        // The ruler does not wait for them: it is worked out here, from the
+        // zoom alone, so a fast scroll never runs past its last label.
+        if let ruler = try? editor.ruler(pixelSize: pixelSize, fromUs: wide.from, toUs: wide.to), ticks != ruler {
+            ticks = ruler
+        }
         if clipWindow != wide.from...wide.to { clipWindow = wide.from...wide.to }
         readStrip(editor, wide: wide)
     }
@@ -2067,8 +2072,7 @@ final class EditorModel {
         let height = Self.filmHeight
         OffPool.run(on: OffPool.reads, {
             Result {
-                (ticks: try editor.ruler(pixelSize: size, fromUs: wide.from, toUs: wide.to),
-                 films: try editor.film(fromUs: wide.from, toUs: wide.to, pixelSize: size, height: height),
+                (films: try editor.film(fromUs: wide.from, toUs: wide.to, pixelSize: size, height: height),
                  waves: try editor.waves(fromUs: wide.from, toUs: wide.to, pixelSize: size))
             }
         }, then: { read in
@@ -2079,7 +2083,7 @@ final class EditorModel {
             case let .success(read):
                 let films = Dictionary(read.films.map { ($0.clipId, $0.tiles) }, uniquingKeysWith: { a, _ in a })
                 let waves = Dictionary(read.waves.map { ($0.clipId, $0) }, uniquingKeysWith: { a, _ in a })
-                self.keepLayout(size: size, edit: edit, ruler: read.ticks, film: films)
+                self.keepLayout(size: size, edit: edit, film: films)
                 if self.waves != waves { self.waves = waves }
                 self.fetchThumbs()
             case let .failure(error):
@@ -2088,25 +2092,19 @@ final class EditorModel {
         })
     }
 
-    /// Lay the window just read over the ticks and tiles already laid out
+    /// Lay the window just read over the tiles already laid out
     /// at the same zoom and cut, so a part of the cut seen before draws at
     /// once when the strip comes back to it: the next window read waits its
     /// turn on the editor thread, behind a picture being decoded, for up to
     /// a second where it takes 5 to 15 ms.
-    private func keepLayout(size: Double, edit: Int, ruler: [Tick], film: [String: [Tile]]) {
+    private func keepLayout(size: Double, edit: Int, film: [String: [Tile]]) {
         readFilm = film
-        let laidOut = films.values.reduce(0) { $0 + $1.count } + ticks.count
+        let laidOut = films.values.reduce(0) { $0 + $1.count }
         let same = layoutOf.map { $0.size == size && $0.edit == edit } == true && laidOut < Self.maxLaidOut
         layoutOf = (size, edit)
         guard same else {
-            if ticks != ruler { ticks = ruler }
             if films != film { films = film }
             return
-        }
-        if let first = ruler.first, let last = ruler.last {
-            let kept = ticks.filter { $0.timeUs < first.timeUs || $0.timeUs > last.timeUs }
-            let merged = (kept + ruler).sorted { $0.timeUs < $1.timeUs }
-            if ticks != merged { ticks = merged }
         }
         var laid = films
         for (id, tiles) in film {
@@ -2122,7 +2120,7 @@ final class EditorModel {
         if films != laid { films = laid }
     }
 
-    /// Ticks and tiles kept laid out past the window read, before starting
+    /// Tiles kept laid out past the window read, before starting
     /// over from the window.
     private static let maxLaidOut = 6000
 

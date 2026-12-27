@@ -95,7 +95,7 @@ nonisolated final class TypingTarget: @unchecked Sendable {
 nonisolated enum OffPool {
     /// The preview's picture, alone, so nothing else holds it up.
     static let preview = DispatchQueue(label: "cutlass.preview", qos: .userInitiated)
-    /// The strip's ruler, filmstrips and waves.
+    /// The strip's filmstrips and waves.
     static let reads = DispatchQueue(label: "cutlass.reads", qos: .userInitiated)
     /// Tile pictures and stored thumbnails.
     static let pictures = DispatchQueue(label: "cutlass.pictures", qos: .utility)

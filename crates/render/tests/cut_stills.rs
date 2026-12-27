@@ -6,6 +6,7 @@
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use cutlass_codec::CodecId;
 use cutlass_container::{Demux, Input, OpenError, Probe, ProbeResult};
@@ -181,7 +182,18 @@ impl Project {
                 ((radius - away) * 60.0 + 128.0).clamp(0.0, 255.0) as u8
             })
             .collect();
-        std::fs::write(file, png(40, 30, &grey)).expect("matte");
+        let before = std::fs::metadata(&file).and_then(|meta| meta.modified());
+        std::fs::write(&file, png(40, 30, &grey)).expect("matte");
+        // A matte made again is as long as the last and may be written in
+        // the same tick of Windows' clock, 15 ms, which hides the change.
+        // A job takes longer than that.
+        if let Ok(before) = before {
+            File::options()
+                .write(true)
+                .open(&file)
+                .and_then(|file| file.set_modified(before + Duration::from_secs(1)))
+                .expect("a later time");
+        }
     }
 
     fn cpu(&self, draft: &Draft, clips: &mut OpenClips) -> Vec<u8> {

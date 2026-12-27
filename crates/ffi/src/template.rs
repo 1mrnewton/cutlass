@@ -7,12 +7,11 @@
 use std::path::{Path, PathBuf};
 
 use cutlass_editor::{
-    TemplateClip, TemplateFill, slot_framing_request, slot_sound_requests,
+    MAX_VOLUME, TemplateClip, TemplateFill, slot_framing_request, slot_sound_requests,
     template_add_place_requests, template_clip_fill_requests, template_inside_requests,
     template_remove_place_requests,
 };
 use cutlass_model::{MaterialId, MaterialVideo, SegmentId, TemplateMark, template_clip};
-use cutlass_probe::Probed;
 use cutlass_session::{ImportedMedium, Request};
 
 use crate::{FfiError, PhoneHost, clip, media};
@@ -205,11 +204,14 @@ impl PhoneHost {
             .template_view(clip)
             .and_then(|template| template.music)
             .ok_or_else(|| refused("the template has no music"))?;
+        if !volume.is_finite() {
+            return Err(refused("that is not a volume"));
+        }
         self.inside_edit(
             clip,
             &[Request::SetVolume {
                 segment_id: music.0,
-                volume: volume.clamp(0.0, 4.0),
+                volume: volume.clamp(0.0, MAX_VOLUME),
             }],
         )
     }
@@ -315,7 +317,9 @@ impl PhoneHost {
             for follow in cutlass_editor::template_freeze_follows(self.draft(), clip, &requests) {
                 let (image, file) = self.draw_freeze(&follow)?;
                 copied.push(file);
+                let stored = image.path.clone();
                 cutlass_editor::follow_freeze(&mut requests, follow, image);
+                media::mark_copies(&mut requests, &[&stored]);
             }
             self.apply(self.revision(), &requests)?;
             Ok(())
@@ -345,7 +349,8 @@ impl PhoneHost {
             follow.still,
             follow.freeze.timestamp.0 / 1000
         );
-        let (stored, written) = media::write_in(self.root(), &name, &image.png)?;
+        let (stored, written) =
+            media::write_in(self.root(), &name, &image.png, &self.taken_names())?;
         let size = |side: u32| i32::try_from(side).unwrap_or(i32::MAX);
         Ok((
             cutlass_editor::FreezeImage {
@@ -368,8 +373,7 @@ impl PhoneHost {
         copied: &mut Vec<PathBuf>,
         more: &[MaterialId],
     ) -> Result<Read, FfiError> {
-        let probed: Probed =
-            cutlass_probe::probe(source).map_err(|error| refused(&error.to_string()))?;
+        let probed = media::probe(source)?;
         media::check(&probed)?;
         let mut taken = media::ids(self.draft());
         if let Some((_, inside)) = template_clip(self.draft(), clip) {
@@ -377,7 +381,7 @@ impl PhoneHost {
         }
         taken.extend(more.iter().map(|id| id.as_str().to_owned()));
         let id = media::fresh(&taken, "mat");
-        let (stored, copy) = media::copy_in(self.root(), source)?;
+        let (stored, copy) = self.bring_in(source)?;
         copied.push(copy);
         Ok(match media::imported(&id, stored, probed) {
             ImportedMedium::Video(material) => Read::Picture(material),
@@ -461,5 +465,53 @@ mod tests {
                 .is_err()
         );
         assert!(host.template_view(&SegmentId::new("nope")).is_none());
+    }
+
+    #[test]
+    fn the_music_goes_as_loud_as_a_clip() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        for probed in [
+            still(2_000_000),
+            crate::Probed::Audio {
+                duration: 2_000_000,
+            },
+        ] {
+            let id = host.import_probed(&fixture("pattern.png"), probed).unwrap();
+            host.append(&id).unwrap();
+        }
+        let marks: Vec<_> = host
+            .draft()
+            .tracks
+            .iter()
+            .map(|track| {
+                let mark = if track.is_main() {
+                    PhoneTemplateMark::Slot
+                } else {
+                    PhoneTemplateMark::Music
+                };
+                (track.segments[0].id.clone(), mark)
+            })
+            .collect();
+        for (clip, mark) in marks {
+            host.set_template_mark(&clip, mark).unwrap();
+        }
+        host.save().unwrap();
+        drop(host);
+        let templates = temp.path.join("templates");
+        let template =
+            crate::save_as_template(&temp.path.join("project"), &templates, "Mine", "").unwrap();
+        let used = crate::use_template(&template, &temp.path.join("projects")).unwrap();
+        let (bundle, cache) = (temp.path.join("bundle"), temp.path.join("cache"));
+        let mut host = PhoneHost::open(&used, &bundle, &cache, 0).unwrap();
+        let clip = SegmentId::new("template-clip-1");
+        let loud = |host: &PhoneHost| host.template_result(&clip).unwrap().music.unwrap().volume;
+        for (asked, kept) in [(7.5, 7.5), (99.0, cutlass_editor::MAX_VOLUME), (-1.0, 0.0)] {
+            host.set_template_music_volume(&clip, asked).unwrap();
+            assert_eq!(loud(&host), kept);
+        }
+        assert!(host.set_template_music_volume(&clip, f64::NAN).is_err());
+        assert_eq!(loud(&host), 0.0);
     }
 }

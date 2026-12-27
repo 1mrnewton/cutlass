@@ -235,6 +235,21 @@ impl Crossing {
             .copied()
             .unwrap_or(CrossKind::Fade)
     }
+
+    /// Whether this moment is worked in the pixels of the picture it is
+    /// drawn on, as [`Step::works_in_pixels`] says of a step: a step of
+    /// either side is, or the swap is part way and goes grain by grain,
+    /// each three pixels wide.
+    #[must_use]
+    pub fn works_in_pixels(&self) -> bool {
+        let part_way = self.cross[0] > 0.0 && self.cross[0] < 1.0;
+        (self.kind() == CrossKind::Grains && part_way)
+            || self
+                .outgoing
+                .iter()
+                .chain(&self.incoming)
+                .any(Step::works_in_pixels)
+    }
 }
 
 impl TransitionRecipe {
@@ -716,6 +731,79 @@ mod tests {
             );
         }
         assert_eq!(super::bundled_transitions().len(), BUNDLED_FILES.len());
+    }
+
+    /// A larger export repeats the canvas's pixels on a frame that works
+    /// in pixels, and draws every other at its own size.
+    #[test]
+    fn only_grains_and_outlines_at_work_count_pixels() {
+        use crate::{Block, Step, bundled_recipe};
+        let steps = |id: &str, seconds: f64| {
+            #[allow(clippy::cast_possible_truncation)]
+            let time = cutlass_model::Micros((seconds * 1_000_000.0) as i64);
+            bundled_recipe(&format!("recipe/{id}"))
+                .unwrap_or_else(|| panic!("{id} is bundled"))
+                .steps_at(time)
+        };
+        let pixels = |id: &str| steps(id, 0.5).iter().any(Step::works_in_pixels);
+        for id in ["static", "film-grain", "sketch", "neon-edges", "dissolve"] {
+            assert!(pixels(id), "{id}");
+        }
+        for id in [
+            "invert",
+            "color-cycle",
+            "dutch-angle",
+            "blur",
+            "vignette",
+            "8-bit",
+            "glitch",
+            "halftone",
+            "crt",
+            "blinds",
+            "dusty-film",
+            "real-grain",
+        ] {
+            assert!(!pixels(id), "{id}");
+        }
+        // A step at rest leaves the picture as it is and counts nothing.
+        let step = |block: Block, set: &[(usize, f32)]| {
+            let mut values = [0.0; crate::recipe::MAX_VALUES];
+            for (slot, param) in values.iter_mut().zip(block.params()) {
+                *slot = param.default;
+            }
+            for (index, value) in set {
+                values[*index] = *value;
+            }
+            Step::new(block, values)
+        };
+        assert!(!step(Block::Noise, &[]).works_in_pixels());
+        assert!(step(Block::Noise, &[(0, 0.1)]).works_in_pixels());
+        assert!(!step(Block::Edges, &[]).works_in_pixels());
+        assert!(step(Block::Edges, &[(1, 1.0)]).works_in_pixels());
+        assert!(!step(Block::Reveal, &[(0, 0.5), (1, 6.0)]).works_in_pixels());
+        assert!(step(Block::Reveal, &[(0, 0.5), (1, 7.0)]).works_in_pixels());
+        assert!(!step(Block::Reveal, &[(0, 1.0), (1, 7.0)]).works_in_pixels());
+
+        // A transition: its steps, or a swap grain by grain part way.
+        let crossing = |id: &str, t: f32| {
+            crate::bundled_transitions()
+                .iter()
+                .find(|recipe| recipe.id == id)
+                .unwrap_or_else(|| panic!("{id} is bundled"))
+                .at(t)
+        };
+        assert!(crossing("grain-dissolve", 0.5).works_in_pixels());
+        assert!(crossing("film-fade", 0.5).works_in_pixels());
+        for id in ["photo-slide", "checker-wipe", "zoom-fade", "pixel-dissolve"] {
+            for t in [0.0, 0.3, 0.5, 1.0] {
+                assert!(!crossing(id, t).works_in_pixels(), "{id} at {t}");
+            }
+        }
+        // Its clips as they are at both ends.
+        for t in [0.0, 1.0] {
+            assert!(!crossing("grain-dissolve", t).works_in_pixels());
+            assert!(!crossing("film-fade", t).works_in_pixels());
+        }
     }
 
     #[test]

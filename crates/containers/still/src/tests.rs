@@ -477,6 +477,36 @@ fn a_gif_past_the_frame_limit_returns_no_demuxer() {
 }
 
 #[test]
+fn filler_chunks_in_an_animated_webp_are_walked_once() {
+    let frames = usize::try_from(MAX_FRAMES).unwrap();
+    let vp8 = chunk(b"VP8 ", &vp8_payload());
+    let mut body = b"WEBP".to_vec();
+    body.extend(chunk(b"VP8X", &vp8x(true)));
+    body.extend(chunk(b"ANIM", &anim_chunk(0)));
+    body.extend(anmf(100, 0, &vp8).repeat(frames));
+    body.extend(chunk(b"JUNK", &[]).repeat(500_000));
+    let file = riff(&body);
+    let started = std::time::Instant::now();
+    let mut demux = open_ok(&file);
+    // Tens of milliseconds, and half a minute when each frame walks every chunk.
+    let took = started.elapsed();
+    assert!(took.as_secs() < 5, "{took:?}");
+    assert_eq!(demux.frame_count(), frames);
+    // The last frame still runs to the end of the file.
+    let packets = read_all(&mut demux);
+    assert_eq!(packets.last().unwrap().bytes().len(), 34 + 8 * 500_000 + 8);
+
+    let mut body = b"WEBP".to_vec();
+    body.extend(chunk(b"VP8X", &vp8x(true)));
+    body.extend(chunk(b"ANIM", &anim_chunk(0)));
+    body.extend(anmf(100, 0, &vp8).repeat(frames + 3));
+    assert!(matches!(
+        open_bytes(&riff(&body)),
+        Err(OpenError::HostileSize { limit, .. }) if limit == u64::from(MAX_FRAMES)
+    ));
+}
+
+#[test]
 fn seek_uses_the_index_and_prerolls_to_the_first_gif_frame() {
     let mut demux = open_ok(JPEG);
     let consumed = demux.consumed();
@@ -1130,4 +1160,207 @@ fn a_heic_without_a_picture_is_refused_and_not_a_panic() {
     let length = u64::try_from(file.len()).unwrap();
     let input = Input::random(Cursor::new(file), length, still_limits());
     assert!(StillDemux::open(input).is_err());
+}
+
+fn full_box(kind: &[u8; 4], flags: u32, body: &[u8]) -> Vec<u8> {
+    mp4_box(kind, &[&flags.to_be_bytes(), body].concat())
+}
+
+fn mp4_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let mut out = u32::try_from(body.len() + 8)
+        .unwrap()
+        .to_be_bytes()
+        .to_vec();
+    out.extend(kind);
+    out.extend(body);
+    out
+}
+
+/// One item of a hand-built HEIC: its id, type, and `iloc` extents.
+type HeicItem = (u16, [u8; 4], Vec<(u32, u32)>);
+
+/// Where the payload of [`heic_of`] starts in its file.
+const PAYLOAD_AT: u32 = 32;
+
+/// A HEIC whose primary item is item 1, with `payload` in an `mdat` and
+/// `rest` after the item boxes in its `meta` box. Extents have 4-byte offsets
+/// into the file and lengths.
+fn heic_of(payload: &[u8], items: &[HeicItem], rest: &[Vec<u8>]) -> Vec<u8> {
+    let count = u16::try_from(items.len()).unwrap().to_be_bytes();
+    let mut infos = count.to_vec();
+    let mut places = vec![0x44, 0x00];
+    places.extend(count);
+    for (id, kind, extents) in items {
+        let mut info = id.to_be_bytes().to_vec();
+        info.extend([0, 0]);
+        info.extend(kind);
+        info.push(0);
+        infos.extend(full_box(b"infe", 0x0200_0000, &info));
+        places.extend(id.to_be_bytes());
+        places.extend([0, 0]);
+        places.extend(u16::try_from(extents.len()).unwrap().to_be_bytes());
+        for (offset, length) in extents {
+            places.extend(offset.to_be_bytes());
+            places.extend(length.to_be_bytes());
+        }
+    }
+    let mut meta = full_box(b"pitm", 0, &1_u16.to_be_bytes());
+    meta.extend(full_box(b"iinf", 0, &infos));
+    meta.extend(full_box(b"iloc", 0, &places));
+    meta.extend(rest.concat());
+    let mut file = ftyp(b"heic", &[b"mif1", b"heic"]);
+    file.extend(mp4_box(b"mdat", payload));
+    file.extend(full_box(b"meta", 0, &meta));
+    file
+}
+
+fn heif_error(file: &[u8]) -> String {
+    crate::heif::read(file).unwrap_err().to_string()
+}
+
+#[test]
+fn iloc_extents_that_cost_no_bytes_are_refused() {
+    // Offsets, lengths and bases are 0 bytes wide, so each 6-byte entry
+    // could list 65,535 extents for free.
+    let mut places = vec![0, 0];
+    places.extend(2_u16.to_be_bytes());
+    for id in [1_u16, 2] {
+        places.extend(id.to_be_bytes());
+        places.extend([0, 0, 0xFF, 0xFF]);
+    }
+    let mut file = ftyp(b"heic", &[]);
+    file.extend(full_box(b"meta", 0, &full_box(b"iloc", 0, &places)));
+    assert_eq!(
+        heif_error(&file),
+        "heif declares 131070, past the limit of 65536"
+    );
+
+    // The same with an `iloc` for each: every box is read, so 60,000 of them
+    // (1.3 MB) held an open for half a minute.
+    let mut place = vec![0, 0];
+    place.extend(1_u16.to_be_bytes());
+    place.extend([0, 1, 0, 0, 0xFF, 0xFF]);
+    let mut file = ftyp(b"heic", &[]);
+    file.extend(full_box(
+        b"meta",
+        0,
+        &full_box(b"iloc", 0, &place).repeat(2),
+    ));
+    assert_eq!(
+        heif_error(&file),
+        "heif declares 131070, past the limit of 65536"
+    );
+}
+
+/// The `iref` that makes item 1 a grid of `tiles`.
+fn tile_links(tiles: &[u16]) -> Vec<u8> {
+    let mut links = 1_u16.to_be_bytes().to_vec();
+    links.extend(u16::try_from(tiles.len()).unwrap().to_be_bytes());
+    links.extend(tiles.iter().flat_map(|tile| tile.to_be_bytes()));
+    full_box(b"iref", 0, &mp4_box(b"dimg", &links))
+}
+
+/// A grid's own bytes: rows and columns, and a 64 by 64 output.
+fn grid_header(rows: u8, columns: u8) -> [u8; 8] {
+    [0, 0, rows - 1, columns - 1, 0, 64, 0, 64]
+}
+
+/// The `iprp` holding `properties`, and the 1-based ones item `id` has.
+fn heic_properties(properties: &[Vec<u8>], id: u16, indices: &[u8]) -> Vec<u8> {
+    let mut links = 1_u32.to_be_bytes().to_vec();
+    links.extend(id.to_be_bytes());
+    links.push(u8::try_from(indices.len()).unwrap());
+    links.extend(indices);
+    let boxes = [
+        mp4_box(b"ipco", &properties.concat()),
+        full_box(b"ipma", 0, &links),
+    ];
+    mp4_box(b"iprp", &boxes.concat())
+}
+
+#[test]
+fn heic_extents_that_repeat_the_file_are_refused() {
+    // Ordinary 4-byte extents. A length of 0 is the rest of the file.
+    let header = grid_header(1, 1);
+    let once = vec![(PAYLOAD_AT, 8)];
+    for (grid, tile) in [
+        (vec![(0, 0); 2], once.clone()),
+        (once.clone(), vec![(0, 0); 2]),
+    ] {
+        let items = [(1, *b"grid", grid), (2, *b"hvc1", tile)];
+        let file = heic_of(&header, &items, &[tile_links(&[2])]);
+        let expected = format!(
+            "heif declares {}, past the limit of {}",
+            file.len() * 2,
+            file.len()
+        );
+        assert_eq!(heif_error(&file), expected);
+    }
+}
+
+#[test]
+fn heic_tiles_may_share_an_item_but_not_without_bound() {
+    let shared = |rows, columns, payload: &[u8], extents: Vec<(u32, u32)>| {
+        let tiles = usize::from(rows) * usize::from(columns);
+        let payload = [&grid_header(rows, columns), payload].concat();
+        // The grid's own header is in two pieces.
+        let grid = vec![(PAYLOAD_AT, 3), (PAYLOAD_AT + 3, 5)];
+        let rest = [
+            tile_links(&vec![2; tiles]),
+            heic_properties(&[mp4_box(b"hvcC", &[1])], 2, &[1]),
+        ];
+        let items = [(1, *b"grid", grid), (2, *b"hvc1", extents)];
+        heic_of(&payload, &items, &rest)
+    };
+    let tile = PAYLOAD_AT + 8;
+    let file = shared(1, 2, b"tile", vec![(tile, 1), (tile + 1, 3)]);
+    let image = crate::heif::read(&file).unwrap();
+    assert_eq!((image.columns, image.rows), (2, 1));
+    for index in 0..2 {
+        assert_eq!(image.tile(&file, index).unwrap(), b"tile");
+    }
+    // Two tiles of 40,000 one-byte extents.
+    assert_eq!(
+        heif_error(&shared(1, 2, b"tile", vec![(tile, 1); 40_000])),
+        "heif declares 80000, past the limit of 65536"
+    );
+    // 4,096 tiles of one 33,000-byte item: 135 MB from a 41 KB file.
+    let error = heif_error(&shared(64, 64, &[0; 33_000], vec![(tile, 33_000)]));
+    assert!(error.ends_with("past the limit of 134217728"), "{error}");
+}
+
+#[test]
+fn a_heic_turned_over_and_over_is_refused() {
+    let size = [64_u32.to_be_bytes(), 32_u32.to_be_bytes()].concat();
+    let turned = |turns: usize| {
+        let properties = [
+            full_box(b"ispe", 0, &size),
+            mp4_box(b"hvcC", &[1]),
+            mp4_box(b"irot", &[1]),
+        ];
+        let indices = [vec![1, 2], vec![3; turns]].concat();
+        let items = [(1, *b"hvc1", vec![(PAYLOAD_AT, 4)])];
+        heic_of(
+            b"tile",
+            &items,
+            &[heic_properties(&properties, 1, &indices)],
+        )
+    };
+    let image = crate::heif::read(&turned(3)).unwrap();
+    assert_eq!((image.width, image.height), (32, 64));
+    assert_eq!(image.transforms.len(), 3);
+    assert_eq!(
+        heif_error(&turned(200)),
+        "heif declares 9, past the limit of 8"
+    );
+}
+
+#[test]
+fn heic_property_links_are_counted_over_every_box() {
+    // 300 `ipma` boxes, each naming 255 properties of item 1.
+    let links = vec![1; 255];
+    let boxes = vec![heic_properties(&[], 1, &links); 300];
+    let file = heic_of(b"tile", &[(1, *b"hvc1", vec![(PAYLOAD_AT, 4)])], &boxes);
+    let error = heif_error(&file);
+    assert!(error.ends_with("past the limit of 65536"), "{error}");
 }

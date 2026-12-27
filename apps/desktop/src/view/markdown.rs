@@ -11,6 +11,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use cutlass_agent::markdown::{self, Block, Item, Span, Style};
+use cutlass_i18n::t;
 use egui::epaint::text::VariationCoords;
 use egui::text::{CCursor, LayoutJob, TextFormat};
 use egui::{
@@ -61,7 +62,9 @@ pub fn install_fonts(ctx: &Context) {
     ctx.data_mut(|data| data.insert_temp(installed, true));
     let mut definitions = FontDefinitions::default();
     for (family, face, under) in [
+        // i18n: not shown: the font's own name, the key of its file.
         (WORDS_FAMILY, "Inter", FontFamily::Proportional),
+        // i18n: not shown: the font's own name, the key of its file.
         (CODE_FAMILY, "JetBrains Mono", FontFamily::Monospace),
     ] {
         let Some(bytes) = shipped(face) else { continue };
@@ -257,7 +260,7 @@ fn words(ui: &mut Ui, spans: &[Span], size: f32, color: Color32, least: f32, wra
     if !links.is_empty() {
         label = label.sense(Sense::click());
     }
-    let response = ui.add(label);
+    let response = crate::direction::island_here(ui, |ui| ui.add(label));
     let Some(pointer) = response.hover_pos() else {
         return;
     };
@@ -303,12 +306,12 @@ fn code_block(ui: &mut Ui, language: &str, text: &str) {
                 ui.label(
                     egui::RichText::new(language)
                         .size(10.5)
-                        .color(tokens::FAINT),
+                        .color(tokens::MUTED),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
-                        .add(ui::Button::new("Copy").text_size(11.0))
-                        .on_hover_text("Copy the code")
+                        .add(ui::Button::new(t!("assistant-code-copy")).text_size(11.0))
+                        .on_hover_text(t!("assistant-code-copy-tip"))
                         .clicked()
                     {
                         ui.ctx().copy_text(text.to_owned());
@@ -316,14 +319,10 @@ fn code_block(ui: &mut Ui, language: &str, text: &str) {
                 });
             });
             let code = Faces::of(ui.ctx()).code;
-            ui.add(
-                Label::new(
-                    egui::RichText::new(text)
-                        .font(FontId::new(CODE, code))
-                        .color(tokens::TEXT),
-                )
-                .selectable(true),
-            );
+            let code = egui::RichText::new(text)
+                .font(FontId::new(CODE, code))
+                .color(tokens::TEXT);
+            crate::direction::island_row(ui, |ui| ui.add(Label::new(code).selectable(true)));
         });
 }
 
@@ -405,8 +404,10 @@ fn task_box(ui: &Ui, rect: egui::Rect, ticked: bool) {
         let left = square.left_center() + vec2(2.5, 0.0);
         let bottom = square.center_bottom() - vec2(1.0, 3.0);
         let right = square.right_top() + vec2(-2.5, 3.0);
-        painter.line_segment([left, bottom], ink);
-        painter.line_segment([bottom, right], ink);
+        crate::direction::upright(painter, square, |painter| {
+            painter.line_segment([left, bottom], ink);
+            painter.line_segment([bottom, right], ink);
+        });
     } else {
         painter.rect_stroke(
             square,

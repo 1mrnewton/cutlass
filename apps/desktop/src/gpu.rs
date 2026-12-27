@@ -6,6 +6,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::thread::JoinHandle;
 
 use cutlass_effects::{PreviewScene, TransitionKind};
 use cutlass_eval::FrameLayers;
@@ -39,6 +40,10 @@ pub(crate) struct Drawn {
 /// The preview canvas on eframe's device, shown in egui as a native texture.
 pub(crate) struct Preview {
     renderer: Arc<Renderer>,
+    /// The thread that builds what draws 3D models, once one is asked for.
+    warming: Option<JoinHandle<()>>,
+    /// Whether the last frame drawn had to leave its models out for that.
+    models_held: bool,
     /// Whether the last frame drawn went without an effect whose shader is
     /// still being built.
     incomplete: bool,
@@ -47,6 +52,8 @@ pub(crate) struct Preview {
     egui: Arc<RwLock<egui_wgpu::Renderer>>,
     canvas: Option<(Canvas, egui::TextureId)>,
     drawn: Option<Drawn>,
+    /// The draft whose picture is on the canvas.
+    draft: Option<String>,
     /// The layers on the canvas. Their pictures are shared with the clip
     /// caches, so a frame that brings the same ones is not drawn again.
     frame: Option<FrameLayers>,
@@ -54,21 +61,102 @@ pub(crate) struct Preview {
     effect_live: Option<(Canvas, egui::TextureId)>,
     /// Where a card's still is drawn before it is read back.
     effect_still: Option<Canvas>,
+    /// The wall of angles, shown in egui as is.
+    wall: Option<(Canvas, egui::TextureId)>,
 }
 
 impl Preview {
     pub(crate) fn new(state: &egui_wgpu::RenderState) -> Self {
+        // Before any shader is built: closing one of these while one
+        // compiles can hang the driver.
+        cutlass_render::hold_adapters(&state.available_adapters);
         Self {
             renderer: Arc::new(platform_renderer(state.device.clone(), state.queue.clone())),
+            warming: None,
+            models_held: false,
             incomplete: false,
             asked: HashSet::new(),
             egui: Arc::clone(&state.renderer),
             canvas: None,
             drawn: None,
+            draft: None,
             frame: None,
             effect_live: None,
             effect_still: None,
+            wall: None,
         }
+    }
+
+    /// Whether a frame may not have its 3D models yet. The first time it is
+    /// asked, a thread of its own starts to build what draws them: built by
+    /// the first frame with one, it would hold the window still for as long
+    /// as the shaders take to compile.
+    pub(crate) fn hold_models(&mut self) -> bool {
+        self.models_held = !self.renderer.models_ready()
+            && match &self.warming {
+                // It died: the frame says why as it draws.
+                Some(thread) => !thread.is_finished(),
+                None => {
+                    let renderer = Arc::clone(&self.renderer);
+                    let started = std::thread::Builder::new()
+                        .name("cutlass-gpu-models".to_owned())
+                        .spawn(move || renderer.warm_models());
+                    self.warming = started.ok();
+                    self.warming.is_some()
+                }
+            };
+        self.models_held
+    }
+
+    /// Whether the last frame drawn left its 3D models out, as what draws
+    /// them is still being built.
+    pub(crate) fn models_held(&self) -> bool {
+        self.models_held
+    }
+
+    /// Which models a frame may have: those the GPU has. The others are sent
+    /// to it meanwhile, off the window's thread.
+    pub(crate) fn model_gate(&self) -> cutlass_eval::ModelGate {
+        let renderer = Arc::clone(&self.renderer);
+        Arc::new(move |model| renderer.model_ready(model))
+    }
+
+    /// Whether `model` is on its way to the GPU.
+    pub(crate) fn model_coming(&self, model: &Arc<cutlass_glb::Model>) -> bool {
+        self.renderer.model_coming(model)
+    }
+
+    /// Hold nothing of the last frame, as no frame follows it: neither its
+    /// layers nor what the GPU keeps between frames.
+    pub(crate) fn rest(&mut self) {
+        self.drawn = None;
+        self.frame = None;
+        self.renderer.rest();
+    }
+
+    /// Draw `frame` on the canvas the wall of angles is shown from.
+    pub(crate) fn wall_frame(
+        &mut self,
+        frame: &FrameLayers,
+    ) -> Result<egui::TextureId, RenderError> {
+        let size = (frame.width, frame.height);
+        let (canvas, id) = live_card(&self.renderer, &self.egui, &mut self.wall, size)?;
+        self.renderer.draw_frame(canvas, frame)?;
+        Ok(id)
+    }
+
+    /// Let the wall's canvas go.
+    pub(crate) fn drop_wall(&mut self) {
+        if let Some((_, id)) = self.wall.take() {
+            self.egui.write().free_texture(&id);
+        }
+    }
+
+    /// The wall's canvas as premultiplied RGBA and its width, for tests.
+    #[cfg(test)]
+    pub(crate) fn read_wall(&self) -> Option<(Vec<u8>, u32)> {
+        let (canvas, _) = self.wall.as_ref()?;
+        Some((self.renderer.read(canvas).ok()?, canvas.size().0))
     }
 
     /// From now on build shaders on a thread of their own, and draw the
@@ -246,6 +334,13 @@ impl Preview {
         Some((*id, [width, height]))
     }
 
+    /// [`Self::current`] when it is a picture of `draft`.
+    pub(crate) fn current_of(&self, draft: &str) -> Option<(egui::TextureId, [u32; 2])> {
+        (self.draft.as_deref() == Some(draft))
+            .then(|| self.current())
+            .flatten()
+    }
+
     /// Draw the next frame even when its key matches, because what is on
     /// the canvas is not the picture that key asks for yet.
     pub(crate) fn forget(&mut self) {
@@ -299,6 +394,7 @@ impl Preview {
                 ),
             };
             self.canvas = Some((canvas, id));
+            self.draft = None;
             self.frame = None;
         }
         self.drawn = None;
@@ -323,6 +419,7 @@ impl Preview {
                 self.incomplete = true;
             }
         }
+        self.draft = Some(key.draft.clone());
         self.drawn = Some(key);
         Ok((*id, [size.0, size.1]))
     }

@@ -1,4 +1,4 @@
-use cutlass_model::{Draft, MaterialVideo, SegmentId};
+use cutlass_model::{Draft, MaterialRef, MaterialVideo, SegmentId};
 
 use super::locate;
 use super::{EditError, ensure_unlocked};
@@ -17,7 +17,21 @@ pub fn set_reverse(
     let material_id = draft.tracks[track_index].segments[segment_index]
         .material_id
         .clone();
-    let material_id = super::own::own(draft, track_index, segment_index, &material_id)?;
+    // A path is a video's. Stored for a shape or a sound it would make a
+    // second material of the same id.
+    if !path.is_empty()
+        && draft
+            .materials
+            .get(material_id.as_str())
+            .is_some_and(|material| !matches!(material, MaterialRef::Video(_)))
+    {
+        return Err(EditError::NotVideo);
+    }
+    // A compound clip keeps no path, so its cuts go on sharing its draft.
+    let material_id = match draft.materials.get(material_id.as_str()) {
+        Some(MaterialRef::Draft(_)) if path.is_empty() => material_id,
+        _ => super::own::own(draft, track_index, segment_index, &material_id)?,
+    };
     let exists = draft
         .materials
         .videos

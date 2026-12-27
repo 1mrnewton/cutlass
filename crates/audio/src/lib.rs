@@ -2,7 +2,9 @@
 //!
 //! A surround clip is folded into stereo by [`downmix`]. Each clip is resampled to the mix rate the caller chooses. Speed goes
 //! through [`stretch`]: keeping pitch uses overlap-add, and letting the
-//! pitch follow the speed is a resample. Fades are per clip: a window of a
+//! pitch follow the speed is a resample. Both take a whole buffer; a clip
+//! mixed a window at a time goes through a [`Stream`], which joins its
+//! windows. Fades are per clip: a window of a
 //! clip is faded by where it sits in that clip. The limiter runs on the
 //! mixed buffer; [`Limiter`] is the true-peak one an export masters with.
 //!
@@ -12,7 +14,7 @@
 //!
 //! [`Meter`] measures a mix's loudness and peaks.
 //!
-//! [`align`] lines two recordings of the same moment up by their sound.
+//! [`match_sound`] lines two recordings of the same moment up by their sound.
 //!
 //! [`voice`] takes noise out of speech with DeepFilterNet3 on
 //! `cutlass-ml`, for Reduce noise, Enhance voice and Isolate voice.
@@ -22,7 +24,6 @@
 
 #![forbid(unsafe_code)]
 
-mod align;
 mod buffer;
 pub mod clean;
 mod downmix;
@@ -31,17 +32,20 @@ mod fill;
 mod limit;
 mod meter;
 mod resample;
+mod stream;
 mod stretch;
+mod sync;
 mod voice;
 
-pub use align::{Alignment, ENVELOPE_RATE, Envelope, align};
 pub use downmix::{downmix, downmix_into};
 pub use fade::{FadeCurve, FadeSpan, fade, fade_window};
 pub use fill::{Ear, fill_channel};
 pub use limit::{LOSSY_HEADROOM_DB, Limiter, MAX_CEILING_DB, MIN_CEILING_DB, limit, lossy_ceiling};
 pub use meter::{Levels, Meter, channel_weight};
 pub use resample::resample;
+pub use stream::{Reach, Stream, StreamWindow, reach};
 pub use stretch::stretch;
+pub use sync::{Listener, NoMatch, Recording, Sketch, SoundMatch, SoundScreen, match_sound};
 pub use voice::{
     VOICE_CHARACTERS, VOICE_FILTERS, VOICE_LEAD_SECONDS, Voice, VoicePreset, voice_preset,
 };

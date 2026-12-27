@@ -14,6 +14,7 @@ use crate::effect::{
 use crate::gpu::{FrameLayers, GpuLayer};
 use crate::lottie::{LottieLayer, PlacedLottie, lottie_layers, shape_layers};
 use crate::media::{OpenClips, Placed, video_layers};
+use crate::model3d::PlacedModel;
 use crate::nest::{NestPass, NestedLayer, NestedPicture, nest_layers};
 use crate::sources::{SolidLayer, solid_layers};
 use crate::text::{TextLayer, text_layers};
@@ -124,6 +125,10 @@ pub enum EvalError<E> {
     Compose(cutlass_compositor::ComposeError<E>),
     /// The export clock did not accept the picture.
     Wait,
+    /// This clip is a 3D model, which only a GPU draws, and the frame was
+    /// asked of the CPU. A film without its subject is no use, so it is
+    /// not left out.
+    Model(cutlass_model::SegmentId),
 }
 
 impl<E: fmt::Display> fmt::Display for EvalError<E> {
@@ -132,13 +137,17 @@ impl<E: fmt::Display> fmt::Display for EvalError<E> {
             Self::Canvas => formatter.write_str("the canvas size is not a frame"),
             Self::Compose(error) => write!(formatter, "{error}"),
             Self::Wait => formatter.write_str("export did not accept the frame"),
+            Self::Model(clip) => write!(
+                formatter,
+                "clip {clip} is a 3D model, which only a graphics processor (GPU) can draw"
+            ),
         }
     }
 }
 
 impl<E: std::error::Error> std::error::Error for EvalError<E> {}
 
-fn canvas_extent(draft: &Draft) -> Option<Extent> {
+pub(crate) fn canvas_extent(draft: &Draft) -> Option<Extent> {
     let width = u32::try_from(draft.canvas_config.width).ok()?;
     let height = u32::try_from(draft.canvas_config.height).ok()?;
     let extent = Extent { width, height };
@@ -181,6 +190,7 @@ pub fn frame_in<D: Device>(
     root: Option<&std::path::Path>,
 ) -> Result<Frame, EvalError<D::Error>> {
     clips.set_project(root);
+    clips.begin_frame();
     compose(snapshot, time, device, media, clips, revision, &[])
 }
 
@@ -201,6 +211,7 @@ pub fn layers_in<D: Device>(
     root: Option<&std::path::Path>,
 ) -> Result<FrameLayers, EvalError<D::Error>> {
     clips.set_project(root);
+    clips.begin_frame();
     compose_layers(snapshot, time, device, media, clips, revision, &[])
 }
 
@@ -376,8 +387,10 @@ fn gpu_layers(
                 Paint::Video(placed) => placed.subject_gpu(time).zip(placed.frame_gpu(time)),
                 // A title or a colour has no frame edge to cut a subject:
                 // the whole canvas is its frame.
-                _ => GpuLayer::whole_frame(extent.width, extent.height)
-                    .map(|frame| (drawn.clone(), vec![frame])),
+                _ => GpuLayer::whole_frame(extent.width, extent.height).map(|frame| {
+                    let body = drawn.iter().cloned().map(GpuLayer::unshadowed);
+                    (body.collect(), vec![frame])
+                }),
             })
             .flatten()
             .map(|(mut subject, frame)| {
@@ -615,6 +628,7 @@ fn drawn_layers(layer: &Ordered<'_>, time: Micros) -> Vec<GpuLayer> {
         Paint::Nest(nested) => nested.gpu(),
         Paint::Text(text) => text.gpu(),
         Paint::Lottie(lottie) => lottie.gpu(),
+        Paint::Model(model) => Some(model.gpu()),
         Paint::Mixed(mixed) => match &mixed.sides {
             Sides::Gpu { outgoing, incoming } => Some(vec![GpuLayer::transition(
                 mixed.moment.kind,
@@ -824,6 +838,13 @@ fn with_layers<D: Device, T>(
     let draft = snapshot.draft();
     let extent = canvas_extent(draft).ok_or(EvalError::Canvas)?;
     clips.prepare(draft, revision);
+    if ancestors.is_empty() {
+        clips.start_frame();
+    }
+    clips.next_frame();
+    if !gpu && let Some(clip) = crate::model3d::undrawable(draft, time) {
+        return Err(EvalError::Model(clip));
+    }
     let mut pass = NestPass {
         media,
         width: extent.width,
@@ -845,6 +866,17 @@ fn with_layers<D: Device, T>(
         .collect();
     let prepared =
         crate::transition::prepare(draft, snapshot.packages(), pass.time, &unplaced, &mut pass)?;
+    // Masks and cut-outs are measured over what shows of a clip, which for
+    // a reframed one is its window now.
+    let partners: Vec<_> = prepared.cuts().iter().map(|cut| cut.partner()).collect();
+    let windows = crate::reframe::windows_at(
+        pass.clips,
+        draft,
+        pass.time,
+        &partners,
+        (extent.width, extent.height),
+    );
+    let mut cut = std::mem::take(pass.clips.cut());
     let mut lotties = lottie_layers(draft, extent.width, extent.height, pass.time, pass.clips);
     // Shapes are vector scenes too, drawn and placed the same way.
     lotties.extend(shape_layers(
@@ -860,7 +892,7 @@ fn with_layers<D: Device, T>(
         extent.width,
         extent.height,
         pass.time,
-        pass.clips.texts(),
+        pass.clips.texts(draft, pass.time),
     );
     // Colour clips in 3D are cards, placed as titles are.
     texts.extend(crate::sources::solid_cards(
@@ -869,8 +901,21 @@ fn with_layers<D: Device, T>(
         extent.height,
         pass.time,
     ));
+    let models = if gpu {
+        crate::model3d::model_layers(draft, (extent.width, extent.height), time, pass.clips)
+    } else {
+        Vec::new()
+    };
+    let partners: Vec<(usize, usize)> = prepared
+        .cuts()
+        .iter()
+        .map(|cut| {
+            let (track, segment, _) = cut.partner();
+            (track, segment)
+        })
+        .collect();
     let mut layers = ordered(
-        solid_layers(draft, extent.width, extent.height, pass.time),
+        solid_layers(draft, extent.width, extent.height, pass.time, &partners),
         texts,
         video_layers(
             draft,
@@ -884,6 +929,10 @@ fn with_layers<D: Device, T>(
     );
     // Lottie stickers and shapes join in their place among the other clips.
     add_lotties(&mut layers, lotties);
+    add_models(&mut layers, models);
+    // From here on the draft is read for what each clip's own work is
+    // measured over.
+    let draft = cut.of(draft, revision, windows);
     apply_transitions(
         draft,
         snapshot.packages(),
@@ -904,7 +953,10 @@ fn with_layers<D: Device, T>(
                 .is_none_or(|segment| !consumed.contains(&segment.id))
         })
     };
-    finish(draft, pass.device, extent, &layers, &sources)
+    let finished = finish(draft, pass.device, extent, &layers, &sources);
+    drop((layers, sources));
+    *pass.clips.cut() = cut;
+    finished
 }
 
 fn stack_of<'a>(
@@ -930,12 +982,15 @@ enum Paint<'a> {
     Video(Box<Placed<'a>>),
     Lottie(PlacedLottie),
     Nest(NestedPicture),
+    Model(PlacedModel),
     Mixed(Mixed),
 }
 
 /// A clip in a transition: both sides and the moment, mixed on the GPU when
 /// the frame is drawn there and on the CPU when it is composed.
 struct Mixed {
+    /// The covering clip's [`Ordered::depth_row`], where only its paint knew.
+    depth: Option<[f64; 3]>,
     moment: crate::transition::Moment,
     /// What each side had of its clip's own work before the mix.
     done: Done,
@@ -991,7 +1046,11 @@ impl Ordered<'_> {
         let card = match &self.paint {
             Paint::Video(video) => video.card()?,
             Paint::Nest(nested) => nested.card()?,
-            Paint::Solid(_) | Paint::Text(_) | Paint::Lottie(_) | Paint::Mixed(_) => return None,
+            Paint::Solid(_)
+            | Paint::Text(_)
+            | Paint::Lottie(_)
+            | Paint::Model(_)
+            | Paint::Mixed(_) => return None,
         };
         crate::EdgeField::of(look, card, (extent.width, extent.height))
     }
@@ -1004,7 +1063,9 @@ impl Ordered<'_> {
             Paint::Video(video) => video.depth_row(),
             Paint::Lottie(lottie) => lottie.depth_row(),
             Paint::Nest(nested) => nested.depth_row(),
-            Paint::Solid(_) | Paint::Mixed(_) => None,
+            Paint::Model(model) => Some(model.depth_row()),
+            Paint::Mixed(mixed) => mixed.depth,
+            Paint::Solid(_) => None,
         }
     }
 
@@ -1015,6 +1076,7 @@ impl Ordered<'_> {
             Paint::Video(video) => video.as_ref(),
             Paint::Lottie(lottie) => lottie,
             Paint::Nest(nested) => nested,
+            Paint::Model(model) => model,
             Paint::Mixed(mixed) => mixed,
         }
     }
@@ -1060,12 +1122,19 @@ fn apply_transitions(
         };
         // Each side is cut by its own masks before the mix, each at its
         // own time, so a masked clip keeps its shape through the
-        // transition and its mask does not cut the other side. With round
-        // corners or a border on either, each has all its own work by
-        // then, so no colour work or cut-out runs over a border.
+        // transition and its mask does not cut the other side. When
+        // either has colour work or a cut-out of its own, each has all
+        // its own work by then: run over the mix, the covering clip's
+        // look would be painted on the other clip until the cut and the
+        // other clip's left out. The same with round corners or a border
+        // on either, so no colour work or cut-out runs over a border.
         let covering_edge = layers[index].edge(draft, time, extent);
         let partner_edge = prepared.edge(partner_track, partner_segment);
-        let done = if covering_edge.is_some() || partner_edge.is_some() {
+        let done = if covering_edge.is_some()
+            || partner_edge.is_some()
+            || crate::effect::has_own_look(draft, cover_track, cover_segment, time)
+            || crate::effect::has_own_look(draft, partner_track, partner_segment, partner_time)
+        {
             Done::All
         } else {
             Done::Masks
@@ -1094,7 +1163,14 @@ fn apply_transitions(
         let Some(sides) = sides_of(outgoing, incoming, extent) else {
             continue;
         };
+        // A 3D model is as far away as its posed middle, which only its
+        // paint knows: without it its focus would jump as the mix starts.
+        let depth = match &layers[index].paint {
+            Paint::Model(model) => Some(model.depth_row()),
+            _ => None,
+        };
         layers[index].paint = Paint::Mixed(Mixed {
+            depth,
             moment,
             done,
             sides,
@@ -1192,7 +1268,9 @@ fn partner_side(
         .find(|layer| layer.key.1 == track && layer.key.2 == segment)?;
     match &layer.paint {
         Paint::Solid(_) | Paint::Lottie(_) => side_of(layer, time, gpu),
-        Paint::Text(_) | Paint::Video(_) | Paint::Nest(_) | Paint::Mixed(_) => None,
+        Paint::Text(_) | Paint::Video(_) | Paint::Nest(_) | Paint::Model(_) | Paint::Mixed(_) => {
+            None
+        }
     }
 }
 
@@ -1246,6 +1324,19 @@ fn add_lotties(layers: &mut Vec<Ordered<'_>>, lotties: Vec<LottieLayer>) {
         layers.push(Ordered {
             key: (lottie.paint_layer, lottie.track_index, lottie.segment_index),
             paint: Paint::Lottie(lottie.placed),
+        });
+    }
+    layers.sort_by_key(|layer| crate::effect::drawn_at(layer.key));
+}
+
+fn add_models(layers: &mut Vec<Ordered<'_>>, models: Vec<crate::model3d::ModelLayer>) {
+    if models.is_empty() {
+        return;
+    }
+    for model in models {
+        layers.push(Ordered {
+            key: (model.paint_layer, model.track_index, model.segment_index),
+            paint: Paint::Model(model.placed),
         });
     }
     layers.sort_by_key(|layer| crate::effect::drawn_at(layer.key));
@@ -2493,6 +2584,65 @@ mod tests {
         assert_eq!(back, before);
     }
 
+    /// A compound clip keeps its place when its inside is emptied, or cut
+    /// to end before the clip's cut starts: it draws nothing there, and
+    /// the frame is still made.
+    #[test]
+    fn a_compound_its_inside_does_not_reach_draws_nothing() {
+        let mut draft = color_clip("0xFFFF0000", false);
+        draft.tracks[0].segments.push(Segment::new(
+            "second",
+            "color",
+            TimeRange::new(1_000_000, 1_000_000),
+        ));
+        let mut session = cutlass_session::Session::open(draft);
+        session
+            .apply(
+                0,
+                &[
+                    cutlass_session::Request::CreateCompound {
+                        segment_ids: vec!["segment".into(), "second".into()],
+                        segment_id: "nest".into(),
+                        material_id: "inside".into(),
+                    },
+                    cutlass_session::Request::Trim {
+                        segment_id: "nest".into(),
+                        edge: cutlass_session::TrimEdge::Start,
+                        time: Micros(1_500_000),
+                    },
+                ],
+            )
+            .unwrap();
+        let shown = session.draft().tracks[0].segments[0].target.start.0 + 100_000;
+        let mut bare = session.draft().clone();
+        bare.tracks[0].segments.clear();
+        let nothing = pixels(&bare, shown);
+        assert_ne!(pixels(session.draft(), shown), nothing);
+        let Some(cutlass_model::MaterialRef::Draft(material)) =
+            session.draft().materials.get("inside")
+        else {
+            panic!("no compound material");
+        };
+        let mut shorter = material.draft.as_deref().unwrap().clone();
+        shorter.tracks[0].segments.truncate(1);
+        let mut empty = shorter.clone();
+        empty.tracks[0].segments.clear();
+        for inside in [shorter, empty] {
+            session
+                .apply(
+                    session.revision(),
+                    &[cutlass_session::Request::SetInside {
+                        material_id: "inside".into(),
+                        inside: Box::new(inside),
+                    }],
+                )
+                .unwrap();
+            let nest = &session.draft().tracks[0].segments[0];
+            assert_eq!(nest.source_range, Some(TimeRange::new(1_500_000, 500_000)));
+            assert_eq!(pixels(session.draft(), shown), nothing);
+        }
+    }
+
     #[test]
     fn a_freeze_the_session_takes_always_draws_its_frame() {
         let media = stills();
@@ -3026,6 +3176,94 @@ mod tests {
         assert_eq!(rows(&middle, 16, 1, 16), picture);
     }
 
+    /// The bars after `set_letterbox` on a clip whose color keys a drawn
+    /// background hid: the color asked for, or the project's when cleared,
+    /// not the keys.
+    #[test]
+    fn a_letterbox_color_set_over_a_drawn_background_draws_without_its_hidden_keys() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../engine/fixtures/pattern.png");
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 16;
+        draft.canvas_config.height = 18;
+        draft.canvas_config.background = Some("#102030".to_owned());
+        let mut video = MaterialVideo::new("still");
+        video.path = path.display().to_string();
+        draft.materials.videos.push(video);
+        let mut segment = Segment::new("still", "still", TimeRange::new(0, 1_000_000));
+        segment.source_range = Some(TimeRange::new(0, 1_000_000));
+        draft.tracks[0].segments.push(segment);
+        let [r, g, b] = cutlass_model::CANVAS_COLOR_KEYS;
+        let letterbox = |color: &str| cutlass_session::Request::SetLetterbox {
+            segment_id: "still".into(),
+            color: color.to_owned(),
+            canvas_id: "bars".into(),
+        };
+        let key = |offset: i64, rgb: [f64; 3]| cutlass_session::Request::KeyValues {
+            segment_id: "still".into(),
+            offset: Micros(offset),
+            values: [r, g, b]
+                .iter()
+                .map(|&name| name.to_owned())
+                .zip(rgb)
+                .collect(),
+        };
+        let drawn = cutlass_session::Request::SetLetterboxPattern {
+            segment_id: "still".into(),
+            pattern: Some(cutlass_model::CanvasPattern {
+                colors: vec!["#123456".to_owned()],
+                ..cutlass_model::CanvasPattern::default()
+            }),
+            canvas_id: "bars".into(),
+        };
+        let top = |draft: &Draft, time: i64| {
+            let mut device = SoftwareDevice::new();
+            let media = stills();
+            let mut clips = OpenClips::new();
+            let rgba = frame(
+                &Snapshot::new(draft),
+                Micros(time),
+                &mut device,
+                &media,
+                &mut clips,
+                0,
+            )
+            .expect("frame")
+            .rgba;
+            row(&rgba, 16, 0).to_vec()
+        };
+        let project = top(&draft, 500_000);
+        assert_eq!(project, [0x10, 0x20, 0x30, 255].repeat(16));
+
+        let mut session = cutlass_session::Session::open(draft);
+        session
+            .apply(
+                0,
+                &[
+                    letterbox("#FF0000"),
+                    key(0, [1.0, 0.0, 0.0]),
+                    key(1_000_000, [0.0, 0.0, 1.0]),
+                ],
+            )
+            .expect("keyed");
+        assert_eq!(top(session.draft(), 500_000), [128, 0, 128, 255].repeat(16));
+        session.apply(1, &[drawn]).expect("drawn");
+        let hidden = session.draft().clone();
+        assert_eq!(top(&hidden, 500_000), [0x12, 0x34, 0x56, 255].repeat(16));
+
+        session.apply(2, &[letterbox("#00FF00")]).expect("color");
+        for time in [0, 500_000, 999_000] {
+            assert_eq!(top(session.draft(), time), [0, 255, 0, 255].repeat(16));
+        }
+        session.undo().expect("undo");
+        assert_eq!(session.draft(), &hidden);
+        session
+            .apply(session.revision(), &[letterbox("")])
+            .expect("cleared");
+        for time in [0, 500_000, 999_000] {
+            assert_eq!(top(session.draft(), time), project);
+        }
+    }
+
     #[test]
     fn a_compound_over_an_image_canvas_stays_layers_for_the_gpu() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../engine/fixtures/pattern.png");
@@ -3091,6 +3329,65 @@ mod tests {
             .expect("frame")
             .rgba;
         assert_eq!(row(&cpu, 16, 0), row(covered.rgba(), 16, 0));
+    }
+
+    /// A template carries its background picture in its own folder and
+    /// names it from there, as it names its videos.
+    #[test]
+    fn a_background_picture_named_from_the_project_folder_is_drawn() {
+        let fixture =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../engine/fixtures/pattern.png");
+        let picture = still_frame(&fixture, 16, 16, Crop::default(), "free");
+        let covered =
+            crate::canvas::cover(&CpuBytes::new(16, 16, picture).expect("picture"), 16, 18)
+                .expect("cover");
+        let root = std::env::temp_dir().join(format!("cutlass-eval-wall-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project = root.join("project");
+        std::fs::create_dir_all(project.join("Resources")).expect("folder");
+        std::fs::copy(&fixture, project.join("Resources/wall.png")).expect("copy");
+        std::fs::copy(&fixture, root.join("outside.png")).expect("copy");
+        let draw = |image: &str, folder: Option<&Path>| {
+            let mut draft = Draft::empty("draft");
+            draft.canvas_config.width = 16;
+            draft.canvas_config.height = 18;
+            let mut video = MaterialVideo::new("still");
+            video.path = fixture.display().to_string();
+            draft.materials.videos.push(video);
+            let mut segment = Segment::new("still", "still", TimeRange::new(0, 1_000_000));
+            segment.source_range = Some(TimeRange::new(0, 1_000_000));
+            let canvas = canvas("canvas_image", "#00FF00", 0.0, image);
+            segment.extra_material_refs.push(canvas.id.clone());
+            draft.materials.canvases.push(canvas);
+            draft.tracks[0].segments.push(segment);
+            let mut device = SoftwareDevice::new();
+            let mut clips = OpenClips::new();
+            frame_in(
+                &Snapshot::new(&draft),
+                Micros(0),
+                &mut device,
+                &stills(),
+                &mut clips,
+                0,
+                folder,
+            )
+            .expect("frame")
+            .rgba
+        };
+        let wall = row(covered.rgba(), 16, 0).to_vec();
+        let color = [0, 255, 0, 255].repeat(16);
+        let carried = draw("Resources/wall.png", Some(&project));
+        assert_eq!(row(&carried, 16, 0), wall, "the carried picture is drawn");
+        // An absolute path is opened as it always was.
+        let absolute = project.join("Resources/wall.png");
+        let elsewhere = draw(absolute.to_str().expect("path"), Some(&project));
+        assert_eq!(row(&elsewhere, 16, 0), wall);
+        // A name that leaves the folder, or is not in it, draws the color.
+        let outside = draw("../outside.png", Some(&project));
+        assert_eq!(row(&outside, 16, 0), color, "a path out of the project");
+        let gone = draw("Resources/gone.png", Some(&project));
+        assert_eq!(row(&gone, 16, 0), color);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn canvas(kind: &str, color: &str, blur: f64, image: &str) -> MaterialCanvas {

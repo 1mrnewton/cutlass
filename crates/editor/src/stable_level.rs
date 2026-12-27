@@ -14,7 +14,7 @@ pub fn stable_level(draft: &Draft, segment_id: &SegmentId) -> Option<i64> {
     let MaterialRef::Video(video) = draft.materials.get(segment.material_id.as_str())? else {
         return None;
     };
-    if video.kind == "photo" {
+    if !video.has_frames() {
         return None;
     }
     Some(

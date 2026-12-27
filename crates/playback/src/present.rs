@@ -159,6 +159,12 @@ impl FrameCache {
         self.clips.clear();
     }
 
+    /// How many clips are open now, those inside compounds too.
+    #[must_use]
+    pub fn open_clips(&self) -> usize {
+        self.clips.open_count()
+    }
+
     /// Drops every stored picture and the faces read for retouched clips,
     /// keeping the open files: a face search landed, which changes no
     /// revision.
@@ -202,10 +208,49 @@ impl FrameCache {
         self.clips.set_patient(patient);
     }
 
+    /// Draw without 3D models, and count that as an earlier picture, until
+    /// this is called with `false`. See [`OpenClips::hold_models`].
+    pub fn hold_models(&mut self, held: bool) {
+        self.clips.hold_models(held);
+    }
+
+    /// Draw without each 3D model that `gate` says the GPU has not got yet.
+    /// See [`OpenClips::set_model_gate`].
+    pub fn set_model_gate(&mut self, gate: Option<cutlass_eval::ModelGate>) {
+        self.clips.set_model_gate(gate);
+    }
+
+    /// How many pictures each clip decodes ahead. See
+    /// [`OpenClips::set_read_ahead`].
+    pub fn set_read_ahead(&mut self, pictures: usize) {
+        self.clips.set_read_ahead(pictures);
+    }
+
     /// Whether the last frame showed an earlier picture than asked for. The
     /// caller draws again until this is false.
     pub fn take_stale(&mut self) -> bool {
         self.clips.take_stale()
+    }
+
+    /// While on, a multi-camera clip's camera that has just come on and has
+    /// no decoded picture is left out of the frame, instead of the frame
+    /// waiting for it. The caller has a picture on screen, asks
+    /// [`Self::take_missing`] after each frame, and keeps that picture when
+    /// it says yes.
+    pub fn set_holding(&mut self, holding: bool) {
+        self.clips.set_holding(holding);
+    }
+
+    /// Whether the last frame left out a camera that is not decoded yet.
+    /// The caller does not show that frame, and draws again.
+    pub fn take_missing(&mut self) -> bool {
+        self.clips.take_missing()
+    }
+
+    /// Close the clips asked for longest ago past `keep`: see
+    /// [`OpenClips::close_all_but`].
+    pub fn close_all_but(&mut self, keep: usize) {
+        self.clips.close_all_but(keep);
     }
 
     /// Open clips that start within `horizon` after `time` and start

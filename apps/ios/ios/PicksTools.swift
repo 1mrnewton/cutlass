@@ -120,21 +120,22 @@ extension EditorModel {
         ai = AIWork(tool: "Download", clip: "", stage: "Downloading", fraction: 0)
         let listener = picksListener()
         aiListener = listener
-        UIApplication.shared.isIdleTimerDisabled = true
+        LongDownload.begin(self.job("models"), "Downloading the model") { listener.stop() }
         let root = Places.root
         Task.detached(priority: .userInitiated) {
             let result = Result {
-                try downloadPickModels(root: root, feature: ask.feature, progress: listener)
+                try LongDownload.fetch { try downloadPickModels(root: root, feature: ask.feature, progress: listener) }
             }
+            await LongDownload.end(self.job("models"), done: result.isSuccess)
+            await LongDownload.onScreen()
             await MainActor.run {
-                UIApplication.shared.isIdleTimerDisabled = StayAwake.always
                 self.ai = nil
                 self.aiListener = nil
                 switch result {
-                case .success: ask.then()
+                case .success: self.onceFree(ask.then)
                 case let .failure(error):
                     if listener.stopped {
-                        self.say("Download stopped. It goes on from here next time.")
+                        self.say(LongDownload.stopped)
                     } else {
                         self.show(error)
                     }
@@ -147,12 +148,62 @@ extension EditorModel {
         picks.ask = nil
     }
 
+    /// The banner's name for [`sweepMattes`].
+    static let cutTool = "AI edits"
+
+    /// After new media goes in a template's places, make the mattes its
+    /// Remove BG clips lack and fill its AI remove photos, in the
+    /// background with the banner's share and Stop: a clip inside a
+    /// template has no panel to make one from, and without it the place
+    /// shows its background, or what was to go. Nothing is downloaded for
+    /// it: without the model it waits for the export, which asks.
+    func sweepMattes() {
+        guard let editor, ai == nil, aiAsk == nil, !exporting else { return }
+        Task.detached(priority: .utility) {
+            guard let due = try? editor.mattesDue(forExport: false),
+                  due.count > 0, due.needs.isEmpty
+            else { return }
+            await MainActor.run {
+                guard self.ai == nil, self.aiAsk == nil, !self.exporting else { return }
+                self.ai = AIWork(
+                    tool: Self.cutTool, clip: "", stage: "Finishing AI edits", fraction: 0)
+                let listener = self.picksListener()
+                self.aiListener = listener
+                StayAwake.keep(self.job("mattes"), true)
+                Front.shared.watch()
+                Task.detached(priority: .utility) {
+                    // A matte drawn while the app is away would be kept
+                    // wrong for good: the sweep waits in front instead.
+                    let swept = Result {
+                        try listener.drawing {
+                            try editor.sweepMattes(forExport: false, progress: listener)
+                        }
+                    }
+                    await MainActor.run {
+                        StayAwake.keep(self.job("mattes"), false)
+                        self.ai = nil
+                        self.aiListener = nil
+                        switch swept {
+                        case .success: self.reload()
+                        // The one in hand was not kept: make it again.
+                        case .failure(is Front.Left): self.sweepMattes()
+                        case let .failure(error): if !listener.stopped { self.show(error) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private func picksListener() -> AIListener {
         AIListener { [weak self] stage, fraction in
             Task { @MainActor in
                 guard let self, var now = self.ai else { return }
                 if let stage { now.stage = stage; now.fraction = nil }
-                if let fraction { now.fraction = fraction }
+                if let fraction {
+                    now.fraction = fraction
+                    LongDownload.progress(self.job("models"), fraction)
+                }
                 self.ai = now
             }
         }
@@ -168,8 +219,10 @@ extension EditorModel {
         work: @escaping @Sendable (Editor, AIListener) throws -> Void
     ) {
         withPickModels(feature) { [weak self] in
+            Front.shared.watch()
             self?.runAI(tool, clip: clip, needs: []) { editor, listener in
-                try work(editor, listener)
+                // What it draws is kept: not while the app is away.
+                try listener.drawing { try work(editor, listener) }
                 return 0
             } done: { _ in
                 done()
@@ -440,10 +493,10 @@ struct PicksModelAlert: ViewModifier {
             get: { model.picks.ask != nil },
             set: { if !$0 { model.declinePickModels() } }
         )) {
-            Button("Download") { model.acceptPickModels() }
+            Button(Connection.now.download) { model.acceptPickModels() }
             Button("Not now", role: .cancel) { model.declinePickModels() }
         } message: {
-            Text(model.picks.ask?.question ?? "")
+            Text(Connection.now.asking(model.picks.ask?.question ?? ""))
         }
     }
 }

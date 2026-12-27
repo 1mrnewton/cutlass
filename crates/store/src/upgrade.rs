@@ -8,18 +8,12 @@
 //! This build's protocol is 189.0.0. A later save at 192.0.0 is newer.
 //! Nested drafts are upgraded here, not inside a task. No task uses the network.
 
-use std::fmt;
-
-use cutlass_model::Draft;
+use cutlass_model::{Draft, Protocol, ProtocolError};
 
 use crate::StoreError;
 
 /// The protocol this build reads and writes.
-pub const BUILD: Protocol = Protocol {
-    major: 189,
-    minor: 0,
-    patch: 0,
-};
+pub const BUILD: Protocol = Protocol::BUILD;
 
 /// One schema change. Versions with no change are absent from the list.
 struct Task {
@@ -29,50 +23,6 @@ struct Task {
 
 /// No Cutlass schema change has been added. An older file opens as stored.
 const TASKS: &[Task] = &[];
-
-/// `major.minor.patch`, compared as those three numbers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Protocol {
-    major: u32,
-    minor: u32,
-    patch: u32,
-}
-
-impl Protocol {
-    fn parse(text: &str) -> Result<Self, ProtocolError> {
-        if text.is_empty() {
-            return Err(ProtocolError::Empty);
-        }
-        let parts: Vec<&str> = text.split('.').collect();
-        let [major, minor, patch] = parts.as_slice() else {
-            return Err(ProtocolError::Invalid);
-        };
-        Ok(Self {
-            major: numeric(major)?,
-            minor: numeric(minor)?,
-            patch: numeric(patch)?,
-        })
-    }
-}
-
-impl fmt::Display for Protocol {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}.{}.{}", self.major, self.minor, self.patch)
-    }
-}
-
-#[derive(Debug)]
-enum ProtocolError {
-    Empty,
-    Invalid,
-}
-
-fn numeric(part: &str) -> Result<u32, ProtocolError> {
-    if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(ProtocolError::Invalid);
-    }
-    part.parse().map_err(|_| ProtocolError::Invalid)
-}
 
 /// Tasks whose version is above `current` and at most this build, oldest first.
 fn pending(current: Protocol, tasks: &[Task]) -> Vec<&Task> {
@@ -93,7 +43,7 @@ pub fn upgrade(draft: &Draft) -> Result<Draft, StoreError> {
 }
 
 fn upgrade_in_place(draft: &mut Draft) -> Result<(), StoreError> {
-    let protocol = Protocol::parse(&draft.new_version).map_err(|error| error.on(draft))?;
+    let protocol = Protocol::parse(&draft.new_version).map_err(|error| refused(error, draft))?;
     if protocol > BUILD {
         return Err(StoreError::NewerProtocol {
             draft_id: draft.id.to_string(),
@@ -105,22 +55,27 @@ fn upgrade_in_place(draft: &mut Draft) -> Result<(), StoreError> {
     }
     for material in &mut draft.materials.drafts {
         if let Some(child) = material.draft.as_mut() {
+            // A draft stored inside this one with no protocol of its own
+            // was put there by the build that wrote this one, in the
+            // shape that build writes: it is read at this one's protocol.
+            // Refusing it would shut the whole project for good.
+            if child.new_version.is_empty() {
+                child.new_version.clone_from(&draft.new_version);
+            }
             upgrade_in_place(child)?;
         }
     }
     Ok(())
 }
 
-impl ProtocolError {
-    fn on(self, draft: &Draft) -> StoreError {
-        let draft_id = draft.id.to_string();
-        match self {
-            Self::Empty => StoreError::EmptyProtocol { draft_id },
-            Self::Invalid => StoreError::InvalidProtocol {
-                draft_id,
-                found: draft.new_version.clone(),
-            },
-        }
+fn refused(error: ProtocolError, draft: &Draft) -> StoreError {
+    let draft_id = draft.id.to_string();
+    match error {
+        ProtocolError::Empty => StoreError::EmptyProtocol { draft_id },
+        ProtocolError::Invalid => StoreError::InvalidProtocol {
+            draft_id,
+            found: draft.new_version.clone(),
+        },
     }
 }
 
@@ -224,6 +179,46 @@ mod tests {
         let nested = opened.materials.drafts[0].draft.as_ref().unwrap();
         assert_eq!(nested.new_version, "116.0.1");
         assert_eq!(opened.new_version, "189.0.0");
+    }
+
+    /// A compound clip's inside saved with no protocol, as an assistant's
+    /// set_inside once left it, used to refuse the whole project at every
+    /// open. It reads at its parent's; one that names a protocol this
+    /// build cannot read is still refused, and so is a project with none.
+    #[test]
+    fn a_child_draft_with_no_protocol_opens_at_its_parents() {
+        let mut grandchild = Draft::empty("grandchild");
+        grandchild.new_version.clear();
+        let mut child = Draft::empty("child");
+        child.new_version.clear();
+        child.materials.drafts.push(MaterialDraft {
+            draft: Some(Box::new(grandchild)),
+            ..MaterialDraft::default()
+        });
+        let mut parent = Draft::empty("parent");
+        parent.new_version = "116.0.1".to_owned();
+        parent.materials.drafts.push(MaterialDraft {
+            draft: Some(Box::new(child)),
+            ..MaterialDraft::default()
+        });
+        let opened = upgrade(&parent).unwrap();
+        let nested = opened.materials.drafts[0].draft.as_ref().unwrap();
+        assert_eq!(nested.new_version, "116.0.1");
+        let deepest = nested.materials.drafts[0].draft.as_ref().unwrap();
+        assert_eq!(deepest.new_version, "116.0.1");
+        assert_eq!(opened.new_version, "116.0.1");
+
+        let child = parent.materials.drafts[0].draft.as_mut().unwrap();
+        child.new_version = "abc".to_owned();
+        assert!(matches!(
+            upgrade(&parent),
+            Err(StoreError::InvalidProtocol { ref draft_id, .. }) if draft_id == "child"
+        ));
+        parent.new_version.clear();
+        assert!(matches!(
+            upgrade(&parent),
+            Err(StoreError::EmptyProtocol { ref draft_id }) if draft_id == "parent"
+        ));
     }
 
     #[test]

@@ -189,15 +189,17 @@ pub(crate) fn log_mel(samples: &[f32]) -> Mel {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::*;
 
     /// The filters whisper.cpp keeps in its model file, which its converter
     /// copied from OpenAI's `mel_filters.npz`.
     #[test]
     fn the_filters_are_openais() {
-        let path = Path::new(env!("HOME")).join("models/whisper/ggml-large-v3-turbo.bin");
+        // The home folder as this run finds it: Windows sets no `HOME` for
+        // the build to read.
+        let path = std::env::home_dir()
+            .unwrap_or_default()
+            .join("models/whisper/ggml-large-v3-turbo.bin");
         let Ok(bytes) = std::fs::read(&path) else {
             crate::weights_missing("the whisper.cpp model");
             return;

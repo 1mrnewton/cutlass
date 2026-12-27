@@ -15,6 +15,9 @@ use crate::id3::{ape_tag_bytes, id3v2_tag_bytes, is_id3v1, is_id3v2};
 use crate::limits::{MAX_FRAME_BYTES, MAX_LEADING_ID3, MAX_RESYNC_BYTES, SEEK_WINDOW_BYTES};
 use crate::tag::{Vbri, Xing, is_tag_frame, read_vbri, read_xing, xing_offset};
 
+/// Bytes a resync hunts through before it reads the whole window.
+const FIRST_HUNTS: [usize; 3] = [512, 4 * 1024, 24 * 1024];
+
 /// How a positive seek chooses a byte offset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IndexKind {
@@ -396,13 +399,19 @@ impl<R: Read + Seek> Mp3Demux<R> {
 
     fn read_at(&mut self, pos: u64, buf: &mut [u8]) -> Result<(), ContainerError> {
         if self.reader_at != pos {
-            self.reader.seek(SeekFrom::Start(pos))?;
-            self.reader_at = pos;
+            // A short move stays in the buffer. An absolute seek empties it.
+            match (i64::try_from(self.reader_at), i64::try_from(pos)) {
+                (Ok(from), Ok(to)) => self.reader.seek_relative(to - from)?,
+                _ => {
+                    self.reader.seek(SeekFrom::Start(pos))?;
+                }
+            }
         }
+        // Unknown until the read succeeds.
+        self.reader_at = u64::MAX;
         self.reader.read_exact(buf)?;
         let amount = u64::try_from(buf.len()).unwrap_or(0);
-        self.reader_at = self
-            .reader_at
+        self.reader_at = pos
             .checked_add(amount)
             .ok_or(ContainerError::Limit { what: "read" })?;
         self.consumed_bytes = self.consumed_bytes.saturating_add(amount);
@@ -427,16 +436,64 @@ impl<R: Read + Seek> Mp3Demux<R> {
             if u64::from(size) > remaining {
                 return Err(ContainerError::Truncated { what: "frame" });
             }
-            return Ok(Some(self.take(header, size)?));
+            let mut data = vec![0u8; size as usize];
+            let (head, rest) = data
+                .split_at_mut_checked(hdr.len())
+                .ok_or(ContainerError::Malformed { what: "frame" })?;
+            head.copy_from_slice(&hdr);
+            self.read_at(self.pos + 4, rest)?;
+            self.pos += u64::from(size);
+            return Ok(Some((header, data)));
         }
         self.resync()
     }
 
-    fn take(&mut self, header: Header, size: u32) -> Result<(Header, Vec<u8>), ContainerError> {
-        let mut data = vec![0u8; size as usize];
-        self.read_at(self.pos, &mut data)?;
-        self.pos += u64::from(size);
-        Ok((header, data))
+    /// The first frame in the `len` bytes at `start`. `window` holds them,
+    /// read a part at a time, so a frame just past a little junk does not
+    /// cost all of them.
+    fn hunt(
+        &mut self,
+        start: u64,
+        window: &mut Vec<u8>,
+        len: usize,
+    ) -> Result<Option<Hit>, ContainerError> {
+        let end = start.saturating_add(u64::try_from(len).unwrap_or(u64::MAX));
+        let file_ended = end == self.audio_end;
+        for near in FIRST_HUNTS {
+            // Every frame that starts within `near` ends within `part`, with
+            // the header after it, so the whole window would say the same.
+            let part = near + usize::try_from(MAX_FRAME_BYTES).unwrap_or(0) + 4;
+            if part >= len {
+                break;
+            }
+            self.fill(start, window, part)?;
+            // At the end of the file, a free format frame with no next one is
+            // an error only the whole window can tell.
+            if file_ended && starts_free(window) {
+                break;
+            }
+            if let Some(hit) = find_first(window, near, false)? {
+                return Ok(Some(hit));
+            }
+        }
+        self.fill(start, window, len)?;
+        let hunt = if file_ended {
+            len
+        } else {
+            usize::try_from(MAX_RESYNC_BYTES).unwrap_or(len).min(len)
+        };
+        find_first(window, hunt, file_ended)
+    }
+
+    /// Reads on until `window`, which starts at `start`, holds `len` bytes.
+    fn fill(&mut self, start: u64, window: &mut Vec<u8>, len: usize) -> Result<(), ContainerError> {
+        let held = window.len();
+        window.resize(len.max(held), 0);
+        let from = start.saturating_add(u64::try_from(held).unwrap_or(0));
+        match window.get_mut(held..) {
+            Some(rest) if !rest.is_empty() => self.read_at(from, rest),
+            _ => Ok(()),
+        }
     }
 
     fn resync(&mut self) -> Result<Option<(Header, Vec<u8>)>, ContainerError> {
@@ -450,24 +507,22 @@ impl<R: Read + Seek> Mp3Demux<R> {
             self.pos = self.audio_end;
             return Ok(None);
         }
-        let mut window = vec![0u8; len];
-        self.read_at(start, &mut window)?;
+        let mut window = Vec::new();
         let file_ended = end == self.audio_end;
-        let hunt = if file_ended {
-            window.len()
-        } else {
-            usize::try_from(MAX_RESYNC_BYTES)
-                .unwrap_or(window.len())
-                .min(window.len())
-        };
-        match find_first(&window, hunt, file_ended) {
+        match self.hunt(start, &mut window, len) {
             Ok(Some(hit)) => {
                 if !self.matches(&hit.header) {
                     return Err(ContainerError::Malformed { what: "sync" });
                 }
-                let at = start + u64::try_from(hit.offset).unwrap_or(0);
-                self.pos = at;
-                self.take(hit.header, hit.size).map(Some)
+                let data = usize::try_from(hit.size)
+                    .ok()
+                    .and_then(|size| hit.offset.checked_add(size))
+                    .and_then(|stop| window.get(hit.offset..stop))
+                    .ok_or(ContainerError::Truncated { what: "frame" })?
+                    .to_vec();
+                let past = u64::try_from(hit.offset).unwrap_or(0) + u64::from(hit.size);
+                self.pos = start.saturating_add(past);
+                Ok(Some((hit.header, data)))
             }
             Ok(None) => {
                 if file_ended {
@@ -887,6 +942,13 @@ fn skip_ape<R: Read + Seek>(reader: &mut R, audio_end: u64) -> Result<u64, Conta
     Ok(audio_end - span)
 }
 
+/// Whether `buf` starts with a free format Layer III header.
+fn starts_free(buf: &[u8]) -> bool {
+    buf.first_chunk()
+        .and_then(|raw| parse_header(u32::from_be_bytes(*raw)))
+        .is_some_and(|header| header.layer == 3 && header.frame_bytes.is_none())
+}
+
 fn find_first(
     buf: &[u8],
     hunt_end: usize,
@@ -1013,6 +1075,57 @@ mod tests {
             out.push(packet);
         }
         Ok(out)
+    }
+
+    /// Counts the bytes taken from the file.
+    struct Counted {
+        inner: Cursor<Vec<u8>>,
+        read: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    impl Read for Counted {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let got = self.inner.read(buf)?;
+            self.read.set(self.read.get() + got);
+            Ok(got)
+        }
+    }
+
+    impl Seek for Counted {
+        fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+            self.inner.seek(to)
+        }
+    }
+
+    #[test]
+    fn a_file_is_read_about_once_with_or_without_junk_between_frames() {
+        for junk in [0usize, 3, 700, 9_000] {
+            let count = if junk > 1_000 { 100 } else { 2_000 };
+            let mut file = Vec::new();
+            for n in 0..count {
+                let frame = synthetic_frame(MpegVersion::Mpeg1, 32, 48_000, 1, n % 200);
+                file.extend(&frame);
+                // In pairs: a frame past junk is known by the one after it.
+                if n % 2 == 1 {
+                    file.resize(file.len() + junk, 0);
+                }
+            }
+            let read = std::rc::Rc::new(std::cell::Cell::new(0));
+            let len = file.len();
+            let mut demux = Mp3Demux::open(Counted {
+                inner: Cursor::new(file),
+                read: read.clone(),
+            })
+            .expect("open");
+            let opened = read.get();
+            for n in 0..count {
+                let packet = demux.next_packet().expect("read").expect("frame");
+                assert_eq!(frame_index(&packet.data), n % 200);
+            }
+            assert!(demux.next_packet().expect("end").is_none());
+            let taken = read.get() - opened;
+            assert!(taken < 8 * len, "{junk}: {taken} of {len}");
+        }
     }
 
     #[test]

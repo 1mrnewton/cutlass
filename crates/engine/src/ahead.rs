@@ -13,7 +13,8 @@
 //! keyframe. So while the asked time moves back the worker keeps every
 //! picture it decodes behind it, up to its share of [`BEHIND_BYTES`], and
 //! once it has answered it fills in the pictures before those, a keyframe
-//! run at a time, so stepping back finds them already decoded.
+//! run at a time, so stepping back finds them already decoded. Once no
+//! other time has been asked for [`REST`], all but [`BEHIND`] of them go.
 //!
 //! A time that failed to decode is that read's error. A caller that does
 //! not wait gets it until [`RETRY_AFTER`] has passed, then the time is
@@ -34,8 +35,16 @@ use crate::reader::{HeldFrame, Media, Steer};
 pub const BEHIND: usize = 2;
 /// The memory kept in pictures before the asked time while it moves back,
 /// shared equally by every clip moving back at once, so a stack of reversed
-/// clips holds no more than one does.
+/// clips holds no more than one does. A device with little memory keeps
+/// less: see [`size_behind_for`].
 pub const BEHIND_BYTES: usize = 384 << 20;
+/// The least [`size_behind_for`] sets: twenty 1080p pictures.
+const BEHIND_LEAST: usize = 64 << 20;
+/// What clips opened from now on keep in place of [`BEHIND_BYTES`].
+static BEHIND_BUDGET: AtomicUsize = AtomicUsize::new(BEHIND_BYTES);
+/// How long the asked time stands still before the pictures kept for moving
+/// back are let go. A step back after that decodes from the keyframe again.
+const REST: Duration = Duration::from_secs(2);
 /// How long a caller that does not wait is given a failed time's error
 /// before the time is decoded again.
 const RETRY_AFTER: Duration = Duration::from_millis(500);
@@ -48,6 +57,22 @@ const CHECK: Duration = Duration::from_millis(100);
 /// How often a decode that follows a drag stores a picture on its way, so a
 /// caller that does not wait sees it move.
 const PUBLISH: Duration = Duration::from_millis(50);
+
+/// Keep pictures for moving back in a twentieth of this device's `memory`
+/// (in bytes), never more than [`BEHIND_BYTES`]. A clip already open keeps
+/// the size it started with.
+///
+/// A phone sets this once: the whole of [`BEHIND_BYTES`] is a large part of
+/// what Android lets an app hold on a phone of 3 or 4 GB.
+pub fn size_behind_for(memory: u64) {
+    BEHIND_BUDGET.store(behind_for(memory), Ordering::Relaxed);
+}
+
+fn behind_for(memory: u64) -> usize {
+    usize::try_from(memory / 20)
+        .unwrap_or(BEHIND_BYTES)
+        .clamp(BEHIND_LEAST, BEHIND_BYTES)
+}
 
 /// One clip's decode thread and the pictures it has ready.
 pub(crate) struct ReadAhead {
@@ -71,6 +96,12 @@ struct State {
     answer: Option<(Micros, Micros)>,
     /// Why the last asked time has no picture, and when it failed.
     failed: Option<(Micros, EngineError, Instant)>,
+    /// The time the worker last answered with no picture that covers it, and
+    /// what it said: an error, or the nearest picture there is. A caller
+    /// that asks for a later time on every call never asks for that one
+    /// again, so this is how it learns that waiting is no use. It stands
+    /// until a time is answered with its own picture.
+    amiss: Option<(Micros, Result<HeldFrame, EngineError>)>,
     /// Decoding forward reached the last picture.
     ended: bool,
     /// The asked time last moved earlier.
@@ -78,6 +109,11 @@ struct State {
     /// The count of clips moving back that this one is in while `backward`.
     moving_back: &'static AtomicUsize,
     counted: bool,
+    /// What every clip moving back may keep behind, together.
+    behind_bytes: usize,
+    /// Moving back stopped for [`REST`] and the pictures kept for it went.
+    /// The next asked time starts it again.
+    resting: bool,
     /// A fill behind this picture start found nothing earlier: the start of
     /// the stream, or a run that would not decode.
     floor: Option<Micros>,
@@ -98,10 +134,13 @@ impl ReadAhead {
                 frames: VecDeque::new(),
                 answer: None,
                 failed: None,
+                amiss: None,
                 ended: false,
                 backward: false,
                 moving_back: &MOVING_BACK,
                 counted: false,
+                behind_bytes: BEHIND_BUDGET.load(Ordering::Relaxed),
+                resting: false,
                 floor: None,
                 shown: None,
                 following: false,
@@ -173,6 +212,53 @@ impl ReadAhead {
             .cloned()
     }
 
+    /// The decoded picture nearest `source` that the clip has played since
+    /// it came on at `entry`: none from before it did. It is the one held
+    /// from here on.
+    ///
+    /// `None` is one still to come. When the worker has already tried a time
+    /// since `entry` and has no picture of it, what a caller that waits is
+    /// given there stands: the nearest picture, or the error. A worker that
+    /// has stopped decodes none, which is an error too.
+    pub(crate) fn since(
+        &self,
+        entry: Micros,
+        source: Micros,
+    ) -> Result<Option<HeldFrame>, EngineError> {
+        let mut state = lock(&self.shared.state);
+        let (from, to) = (entry.0.min(source.0), entry.0.max(source.0));
+        let held = state
+            .frames
+            .iter()
+            .filter(|held| held.end.0 > from && held.start.0 <= to)
+            .min_by_key(|held| held.start.0.abs_diff(source.0))
+            .cloned();
+        let held = match (held, &state.amiss) {
+            (None, Some((at, said))) if (from..=to).contains(&at.0) => Some(said.clone()?),
+            (held, _) => held,
+        };
+        if held.is_some() {
+            state.shown.clone_from(&held);
+        } else if self.worker.as_ref().is_none_or(JoinHandle::is_finished) {
+            return Err(EngineError::NotReady);
+        }
+        Ok(held)
+    }
+
+    /// Drop every decoded picture and decode no more until asked again. The
+    /// file and its thread stay.
+    pub(crate) fn rest(&self) {
+        let mut state = lock(&self.shared.state);
+        state.want = None;
+        state.frames.clear();
+        state.answer = None;
+        state.failed = None;
+        state.amiss = None;
+        state.shown = None;
+        state.backward = false;
+        count_backward(&mut state);
+    }
+
     /// Ask for the picture that covers `source` without waiting for it, so
     /// it is decoded by the time [`Self::picture`] asks.
     pub(crate) fn prefetch(&self, source: Micros) {
@@ -233,11 +319,20 @@ impl ReadAhead {
     }
 }
 
+#[cfg(test)]
+impl ReadAhead {
+    /// How many decoded pictures are held now.
+    pub(crate) fn held(&self) -> usize {
+        lock(&self.shared.state).frames.len()
+    }
+}
+
 impl Drop for ReadAhead {
     fn drop(&mut self) {
         let mut state = lock(&self.shared.state);
         state.stop = true;
         state.backward = false;
+        state.resting = false;
         count_backward(&mut state);
         drop(state);
         self.shared.wake.notify_all();
@@ -253,26 +348,40 @@ fn aim(state: &mut State, source: Micros) {
         && want != source
     {
         state.backward = source.0 < want.0;
+        state.resting = false;
     }
     state.want = Some(source);
     count_backward(state);
 }
 
-/// Keep the count of clips moving back in step with `state.backward`.
+/// Keep the count of clips moving back in step with `state`. One at rest
+/// leaves its share to the others.
 fn count_backward(state: &mut State) {
-    if state.backward != state.counted {
-        if state.backward {
+    let moving = state.backward && !state.resting;
+    if moving != state.counted {
+        if moving {
             state.moving_back.fetch_add(1, Ordering::Relaxed);
         } else {
             state.moving_back.fetch_sub(1, Ordering::Relaxed);
         }
-        state.counted = state.backward;
+        state.counted = moving;
     }
 }
 
-/// This clip's share of [`BEHIND_BYTES`] while it moves back.
+/// Let go of the pictures kept for moving back, all but [`BEHIND`] of them:
+/// nothing has moved for [`REST`]. They came to hundreds of megabytes, held
+/// for as long as the playhead stood there.
+fn rest(state: &mut State) {
+    state.resting = true;
+    // A run cut short here is filled again when the asked time moves.
+    state.floor = None;
+    count_backward(state);
+    trim_behind(state, 0);
+}
+
+/// This clip's share of the memory for moving back while it does.
 fn behind_budget(state: &State) -> usize {
-    BEHIND_BYTES / state.moving_back.load(Ordering::Relaxed).max(1)
+    state.behind_bytes / state.moving_back.load(Ordering::Relaxed).max(1)
 }
 
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -317,7 +426,11 @@ fn next_job(state: &State, ahead: usize) -> Option<Job> {
         return Some(Job::Answer(want));
     }
     if state.backward {
-        return behind_job(state, want);
+        return if state.resting {
+            None
+        } else {
+            behind_job(state, want)
+        };
     }
     if state.ended {
         return None;
@@ -334,7 +447,7 @@ fn next_job(state: &State, ahead: usize) -> Option<Job> {
 }
 
 /// Fill in before the run of pictures that ends at `want`, once it holds
-/// less than three quarters of this clip's share of [`BEHIND_BYTES`].
+/// less than three quarters of this clip's [`behind_budget`].
 /// Waiting for the run to run low keeps each step back from decoding a
 /// keyframe run for one picture.
 fn behind_job(state: &State, want: Micros) -> Option<Job> {
@@ -363,6 +476,18 @@ fn run(shared: &Shared, mut media: Media, cover: &TimeRange, ahead: usize) {
             return;
         }
         let Some(job) = next_job(&state, ahead) else {
+            if state.backward && !state.resting {
+                let asked = state.want;
+                let (woken, slept) = shared
+                    .wake
+                    .wait_timeout(state, REST)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state = woken;
+                if slept.timed_out() && !state.stop && state.backward && state.want == asked {
+                    rest(&mut state);
+                }
+                continue;
+            }
             state = shared
                 .wake
                 .wait(state)
@@ -400,6 +525,8 @@ fn run(shared: &Shared, mut media: Media, cover: &TimeRange, ahead: usize) {
             Ok(held) => {
                 if answering {
                     state.answer = Some((time, held.start));
+                    let covers = held.start.0 <= time.0 && time.0 < held.end.0;
+                    state.amiss = (!covers).then(|| (time, Ok(held.clone())));
                     state.ended = false;
                 } else if state
                     .frames
@@ -413,6 +540,7 @@ fn run(shared: &Shared, mut media: Media, cover: &TimeRange, ahead: usize) {
             }
             Err(error) => {
                 if answering {
+                    state.amiss = Some((time, Err(error.clone())));
                     state.failed = Some((time, error, Instant::now()));
                 } else {
                     state.ended = true;
@@ -497,7 +625,7 @@ fn fill(
 
 /// Insert `held` in display order and drop pictures outside the window
 /// around the asked time. Moving back, the pictures nearest it are kept up to
-/// this clip's share of [`BEHIND_BYTES`]; otherwise [`BEHIND`] of them.
+/// this clip's [`behind_budget`]; otherwise [`BEHIND`] of them.
 fn store(state: &mut State, held: HeldFrame, ahead: usize) {
     if !state.frames.iter().any(|stored| stored.start == held.start) {
         let at = state
@@ -510,28 +638,12 @@ fn store(state: &mut State, held: HeldFrame, ahead: usize) {
     let Some(want) = state.want else {
         return;
     };
-    let answer = state
-        .answer
-        .filter(|(at, _)| *at == want)
-        .map(|(_, start)| start);
-    let keep = |held: &HeldFrame| {
-        answer == Some(held.start) || held.end.0 > want.0 || held.start.0 > want.0
-    };
-    let budget = if state.backward {
+    let budget = if state.backward && !state.resting {
         behind_budget(state)
     } else {
         0
     };
-    let (mut behind, mut bytes) = (0, 0);
-    for index in (0..state.frames.len()).rev() {
-        if !keep(&state.frames[index]) {
-            behind += 1;
-            bytes += state.frames[index].frame.byte_size();
-            if behind > BEHIND && bytes > budget {
-                state.frames.remove(index);
-            }
-        }
-    }
+    trim_behind(state, budget);
     let mut past = 0;
     state.frames.retain(|held| {
         if held.start.0 > want.0 {
@@ -543,9 +655,37 @@ fn store(state: &mut State, held: HeldFrame, ahead: usize) {
     });
 }
 
+/// Drop the pictures furthest behind the asked time past `budget` bytes,
+/// keeping [`BEHIND`] of them whatever they hold.
+fn trim_behind(state: &mut State, budget: usize) {
+    let Some(want) = state.want else {
+        return;
+    };
+    let answer = state
+        .answer
+        .filter(|(at, _)| *at == want)
+        .map(|(_, start)| start);
+    let keep = |held: &HeldFrame| {
+        answer == Some(held.start) || held.end.0 > want.0 || held.start.0 > want.0
+    };
+    let (mut behind, mut bytes) = (0, 0);
+    for index in (0..state.frames.len()).rev() {
+        if !keep(&state.frames[index]) {
+            behind += 1;
+            bytes += state.frames[index].frame.byte_size();
+            if behind > BEHIND && bytes > budget {
+                state.frames.remove(index);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{BEHIND, BEHIND_BYTES, Job, State, aim, behind_budget, next_job, store};
+    use super::{
+        BEHIND, BEHIND_BYTES, BEHIND_LEAST, Job, State, aim, behind_budget, behind_for, next_job,
+        rest, store,
+    };
     use crate::reader::{DecodedFrame, HeldFrame};
     use cutlass_model::Micros;
     use std::collections::VecDeque;
@@ -575,10 +715,13 @@ mod tests {
             frames: VecDeque::new(),
             answer: None,
             failed: None,
+            amiss: None,
             ended: false,
             backward: false,
             moving_back,
             counted: false,
+            behind_bytes: BEHIND_BYTES,
+            resting: false,
             floor: None,
             shown: None,
             following: false,
@@ -686,6 +829,52 @@ mod tests {
         assert_eq!(behind_budget(&first), BEHIND_BYTES);
         aim(&mut second, Micros(45));
         assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn the_memory_for_moving_back_follows_the_device() {
+        const MIB: usize = 1 << 20;
+        // Nothing known, or next to nothing: still a run of pictures.
+        assert_eq!(behind_for(0), 64 * MIB);
+        assert_eq!(behind_for(1 << 30), 64 * MIB);
+        // A phone sold as 4 GB reports about 3.7.
+        assert_eq!(behind_for(3_700 << 20) / MIB, 185);
+        assert_eq!(behind_for(8 << 30), BEHIND_BYTES);
+        assert_eq!(behind_for(u64::MAX), BEHIND_BYTES);
+        // A clip keeps what its device allows.
+        let mut state = state(50);
+        state.behind_bytes = BEHIND_LEAST;
+        aim(&mut state, Micros(40));
+        for start in [0, 10, 20, 30, 40] {
+            store(&mut state, sized(start, BEHIND_LEAST / 3), 3);
+        }
+        let starts: Vec<i64> = state.frames.iter().map(|held| held.start.0).collect();
+        assert_eq!(starts, [10, 20, 30, 40]);
+    }
+
+    #[test]
+    fn at_rest_the_pictures_kept_for_moving_back_go_and_a_step_starts_again() {
+        let count: &'static AtomicUsize = Box::leak(Box::new(AtomicUsize::new(0)));
+        let mut state = state_counted(50, count);
+        aim(&mut state, Micros(40));
+        for start in [0, 10, 20, 30, 40] {
+            store(&mut state, sized(start, 1), 3);
+        }
+        assert_eq!(state.frames.len(), 5);
+        rest(&mut state);
+        let starts: Vec<i64> = state.frames.iter().map(|held| held.start.0).collect();
+        // The picture on screen and a short step back stay, nothing is
+        // decoded, and the share goes to clips still moving.
+        assert_eq!(starts, [20, 30, 40]);
+        assert!(next_job(&state, 3).is_none());
+        assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 0);
+        // A picture that lands late does not start the hoard again.
+        store(&mut state, sized(10, 1), 3);
+        assert_eq!(state.frames.len(), 3);
+        // The next step back fills behind it again.
+        aim(&mut state, Micros(30));
+        assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert!(matches!(next_job(&state, 3), Some(Job::Behind(Micros(20)))));
     }
 
     #[test]

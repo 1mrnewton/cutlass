@@ -63,6 +63,7 @@ extension EditorModel {
     /// The speech model the settings choose, and whether it is on the
     /// phone: Parakeet until another is picked.
     var chosenSpeechModel: SpeechModelCard {
+        Built.speechRead()
         let root = Places.root
         let models = speechModels(root: root)
         let choice = speechChoice(root: root)
@@ -117,19 +118,23 @@ extension EditorModel {
         speech = SpeechWork(stage: .downloading, fraction: 0)
         let listener = makeSpeechListener()
         speechListener = listener
+        LongDownload.begin(self.job("speech model"), "Downloading the speech model") { listener.stop() }
         let root = Places.root
         let wanted = chosenSpeechModel.id
         Task.detached(priority: .userInitiated) {
             let result = Result {
-                try downloadSpeechModelOf(root: root, model: wanted, progress: listener)
+                try LongDownload.fetch { try downloadSpeechModelOf(root: root, model: wanted, progress: listener) }
             }
+            await LongDownload.end(self.job("speech model"), done: result.isSuccess)
+            await LongDownload.onScreen()
             await MainActor.run {
+                self.speech = nil
+                self.speechListener = nil
                 switch result {
-                case .success: self.transcribe(clip)
+                case .success: self.onceFree { self.transcribe(clip) }
                 case let .failure(error):
-                    self.speech = nil
                     if listener.stopped {
-                        self.say("Download stopped. It goes on from here next time.")
+                        self.say(LongDownload.stopped)
                     } else {
                         self.show(error)
                     }
@@ -148,14 +153,14 @@ extension EditorModel {
         speech = SpeechWork(stage: .loading)
         let listener = makeSpeechListener()
         speechListener = listener
-        UIApplication.shared.isIdleTimerDisabled = true
+        StayAwake.keep(self.job("captions"), true)
         Task.detached(priority: .userInitiated) {
             let result = Result {
                 try editor.transcribe(clipId: clip, progress: listener)
                 try editor.save()
             }
             await MainActor.run {
-                UIApplication.shared.isIdleTimerDisabled = StayAwake.always
+                StayAwake.keep(self.job("captions"), false)
                 self.speech = nil
                 self.speechListener = nil
                 switch result {
@@ -173,7 +178,10 @@ extension EditorModel {
             Task { @MainActor in
                 guard let self, var now = self.speech else { return }
                 if let stage, stage != now.stage { now = SpeechWork(stage: stage) }
-                if let fraction, now.stage == .downloading { now.fraction = fraction }
+                if let fraction, now.stage == .downloading {
+                    now.fraction = fraction
+                    LongDownload.progress(self.job("speech model"), fraction)
+                }
                 self.speech = now
             }
         }

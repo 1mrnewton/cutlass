@@ -4,6 +4,8 @@
 //! `MbToSliceGroupMap` at the start of the slice, then each macroblock's
 //! successor is the next address in that same group.
 
+use std::sync::Arc;
+
 use cutlass_decode::CodecError;
 
 use crate::set::SliceGroups;
@@ -54,6 +56,62 @@ pub(crate) fn links(
         return Ok(Vec::new());
     }
     Ok(successor(&mb_map(grid, groups, cycle)?))
+}
+
+/// The slices a table of [`Maps`] serves: those of one picture parameter
+/// set, with its sequence set from the plain or the subset table, in a frame
+/// or a field, at one `slice_group_change_cycle`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MapKey {
+    pub pps_id: u8,
+    pub subset: bool,
+    pub field: bool,
+    pub cycle: u32,
+}
+
+/// The successor tables of one access unit. A table is as long as the
+/// picture, so making one for every slice cost the square of the picture's
+/// size when each slice held one macroblock.
+#[derive(Default)]
+pub(crate) struct Maps {
+    made: Vec<(MapKey, Arc<[usize]>)>,
+    count: usize,
+}
+
+impl Maps {
+    /// Tables made for one access unit at most. Clauses 7.4.1.2.4 and 7.4.3
+    /// give every slice of a picture one picture parameter set and one
+    /// change cycle, so a unit needs one for each picture, field and layer.
+    const MOST: usize = 32;
+
+    /// [`links`] for a slice of `key`, made once.
+    pub(crate) fn links(
+        &mut self,
+        key: MapKey,
+        grid: Grid,
+        groups: &SliceGroups,
+    ) -> Result<Arc<[usize]>, CodecError> {
+        if groups.minus1 == 0 {
+            return Ok(Arc::default());
+        }
+        if let Some((_, next)) = self.made.iter().find(|(made, _)| *made == key) {
+            return Ok(next.clone());
+        }
+        if self.count == Self::MOST {
+            return Err(CodecError::Limit {
+                what: "slice group maps",
+            });
+        }
+        self.count += 1;
+        let next: Arc<[usize]> = links(grid, groups, key.cycle)?.into();
+        self.made.push((key, next.clone()));
+        Ok(next)
+    }
+
+    /// Drops the tables, as a parameter set they came from was replaced.
+    pub(crate) fn forget(&mut self) {
+        self.made.clear();
+    }
 }
 
 fn successor(map: &[u8]) -> Vec<usize> {
@@ -436,6 +494,57 @@ mod tests {
         assert_eq!(cycle_bits(2, 1).unwrap(), 2);
         assert!(
             super::links(FRAME, &SliceGroups::none(), 0)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// The slices of a picture share one table. Each made its own, which
+    /// took minutes for a picture of 372×374 macroblocks in as many slices.
+    #[test]
+    fn slices_of_one_picture_share_their_table() {
+        let groups = SliceGroups {
+            minus1: 1,
+            map_type: 4,
+            rate: 1,
+            ..SliceGroups::none()
+        };
+        let key = super::MapKey {
+            pps_id: 0,
+            subset: false,
+            field: false,
+            cycle: 1,
+        };
+        let mut maps = super::Maps::default();
+        let first = maps.links(key, FRAME, &groups).unwrap();
+        assert_eq!(first[..], super::links(FRAME, &groups, 1).unwrap()[..]);
+        let again = maps.links(key, FRAME, &groups).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&first, &again));
+        // Another change cycle is another table.
+        let other = super::MapKey { cycle: 2, ..key };
+        let second = maps.links(other, FRAME, &groups).unwrap();
+        assert_eq!(second[..], super::links(FRAME, &groups, 2).unwrap()[..]);
+        assert_ne!(first[..], second[..]);
+        // So is the same one after a parameter set replaced its own.
+        maps.forget();
+        let turned = SliceGroups {
+            direction: true,
+            ..groups.clone()
+        };
+        let third = maps.links(key, FRAME, &turned).unwrap();
+        assert_eq!(third[..], super::links(FRAME, &turned, 1).unwrap()[..]);
+        assert_ne!(first[..], third[..]);
+        // Replacing sets does not buy tables without end.
+        let more = (0..100)
+            .take_while(|_| {
+                maps.forget();
+                maps.links(key, FRAME, &groups).is_ok()
+            })
+            .count();
+        assert_eq!(more, super::Maps::MOST - 3);
+        // One group needs none, whatever came before.
+        assert!(
+            maps.links(key, FRAME, &SliceGroups::none())
                 .unwrap()
                 .is_empty()
         );

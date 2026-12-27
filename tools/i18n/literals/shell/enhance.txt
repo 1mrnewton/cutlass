@@ -1,0 +1,13 @@
+Enhance quality
+Motion blur
+Optical flow
+Reduce image noise
+Remove flicker
+copy {:?} {:?}
+only a video clip can be enhanced or denoised
+save the project before enhancing a clip
+the clip's copy could not be made: {reason}
+the project has no video clip to fill
+the {name} model is not on this machine
+{} needs a GPU this build can use
+{} needs a GPU, and this machine's did not pass the GPU check

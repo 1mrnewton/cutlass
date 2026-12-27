@@ -20,6 +20,10 @@ const PREFIX_SEI: u8 = 39;
 
 const MAX_SET_BYTES: usize = 4096;
 
+/// `pps_pic_parameter_set_id` goes up to 63 (clause 7.4.3.3.1). The other
+/// two ids go up to 15, by their width and by [`parse_sps`].
+const MAX_PPS_ID: u32 = 63;
+
 #[derive(Default)]
 pub struct Hevc {
     /// `(unit type, id, unit)` of each parameter set.
@@ -41,7 +45,7 @@ impl Hevc {
                 }
                 None => None,
             },
-            _ => Bits::new(body).ue(),
+            _ => Bits::new(body).ue().filter(|id| *id <= MAX_PPS_ID),
         };
         let Some(id) = id else {
             return;
@@ -132,6 +136,10 @@ impl Syntax for Hevc {
             height,
             extradata,
         })
+    }
+
+    fn has_facts(&self) -> bool {
+        self.size.is_some()
     }
 
     fn reset(&mut self) {}
@@ -270,6 +278,22 @@ mod tests {
             hevc.classify(&[1 << 1, 0x09, 0x80], false),
             Class::Inside { whole: false }
         );
+    }
+
+    #[test]
+    fn parameter_sets_with_ids_hevc_does_not_have_are_not_kept() {
+        let mut hevc = Hevc::default();
+        for id in 0..1000_u32 {
+            // ue(id), then a stop bit, from the top of eight bytes.
+            let code = u64::from(id) + 1;
+            let width = 2 * code.ilog2() + 1;
+            let bits = (code << 1 | 1) << (64 - width - 1);
+            let mut unit = vec![34 << 1, 1];
+            unit.extend_from_slice(&bits.to_be_bytes());
+            hevc.whole(&unit);
+        }
+        assert_eq!(hevc.sets.len(), 64);
+        assert!(hevc.sets.iter().all(|(_, id, _)| *id < 64));
     }
 
     #[test]

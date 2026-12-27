@@ -1,0 +1,2 @@
+Cutlass {version}, a video editor.\n\nUsage:\n  cutlass [project folder or files]\n      Open the editor, on that project or with those files added.\n  cutlass new <folder>\n      Make an empty project in the folder and print where it is.\n  cutlass mcp [project folder]\n      Serve the editing tools on stdin and stdout for an MCP client, with\n      no window.\n  cutlass --help\n      Show this.\n  cutlass --version\n      Show the version.\n
+Cutlass {}\n

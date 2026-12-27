@@ -33,14 +33,14 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use cutlass_agent::{
-    ApprovalAction, Approver, Catalog, DraftTools, Export, Forward, LocalSandbox, McpClient,
-    McpServer, Media, MediaInfo, PROJECT_TOOLS, Packages, Player, ProcessExecutor, Registry,
-    SettingsTool, SkillLibrary, Speech, Switched, ToolCall, ToolOutcome, ToolSink, TrackAsk,
-    Tracking, Wake,
+    ApprovalAction, Approver, Catalog, DraftTools, Export, Forward, KeptModel, LocalSandbox,
+    McpClient, McpServer, Media, MediaInfo, PROJECT_TOOLS, Packages, Player, ProcessExecutor,
+    Registry, SettingsTool, SkillLibrary, Speech, Switched, ToolCall, ToolOutcome, ToolSink,
+    TrackAsk, Tracking, Wake,
 };
 
 use crate::mcp_servers::McpServers;
@@ -158,7 +158,7 @@ fn serve_with(
         .name("mcp client".to_owned())
         .spawn(move || read_lines(input, &events))
         .map_err(|error| error.to_string())?;
-    for event in waiting {
+    while let Some(event) = next_event(&waiting, || server.sink_mut().0.rest_idle()) {
         let answer = match event {
             Event::Line(line) if line.is_empty() => None,
             Event::Line(line) => server.handle(&line),
@@ -186,6 +186,25 @@ fn serve_with(
         }
     }
     Ok(())
+}
+
+/// The next event, or `None` when nothing can send one any more. While it
+/// waits, `rest` is called each time the wait it returned has passed, to let
+/// go of what has gone unused.
+fn next_event(
+    waiting: &Receiver<Event>,
+    mut rest: impl FnMut() -> Option<Duration>,
+) -> Option<Event> {
+    loop {
+        let Some(wait) = rest() else {
+            return waiting.recv().ok();
+        };
+        match waiting.recv_timeout(wait) {
+            Ok(event) => return Some(event),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return None,
+        }
+    }
 }
 
 /// Send each line of `input` to the serving loop, then that it closed. A
@@ -285,7 +304,7 @@ impl Own {
                 .with_fonts(find_font),
             settings,
             Headless(Rc::clone(&shell)),
-            Probe,
+            Probe::of(Some(path)),
             Headless(Rc::clone(&shell)),
             Bundled,
             (
@@ -457,6 +476,15 @@ impl Host {
         cutlass_logger::info!("mcp: forwarding {} to {address}", path.display());
         self.place = Place::Forward(forward);
         Ok(())
+    }
+
+    /// Let go of what the project this host holds has not used for a while,
+    /// and return how long until there is more to let go.
+    fn rest_idle(&mut self) -> Option<Duration> {
+        match &self.place {
+            Place::Own(own) => own.shell.borrow_mut().rest_idle(),
+            Place::Forward(_) | Place::Unset => None,
+        }
     }
 
     /// Run the calls other hosts sent to the project this host holds. A
@@ -717,12 +745,19 @@ impl Host {
                  window. Read it with draft_query."
             ),
             _ => {
-                let missing = match &self.place {
-                    Place::Own(own) => own.shell.borrow().missing_fonts_note(),
-                    _ => None,
+                let notes = match &self.place {
+                    Place::Own(own) => {
+                        let shell = own.shell.borrow();
+                        [shell.damaged_note(), shell.missing_fonts_note()]
+                    }
+                    _ => [None, None],
                 };
-                let missing = missing.map(|note| format!(" {note}")).unwrap_or_default();
-                format!("opened \"{name}\" ({id}). Read it with draft_query.{missing}")
+                let notes: String = notes
+                    .into_iter()
+                    .flatten()
+                    .map(|note| format!(" {note}"))
+                    .collect();
+                format!("opened \"{name}\" ({id}). Read it with draft_query.{notes}")
             }
         })
     }
@@ -941,6 +976,19 @@ impl Speech for Headless {
             .clip_loudness_now(segment_id)
             .map_err(|error| error.to_string())
     }
+
+    fn line_up(&mut self, ask: &cutlass_agent::SyncAsk) -> Result<String, String> {
+        self.0
+            .borrow_mut()
+            .start_lining_up(ask)
+            .map_err(|error| error.to_string())
+    }
+
+    fn lined_up(&mut self, job_id: &str) -> Result<Option<cutlass_agent::Synced>, String> {
+        let mut shell = self.0.borrow_mut();
+        shell.poll_job();
+        shell.lined_up(job_id).map_err(|error| error.to_string())
+    }
 }
 
 impl Tracking for Headless {
@@ -1069,17 +1117,51 @@ impl Export for Headless {
     }
 }
 
-/// Reads a file's header for its length, size and streams.
-pub(crate) struct Probe;
+/// Reads a file's header for its length, size and streams, and brings a 3D
+/// model of several files into the project as one.
+#[derive(Default)]
+pub(crate) struct Probe {
+    /// The open project's folder.
+    project: Option<PathBuf>,
+}
+
+impl Probe {
+    pub(crate) fn of(project: Option<&Path>) -> Self {
+        Self {
+            project: project.map(Path::to_path_buf),
+        }
+    }
+
+    /// The file `path` names. A project stores one of its own by where it is
+    /// in its folder.
+    fn file(&self, path: &str) -> PathBuf {
+        self.project
+            .as_ref()
+            .map_or_else(|| PathBuf::from(path), |project| project.join(path))
+    }
+}
 
 impl Media for Probe {
+    fn has_sound(&mut self, stored: &str) -> Option<bool> {
+        let file = if Path::new(stored).is_absolute() {
+            PathBuf::from(stored)
+        } else {
+            cutlass_engine::media_in_project(self.project.as_deref()?, stored)?
+        };
+        match cutlass_probe::probe(&file).ok()? {
+            cutlass_probe::Probed::Video { has_audio, .. } => Some(has_audio),
+            cutlass_probe::Probed::Audio { .. } => Some(true),
+            cutlass_probe::Probed::Model { .. } => Some(false),
+        }
+    }
+
     fn probe(&mut self, path: &str) -> Result<MediaInfo, String> {
         if path.starts_with('~') {
             return Err(format!(
                 "{path}: give the file's full path, from the root, not one starting with ~"
             ));
         }
-        match cutlass_probe::probe(Path::new(path)).map_err(|error| error.to_string())? {
+        match cutlass_probe::probe(&self.file(path)).map_err(|error| error.to_string())? {
             cutlass_probe::Probed::Video {
                 meta,
                 width,
@@ -1097,15 +1179,56 @@ impl Media for Probe {
                     width,
                     height,
                     streams,
+                    animations: Vec::new(),
                 })
             }
+            cutlass_probe::Probed::Model {
+                width,
+                height,
+                duration,
+                animations,
+            } => Ok(MediaInfo {
+                kind: cutlass_model::MaterialVideo::MODEL.to_owned(),
+                duration_us: duration,
+                width,
+                height,
+                streams: Vec::new(),
+                animations: animations
+                    .into_iter()
+                    .map(|animation| (animation.name, animation.duration))
+                    .collect(),
+            }),
             cutlass_probe::Probed::Audio { duration } => Ok(MediaInfo {
                 kind: cutlass_model::MetaType::Music.as_str().to_owned(),
                 duration_us: duration,
                 width: 0,
                 height: 0,
                 streams: vec!["audio".to_owned()],
+                animations: Vec::new(),
             }),
+        }
+    }
+
+    fn keep_model(&mut self, path: &str, dry_run: bool) -> Result<KeptModel, String> {
+        let project = self.project.as_deref().ok_or("no project is open")?;
+        crate::shell::keep_model(project, Path::new(path), dry_run)
+            .map_err(|error| error.to_string())
+    }
+
+    /// From the list kept of each model read, so that a file the preview has
+    /// is not read again on the thread that draws the window.
+    fn animations(&mut self, path: &str) -> Result<Vec<(String, i64)>, String> {
+        let motions = cutlass_eval::read_model_motions(&self.file(path))?;
+        let listed = |motion: &cutlass_eval::ModelMotion| {
+            let length = (motion.seconds * 1_000_000.0).round() as i64;
+            (motion.name.clone(), length)
+        };
+        Ok(motions.iter().map(listed).collect())
+    }
+
+    fn let_go(&mut self, stored: &str) {
+        if let Some(project) = &self.project {
+            let _ = std::fs::remove_file(project.join(stored));
         }
     }
 }
@@ -1148,6 +1271,9 @@ impl Approver for Refuse {
 }
 
 #[cfg(test)]
+mod model_tests;
+
+#[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
 
@@ -1178,6 +1304,33 @@ mod tests {
             .iter()
             .map(|message| format!("{message}\n"))
             .collect()
+    }
+
+    #[test]
+    fn a_quiet_client_does_not_keep_what_is_unused_in_memory() {
+        use std::time::Duration;
+
+        use super::{Event, next_event};
+
+        let (send, waiting) = std::sync::mpsc::channel();
+        // Two waits pass with no call from the client; at the second what
+        // was held is let go, and then the loop waits for as long as it takes.
+        let mut looks = 0;
+        let mut late = Some(send);
+        let event = next_event(&waiting, || {
+            looks += 1;
+            if looks < 3 {
+                return Some(Duration::from_millis(5));
+            }
+            if let Some(send) = late.take() {
+                let _ = send.send(Event::Stopped);
+            }
+            None
+        });
+        assert!(matches!(event, Some(Event::Stopped)));
+        assert_eq!(looks, 3);
+        assert!(next_event(&waiting, || None).is_none(), "no one is left");
+        assert!(next_event(&waiting, || Some(Duration::from_secs(60))).is_none());
     }
 
     #[test]
@@ -1461,24 +1614,47 @@ mod tests {
     }
 
     #[test]
+    fn the_probe_finds_the_sound_of_a_file_the_project_keeps() {
+        use cutlass_agent::Media;
+        let fixtures = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/containers/mpegts/tests/fixtures");
+        let mut probe = super::Probe {
+            project: Some(fixtures.clone()),
+        };
+        assert_eq!(probe.has_sound("h264_aac.ts"), Some(true));
+        let whole = fixtures.join("h264_aac.ts");
+        assert_eq!(probe.has_sound(whole.to_str().unwrap()), Some(true));
+        assert_eq!(probe.has_sound("gone.ts"), None);
+        assert_eq!(probe.has_sound("../fixtures/h264_aac.ts"), None);
+        assert_eq!(super::Probe::default().has_sound("h264_aac.ts"), None);
+    }
+
+    #[test]
     fn the_probe_names_the_import_type_and_a_movies_sound() {
         use cutlass_agent::Media;
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates");
         let movie = root.join("containers/mpegts/tests/fixtures/h264_aac.ts");
-        let info = super::Probe.probe(movie.to_str().unwrap()).unwrap();
+        let info = super::Probe::default()
+            .probe(movie.to_str().unwrap())
+            .unwrap();
         assert_eq!(info.kind, "video");
         assert_eq!(info.streams, ["video", "audio"]);
         let still = root.join("engine/fixtures/pattern.png");
-        let info = super::Probe.probe(still.to_str().unwrap()).unwrap();
+        let info = super::Probe::default()
+            .probe(still.to_str().unwrap())
+            .unwrap();
         assert_eq!(info.kind, "image");
         assert_eq!(info.streams, ["video"]);
         let photo = root.join("engine/fixtures/pattern.jpg");
         assert_eq!(
-            super::Probe.probe(photo.to_str().unwrap()).unwrap().kind,
+            super::Probe::default()
+                .probe(photo.to_str().unwrap())
+                .unwrap()
+                .kind,
             "photo"
         );
-        assert!(super::Probe.probe("/no/such/file.mp4").is_err());
-        let home = super::Probe.probe("~/Movies/a.mp4").unwrap_err();
+        assert!(super::Probe::default().probe("/no/such/file.mp4").is_err());
+        let home = super::Probe::default().probe("~/Movies/a.mp4").unwrap_err();
         assert!(home.contains("full path"), "{home}");
     }
 
@@ -1541,7 +1717,7 @@ mod tests {
             path.ends_with(".wav") && path.contains("Resources"),
             "{made}"
         );
-        let info = super::Probe.probe(path).unwrap();
+        let info = super::Probe::default().probe(path).unwrap();
         assert_eq!(info.kind, "music");
         assert!(
             made.ends_with(&format!("duration_us={}", info.duration_us)),
@@ -1720,6 +1896,111 @@ mod tests {
         // A size that is not a step is refused before anything is written.
         assert_eq!(answers[5]["result"]["isError"], true);
         assert!(!project.0.join("refused.mp4").exists());
+    }
+
+    /// With no window there is no preview to say it on: the picture and the
+    /// film were empty and the answers said all was well.
+    #[test]
+    fn a_picture_and_a_film_without_their_3d_model_say_so_and_why() {
+        if cutlass_render::Renderer::for_test()
+            .expect("a GPU is required")
+            .is_none()
+        {
+            eprintln!("skipped: no GPU");
+            return;
+        }
+        let whole = cutlass_glb::testing::triangle().bytes();
+        for (name, file, why) in [
+            ("gone", None, Some("the file is missing")),
+            ("junk", Some(&b"glTFjunk"[..]), Some("glTF 2.0")),
+            ("whole", Some(&whole[..]), None),
+        ] {
+            let project = Project::new(&format!("model-{name}"));
+            let mut draft = cutlass_model::Draft::empty("draft");
+            draft.canvas_config.width = 64;
+            draft.canvas_config.height = 64;
+            draft.materials.videos.push(cutlass_model::MaterialVideo {
+                kind: cutlass_model::MaterialVideo::MODEL.to_owned(),
+                path: "car.glb".to_owned(),
+                width: 64,
+                height: 64,
+                ..cutlass_model::MaterialVideo::new("car")
+            });
+            let range = cutlass_model::TimeRange::new(0, 66_000);
+            let mut clip = cutlass_model::Segment::new("robot", "car", range.clone());
+            clip.source_range = Some(range);
+            draft.tracks[0].segments.push(clip);
+            draft.duration = cutlass_model::Micros(66_000);
+            cutlass_store::Folder::new(draft).save(&project.0).unwrap();
+            if let Some(bytes) = file {
+                std::fs::write(project.0.join("car.glb"), bytes).unwrap();
+            }
+            let film = |name: &str| format!("new {}", project.0.join(name).display());
+            let asks = [
+                ("player_look", "0".to_owned()),
+                ("export_start", film("still.png")),
+                ("export_start", film("film.mp4")),
+            ];
+            let mut calls = vec![json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})];
+            for (at, (tool, input)) in asks.iter().enumerate() {
+                calls.push(json!({"jsonrpc":"2.0","id":at + 2,"method":"tools/call",
+                    "params":{"name":tool,"arguments":{"input": input}}}));
+            }
+            let mut output = Vec::new();
+            serve(
+                Some(&project.0),
+                std::io::Cursor::new(lines(&calls).into_bytes()),
+                &mut output,
+            )
+            .unwrap();
+            for (answer, (tool, input)) in answers(output)[1..].iter().zip(&asks) {
+                assert_eq!(answer["result"]["isError"], false, "{tool} {input}");
+                let said = answer["result"]["content"].to_string();
+                let named = said.contains("car.glb is not shown in robot (");
+                assert_eq!(named, why.is_some(), "{name}, {tool} {input}: {said}");
+                assert!(why.is_none_or(|why| said.contains(why)), "{name}: {said}");
+            }
+        }
+    }
+
+    /// 16:9 at 480 is 853 across, an odd edge H.264 cannot code: the
+    /// export writes 852 rather than being refused.
+    #[test]
+    fn a_wide_project_exports_at_480() {
+        let project = Project::new("export-480");
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.canvas_config.width = 1920;
+        draft.canvas_config.height = 1080;
+        let color = cutlass_model::MaterialColorConfig {
+            id: "color".into(),
+            is_color_clip: true,
+            solid_color: "0xFF336699".to_owned(),
+            ..cutlass_model::MaterialColorConfig::default()
+        };
+        draft.materials.material_colors.push(color);
+        let range = cutlass_model::TimeRange::new(0, 66_000);
+        draft.tracks[0]
+            .segments
+            .push(cutlass_model::Segment::new("blue", "color", range));
+        draft.duration = cutlass_model::Micros(66_000);
+        cutlass_store::Folder::new(draft).save(&project.0).unwrap();
+        let movie = project.0.join("small.mp4");
+        let input = lines(&[
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+                "params":{"name":"export_start","arguments":{
+                    "input": format!("new {} size=480", movie.display())}}}),
+        ]);
+        let mut output = Vec::new();
+        serve(
+            Some(&project.0),
+            std::io::Cursor::new(input.into_bytes()),
+            &mut output,
+        )
+        .unwrap();
+        let answers = answers(output);
+        assert_eq!(answers[1]["result"]["isError"], false, "{}", answers[1]);
+        assert_eq!(file_size(&movie), (852, 480));
     }
 
     /// A one-second 1 kHz sine at full scale, 48 kHz mono 16-bit.
@@ -2839,6 +3120,70 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_settings_file_does_not_keep_the_server_from_starting() {
+        let project = Project::new("settings-damaged");
+        let settings = project.0.join("settings-home").join("settings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(&settings, br#"{"generation":7,"step_c"#).unwrap();
+        let (client, heard, host) = typed_host_with(&project.0, &settings);
+        // Nothing of the file read, so the defaults were written in its
+        // place, one generation on from none.
+        client
+            .send(call_line(
+                1,
+                "settings_set",
+                json!({"expected_generation": 1, "changes": {"step_cap": 16}}),
+            ))
+            .unwrap();
+        let set = heard.answer(1, || {});
+        assert_eq!(set["result"]["isError"], false, "{}", said(&set));
+        let kept = cutlass_settings::load(&settings).unwrap().settings;
+        assert_eq!(kept.step_cap, 16);
+        assert!(settings.with_file_name("settings.json.damaged").is_file());
+        drop(client);
+        host.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_settings_file_damaged_in_one_part_keeps_the_rest_for_the_server_and_the_next_start() {
+        let project = Project::new("settings-part-damaged");
+        let settings = project.0.join("settings-home").join("settings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        let raw = br#"{"generation":2,"shortcuts":"split","step_cap":9,"sandbox":{"local":false}}"#;
+        std::fs::write(&settings, raw).unwrap();
+        let aside = settings.with_file_name("settings.json.damaged");
+        let (client, heard, host) = typed_host_with(&project.0, &settings);
+        // The server answers with what still read, not with the defaults,
+        // and is set up from it: running code stays off.
+        client
+            .send(call_line(1, "settings_get", json!({})))
+            .unwrap();
+        let read: Value = serde_json::from_str(&said(&heard.answer(1, || {}))).unwrap();
+        assert_eq!(read["generation"], 3, "{read}");
+        assert_eq!(read["settings"]["step_cap"], 9, "{read}");
+        assert_eq!(read["settings"]["sandbox"]["local"], false, "{read}");
+        // Where the old file went is the user's to hear, not the model's.
+        assert!(read["settings"].get("set_aside").is_none(), "{read}");
+        client
+            .send(call_line(2, "sandbox_run", json!({"source": "1 + 1"})))
+            .unwrap();
+        let off = heard.answer(2, || {});
+        assert!(said(&off).contains("running code is off"), "{}", said(&off));
+        drop(client);
+        host.join().unwrap().unwrap();
+        // The server changed no setting, and the file it leaves reads: the
+        // next start, a window's too, has the kept parts and where the old
+        // file is.
+        assert_eq!(std::fs::read(&aside).unwrap(), raw);
+        let next = cutlass_settings::open(&settings).unwrap();
+        assert_eq!(next.set_aside, None);
+        assert_eq!(next.loaded.generation, 3);
+        assert_eq!(next.loaded.settings.step_cap, 9);
+        assert!(!next.loaded.settings.sandbox.local);
+        assert_eq!(next.loaded.settings.set_aside, Some(aside));
+    }
+
+    #[test]
     #[ignore = "decodes seconds of a real movie; slow in a debug build"]
     fn with_no_window_a_track_runs_to_the_end_and_is_saved() {
         let movie = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -2916,5 +3261,20 @@ mod tests {
                 .width
         };
         assert!(size(3_500_000) < size(1_000_000) * 0.9);
+    }
+
+    #[test]
+    fn a_probed_model_is_named_one_and_has_no_streams() {
+        use cutlass_agent::Media;
+        let path = std::env::temp_dir().join(format!("cutlass-probe-{}.glb", std::process::id()));
+        std::fs::write(&path, cutlass_glb::testing::triangle().bytes()).unwrap();
+        let info = super::Probe::default().probe(&path.to_string_lossy());
+        std::fs::remove_file(&path).unwrap();
+        let info = info.unwrap();
+        assert_eq!(info.kind, "model");
+        assert_eq!((info.width, info.height), (1000, 1000));
+        assert_eq!(info.duration_us, 3_000_000);
+        assert!(info.streams.is_empty());
+        assert!(info.animations.is_empty());
     }
 }

@@ -1487,12 +1487,14 @@ mod tests {
     fn inflate_matches_python_and_python_accepts_ours() {
         let samples: [&[u8]; 4] = [b"", b"a", b"hello png", &[7u8; 200]];
         for sample in samples {
-            let foreign = python_zlib(sample, true).expect("python compress");
-            let out = inflate(&foreign, sample.len() + 8).expect("inflate foreign");
-            assert_eq!(out, sample);
+            if let Some(foreign) = python_zlib(sample, true) {
+                let out = inflate(&foreign, sample.len() + 8).expect("inflate foreign");
+                assert_eq!(out, sample);
+            }
             let ours = deflate(sample);
-            let back = python_zlib(&ours, false).expect("python decompress");
-            assert_eq!(back, sample);
+            if let Some(back) = python_zlib(&ours, false) {
+                assert_eq!(back, sample);
+            }
             assert_eq!(inflate(&ours, sample.len() + 8).expect("self"), sample);
         }
         for len in 0..96 {
@@ -1506,16 +1508,18 @@ mod tests {
             }
         }
         let repeated = vec![9u8; 40_000];
-        let foreign = python_zlib(&repeated, true).expect("python long run");
-        assert_eq!(
-            inflate(&foreign, repeated.len()).expect("long run"),
-            repeated
-        );
+        if let Some(foreign) = python_zlib(&repeated, true) {
+            assert_eq!(
+                inflate(&foreign, repeated.len()).expect("long run"),
+                repeated
+            );
+        }
         let mixed: Vec<u8> = (0..40_000)
             .map(|index| (index as u8).wrapping_mul(17))
             .collect();
-        let foreign = python_zlib(&mixed, true).expect("python long mix");
-        assert_eq!(inflate(&foreign, mixed.len()).expect("long mix"), mixed);
+        if let Some(foreign) = python_zlib(&mixed, true) {
+            assert_eq!(inflate(&foreign, mixed.len()).expect("long mix"), mixed);
+        }
     }
 
     #[test]
@@ -1533,8 +1537,9 @@ mod tests {
         let ours = deflate(&sample);
         assert_eq!(ours.len(), dynamic.len() + 6);
         assert_eq!(inflate(&ours, sample.len()).expect("inflate"), sample);
-        let back = python_zlib(&ours, false).expect("python");
-        assert_eq!(back, sample);
+        if let Some(back) = python_zlib(&ours, false) {
+            assert_eq!(back, sample);
+        }
     }
 
     #[test]
@@ -1566,8 +1571,9 @@ mod tests {
             plain.len()
         );
         assert_eq!(inflate(&spanned, image.len()).expect("inflate"), image);
-        let back = python_zlib(&spanned, false).expect("python");
-        assert_eq!(back, image);
+        if let Some(back) = python_zlib(&spanned, false) {
+            assert_eq!(back, image);
+        }
     }
 
     #[test]
@@ -1580,8 +1586,9 @@ mod tests {
         assert!(long, "{tokens:?}");
         let ours = deflate(sample);
         assert_eq!(inflate(&ours, sample.len()).expect("inflate"), sample);
-        let back = python_zlib(&ours, false).expect("python");
-        assert_eq!(back, sample);
+        if let Some(back) = python_zlib(&ours, false) {
+            assert_eq!(back, sample);
+        }
     }
 
     #[test]
@@ -1605,8 +1612,9 @@ mod tests {
         }
         let ours = deflate(&sample);
         assert_eq!(inflate(&ours, sample.len()).expect("inflate"), sample);
-        let back = python_zlib(&ours, false).expect("python");
-        assert_eq!(back, sample);
+        if let Some(back) = python_zlib(&ours, false) {
+            assert_eq!(back, sample);
+        }
     }
 
     #[test]
@@ -1620,7 +1628,9 @@ mod tests {
         let out = inflate(&zlib, expect.len()).expect("inflate");
         let elapsed = started.elapsed();
         assert_eq!(out, expect);
-        assert_eq!(python_zlib(&zlib, false).expect("python"), expect);
+        if let Some(back) = python_zlib(&zlib, false) {
+            assert_eq!(back, expect);
+        }
         assert!(
             elapsed < std::time::Duration::from_secs(1),
             "{} bytes of tiny dynamic blocks took {elapsed:?}",
@@ -1654,7 +1664,9 @@ mod tests {
         let out = inflate(&zlib, 3).expect("inflate");
         let elapsed = started.elapsed();
         assert_eq!(out, b"png");
-        assert_eq!(python_zlib(&zlib, false).expect("python"), b"png");
+        if let Some(back) = python_zlib(&zlib, false) {
+            assert_eq!(back, b"png");
+        }
         assert!(
             elapsed < std::time::Duration::from_secs(1),
             "{blocks} empty fixed blocks took {elapsed:?}"
@@ -1766,26 +1778,62 @@ mod tests {
         assert!(inflate(&zlib, 8).is_err());
     }
 
+    /// A Python 3 that runs here, by the names it goes by: `python3`, and
+    /// `python` or `py` as its Windows installer names it. A name alone does
+    /// not count: Windows answers to the first two with a note about its
+    /// store when no Python is installed.
+    fn python() -> Option<&'static str> {
+        static FOUND: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+        *FOUND.get_or_init(|| {
+            let found = ["python3", "python", "py"].into_iter().find(|name| {
+                Command::new(name)
+                    .args(["-c", "import sys, zlib; sys.exit(sys.version_info[0] != 3)"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|status| status.success())
+            });
+            if found.is_none() {
+                eprintln!("skipped: no python3 to check against");
+            }
+            found
+        })
+    }
+
+    /// What Python's zlib makes of `data`: its packing of it, or what it
+    /// unpacks it to. `None` on a machine with no Python 3, where the test
+    /// goes on without that check, unless `PNG_REQUIRE_ORACLES` is set,
+    /// which fails it instead, as for this crate's other oracles. A Python
+    /// that is there and refuses `data` fails the test.
     fn python_zlib(data: &[u8], compress: bool) -> Option<Vec<u8>> {
+        let Some(python) = python() else {
+            assert!(
+                std::env::var_os("PNG_REQUIRE_ORACLES").is_none(),
+                "python3 is required"
+            );
+            return None;
+        };
         let program = if compress {
             "import sys,zlib; sys.stdout.buffer.write(zlib.compress(sys.stdin.buffer.read(), 9))"
         } else {
             "import sys,zlib; sys.stdout.buffer.write(zlib.decompress(sys.stdin.buffer.read()))"
         };
-        let mut child = Command::new("python3")
+        let mut child = Command::new(python)
             .args(["-c", program])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .ok()?;
-        child.stdin.as_mut()?.write_all(data).ok()?;
-        drop(child.stdin.take());
-        let output = child.wait_with_output().ok()?;
-        if output.status.success() {
-            Some(output.stdout)
-        } else {
-            None
-        }
+            .expect("python starts");
+        child
+            .stdin
+            .take()
+            .expect("python's input")
+            .write_all(data)
+            .expect("python reads the data");
+        let output = child.wait_with_output().expect("python ends");
+        assert!(output.status.success(), "python refused the data");
+        Some(output.stdout)
     }
 }

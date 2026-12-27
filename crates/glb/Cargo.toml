@@ -1,0 +1,31 @@
+[package]
+name = "cutlass-glb"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "3D models: read a GLB file within limits into meshes, materials, skins and animations."
+
+[features]
+# `testing`: builds small GLB files. Test code turns it on; the apps do not.
+test-support = ["dep:cutlass-encode"]
+
+[dependencies]
+cutlass-decode = { path = "../decode", version = "0.10.0" }
+cutlass-encode = { path = "../encode", version = "0.10.0", optional = true }
+cutlass-jpeg = { path = "../codecs/jpeg", version = "0.10.0" }
+cutlass-png = { path = "../codecs/png", version = "0.10.0" }
+cutlass-webp = { path = "../codecs/webp", version = "0.10.0" }
+# Numbers written into a packed file read back as they were.
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
+
+[dev-dependencies]
+cutlass-encode = { path = "../encode", version = "0.10.0" }
+cutlass-glb = { path = ".", features = ["test-support"] }
+
+[lints]
+workspace = true
+
+[[example]]
+name = "fuzz_seeds"
+required-features = ["test-support"]

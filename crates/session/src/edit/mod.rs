@@ -3,6 +3,7 @@ mod animation;
 mod beat;
 mod blend;
 mod camera;
+mod carry;
 pub use camera::SPREAD_BLUR;
 mod canvas;
 mod chroma;
@@ -11,17 +12,20 @@ mod clip_sound;
 mod color;
 mod correction;
 mod crop;
+mod early;
 mod effect;
 mod enhance;
 mod extract;
 mod fade;
 mod fit_text;
+mod flatten;
 mod follow;
 mod frameless;
 mod freeze;
 mod grade;
 mod group;
 mod import;
+mod in_place;
 mod keyframe;
 mod lane;
 mod layer;
@@ -35,7 +39,9 @@ mod mask;
 pub mod masks;
 mod matte;
 mod mirror;
+mod model3d;
 mod move_segment;
+mod multicam;
 mod name;
 mod nest;
 mod own;
@@ -44,6 +50,7 @@ mod placement;
 mod rate;
 mod replace;
 mod reverse;
+mod roll;
 mod rotate;
 mod shape;
 mod slip;
@@ -69,13 +76,19 @@ use cutlass_model::{
 use crate::request::Request;
 
 pub use canvas::{CANVAS_SHAPES, CanvasShape, canvas_for, follow_first_picture, ratio_request};
+pub use flatten::FlattenError;
 pub use grade::{GradePart, grade_parts};
 pub use group::ClipAttributes;
 pub use layer::layer_stack;
 pub use lock::{LOCK_BLUR, MAX_FIT_ZOOM, unlocked};
 pub use move_segment::move_segment;
+pub use multicam::{
+    AngleClip, AngleCut, MAX_ANGLE_CUTS, MAX_ANGLE_NAME, MAX_ANGLES, MulticamError, NewAngle,
+    changed_cut, cut_run,
+};
 pub use place::place;
 pub(crate) use place::{may_run_short, short_source};
+pub use roll::RollError;
 pub use text::{
     BOLD_WIDTH, ITALIC_DEGREE, MAX_CAPTION_STAGGER_MS, NEW_TEXT_SIZE, Pattern as TextPattern,
     text_range_color, text_range_pattern,
@@ -174,6 +187,11 @@ pub enum EditError {
     TemplateMark,
     /// A project template is one closed clip: it is not ungrouped.
     ClosedTemplate,
+    /// A draft handed over to play inside a clip names a protocol
+    /// (`new_version`) that is not three numbers, or is newer than this
+    /// build reads. Saved, it would refuse the whole project at the next
+    /// open.
+    InsideProtocol,
     /// A track with this id is already on the draft, or this type cannot be a lane.
     TrackKind,
     /// A colour clip's colour is not `#RRGGBB`.
@@ -299,6 +317,9 @@ pub enum EditError {
     NotText,
     /// The title cannot be fitted to that box, for this reason.
     TextFit(&'static str),
+    /// A 3D model clip does not take that, or a clip that is no model was
+    /// asked for a model's settings, for this reason.
+    Model(&'static str),
     /// Text size is not finite, or it is outside zero to 512.
     TextSize,
     /// Text color is not empty and not a hex color.
@@ -348,6 +369,8 @@ pub enum EditError {
     /// The clip is not a compound clip, or it plays its inside at another
     /// speed, or a cut inside would split a speed curve.
     Compound,
+    /// The edit would nest compound clips more than [`MAX_NESTED`] deep.
+    CompoundDepth,
     /// The clip is not an effect, a filter, or an adjustment.
     NotEffect,
     /// A mask goes on a clip whose row takes one: `row` is the kind of row
@@ -434,6 +457,12 @@ pub enum EditError {
     /// A slip moves which part of the media a clip plays: a still, a
     /// title, an effect or any clip without a source range has none.
     NothingToSlip,
+    /// A request on a multi-camera clip, for the reason inside.
+    Multicam(MulticamError),
+    /// A multi-camera clip was not made plain clips.
+    Flatten(FlattenError),
+    /// A cut was not moved.
+    Roll(RollError),
 }
 
 /// Whether `past` microseconds is less than half a frame of `draft`: a
@@ -448,6 +477,12 @@ fn under_half_a_frame(draft: &Draft, past: i64) -> bool {
 /// timeline is a mistake, not a film, and an end near the `i64` limit
 /// cannot be added to without saturating.
 pub const MAX_TIMELINE: i64 = 24 * 60 * 60 * 1_000_000;
+
+/// How deep compound clips may go, one inside another. Each takes four of
+/// the 128 levels a project file is read to, and what the innermost clips
+/// hold takes the rest: a much deeper project was saved and never opened
+/// again.
+pub const MAX_NESTED: usize = nest::MAX_COMPOUND_DEPTH;
 
 /// `time` in seconds, as few decimals as it needs: 1260000 is `1.26`.
 fn seconds(time: Micros) -> String {
@@ -562,7 +597,13 @@ impl std::fmt::Display for EditError {
             Self::AlreadyExtracted => "the clip's sound is already its own clip",
             Self::SoundNotSeparate => "the clip still has its own sound",
             Self::TemplateMark => "that template mark does not fit this kind of clip",
+            Self::CompoundDepth => {
+                "compound clips nest at most 16 deep; group the clips without putting them in one more"
+            }
             Self::ClosedTemplate => "a template stays one clip and is not ungrouped",
+            Self::InsideProtocol => {
+                "the inside draft's new_version is not one this version reads; leave it out or use the project's"
+            }
             Self::TrackKind => "the track id is already used, or that kind cannot be a track",
             Self::SolidColor => "a colour clip's colour is #RRGGBB",
             Self::RowKind { row, wants } => {
@@ -700,7 +741,7 @@ impl std::fmt::Display for EditError {
                 "that animation is for a text clip only: it moves letters, or its kind is caption"
             }
             Self::NotText => "the clip is not a text clip",
-            Self::TextFit(why) => why,
+            Self::TextFit(why) | Self::Model(why) => why,
             Self::TextSize => {
                 "the text size is outside 0 to 2048; for a larger word, add set_scale on top"
             }
@@ -839,6 +880,9 @@ impl std::fmt::Display for EditError {
                     "clip \"{clip}\" is in no group; group the clips with set_group first, or use the project scope"
                 );
             }
+            Self::Multicam(why) => return why.fmt(formatter),
+            Self::Flatten(why) => return why.fmt(formatter),
+            Self::Roll(why) => return why.fmt(formatter),
             Self::TooLong => "a clip would end past 24 hours (86400000000 microseconds)",
         };
         formatter.write_str(text)
@@ -848,6 +892,9 @@ impl std::fmt::Display for EditError {
 impl std::error::Error for EditError {}
 
 pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditError> {
+    if let Some(refusal) = model3d::refused(draft, request) {
+        return Err(refusal);
+    }
     match request {
         Request::Place { track_id, segment } => {
             // A request that adds its own material (text, an effect, words)
@@ -856,8 +903,16 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             if draft.materials.get(segment.material_id.as_str()).is_none() {
                 return Err(EditError::MissingMaterial);
             }
-            let segment = extract::sound_alone(draft, track_id, (**segment).clone())?;
-            let segment = place::with_source(draft, segment)?;
+            let mut segment = extract::sound_alone(draft, track_id, (**segment).clone())?;
+            // A copy of a lifted clip is where it is put.
+            segment.lifted_from = None;
+            let mut segment = place::with_source(draft, segment)?;
+            if let Some(cutlass_model::MaterialRef::Video(video)) =
+                draft.materials.get(segment.material_id.as_str())
+            {
+                model3d::may_fill(&segment, video)?;
+            }
+            model3d::stand(draft, &mut segment);
             place(draft, track_id, segment)
         }
         Request::Move {
@@ -1541,6 +1596,26 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             rotation_x,
             rotation_y,
         } => camera::set_space(draft, segment_id, *on, *z, *rotation_x, *rotation_y),
+        Request::SetModel {
+            segment_id,
+            light,
+            light_angle,
+            light_height,
+            animation,
+            repeats,
+            shadow,
+        } => model3d::set_model(
+            draft,
+            segment_id,
+            &model3d::ModelChange {
+                light: light.as_deref(),
+                light_angle: *light_angle,
+                light_height: *light_height,
+                animation: animation.as_ref(),
+                repeats: *repeats,
+                shadow: *shadow,
+            },
+        ),
         Request::SetPivotDepth { segment_id, depth } => {
             camera::set_pivot_depth(draft, segment_id, *depth)
         }
@@ -1872,6 +1947,7 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             },
         ),
         Request::Import { medium } => import::import(draft, medium.clone()),
+        Request::RestoreMaterials { materials } => import::restore(draft, materials),
         Request::CreateCompound {
             segment_ids,
             segment_id,
@@ -1885,7 +1961,8 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
         Request::ReplaceMedia {
             segment_id,
             material_id,
-        } => replace::replace_media(draft, segment_id, material_id),
+            keep,
+        } => replace::replace_media(draft, segment_id, material_id, *keep),
         Request::ReplaceMediaEverywhere {
             segment_id,
             material_id,
@@ -1900,6 +1977,62 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
         } => replace::link_media(draft, material_id, path, (*width, *height), *duration),
         // A lane added on purpose may stay empty, so the project keeps
         // its empty lanes when it is opened again.
+        Request::CreateMulticam {
+            segment_id,
+            material_id,
+            angles,
+            angle,
+            sound,
+            follow,
+        } => multicam::create_multicam(
+            draft,
+            &multicam::NewMulticam {
+                segment_id,
+                material_id,
+                angles,
+                angle: angle.as_deref(),
+                sound: sound.as_deref(),
+                follow: *follow,
+            },
+        ),
+        Request::SetAngle { segment_id, angle } => multicam::set_angle(draft, segment_id, angle),
+        Request::SwitchAngle {
+            segment_id,
+            at,
+            angle,
+            right_id,
+        } => multicam::switch_angle(draft, segment_id, *at, angle, right_id),
+        Request::CutAngles {
+            segment_id,
+            cuts,
+            replace,
+        } => multicam::cut_angles(draft, segment_id, cuts, *replace),
+        Request::SetMulticamSound {
+            segment_id,
+            angle,
+            follow,
+        } => multicam::set_multicam_sound(draft, segment_id, angle.as_deref(), *follow),
+        Request::SlideAngle {
+            segment_id,
+            angle,
+            by,
+        } => multicam::slide_angle(draft, segment_id, angle, *by),
+        Request::RenameAngle {
+            segment_id,
+            angle,
+            name,
+        } => multicam::rename_angle(draft, segment_id, angle, name),
+        Request::FlattenMulticam {
+            segment_id,
+            sound_track_id,
+            prefix,
+        } => flatten::flatten_multicam(draft, segment_id, sound_track_id, prefix),
+        Request::JoinCuts { left_id, right_id } => multicam::join_two(draft, left_id, right_id),
+        Request::RollCut {
+            left_id,
+            right_id,
+            at,
+        } => roll::roll_cut(draft, left_id, right_id, *at),
         Request::InsertTrack { track_id, kind } => {
             track::insert_track(draft, track_id, kind)?;
             draft.config.lanes_kept = true;
@@ -1996,27 +2129,110 @@ pub(crate) fn test_draft(id: &str) -> Draft {
     draft
 }
 
+/// [`apply_all_under`] on a project's own draft, for the tests here.
+#[cfg(test)]
 pub fn apply_all(
     draft: &mut Draft,
     requests: &[Request],
     linkage: &LinkageSettings,
 ) -> Result<(), EditError> {
+    apply_all_under(draft, requests, linkage, 0)
+}
+
+/// Apply every request to `draft`, the inside of a compound clip `above`
+/// levels down from the project: 0 for the project's own draft, 1 for a
+/// compound clip on its timeline. The levels above count toward how deep
+/// compound clips nest, as the edit is stored up through each of them.
+pub(crate) fn apply_all_under(
+    draft: &mut Draft,
+    requests: &[Request],
+    linkage: &LinkageSettings,
+    above: usize,
+) -> Result<(), EditError> {
+    let depth = nest::depth(draft);
     let mut held = BTreeSet::new();
     note_held_lanes(draft, &mut held);
     let blended = transition::on_cuts(draft);
+    let early = early_clips(draft);
+    let rows = draft.tracks.iter().map(|track| track.id.clone()).collect();
+    let mut carried = BTreeSet::new();
+    // Whether the main lane is packed as it stands.
+    let mut packed = false;
     for request in requests {
-        let before = linkage::segments_of(draft);
+        if in_place::keeps_every_clip_in_place(request) {
+            // No clip moved, came or went: nothing follows, no lane's
+            // clips changed, and a packed lane is still packed. The walk
+            // of every clip is left out, as a look change for every
+            // caption would make it once a caption.
+            let named = name_record(draft, request);
+            apply_request(draft, named.as_ref().unwrap_or(request))?;
+            if !packed {
+                let before = carry::Before::of(draft);
+                magnet::pack(draft, &before, &carry::Waiting::default(), linkage)?;
+                early::note_carried(draft, linkage, &mut carried);
+                note_held_lanes(draft, &mut held);
+                packed = true;
+            }
+            continue;
+        }
+        #[cfg(test)]
+        in_place::count_walk();
+        let mut before = carry::Before::of(draft);
         let named = name_record(draft, request);
+        let links = multicam::links_taken_in(draft, request);
         apply_request(draft, named.as_ref().unwrap_or(request))?;
-        linkage::after_request(draft, &before, linkage)?;
-        magnet::pack(draft, linkage)?;
+        let waiting = match request {
+            // A cut between angles moves nothing and hands its links on
+            // itself, and so does taking the cuts apart.
+            Request::SwitchAngle { .. }
+            | Request::CutAngles { .. }
+            | Request::JoinCuts { .. }
+            | Request::FlattenMulticam { .. } => carry::Waiting::default(),
+            Request::RollCut {
+                left_id, right_id, ..
+            } => {
+                roll::follow(draft, &before.segments, left_id, right_id, linkage)?;
+                carry::Waiting::default()
+            }
+            Request::CreateMulticam { segment_id, .. } => {
+                let waiting = linkage::after_request(draft, &before, linkage)?;
+                multicam::bring_along(draft, &before.segments, segment_id, &links, linkage)?;
+                waiting
+            }
+            _ => linkage::after_request(draft, &before, linkage)?,
+        };
+        // These took what is linked along themselves, so it follows only
+        // what the magnet moves from here.
+        if matches!(
+            request,
+            Request::SwitchAngle { .. }
+                | Request::CutAngles { .. }
+                | Request::JoinCuts { .. }
+                | Request::FlattenMulticam { .. }
+                | Request::RollCut { .. }
+                | Request::CreateMulticam { .. }
+        ) {
+            before = carry::Before::of(draft);
+        }
+        magnet::pack(draft, &before, &waiting, linkage)?;
+        packed = true;
+        early::note_carried(draft, linkage, &mut carried);
         note_held_lanes(draft, &mut held);
     }
+    // A clip a project already had there does not stop every other edit.
+    let new = early_clips(draft).difference(&early).cloned().collect();
+    early::start_at_zero(draft, &new, &carried, linkage)?;
+    note_held_lanes(draft, &mut held);
+    carry::tidy(draft, &rows);
     // A blend whose two clips no longer meet goes with the edit that
     // parted them.
     transition::drop_parted(draft, &blended);
     drop_emptied_lanes(draft, &held);
     check_lengths(draft)?;
+    // A project already deeper, from before the limit, is still edited.
+    if nest::depth(draft) > depth.max(nest::MAX_COMPOUND_DEPTH.saturating_sub(above)) {
+        return Err(EditError::CompoundDepth);
+    }
     sync_duration(draft);
     Ok(())
 }
@@ -2125,6 +2341,30 @@ fn name_record(draft: &Draft, request: &Request) -> Option<Request> {
     }
     *slot = MaterialId::new(id);
     Some(named)
+}
+
+/// The clips that start before the timeline does. A trim, or a clip that
+/// follows another, may reach there on the way; the finished edit may not,
+/// and [`early::start_at_zero`] settles each one that did.
+fn early_clips(draft: &Draft) -> BTreeSet<SegmentId> {
+    draft
+        .tracks
+        .iter()
+        .flat_map(|track| &track.segments)
+        .filter(|segment| segment.target.start.0 < 0)
+        .map(|segment| segment.id.clone())
+        .collect()
+}
+
+/// Refuse `id` for a new material when it is empty or taken.
+fn ensure_new_material(draft: &Draft, id: &MaterialId) -> Result<(), EditError> {
+    if id.is_empty() {
+        return Err(EditError::MissingMaterial);
+    }
+    if draft.materials.get(id.as_str()).is_some() {
+        return Err(EditError::duplicate_material(id.as_str()));
+    }
+    Ok(())
 }
 
 /// Refuse a draft with a clip, at any depth, that ends past
@@ -2237,6 +2477,8 @@ pub(super) fn overlap(range: &TimeRange, other: &cutlass_model::Segment) -> Edit
     }
 }
 
+#[cfg(test)]
+mod long_row_tests;
 #[cfg(test)]
 mod refusal_tests;
 #[cfg(test)]

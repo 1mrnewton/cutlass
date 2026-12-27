@@ -102,7 +102,7 @@ impl Shell {
         let picture = super::placed(draft, &segment_id).is_some_and(|(segment, _)| {
             matches!(
                 draft.materials.get(segment.material_id.as_str()),
-                Some(MaterialRef::Video(_))
+                Some(MaterialRef::Video(video)) if !video.is_model()
             )
         });
         if !picture {
@@ -119,7 +119,9 @@ impl Shell {
         let segment_id = self.selected()?;
         let (segment, _) = super::placed(draft, segment_id)?;
         match draft.materials.get(segment.material_id.as_str()) {
-            Some(MaterialRef::Video(_)) => Some(segment_skin_at(draft, segment, self.playhead)),
+            Some(MaterialRef::Video(video)) if !video.is_model() => {
+                Some(segment_skin_at(draft, segment, self.playhead))
+            }
             _ => None,
         }
     }
@@ -302,7 +304,7 @@ impl Shell {
             return Ok(());
         }
         let root = Shell::home().models();
-        self.start_job(FACE_MODEL_JOB, move |progress| {
+        self.start_app_job(FACE_MODEL_JOB, move |progress| {
             progress.stage("Downloading the model");
             let result = fetch_model(&FACE_DOWNLOAD, &root, progress).and_then(|published| {
                 cutlass_picks::models::install(

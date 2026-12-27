@@ -5,6 +5,9 @@
 //! readers and a copy of the draft it plays. A new play or a stop clears the
 //! stream and starts a new generation under the same lock the mixer appends
 //! under, so a window mixed for an old position never reaches the device.
+//! A draft edited while it plays clears nothing: the windows still to be
+//! mixed are mixed from the new one ([`Mixer::follow`]), so the edit is
+//! heard once the device has played what is streamed, with no gap.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -18,6 +21,8 @@ use cutlass_model::{Draft, Micros};
 use crate::apple::{AudioOutput, AudioSink, FRAME_BYTES, RATE};
 use crate::master::{Mastered, PlayMastering};
 use crate::preview::{PreviewMix, window_bytes};
+use crate::same_sound::same_sound;
+use crate::transport::Program;
 
 /// Frames kept streamed ahead of the device: about 128 ms.
 pub const LEAD: usize = 6_144;
@@ -67,8 +72,17 @@ struct Shared {
     sink: AudioSink,
 }
 
+#[derive(Default)]
 struct State {
     job: Option<Arc<MixJob>>,
+    /// `job` with the draft [`Mixer::adopt`] last took for it, which sounds
+    /// the same: later edits are compared with this one.
+    taken: Option<Arc<MixJob>>,
+    /// The latest draft revision `job` sounds like. The job keeps the one
+    /// it was made from when the edits since cannot be heard.
+    revision: Option<u64>,
+    /// All of `job` is mixed: nothing is left to mix another way.
+    ended: bool,
     /// Frames streamed for `job`.
     mixed: u64,
     /// Each recent window's first frame and its left and right peaks.
@@ -86,13 +100,7 @@ impl Mixer {
     pub fn start(output: &AudioOutput, readers: ReaderFactory) -> Option<Self> {
         let sink = output.sink()?;
         let shared = Arc::new(Shared {
-            state: Mutex::new(State {
-                job: None,
-                mixed: 0,
-                peaks: VecDeque::new(),
-                generation: 0,
-                stop: false,
-            }),
+            state: Mutex::new(State::default()),
             wake: Condvar::new(),
             sink,
         });
@@ -111,21 +119,58 @@ impl Mixer {
     pub fn play(&self, job: MixJob) {
         let mut state = lock(&self.shared.state);
         self.shared.sink.clear();
-        state.job = Some(Arc::new(job));
-        state.mixed = 0;
-        state.peaks.clear();
-        state.generation = state.generation.wrapping_add(1);
+        state.start(Some(job));
         self.shared.wake.notify_all();
+    }
+
+    /// Take `draft` at `revision` for what is playing in place of the draft
+    /// taken at `from`: the mix goes on as it was. For an edit that cannot be
+    /// heard and that [`Self::follow`] would not know for one. `false`,
+    /// changing nothing, when `from` is not what plays.
+    #[must_use]
+    pub fn adopt(&self, from: u64, draft: &Draft, revision: u64) -> bool {
+        lock(&self.shared.state).adopt(from, draft, revision)
+    }
+
+    /// What is playing, if anything is: the draft as it was last taken on.
+    #[must_use]
+    pub fn job(&self) -> Option<Arc<MixJob>> {
+        lock(&self.shared.state).known().cloned()
+    }
+
+    /// Go on with the job playing as `program` has it now, its cut ending
+    /// at `end`: what is streamed stays, and the windows after it are mixed
+    /// from the program's draft. A revision that sounds the same changes
+    /// nothing. `false` when there is no job, or none of it is left to mix
+    /// and the edit can be heard: [`Self::play`] it anew.
+    #[must_use]
+    pub fn follow(&self, program: &Program<'_>, end: Micros) -> bool {
+        let (job, revision) = {
+            let state = lock(&self.shared.state);
+            (state.known().cloned(), state.revision)
+        };
+        let Some(job) = job else {
+            return false;
+        };
+        if revision == Some(program.revision) && job.mastering == program.mastering() {
+            return true;
+        }
+        // Compared and copied with the lock let go, so the mixer never waits.
+        let next = changed(&job, program, end);
+        lock(&self.shared.state).follow(program.revision, next)
     }
 
     /// Drop what is streamed and mix nothing.
     pub fn stop(&self) {
         let mut state = lock(&self.shared.state);
         self.shared.sink.clear();
-        state.job = None;
-        state.mixed = 0;
-        state.peaks.clear();
-        state.generation = state.generation.wrapping_add(1);
+        state.start(None);
+    }
+
+    /// All of the playing job is mixed.
+    #[must_use]
+    pub fn ended(&self) -> bool {
+        lock(&self.shared.state).ended
     }
 
     /// Frames streamed for the playing job.
@@ -148,20 +193,90 @@ impl Mixer {
     /// The draft revision being played, if any.
     #[must_use]
     pub fn revision(&self) -> Option<u64> {
-        lock(&self.shared.state)
-            .job
-            .as_ref()
-            .map(|job| job.revision)
+        lock(&self.shared.state).revision
+    }
+}
+
+impl State {
+    /// A new generation, with `job` or nothing to mix.
+    fn start(&mut self, job: Option<MixJob>) {
+        self.revision = job.as_ref().map(|job| job.revision);
+        self.job = job.map(Arc::new);
+        self.taken = None;
+        self.ended = false;
+        self.mixed = 0;
+        self.peaks.clear();
+        self.generation = self.generation.wrapping_add(1);
     }
 
-    /// How the playing job is mastered, if any plays.
-    #[must_use]
-    pub fn mastering(&self) -> Option<PlayMastering> {
-        lock(&self.shared.state)
-            .job
-            .as_ref()
-            .map(|job| job.mastering)
+    /// A step of `job` is mixed, its last when `done`. A job that took its
+    /// place meanwhile has nothing mixed past the old one's end: it is let
+    /// go, so the next [`Mixer::follow`] asks for a new stream.
+    fn stepped(&mut self, job: &Arc<MixJob>, done: bool) {
+        self.ended = done;
+        if done && !self.job.as_ref().is_some_and(|now| Arc::ptr_eq(now, job)) {
+            self.job = None;
+            self.taken = None;
+            self.revision = None;
+        }
     }
+
+    /// The job with the draft it was last taken to play.
+    fn known(&self) -> Option<&Arc<MixJob>> {
+        self.taken.as_ref().or(self.job.as_ref())
+    }
+
+    /// See [`Mixer::adopt`].
+    fn adopt(&mut self, from: u64, draft: &Draft, revision: u64) -> bool {
+        let Some(known) = self.known().filter(|job| job.revision == from) else {
+            return false;
+        };
+        self.taken = Some(Arc::new(MixJob {
+            draft: draft.clone(),
+            revision,
+            root: known.root.clone(),
+            start: known.start,
+            end: known.end,
+            mastering: known.mastering,
+        }));
+        self.revision = Some(revision);
+        true
+    }
+
+    /// See [`Mixer::follow`]: `next` is the job that goes on, or `None`
+    /// when `revision` sounds like the one playing.
+    fn follow(&mut self, revision: u64, next: Option<MixJob>) -> bool {
+        if let Some(next) = next {
+            if self.ended {
+                return false;
+            }
+            self.job = Some(Arc::new(next));
+            self.taken = None;
+        }
+        self.revision = Some(revision);
+        true
+    }
+}
+
+/// `job` as `program` has it now, its cut ending at `end`, or `None` when
+/// it would sound the same.
+fn changed(job: &MixJob, program: &Program<'_>, end: Micros) -> Option<MixJob> {
+    let mastering = program.mastering();
+    if job.end == end
+        && job.mastering == mastering
+        && job.root.as_deref() == program.root
+        && same_sound(&job.draft, program.draft)
+    {
+        return None;
+    }
+    Some(MixJob {
+        draft: program.draft.clone(),
+        revision: program.revision,
+        root: program.root.map(std::path::Path::to_path_buf),
+        start: job.start,
+        end,
+        mastering,
+    })
 }
 
 /// One job's stream as the mixer makes it: 20 ms windows mixed in order
@@ -169,6 +284,8 @@ impl Mixer {
 /// let out at the end of the cut.
 struct PlayStream {
     mastered: Mastered,
+    /// How `mastered` masters.
+    mastering: PlayMastering,
     /// Frames of the mix taken so far.
     fed: u64,
     /// The limiter's last frames are let out.
@@ -186,6 +303,7 @@ impl PlayStream {
     fn new(job: &MixJob) -> Self {
         Self {
             mastered: Mastered::new(job.mastering),
+            mastering: job.mastering,
             fed: 0,
             flushed: false,
         }
@@ -196,11 +314,20 @@ impl PlayStream {
         self.flushed
     }
 
+    /// The next step of `job`, which may have changed since the last one:
+    /// the stream goes on from the frame it reached.
     fn step(&mut self, job: &MixJob, readers: &ReaderFactory, heard: &mut Heard) -> Step {
+        let mut bytes = Vec::new();
+        if self.mastering != job.mastering {
+            // What the last limiter holds comes first, so no frame is lost.
+            bytes = self.mastered.finish();
+            self.mastered = Mastered::new(job.mastering);
+            self.mastering = job.mastering;
+        }
         let at = job.time_at(self.fed);
         if at.0 >= job.end.0 {
             self.flushed = true;
-            let mut bytes = self.mastered.finish();
+            bytes.extend(self.mastered.finish());
             crate::preview::clip_to_full_scale(&mut bytes);
             return Step { mixed: None, bytes };
         }
@@ -219,7 +346,7 @@ impl PlayStream {
         );
         // The meter reads the mix as summed; the device gets it mastered.
         let peak = crate::meter::window_peak(&mixed);
-        let mut bytes = self.mastered.run(&mixed);
+        bytes.extend(self.mastered.run(&mixed));
         crate::preview::clip_to_full_scale(&mut bytes);
         let first = self.fed;
         self.fed = self.fed.saturating_add(u64::from(WINDOW));
@@ -314,9 +441,13 @@ fn run(shared: &Shared, readers: &ReaderFactory) {
                 }
                 state.peaks.push_back(mixed);
             }
+            state.stepped(&job, play.done());
             shared.sink.append(&step.bytes);
             let frames = u64::try_from(step.bytes.len() / FRAME_BYTES).unwrap_or(0);
             state.mixed = state.mixed.saturating_add(frames);
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

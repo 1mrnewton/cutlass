@@ -6,6 +6,8 @@
 //! names masks by their place in the list and folds a drag or a slider
 //! into one undo step.
 
+use std::path::Path;
+
 use cutlass_editor::{ClipFrame, FreshIds, MaskGesture};
 use cutlass_effects::{COLOR_MASK, MASK, Mask, MaskArt, MaskMode, MaskShape, listed_masks};
 use cutlass_eval::Fonts;
@@ -159,8 +161,12 @@ fn refused(reason: &str) -> FfiError {
 }
 
 /// `segment`'s frame at `time`: the map from a canvas pixel to its own
-/// picture, where its masks are measured.
-fn frame_of(draft: &Draft, segment: &Segment, time: Micros) -> Option<ClipFrame> {
+/// picture, where its masks are measured. A clip Auto reframe cuts is
+/// measured over its window, from the track in project folder `root`.
+fn frame_of(root: &Path, draft: &Draft, segment: &Segment, time: Micros) -> Option<ClipFrame> {
+    let mut cut = cutlass_eval::CutDraft::default();
+    let draft = cut.at(draft, 0, Some(root), &segment.id, time);
+    let (segment, _) = clip::locate(draft, &segment.id)?;
     let (width, height) = cutlass_editor::canvas_size(draft);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let canvas = (width.max(1.0) as u32, height.max(1.0) as u32);
@@ -219,7 +225,7 @@ impl PhoneHost {
             .into_iter()
             .nth(usize_of(index))?;
         let mask = listed.at(segment, &draft.keyframe_graph_list, time);
-        let frame = frame_of(draft, segment, time)?;
+        let frame = frame_of(self.root(), draft, segment, time)?;
         let handles = cutlass_editor::mask_handles(&mask, &frame)?;
         let (canvas_width, canvas_height) = cutlass_editor::canvas_size(draft);
         Some(PhoneMaskHandles {
@@ -388,8 +394,8 @@ impl PhoneHost {
             .nth(usize_of(index))
             .ok_or_else(|| refused("the clip has no mask there"))?;
         let mask = listed.at(segment, &draft.keyframe_graph_list, time);
-        let frame =
-            frame_of(draft, segment, time).ok_or_else(|| refused("the clip is not shown here"))?;
+        let frame = frame_of(self.root(), draft, segment, time)
+            .ok_or_else(|| refused("the clip is not shown here"))?;
         let points: Vec<(f64, f64)> = trace
             .as_chunks::<2>()
             .0
@@ -423,8 +429,8 @@ impl PhoneHost {
             .nth(usize_of(index))
             .ok_or_else(|| refused("the clip has no mask there"))?;
         let mask = listed.at(segment, &draft.keyframe_graph_list, time);
-        let frame =
-            frame_of(draft, segment, time).ok_or_else(|| refused("the clip is not shown here"))?;
+        let frame = frame_of(self.root(), draft, segment, time)
+            .ok_or_else(|| refused("the clip is not shown here"))?;
         let points: Vec<ShapePoint> = corners
             .as_chunks::<2>()
             .0
@@ -460,8 +466,8 @@ impl PhoneHost {
             .nth(place.0)
             .ok_or_else(|| refused("the clip has no mask there"))?
             .at(segment, &draft.keyframe_graph_list, time);
-        let frame =
-            frame_of(draft, segment, time).ok_or_else(|| refused("the clip is not shown here"))?;
+        let frame = frame_of(self.root(), draft, segment, time)
+            .ok_or_else(|| refused("the clip is not shown here"))?;
         let Some(handle) = cutlass_editor::mask_pick(&mask, &frame, x, y, reach(draft)) else {
             return Ok(false);
         };
@@ -553,7 +559,7 @@ impl PhoneHost {
         let MaskArt::Text { aspect, .. } = art else {
             return;
         };
-        let size = frame_of(self.draft(), segment, time)
+        let size = frame_of(self.root(), self.draft(), segment, time)
             .and_then(|frame| {
                 let middle = frame.canvas(0.0, 0.0)?;
                 let right = frame.canvas(1.0, 0.0)?;

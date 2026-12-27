@@ -1,2 +1,10 @@
 [alias]
 lint = "clippy --workspace --all-targets -- -D warnings"
+
+# A Windows program linked the default way needs VCRUNTIME140.dll, which
+# a clean Windows does not have and the installer does not carry: Cutlass
+# installed and then would not start. With this the C runtime is inside
+# cutlass.exe. Cargo reads no rustflags from here when RUSTFLAGS is set,
+# even to nothing, so scripts/pgo.py adds the same flag itself.
+[target.'cfg(all(target_os = "windows", target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

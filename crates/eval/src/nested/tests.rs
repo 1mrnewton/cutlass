@@ -1,4 +1,4 @@
-use cutlass_model::Micros;
+use cutlass_model::{Micros, TrackAttribute};
 
 use super::*;
 
@@ -45,6 +45,19 @@ fn plain() -> Draft {
 }
 
 #[test]
+fn compounds_played_over_and_over_inside_each_other_are_not_listed_without_end() {
+    use crate::nest::tests::thrice;
+
+    assert_eq!(nested_clips(&thrice(5), None).len(), 243);
+    // 3.4 billion clips, if all were listed.
+    let deep = thrice(20);
+    let clips = nested_clips(&deep, None);
+    assert!(!clips.is_empty() && clips.len() <= MAX_WALKED_COMPOUNDS as usize);
+    let shown = crate::recipe_effect_clips(&deep, &TimeRange::new(0, 1_000));
+    assert!(shown.is_empty());
+}
+
+#[test]
 fn a_clip_in_groups_is_listed_with_its_own_draft() {
     let draft = grouped(grouped(plain(), "one"), "two");
     let clips = nested_clips(&draft, None);
@@ -82,4 +95,71 @@ fn a_group_that_holds_itself_is_not_gone_into_again() {
     let mut draft = grouped(plain(), "one");
     draft.id = "D".into();
     assert!(listed(&draft, None).is_empty());
+}
+
+/// A compound clip at 1 s to 3 s that plays its draft from 10 s, whose
+/// clips `c0` to `c29` each last a second.
+fn long(change: impl FnOnce(&mut Draft)) -> Draft {
+    let mut inner = Draft::empty("inner");
+    inner.duration = Micros(30_000_000);
+    for second in 0..30 {
+        let target = TimeRange::new(second * 1_000_000, 1_000_000);
+        inner.tracks[0]
+            .segments
+            .push(Segment::new(format!("c{second}").as_str(), "m", target));
+    }
+    let mut outer = grouped(inner, "outer");
+    let group = &mut outer.tracks[0].segments[0];
+    group.target = TimeRange::new(1_000_000, 2_000_000);
+    group.source_range = Some(TimeRange::new(10_000_000, 2_000_000));
+    change(&mut outer);
+    outer
+}
+
+fn soon(draft: &Draft, start: i64, length: i64) -> Vec<String> {
+    drawn_soon(draft, &TimeRange::new(start, length))
+        .map(|clip| clip.segment.id.to_string())
+        .collect()
+}
+
+#[test]
+fn only_what_a_compound_plays_in_the_range_is_drawn_soon() {
+    let plain = long(|_| {});
+    assert_eq!(soon(&plain, 0, 1_000_000), Vec::<String>::new());
+    assert_eq!(soon(&plain, 0, 1_500_000), ["c10"]);
+    assert_eq!(soon(&plain, 1_500_000, 1_000_000), ["c10", "c11"]);
+    assert_eq!(soon(&plain, 2_500_000, 60_000_000), ["c11"]);
+    assert_eq!(soon(&plain, 2_999_999, 1), ["c11"]);
+    // The jobs that look ahead of what is shown still get all of it.
+    assert_eq!(
+        listed(&plain, Some(&TimeRange::new(0, 1_500_000))).len(),
+        30
+    );
+    // In a compound clip of its own it is no different.
+    let mut deep = grouped(plain.clone(), "outmost");
+    deep.tracks[0].segments[0].source_range = Some(TimeRange::new(1_000_000, 1_000_000));
+    assert_eq!(soon(&deep, 2_000_000, 500_000), ["c10"]);
+    let hidden = long(|draft| draft.tracks[0].segments[0].visible = false);
+    assert!(soon(&hidden, 0, 9_000_000).is_empty());
+}
+
+#[test]
+fn a_compounds_speed_and_direction_say_what_it_draws_soon() {
+    let fast = long(|draft| {
+        let group = &mut draft.tracks[0].segments[0];
+        group.speed = 4.0;
+        group.source_range = Some(TimeRange::new(10_000_000, 8_000_000));
+    });
+    assert_eq!(soon(&fast, 1_000_000, 500_000), ["c10", "c11"]);
+    let backward = long(|draft| {
+        let group = &mut draft.tracks[0].segments[0];
+        group.reverse = true;
+        group.source_range = Some(TimeRange::new(10_000_000, 2_000_000));
+    });
+    let first = soon(&backward, 1_000_000, 500_000);
+    // The first of what it plays, which backward is the last of its range.
+    let map = cutlass_engine::placement_of(&backward, &backward.tracks[0].segments[0]).unwrap();
+    let at = cutlass_engine::map_timeline(&map, Micros(1_000_000)).unwrap();
+    assert_eq!(first, [format!("c{}", at.0 / 1_000_000)]);
+    assert_eq!(first, ["c11"]);
 }

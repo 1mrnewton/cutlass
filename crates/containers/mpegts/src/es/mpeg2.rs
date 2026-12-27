@@ -133,6 +133,10 @@ impl Syntax for Mpeg2 {
         })
     }
 
+    fn has_facts(&self) -> bool {
+        self.size.is_some()
+    }
+
     fn reset(&mut self) {
         self.lone_field = false;
         self.second_field = false;

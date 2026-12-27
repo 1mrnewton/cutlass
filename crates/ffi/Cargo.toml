@@ -11,11 +11,15 @@ public-release = ["cutlass-logger/public-release"]
 # A call that stands in for a computer setting levels a phone does not
 # (`PhoneHost::denoising_as_a_computer`), for the phones' test builds only.
 ai-test-levels = []
+# `hold_saves`, for the tests of a save that takes long.
+test-support = []
 
 [dependencies]
+cutlass-files = { path = "../files", version = "0.10.0" }
 cutlass-session = { path = "../session", version = "0.10.0" }
 cutlass-store = { path = "../store", version = "0.10.0" }
 cutlass-storage = { path = "../storage", version = "0.10.0" }
+cutlass-i18n = { path = "../i18n", version = "0.10.0" }
 cutlass-playback = { path = "../playback", version = "0.10.0" }
 cutlass-logger = { path = "../logger", version = "0.10.0" }
 cutlass-model = { path = "../model", version = "0.10.0" }
@@ -74,11 +78,11 @@ cutlass-flac = { path = "../codecs/flac", version = "0.10.0" }
 cutlass-alac = { path = "../codecs/alac", version = "0.10.0" }
 cutlass-mp3 = { path = "../codecs/mp3", version = "0.10.0" }
 cutlass-ac3 = { path = "../codecs/ac3", version = "0.10.0" }
-cutlass-files = { path = "../files", version = "0.10.0" }
 cutlass-opus = { path = "../codecs/opus", version = "0.10.0" }
 cutlass-vorbis = { path = "../codecs/vorbis", version = "0.10.0" }
 cutlass-prores = { path = "../codecs/prores", version = "0.10.0" }
 cutlass-mjpeg = { path = "../codecs/mjpeg", version = "0.10.0" }
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 cutlass-platform-apple = { path = "../platform-apple", version = "0.10.0" }
@@ -87,10 +91,13 @@ cutlass-platform-apple = { path = "../platform-apple", version = "0.10.0" }
 cutlass-platform-android = { path = "../platform-android", version = "0.10.0" }
 
 [dev-dependencies]
+cutlass-glb = { path = "../glb", version = "0.10.0", features = ["test-support"] }
 # Signs a test index; already in the tree under rustls and the content crate.
 ring = "0.17.14"
 # Builds the faces a search keeps, for the Retouch tests.
 cutlass-motion = { path = "../motion", version = "0.10.0" }
+# Reads what the phones' own strip code answered, in tests/data/strip.
+serde_json = "1.0.154"
 
 [lints]
 workspace = true

@@ -16,6 +16,7 @@ use cutlass_settings::{McpServer, Settings};
 
 use crate::approval::{ApprovalAction, Approver, authorize, authorize_then};
 use crate::draft::{ApplyInput, ApplyMode, DraftQuery, DraftTools};
+use crate::heard::note_silent_cameras;
 use crate::r#loop::{ToolOutcome, ToolSink};
 use crate::mcp::{McpClient, McpError, McpTransport};
 use crate::model::{ToolCall, ToolDefinition};
@@ -23,6 +24,7 @@ use crate::picture::{PICTURE_LIMIT, Picture};
 use crate::sandbox::Sandbox;
 use crate::settings_tool::{SettingsTool, SettingsToolError};
 use crate::skill::{Skill, SkillLibrary};
+use crate::sync_tool::{self, NO_SYNC, SyncAsk, SyncJob, Synced};
 
 /// The model has no approval flag. Host approval ignores this value.
 const MODEL_SAYS_APPROVED: bool = false;
@@ -50,6 +52,8 @@ pub const TOOL_NAMES: &[&str] = &[
     "cuts.find",
     "track.start",
     "track.poll",
+    "sync.start",
+    "sync.poll",
     "select.object",
     "catalog.search",
     "package.ensure",
@@ -120,12 +124,54 @@ pub struct MediaInfo {
     pub height: i32,
     /// Stream names, in host order.
     pub streams: Vec<String>,
+    /// The animations of a 3D model file, in the order `set_model` numbers
+    /// them: what each is called, and its length in microseconds.
+    pub animations: Vec<(String, i64)>,
+}
+
+/// A 3D model file a host keeps in the project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptModel {
+    /// The path the project stores for it.
+    pub path: String,
+    /// Whether the file was written for this call, so that it goes again
+    /// when the edit that asked for it is refused.
+    pub new: bool,
 }
 
 /// Probes a media file. The registry does not open the path.
 pub trait Media {
-    /// Returns duration, size, and streams for `path`.
+    /// Returns duration, size, and streams for `path`, which may also be
+    /// one a project stores for a file of its own.
     fn probe(&mut self, path: &str) -> Result<MediaInfo, String>;
+
+    /// Puts the 3D model at `path`, a `.gltf` or one by another name, in
+    /// the open project as one `.glb` file with all it needs. With
+    /// `dry_run` nothing is written, and the path is where it would go.
+    fn keep_model(&mut self, path: &str, _dry_run: bool) -> Result<KeptModel, String> {
+        Err(format!(
+            "a 3D model is taken as one .glb file here, and {path} is not one; export it as GLB"
+        ))
+    }
+
+    /// What [`MediaInfo::animations`] has for the 3D model at `path`, one
+    /// `.glb` file. Asked for each request that names an animation, so a
+    /// host that remembers a file it has read answers from that.
+    fn animations(&mut self, path: &str) -> Result<Vec<(String, i64)>, String> {
+        self.probe(path).map(|info| info.animations)
+    }
+
+    /// Removes a file [`Media::keep_model`] wrote at `stored`.
+    fn let_go(&mut self, _stored: &str) {}
+
+    /// Whether the movie the project stores as `stored` has a sound track.
+    /// `None` when its file cannot be read. A host whose projects keep files
+    /// of their own by a path from the project's folder finds them there.
+    fn has_sound(&mut self, stored: &str) -> Option<bool> {
+        let info = self.probe(stored).ok()?;
+        let has = |kind: &str| info.streams.iter().any(|stream| stream == kind);
+        has("video").then(|| has("audio"))
+    }
 }
 
 /// A transcription job and the draft revision it started on.
@@ -224,6 +270,22 @@ pub trait Speech {
              clips and turn on Normalize loudness in the Audio panel"
                 .to_owned(),
         )
+    }
+
+    /// Starts a job that finds where each clip of `ask` starts on one
+    /// clock, by its sound or its clock, and returns the job's id. It
+    /// changes nothing. A host that cannot listen to clips keeps this
+    /// answer.
+    fn line_up(&mut self, ask: &SyncAsk) -> Result<String, String> {
+        let _ = ask;
+        Err(NO_SYNC.to_owned())
+    }
+
+    /// What the job `job_id` found, `None` while it still listens, or why
+    /// it stopped.
+    fn lined_up(&mut self, job_id: &str) -> Result<Option<Synced>, String> {
+        let _ = job_id;
+        Err(NO_SYNC.to_owned())
     }
 }
 
@@ -533,6 +595,13 @@ pub enum Invocation {
         /// The id returned by start.
         job_id: String,
     },
+    /// Find where clips of one moment start on one clock.
+    SyncStart(SyncAsk),
+    /// Read a sync job: pending, stale, or what it found.
+    SyncPoll {
+        /// The id `sync.start` returned.
+        job_id: String,
+    },
     /// Search the catalog.
     CatalogSearch {
         /// The search text.
@@ -623,6 +692,11 @@ pub enum ToolError {
         /// The id that was asked for.
         job_id: String,
     },
+    /// `sync.poll` was asked for a job `sync.start` did not start.
+    SyncUnknown {
+        /// The id asked for.
+        job_id: String,
+    },
     /// The argument text is not the grammar for that tool.
     BadArguments(String),
 }
@@ -646,6 +720,7 @@ impl fmt::Display for ToolError {
             ),
             Self::SpeechUnknown { job_id } => write!(formatter, "unknown speech job {job_id}"),
             Self::TrackUnknown { job_id } => write!(formatter, "unknown tracking job {job_id}"),
+            Self::SyncUnknown { job_id } => write!(formatter, "unknown sync job {job_id}"),
             Self::BadArguments(message) => write!(formatter, "{message}"),
         }
     }
@@ -665,6 +740,7 @@ impl std::error::Error for ToolError {
             | Self::SkillNotFound { .. }
             | Self::SpeechUnknown { .. }
             | Self::TrackUnknown { .. }
+            | Self::SyncUnknown { .. }
             | Self::BadArguments(_) => None,
         }
     }
@@ -700,6 +776,7 @@ pub struct Registry<P, Med, Sp, Cat, Pkg, Exp, Sand, Appr, Tr, Trk> {
     pub tracking: Trk,
     speech_jobs: BTreeMap<String, SpeechJob>,
     track_jobs: BTreeMap<String, TrackJob>,
+    sync_jobs: BTreeMap<String, SyncJob>,
     /// The picture the call running now made, for its outcome.
     looked: Option<Picture>,
 }
@@ -753,6 +830,7 @@ where
             tracking,
             speech_jobs: BTreeMap::new(),
             track_jobs: BTreeMap::new(),
+            sync_jobs: BTreeMap::new(),
             looked: None,
         }
     }
@@ -780,6 +858,17 @@ where
         self.track_jobs = jobs;
     }
 
+    /// The sync jobs this registry started, for the next registry.
+    #[must_use]
+    pub fn take_sync_jobs(&mut self) -> BTreeMap<String, SyncJob> {
+        std::mem::take(&mut self.sync_jobs)
+    }
+
+    /// Carry on the sync jobs an earlier registry started.
+    pub fn set_sync_jobs(&mut self, jobs: BTreeMap<String, SyncJob>) {
+        self.sync_jobs = jobs;
+    }
+
     /// Runs one call and returns its text.
     pub fn invoke(&mut self, call: Invocation) -> Result<String, ToolError> {
         match call {
@@ -792,19 +881,15 @@ where
                 let names: Vec<&str> = names.iter().map(String::as_str).collect();
                 crate::ops::describe(&names).map_err(ToolError::BadArguments)
             }
-            Invocation::DraftApply(mut input) => {
-                check_imports(&mut self.media, &mut input.requests)?;
-                let focus = self.focus_on_faces(&mut input);
-                self.draft
-                    .apply(input)
-                    .map(|result| {
-                        // The focus goes on the first line, before the notes' own.
-                        let said = result.to_string();
-                        let end = said.find('\n').unwrap_or(said.len());
-                        let (first, notes) = said.split_at(end);
-                        format!("{first}{focus}{notes}")
-                    })
-                    .map_err(ToolError::Draft)
+            Invocation::DraftApply(input) => {
+                let mut wrote = Vec::new();
+                let applied = self.apply(input, &mut wrote);
+                if applied.is_err() {
+                    for path in wrote {
+                        self.media.let_go(&path);
+                    }
+                }
+                applied
             }
             Invocation::DraftUndo { expected } => {
                 same_revision(&self.draft, expected)?;
@@ -948,6 +1033,22 @@ where
                 Ok(format!("job={id} revision={revision}"))
             }
             Invocation::TrackPoll { job_id } => self.poll_track(&job_id),
+            Invocation::SyncStart(ask) => {
+                let session = self.draft.session();
+                sync_tool::start(
+                    session.draft(),
+                    session.revision(),
+                    &mut self.speech,
+                    &mut self.sync_jobs,
+                    &ask,
+                )
+            }
+            Invocation::SyncPoll { job_id } => sync_tool::poll(
+                self.draft.session().revision(),
+                &mut self.speech,
+                &mut self.sync_jobs,
+                &job_id,
+            ),
             Invocation::SelectObject { ask, edge } => self.select_object(&ask, edge),
             Invocation::CatalogSearch { query } => self
                 .catalog
@@ -1057,6 +1158,10 @@ where
             "cuts.find" => parse_cuts(arguments),
             "audio.normalize" => parse_normalize(arguments),
             "track.start" => parse_track(arguments),
+            "sync.start" => sync_tool::parse(arguments),
+            "sync.poll" => {
+                text_arg(arguments, "sync.poll").map(|job_id| Invocation::SyncPoll { job_id })
+            }
             "select.object" => parse_select(arguments),
             "track.poll" => {
                 text_arg(arguments, "track.poll").map(|job_id| Invocation::TrackPoll { job_id })
@@ -1077,6 +1182,40 @@ where
             "mcp.call" => parse_mcp(arguments),
             other => Err(ToolError::Unknown(other.to_owned())),
         }
+    }
+
+    /// Checks and applies `input`. What it wrote into the project on the way
+    /// is added to `wrote`.
+    fn apply(
+        &mut self,
+        mut input: ApplyInput,
+        wrote: &mut Vec<String>,
+    ) -> Result<String, ToolError> {
+        let dry_run = input.mode == ApplyMode::DryRun;
+        let packed = check_imports(&mut self.media, &mut input.requests, dry_run, wrote)?;
+        check_motions(
+            &mut self.media,
+            self.draft.session(),
+            &input.requests,
+            &packed,
+        )?;
+        note_silent_cameras(
+            &mut self.media,
+            &mut self.draft,
+            input.expected_revision,
+            &input.requests,
+        );
+        let focus = self.focus_on_faces(&mut input);
+        self.draft
+            .apply(input)
+            .map(|result| {
+                // The focus goes on the first line, before the notes' own.
+                let said = result.to_string();
+                let end = said.find('\n').unwrap_or(said.len());
+                let (first, notes) = said.split_at(end);
+                format!("{first}{focus}{notes}")
+            })
+            .map_err(ToolError::Draft)
     }
 
     /// Name the point each fill that asks for faces is about, and say what
@@ -1141,7 +1280,7 @@ where
             })?;
         if !matches!(
             draft.materials.get(segment.material_id.as_str()),
-            Some(cutlass_model::MaterialRef::Video(_))
+            Some(cutlass_model::MaterialRef::Video(video)) if !video.is_model()
         ) {
             return Err(ToolError::BadArguments(format!(
                 "cuts.find: {segment_id} is not a video clip"
@@ -1532,19 +1671,60 @@ where
             Ok(invocation) => self.invoke(invocation),
             Err(error) => Err(error),
         };
-        match result {
-            Ok(content) => ToolOutcome {
-                content: within_limit(content),
-                is_error: false,
-                picture: self.looked.take(),
-            },
-            Err(error) => ToolOutcome {
-                content: within_limit(error.to_string()),
-                is_error: true,
-                picture: None,
-            },
-        }
+        outcome_of(result, self.looked.take())
     }
+}
+
+/// What a caller hears of `result`, with the picture it made, if any.
+fn outcome_of(result: Result<String, ToolError>, picture: Option<Picture>) -> ToolOutcome {
+    match result {
+        Ok(content) => ToolOutcome {
+            content: within_limit(content),
+            is_error: false,
+            picture,
+        },
+        Err(error) => ToolOutcome {
+            content: within_limit(error.to_string()),
+            is_error: true,
+            picture: None,
+        },
+    }
+}
+
+/// Whether the tool `name` only waits on another program: it reads and
+/// writes nothing of the draft or the window, and may take minutes. A host
+/// with a window runs it with [`run_outside`], off the window's thread.
+#[must_use]
+pub fn is_outside(name: &str) -> bool {
+    matches!(name, "sandbox.run" | "mcp.call")
+}
+
+/// Run `call`, one that [`is_outside`], as a [`Registry`] holding these
+/// parts would.
+pub fn run_outside(
+    call: &ToolCall,
+    settings: &Settings,
+    sandbox: &mut impl Sandbox,
+    mcp: &mut McpClient<impl McpTransport>,
+) -> ToolOutcome {
+    let arguments = call.arguments.trim();
+    let parsed = match call.name.as_str() {
+        "sandbox.run" => Ok(parse_sandbox(arguments)),
+        "mcp.call" => parse_mcp(arguments),
+        other => Err(ToolError::Unknown(other.to_owned())),
+    };
+    let result = parsed.and_then(|invocation| match invocation {
+        Invocation::SandboxRun { source, input_json } => sandbox
+            .run(&source, &input_json)
+            .map_err(ToolError::Sandbox),
+        Invocation::McpCall {
+            server,
+            tool,
+            arguments,
+        } => call_mcp(mcp, settings, &server, &tool, &arguments),
+        _ => Err(ToolError::Unknown(call.name.clone())),
+    });
+    outcome_of(result, None)
 }
 
 /// The longest text one tool call answers with. A longer one would fill a
@@ -1576,7 +1756,9 @@ fn description(name: &str) -> &'static str {
              beyond a plain clip (position, scale, volume, speed, keys) and the records of its \
              materials, such as a title's words, size and color; \"text_box <id>\" where a \
              title's letters are on the canvas, in pixels: the box their ink fills, its lines' \
-             baselines and its whole box; \"range <start_us> <end_us>\" \
+             baselines and its whole box; a multi-camera cut also says [angle=id] after its times \
+             in a list, and \"segment <id>\" lists its angles (id, name, when each plays on the \
+             timeline, how it was lined up) and the angle heard; \"range <start_us> <end_us>\" \
              the clips playing then; \"materials\" the library (media files, texts, effects) and \
              \"material <id>\" one record. \"ops\" lists every request kind draft.apply takes; \
              \"ops add_text set_position\" shows their JSON."
@@ -1614,7 +1796,9 @@ fn description(name: &str) -> &'static str {
              into the settings settings.get shows (null removes a key; a key settings.get does \
              not show is refused). mcp_servers, skill_folders and shortcuts merge by entry: send \
              only the entries to add or change, each with its name, path or action, and \
-             {\"name\":\"x\",\"remove\":true} to take one out. Turning on the cloud model, the \
+             {\"name\":\"x\",\"remove\":true} to take one out. language is the language the \
+             app itself is shown in: a tag such as ja, or empty to follow the system (the \
+             language heard in a video is speech.language). Turning on the cloud model, the \
              online sandbox, running code on this computer or an MCP server, changing a \
              server's address or the cloud service, adding a program as a local server, adding \
              a skill folder, or raising step_cap asks the user first."
@@ -1635,7 +1819,10 @@ fn description(name: &str) -> &'static str {
         }
         "media.probe" => {
             "The type to import it as, duration, size, and streams (video, audio) reported \
-             by the host for one path."
+             by the host for one path. A 3D model file (.glb, or .gltf with its files beside \
+             it) is type=model: its duration is what to place its clip at, though it can be any \
+             length, its size is its shape, and its animations are listed as set_model numbers \
+             them, each with its name and length."
         }
         "speech.start" => {
             "Start hearing the speech in a stretch of the timeline, \"<start_us> <duration_us> \
@@ -1734,6 +1921,22 @@ fn description(name: &str) -> &'static str {
              following, and loses the motion the track gave it, with draft.apply \
              {\"op\":\"untrack\",\"segment_id\":\"<clip id>\"}."
         }
+        "sync.start" => {
+            "Find where clips of one moment (cameras and sound recorders that ran together) \
+             start on one clock, by their sound, else their timecode, else the time their file \
+             was made. JSON: {\"clips\":[\"<clip id>\", \"<clip id>\"]}, 2 to 64 clips on the \
+             timeline, played forwards at normal speed. It changes nothing and returns a job id \
+             for sync.poll. For a multi-camera edit, load the multicam skill first."
+        }
+        "sync.poll" => {
+            "Read a sync job: pending (poll again), stale when the draft moved (start again), or \
+             one clip= line each with start (microseconds on the shared clock), method \
+             (reference, sound, timecode, created or start), confidence 0 to 1, drift_ppm, sure \
+             (yes, or guess: check it) and the reason. Then angles=, the \"angles\" to pass as \
+             they are in a create_multicam request, with sound= the angle to hear; and moves=, \
+             requests to pass as they are to one draft.apply to line the clips up on their \
+             tracks instead. Use one of the two. It changes nothing."
+        }
         "catalog.search" => {
             "Search the bundled effects, filters, transitions, animations and fonts by a word or \
              two, everyday names too (negative finds Invert); an empty search lists them all. \
@@ -1747,7 +1950,8 @@ fn description(name: &str) -> &'static str {
              key that name with key_values on the effect clip. An \
              animation's kind is its side: animation-in goes with set_animation kind in, \
              animation-out with out, animation-loop with loop or caption. One ending \
-             (text only) moves letters and is refused on a shape, sticker or video clip."
+             (text only) moves letters and is refused on a shape, sticker or video clip; one \
+             ending (3D only) shows only on a 3D model or another clip in 3D."
         }
         "package.ensure" => {
             "Check that an id from catalog.search (the id alone, such as recipe/shake) is \
@@ -1797,8 +2001,9 @@ fn description(name: &str) -> &'static str {
 }
 
 /// Settings keys the model does not see: recent projects name the user's
-/// folders and say nothing about how Cutlass behaves.
-const HIDDEN_SETTINGS: &[&str] = &["recent_projects"];
+/// folders and say nothing about how Cutlass behaves, and neither does
+/// where a damaged settings file was moved to.
+const HIDDEN_SETTINGS: &[&str] = &["recent_projects", "set_aside"];
 
 /// What `settings.get` leaves out of each MCP server: the arguments a
 /// program is started with and a remote server's address. A key is often
@@ -1878,7 +2083,7 @@ fn parse_settings_set(current: &Settings, arguments: &str) -> Result<Invocation,
     let mut value = serde_json::to_value(current)
         .map_err(|error| ToolError::BadArguments(error.to_string()))?;
     merge_settings(&mut value, &set.changes)?;
-    let settings: Settings = serde_json::from_value(value).map_err(|error| {
+    let mut settings: Settings = serde_json::from_value(value).map_err(|error| {
         ToolError::BadArguments(format!("those settings do not read back: {error}"))
     })?;
     if let Some(key) = unknown_setting(current, &settings) {
@@ -1895,10 +2100,37 @@ fn parse_settings_set(current: &Settings, arguments: &str) -> Result<Invocation,
             settings.step_cap
         )));
     }
+    // One the file already holds, perhaps from a newer version, may stay.
+    if settings.language != current.language {
+        settings.language = app_language(&settings.language)?;
+    }
     Ok(Invocation::SettingsSet {
         expected: set.expected_generation,
         settings: Box::new(settings),
     })
+}
+
+/// `tag` as the app writes it, or empty to follow the system. A tag the app
+/// has no language for is refused with the ones it has.
+fn app_language(tag: &str) -> Result<String, ToolError> {
+    if tag.is_empty() {
+        return Ok(String::new());
+    }
+    let languages = cutlass_i18n::languages();
+    if let Some(known) = languages
+        .iter()
+        .find(|language| language.tag().eq_ignore_ascii_case(tag))
+    {
+        return Ok(known.tag().to_owned());
+    }
+    let known: Vec<String> = languages
+        .iter()
+        .map(|language| format!("{} ({})", language.tag(), language.name()))
+        .collect();
+    Err(ToolError::BadArguments(format!(
+        "language {tag:?} is not one the app has; it is empty to follow the system, or one of {}",
+        known.join(", ")
+    )))
 }
 
 /// The rounds a turn may be given, as the Settings window offers them.
@@ -2283,7 +2515,17 @@ fn asks_for_faces(request: &Request) -> bool {
 /// duration left out whether it has sound. A caller that read a file's
 /// length with another tool gave the container's, which can run past the
 /// picture's, and was refused for it.
-fn check_imports(media: &mut impl Media, requests: &mut [Request]) -> Result<(), ToolError> {
+///
+/// A 3D model that is not one `.glb` file is put in the project as one, and
+/// the request names that file; `wrote` gets the ones written for it. The
+/// answer is every such file and what it holds.
+fn check_imports(
+    media: &mut impl Media,
+    requests: &mut [Request],
+    dry_run: bool,
+    wrote: &mut Vec<String>,
+) -> Result<Vec<Packed>, ToolError> {
+    let mut packed = Vec::new();
     for (index, request) in requests.iter_mut().enumerate() {
         match request {
             Request::Import { medium } => match medium {
@@ -2293,6 +2535,15 @@ fn check_imports(media: &mut impl Media, requests: &mut [Request]) -> Result<(),
                     }
                     let stated = (video.duration.0 != 0).then_some(video.duration.0);
                     let info = check_file(media, index, "import", &video.path, stated)?;
+                    if info.kind == cutlass_model::MaterialVideo::MODEL {
+                        let kept = whole_model(media, (index, "import"), &video.path, dry_run)?;
+                        name_packed(kept, &info, &mut video.path, &mut packed, wrote);
+                        // Its size is what its clip is fitted by, which only
+                        // the file says.
+                        video.kind.clone_from(&info.kind);
+                        (video.width, video.height) = (info.width, info.height);
+                        video.has_audio = false;
+                    }
                     if video.kind.is_empty() && !info.kind.is_empty() {
                         video.kind.clone_from(&info.kind);
                     }
@@ -2306,6 +2557,11 @@ fn check_imports(media: &mut impl Media, requests: &mut [Request]) -> Result<(),
                         video.duration = Micros(info.duration_us);
                         video.has_audio |= info.streams.iter().any(|stream| stream == "audio");
                     }
+                    // A file with no sound has none, whatever was said of it.
+                    let streams = |kind: &str| info.streams.iter().any(|stream| stream == kind);
+                    if streams("video") && !streams("audio") {
+                        video.note_sound(false);
+                    }
                 }
                 cutlass_session::ImportedMedium::Audio(audio) => {
                     if audio.path.trim().is_empty() {
@@ -2313,6 +2569,7 @@ fn check_imports(media: &mut impl Media, requests: &mut [Request]) -> Result<(),
                     }
                     let stated = (audio.duration.0 != 0).then_some(audio.duration.0);
                     let info = check_file(media, index, "import", &audio.path, stated)?;
+                    no_model(&info, index, "import")?;
                     if audio.kind.is_empty() && !info.kind.is_empty() {
                         audio.kind.clone_from(&info.kind);
                     }
@@ -2331,16 +2588,209 @@ fn check_imports(media: &mut impl Media, requests: &mut [Request]) -> Result<(),
             },
             // A material pointed at a file is played from it as an import
             // is, so the file is held to the same.
-            Request::LinkMedia { path, duration, .. } => {
-                check_file(media, index, "link_media", path, Some(duration.0))?;
+            Request::LinkMedia {
+                path,
+                duration,
+                width,
+                height,
+                ..
+            } => {
+                let info = check_file(media, index, "link_media", path, Some(duration.0))?;
+                if info.kind == cutlass_model::MaterialVideo::MODEL {
+                    let kept = whole_model(media, (index, "link_media"), path, dry_run)?;
+                    name_packed(kept, &info, path, &mut packed, wrote);
+                    (*width, *height) = (info.width, info.height);
+                }
             }
             // A reversed copy is a file to play; no path plays the clip's
             // own file backwards.
             Request::SetReverse { path, .. } if !path.trim().is_empty() => {
-                check_file(media, index, "set_reverse", path, None)?;
+                let info = check_file(media, index, "set_reverse", path, None)?;
+                no_model(&info, index, "set_reverse")?;
             }
             _ => {}
         }
+    }
+    Ok(packed)
+}
+
+/// A 3D model named in a call that is one GLB file of the project, or would
+/// be were the call not a dry run.
+struct Packed {
+    /// The file it was made from.
+    source: String,
+    /// The path the project stores for it.
+    path: String,
+    info: MediaInfo,
+}
+
+/// Have a 3D model at `path` that is not one GLB file under that name put in
+/// the project as one, for request `index` of kind `what`, and say where: a
+/// project knows a model by its name, and a `.gltf` has files beside it.
+/// `None` for one that can be played where it is.
+fn whole_model(
+    media: &mut impl Media,
+    (index, what): (usize, &str),
+    path: &str,
+    dry_run: bool,
+) -> Result<Option<KeptModel>, ToolError> {
+    if Path::new(path)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("glb"))
+    {
+        return Ok(None);
+    }
+    media
+        .keep_model(path, dry_run)
+        .map(Some)
+        .map_err(|error| ToolError::BadArguments(format!("request {index} {what}: {error}")))
+}
+
+/// Name the file `kept` in the request that asked for it by `path`, and note
+/// that it holds what `info` says.
+fn name_packed(
+    kept: Option<KeptModel>,
+    info: &MediaInfo,
+    path: &mut String,
+    packed: &mut Vec<Packed>,
+    wrote: &mut Vec<String>,
+) {
+    let Some(mut kept) = kept else {
+        return;
+    };
+    // A dry run writes nothing, so two files of one name are both given the
+    // same free one. The call itself would keep them apart.
+    let free = kept.path.clone();
+    let mut number = 2;
+    while packed
+        .iter()
+        .any(|other| other.path == kept.path && other.source != *path)
+    {
+        kept.path = format!("{}-{number}.glb", free.trim_end_matches(".glb"));
+        number += 1;
+    }
+    if kept.new {
+        wrote.push(kept.path.clone());
+    }
+    packed.push(Packed {
+        source: std::mem::replace(path, kept.path.clone()),
+        path: kept.path,
+        info: info.clone(),
+    });
+}
+
+/// Refuse a `set_model` that names an animation its file does not have, and
+/// say which it has: the clip would play the first in its place, and nothing
+/// would say so. The file is the one the clip plays once the requests before
+/// it are made, and one of the `packed` is not looked for on the disk, where
+/// a dry run has not put it. A clip that is not there, or whose file is not,
+/// is left to the session and to the picture.
+fn check_motions(
+    media: &mut impl Media,
+    session: &cutlass_session::Session,
+    requests: &[Request],
+    packed: &[Packed],
+) -> Result<(), ToolError> {
+    let mut trial = None;
+    let mut applied = 0;
+    for (index, request) in requests.iter().enumerate() {
+        let Request::SetModel {
+            segment_id,
+            animation: Some(animation),
+            ..
+        } = request
+        else {
+            continue;
+        };
+        let Some(cutlass_model::ModelAnimation::Number(number)) =
+            cutlass_model::ModelAnimation::from_value(animation)
+        else {
+            continue;
+        };
+        let trial = trial.get_or_insert_with(|| session.clone());
+        if trial
+            .apply(trial.revision(), &requests[applied..index])
+            .is_err()
+        {
+            // The session says which request it was, and why.
+            return Ok(());
+        }
+        applied = index;
+        let Some(path) = model_file(trial.draft(), segment_id) else {
+            continue;
+        };
+        let known = packed.iter().find(|model| model.path == path);
+        let animations = match known {
+            Some(model) => model.info.animations.clone(),
+            None => match media.animations(path) {
+                Ok(animations) => animations,
+                Err(_) => continue,
+            },
+        };
+        if (number as usize) < animations.len() {
+            continue;
+        }
+        let name = Path::new(path)
+            .file_name()
+            .map_or(path.into(), std::ffi::OsStr::to_string_lossy);
+        let has = if animations.is_empty() {
+            "it has none, so leave animation out".to_owned()
+        } else {
+            format!("it has {}", format_animations(&animations))
+        };
+        return Err(ToolError::BadArguments(format!(
+            "request {index} set_model: {name} has no animation {number}; {has}"
+        )));
+    }
+    Ok(())
+}
+
+/// The file of the 3D model the clip `id` shows in `draft`.
+fn model_file<'a>(draft: &'a Draft, id: &SegmentId) -> Option<&'a str> {
+    let segment = draft
+        .tracks
+        .iter()
+        .flat_map(|track| &track.segments)
+        .find(|segment| segment.id == *id)?;
+    let mut videos = draft.materials.videos.iter();
+    let video = videos.find(|video| video.id == segment.material_id)?;
+    video.is_model().then_some(video.path.as_str())
+}
+
+/// The most animations of one file a caller is told of.
+const MOST_ANIMATIONS: usize = 40;
+/// The most letters of an animation's name a caller is told.
+const NAME_LETTERS: usize = 60;
+
+/// `3 animations: 0 "Survey" 3416667, 1 "Walk" 708333, 2 "Run" 1158333`, each
+/// with its length in microseconds. The names are a stranger's words, so they
+/// are held short and to one line.
+fn format_animations(animations: &[(String, i64)]) -> String {
+    let count = animations.len();
+    let listed: Vec<String> = animations
+        .iter()
+        .take(MOST_ANIMATIONS)
+        .enumerate()
+        .map(|(number, (name, duration))| {
+            let name: String = name.chars().take(NAME_LETTERS).collect();
+            format!("{number} {name:?} {duration}")
+        })
+        .collect();
+    let more = match count.saturating_sub(MOST_ANIMATIONS) {
+        0 => String::new(),
+        more => format!(", and {more} more"),
+    };
+    let ending = if count == 1 { "" } else { "s" };
+    format!("{count} animation{ending}: {}{more}", listed.join(", "))
+}
+
+/// Refuse a 3D model where request `index`, of kind `what`, takes sound or
+/// footage.
+fn no_model(info: &MediaInfo, index: usize, what: &str) -> Result<(), ToolError> {
+    if info.kind == cutlass_model::MaterialVideo::MODEL {
+        return Err(ToolError::BadArguments(format!(
+            "request {index} {what}: the file is a 3D model, which has no sound or footage"
+        )));
     }
     Ok(())
 }
@@ -2403,13 +2853,23 @@ fn format_probe(info: &MediaInfo) -> String {
     } else {
         format!("type={} ", info.kind)
     };
-    format!(
-        "{kind}duration={} width={} height={} streams={}",
-        info.duration_us,
-        info.width,
-        info.height,
-        info.streams.join(",")
-    )
+    let mut said = format!(
+        "{kind}duration={} width={} height={}",
+        info.duration_us, info.width, info.height
+    );
+    // A 3D model has animations where a movie has streams.
+    if info.kind == cutlass_model::MaterialVideo::MODEL {
+        if info.animations.is_empty() {
+            said.push_str(" no animations");
+        } else {
+            said.push(' ');
+            said.push_str(&format_animations(&info.animations));
+        }
+    } else {
+        said.push_str(" streams=");
+        said.push_str(&info.streams.join(","));
+    }
+    said
 }
 
 fn start_speech(
@@ -3320,6 +3780,38 @@ mod tests {
         TOOL_NAMES, ToolError, TrackAsk, Tracking, tool_definitions,
     };
 
+    /// The drive a full path names on Windows, and nothing elsewhere.
+    #[cfg(windows)]
+    macro_rules! drive {
+        () => {
+            "C:"
+        };
+    }
+
+    #[cfg(not(windows))]
+    macro_rules! drive {
+        () => {
+            ""
+        };
+    }
+
+    /// A full path as this system writes one, alone or in the words of a
+    /// tool's input: `full!("/tmp/a.mp4")`, `full!("new ", "/tmp/a.mp4")`,
+    /// `full!("new ", "/tmp/a.mp4", " size=720")`. A full path names its
+    /// drive on Windows, so `/tmp/a.mp4` is not one there, and the tools
+    /// refuse any other.
+    macro_rules! full {
+        ($path:literal) => {
+            concat!(drive!(), $path)
+        };
+        ($before:literal, $path:literal) => {
+            concat!($before, drive!(), $path)
+        };
+        ($before:literal, $path:literal, $after:literal) => {
+            concat!($before, drive!(), $path, $after)
+        };
+    }
+
     struct Temp {
         dir: PathBuf,
     }
@@ -3403,6 +3895,7 @@ mod tests {
                     width: 1280,
                     height: 720,
                     streams: vec!["video".to_owned(), "audio".to_owned()],
+                    animations: Vec::new(),
                 },
             }
         }
@@ -3432,6 +3925,11 @@ mod tests {
         /// What `loudness` answers, and the clips it was asked about.
         loudness: Result<f64, String>,
         loudness_asked: Vec<SegmentId>,
+        /// What `line_up` and `lined_up` answer, and what they were asked.
+        line_up: Result<String, String>,
+        lined_up: Result<Option<crate::sync_tool::Synced>, String>,
+        line_up_asked: Vec<crate::sync_tool::SyncAsk>,
+        lined_up_asked: Vec<String>,
     }
 
     impl Talk {
@@ -3450,6 +3948,10 @@ mod tests {
                 beats_asked: Vec::new(),
                 loudness: Ok(-20.0),
                 loudness_asked: Vec::new(),
+                line_up: Ok("sync-1".to_owned()),
+                lined_up: Ok(None),
+                line_up_asked: Vec::new(),
+                lined_up_asked: Vec::new(),
             }
         }
     }
@@ -3479,6 +3981,16 @@ mod tests {
         fn loudness(&mut self, segment_id: &SegmentId) -> Result<f64, String> {
             self.loudness_asked.push(segment_id.clone());
             self.loudness.clone()
+        }
+
+        fn line_up(&mut self, ask: &crate::sync_tool::SyncAsk) -> Result<String, String> {
+            self.line_up_asked.push(ask.clone());
+            self.line_up.clone()
+        }
+
+        fn lined_up(&mut self, job_id: &str) -> Result<Option<crate::sync_tool::Synced>, String> {
+            self.lined_up_asked.push(job_id.to_owned());
+            self.lined_up.clone()
         }
     }
 
@@ -3698,6 +4210,9 @@ mod tests {
         }
     }
 
+    mod heard;
+    mod sync;
+
     type TestRegistry =
         Registry<CountPlayer, Probe, Talk, Search, Pack, Exporter, Runner, Gate, CountMcp, Follow>;
 
@@ -3783,6 +4298,8 @@ mod tests {
                 "cuts.find",
                 "track.start",
                 "track.poll",
+                "sync.start",
+                "sync.poll",
                 "select.object",
                 "catalog.search",
                 "package.ensure",
@@ -3793,7 +4310,7 @@ mod tests {
                 "mcp.call",
             ]
         );
-        assert_eq!(TOOL_NAMES.len(), 29);
+        assert_eq!(TOOL_NAMES.len(), 31);
     }
 
     #[test]
@@ -3824,13 +4341,21 @@ mod tests {
         let temp = Temp::new();
         let registry = open(&temp, Gate::refuse());
         // The forms the description names are the ones the parser takes.
-        assert!(registry.parse("export.start", "new /tmp/frame.png").is_ok());
         assert!(
             registry
-                .parse("export.start", "replace /tmp/cut.mp4")
+                .parse("export.start", full!("new ", "/tmp/frame.png"))
                 .is_ok()
         );
-        assert!(registry.parse("export.start", "/tmp/cut.mp4").is_err());
+        assert!(
+            registry
+                .parse("export.start", full!("replace ", "/tmp/cut.mp4"))
+                .is_ok()
+        );
+        assert!(
+            registry
+                .parse("export.start", full!("/tmp/cut.mp4"))
+                .is_err()
+        );
     }
 
     #[test]
@@ -3843,38 +4368,45 @@ mod tests {
             Err(error) => Err(error.to_string()),
         };
         // Left out, or canvas, the host takes the canvas's own size.
-        for input in ["new /tmp/cut.mp4", "new /tmp/cut.mp4 size=canvas"] {
+        for input in [
+            full!("new ", "/tmp/cut.mp4"),
+            full!("new ", "/tmp/cut.mp4", " size=canvas"),
+        ] {
             let (ask, _) = asked(input).unwrap();
-            assert_eq!(ask.path, "/tmp/cut.mp4");
+            assert_eq!(ask.path, full!("/tmp/cut.mp4"));
             assert_eq!(ask.short_side, None, "{input}");
         }
         for side in super::EXPORT_SIDES {
-            let (ask, replace) = asked(&format!("replace /tmp/cut.mov size={side}")).unwrap();
+            let (ask, replace) = asked(&format!(
+                full!("replace ", "/tmp/cut.mov", " size={}"),
+                side
+            ))
+            .unwrap();
             assert_eq!((ask.short_side, replace), (Some(side), true));
         }
         // A quoted path with spaces keeps them, and a still takes a size.
-        let (ask, _) = asked("new '/a b/c d.png' size=720").unwrap();
+        let (ask, _) = asked(full!("new '", "/a b/c d.png", "' size=720")).unwrap();
         assert_eq!(
             (ask.path.as_str(), ask.short_side),
-            ("/a b/c d.png", Some(720))
+            (full!("/a b/c d.png"), Some(720))
         );
         // Not a step, twice, or a word: refused, naming the steps.
         for input in [
-            "new /tmp/cut.mp4 size=1000",
-            "new /tmp/cut.mp4 size=big",
-            "new /tmp/cut.mp4 size=720 size=1080",
+            full!("new ", "/tmp/cut.mp4", " size=1000"),
+            full!("new ", "/tmp/cut.mp4", " size=big"),
+            full!("new ", "/tmp/cut.mp4", " size=720 size=1080"),
         ] {
             let refused = asked(input).unwrap_err();
             assert!(refused.contains("size="), "{input}: {refused}");
         }
         assert!(
-            asked("new /tmp/cut.mp4 size=1000")
+            asked(full!("new ", "/tmp/cut.mp4", " size=1000"))
                 .unwrap_err()
                 .contains("480, 720, 1080")
         );
         // An option the tool does not know stays part of the path, whose
         // ending is then refused.
-        assert!(asked("new /tmp/cut.mp4 speed=2").is_err());
+        assert!(asked(full!("new ", "/tmp/cut.mp4", " speed=2")).is_err());
     }
 
     #[test]
@@ -3894,16 +4426,16 @@ mod tests {
             ceiling: None,
         };
         assert_eq!(SoundAsk::default(), project);
-        assert_eq!(sound("new /tmp/a.mp4"), Ok(project));
+        assert_eq!(sound(full!("new ", "/tmp/a.mp4")), Ok(project));
         assert_eq!(
-            sound("new /tmp/a.mp4 lufs=-14 size=720 ceiling=-2"),
+            sound(full!("new ", "/tmp/a.mp4", " lufs=-14 size=720 ceiling=-2")),
             Ok(SoundAsk {
                 loudness: Some(Some(-14.0)),
                 ceiling: Some(Some(-2.0))
             })
         );
         assert_eq!(
-            sound("replace /tmp/a.mp4 ceiling=off lufs=off"),
+            sound(full!("replace ", "/tmp/a.mp4", " ceiling=off lufs=off")),
             Ok(SoundAsk {
                 loudness: Some(None),
                 ceiling: Some(None)
@@ -3937,20 +4469,20 @@ mod tests {
         };
         assert_eq!(asked.over(&stored), (None, Some(-14.0)));
         for refused in [
-            "new /tmp/a.mp4 lufs=-3",
-            "new /tmp/a.mp4 lufs=-41",
-            "new /tmp/a.mp4 lufs=loud",
-            "new /tmp/a.mp4 ceiling=0.5",
-            "new /tmp/a.mp4 ceiling=-25",
-            "new /tmp/a.mp4 ceiling=NaN",
-            "new /tmp/a.mp4 lufs=-14 lufs=-16",
+            full!("new ", "/tmp/a.mp4", " lufs=-3"),
+            full!("new ", "/tmp/a.mp4", " lufs=-41"),
+            full!("new ", "/tmp/a.mp4", " lufs=loud"),
+            full!("new ", "/tmp/a.mp4", " ceiling=0.5"),
+            full!("new ", "/tmp/a.mp4", " ceiling=-25"),
+            full!("new ", "/tmp/a.mp4", " ceiling=NaN"),
+            full!("new ", "/tmp/a.mp4", " lufs=-14 lufs=-16"),
             "loudness size=720",
             "loudness lufs=-14 lufs=-14",
         ] {
             assert!(sound(refused).is_err(), "{refused}");
         }
         assert!(
-            sound("new /tmp/a.mp4 ceiling=3")
+            sound(full!("new ", "/tmp/a.mp4", " ceiling=3"))
                 .unwrap_err()
                 .contains("-24 to 0, or off")
         );
@@ -3968,7 +4500,7 @@ mod tests {
             })
         };
         // Still writing: the start names the job, and a poll says pending.
-        let started = run(&mut registry, "export.start", "new /tmp/cut.mp4");
+        let started = run(&mut registry, "export.start", full!("new ", "/tmp/cut.mp4"));
         assert_eq!(started.content, "job=export-1");
         assert_eq!(
             run(&mut registry, "export.poll", "export-1").content,
@@ -3980,7 +4512,11 @@ mod tests {
             "finished: wrote /tmp/cut.mp4"
         );
         // A host that writes before it answers says so in the start.
-        let at_once = run(&mut registry, "export.start", "new /tmp/again.mov");
+        let at_once = run(
+            &mut registry,
+            "export.start",
+            full!("new ", "/tmp/again.mov"),
+        );
         assert_eq!(at_once.content, "job=export-1 finished: wrote /tmp/cut.mp4");
         registry.export.done = Some(Err("the disk is full".to_owned()));
         let failed = run(&mut registry, "export.poll", "export-1");
@@ -3991,10 +4527,10 @@ mod tests {
         // before anything starts.
         let calls = registry.export.calls;
         for path in [
-            "/tmp/still.jpg",
-            "/tmp/clip.gif",
-            "/tmp/noending",
-            "/tmp/a.webm",
+            full!("/tmp/still.jpg"),
+            full!("/tmp/clip.gif"),
+            full!("/tmp/noending"),
+            full!("/tmp/a.webm"),
         ] {
             let refused = run(&mut registry, "export.start", &format!("new {path}"));
             assert!(refused.is_error, "{path}");
@@ -4002,9 +4538,13 @@ mod tests {
         }
         assert_eq!(registry.export.calls, calls);
         assert!(
-            run(&mut registry, "export.start", "new /tmp/FRAME.PNG")
-                .content
-                .starts_with("job=")
+            run(
+                &mut registry,
+                "export.start",
+                full!("new ", "/tmp/FRAME.PNG")
+            )
+            .content
+            .starts_with("job=")
         );
     }
 
@@ -4411,20 +4951,26 @@ mod tests {
         assert!(text("speech.start", "0 10 fr").contains("model=<id>"));
         assert!(text("speech.start", "0 10 language=fr language=de").contains("language=<code>"));
         assert!(text("speech.start", "0 10 model=").contains("model=<id>"));
-        assert!(text("export.start", "/tmp/a.mp4").contains("new <path> [size=<short side>]"));
+        assert!(
+            text("export.start", full!("/tmp/a.mp4")).contains("new <path> [size=<short side>]")
+        );
         assert!(text("draft.undo", "now").contains("<revision>"));
         assert!(text("player.play", "now").contains("takes no input"));
         assert_eq!(
-            registry.parse("media.probe", "\"/a b/c.mp4\"").unwrap(),
+            registry
+                .parse("media.probe", full!("\"", "/a b/c.mp4", "\""))
+                .unwrap(),
             Invocation::MediaProbe {
-                path: "/a b/c.mp4".to_owned()
+                path: full!("/a b/c.mp4").to_owned()
             }
         );
         assert_eq!(
-            registry.parse("export.start", "new '/a b/c.mp4'").unwrap(),
+            registry
+                .parse("export.start", full!("new '", "/a b/c.mp4", "'"))
+                .unwrap(),
             Invocation::ExportStart {
                 ask: super::ExportAsk {
-                    path: "/a b/c.mp4".to_owned(),
+                    path: full!("/a b/c.mp4").to_owned(),
                     ..super::ExportAsk::default()
                 },
                 replace: false
@@ -4470,9 +5016,342 @@ mod tests {
                     width: 1920,
                     height: 1080,
                     streams: vec!["video".to_owned()],
+                    animations: Vec::new(),
                 })
                 .ok_or_else(|| format!("{path}: No such file or directory"))
         }
+    }
+
+    /// Every file is a 3D model that is taller than it is wide, with two
+    /// animations. What was kept and let go is noted.
+    #[derive(Default)]
+    struct Models {
+        kept: Vec<(String, bool)>,
+        let_go: Vec<String>,
+    }
+
+    impl Media for Models {
+        fn probe(&mut self, path: &str) -> Result<MediaInfo, String> {
+            let mut animations = vec![("Walk".to_owned(), 1_200_000), ("Run".to_owned(), 700_000)];
+            if path.contains("many") {
+                animations.push(("Jump".to_owned(), 500_000));
+            }
+            Ok(MediaInfo {
+                kind: if path.contains("film") {
+                    "video".to_owned()
+                } else {
+                    "model".to_owned()
+                },
+                duration_us: 3_000_000,
+                width: 500,
+                height: 1000,
+                streams: Vec::new(),
+                animations,
+            })
+        }
+
+        fn keep_model(&mut self, path: &str, dry_run: bool) -> Result<super::KeptModel, String> {
+            if path.contains("broken") {
+                return Err("a file it names is missing".to_owned());
+            }
+            self.kept.push((path.to_owned(), dry_run));
+            Ok(super::KeptModel {
+                path: "Resources/robot.glb".to_owned(),
+                new: !dry_run,
+            })
+        }
+
+        fn let_go(&mut self, stored: &str) {
+            self.let_go.push(stored.to_owned());
+        }
+    }
+
+    #[test]
+    fn a_model_is_taken_as_one_glb_file_of_the_size_the_file_has() {
+        let check = |request: serde_json::Value| {
+            let mut requests = [serde_json::from_value::<Request>(request).unwrap()];
+            let mut wrote = Vec::new();
+            super::check_imports(&mut Models::default(), &mut requests, false, &mut wrote)
+                .map(|_| (requests[0].clone(), wrote))
+        };
+        let import = |path: &str| {
+            check(serde_json::json!({"op": "import", "medium": {"video": {
+                "id": "m", "type": "video", "path": path, "width": 1920, "height": 1080}}}))
+        };
+        let (
+            Request::Import {
+                medium: cutlass_session::ImportedMedium::Video(video),
+            },
+            wrote,
+        ) = import(full!("/media/robot.GLB")).unwrap()
+        else {
+            panic!("the import became another request");
+        };
+        assert_eq!(video.path, full!("/media/robot.GLB"));
+        assert!(wrote.is_empty());
+        assert_eq!(video.kind, "model");
+        assert_eq!((video.width, video.height), (500, 1000));
+        assert_eq!(video.duration.0, 3_000_000);
+        assert!(!video.has_audio);
+        let link = |path: &str| {
+            check(
+                serde_json::json!({"op": "link_media", "material_id": "m", "path": path,
+                "width": 1920, "height": 1080, "duration": 9_000_000}),
+            )
+        };
+        let (Request::LinkMedia { width, height, .. }, _) =
+            link(full!("/media/robot.glb")).unwrap()
+        else {
+            panic!("the link became another request");
+        };
+        assert_eq!((width, height), (500, 1000));
+        // Any other file is put in the project as one.
+        for path in [
+            full!("/media/robot.gltf"),
+            full!("/media/robot"),
+            full!("/media/robot.mp4"),
+        ] {
+            for taken in [import(path), link(path)] {
+                let (request, wrote) = taken.unwrap();
+                let request = serde_json::to_string(&request).unwrap();
+                assert!(
+                    request.contains(r#""path":"Resources/robot.glb""#),
+                    "{request}"
+                );
+                assert_eq!(wrote, ["Resources/robot.glb"]);
+            }
+        }
+        for refused in [
+            import(full!("/media/broken.gltf")),
+            link(full!("/media/broken.gltf")),
+        ] {
+            let why = refused.unwrap_err().to_string();
+            assert!(why.contains("request 0"), "{why}");
+            assert!(why.contains("a file it names is missing"), "{why}");
+        }
+        let sound = check(serde_json::json!({"op": "import", "medium": {"audio": {
+            "id": "a", "path": full!("/media/robot.glb")}}}));
+        let reverse = check(serde_json::json!({"op": "set_reverse", "segment_id": "c",
+            "reverse": true, "path": full!("/media/robot.glb")}));
+        for refused in [sound, reverse] {
+            let why = refused.unwrap_err().to_string();
+            assert!(why.contains("no sound or footage"), "{why}");
+        }
+    }
+
+    /// A registry whose files are all 3D models.
+    fn models(temp: &Temp) -> ModelRegistry {
+        let mut draft = Draft::empty("D");
+        draft.tracks[0].id = TrackId::new("main");
+        Registry::new(
+            DraftTools::new(Session::open(draft)),
+            SettingsTool::open(temp.file()).unwrap(),
+            CountPlayer::default(),
+            Models::default(),
+            Talk::scripted(),
+            Search::fixed(),
+            (
+                Pack::default(),
+                Exporter::default(),
+                Runner::json(),
+                Gate::refuse(),
+                McpClient::new(CountMcp::ready()),
+                Follow::default(),
+            ),
+        )
+    }
+
+    type ModelRegistry =
+        Registry<CountPlayer, Models, Talk, Search, Pack, Exporter, Runner, Gate, CountMcp, Follow>;
+
+    fn send(
+        registry: &mut ModelRegistry,
+        dry_run: bool,
+        requests: serde_json::Value,
+    ) -> Result<String, String> {
+        let revision = registry.draft.session().revision();
+        let input = serde_json::json!({
+            "expected_revision": revision, "dry_run": dry_run, "requests": requests});
+        let call = registry.parse("draft.apply", &input.to_string()).unwrap();
+        registry.invoke(call).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn a_model_packed_for_an_edit_that_is_refused_goes_again() {
+        let temp = Temp::new();
+        let mut registry = models(&temp);
+        let import = serde_json::json!({"op": "import",
+            "medium": {"video": {"id": "m", "path": full!("/media/robot.gltf")}}});
+        let gone = serde_json::json!({"op": "remove", "segment_id": "nobody"});
+        send(&mut registry, false, serde_json::json!([import, gone])).unwrap_err();
+        assert_eq!(registry.media.let_go, ["Resources/robot.glb"]);
+        // One that fails its own check takes the ones before it along.
+        let broken = serde_json::json!({"op": "import",
+            "medium": {"video": {"id": "n", "path": full!("/media/broken.gltf")}}});
+        send(&mut registry, false, serde_json::json!([import, broken])).unwrap_err();
+        assert_eq!(registry.media.let_go.len(), 2);
+        // Trying it out writes nothing, so nothing goes.
+        send(&mut registry, true, serde_json::json!([import])).unwrap();
+        assert!(registry.media.kept.last().unwrap().1);
+        send(&mut registry, false, serde_json::json!([import])).unwrap();
+        assert_eq!(registry.media.let_go.len(), 2);
+        let draft = registry.draft.session().draft();
+        assert_eq!(draft.materials.videos[0].path, "Resources/robot.glb");
+        assert!(draft.materials.videos[0].is_model());
+    }
+
+    #[test]
+    fn an_animation_the_file_lacks_is_refused_with_the_ones_it_has() {
+        let temp = Temp::new();
+        let mut registry = models(&temp);
+        let set = |animation: serde_json::Value| serde_json::json!({"op": "set_model", "segment_id": "a", "animation": animation});
+        // In the same call as the import, and in one after it.
+        let bring = |last: serde_json::Value| {
+            serde_json::json!([
+                {"op": "import", "medium": {"video": {"id": "m", "path": full!("/media/robot.glb")}}},
+                {"op": "place", "track_id": "main", "segment": {"id": "a", "material_id": "m",
+                    "target_timerange": {"start": 0, "duration": 3_000_000}}},
+                last,
+            ])
+        };
+        let why = send(&mut registry, false, bring(set(2.into()))).unwrap_err();
+        assert!(
+            why.contains(
+                "request 2 set_model: robot.glb has no animation 2; it has 2 animations: \
+                 0 \"Walk\" 1200000, 1 \"Run\" 700000"
+            ),
+            "{why}"
+        );
+        assert!(registry.draft.session().draft().materials.videos.is_empty());
+        send(&mut registry, false, bring(set(1.into()))).unwrap();
+        for wrong in [2, 4_000_000_000_u32] {
+            let why = send(&mut registry, false, serde_json::json!([set(wrong.into())]));
+            assert!(why.unwrap_err().contains("has no animation"));
+        }
+        for right in [0.into(), 1.into(), "none".into()] {
+            send(&mut registry, false, serde_json::json!([set(right)])).unwrap();
+        }
+    }
+
+    /// Imports `path` as the material `id`.
+    fn bring(id: &str, path: &str) -> serde_json::Value {
+        serde_json::json!({"op": "import", "medium": {"video": {"id": id, "path": path}}})
+    }
+
+    /// Puts the material `id` on the timeline as a clip of the same name.
+    fn put(id: &str) -> serde_json::Value {
+        serde_json::json!({"op": "place", "track_id": "main", "segment": {
+            "id": id, "material_id": id,
+            "target_timerange": {"start": 0, "duration": 3_000_000}}})
+    }
+
+    fn play(id: &str, animation: u32) -> serde_json::Value {
+        serde_json::json!({"op": "set_model", "segment_id": id, "animation": animation})
+    }
+
+    #[test]
+    fn an_animation_is_looked_for_in_the_file_the_clip_plays_by_then() {
+        for replace in ["replace_media", "replace_media_everywhere"] {
+            let temp = Temp::new();
+            let mut registry = models(&temp);
+            let mut films = models(&temp);
+            let (few, many) = (
+                bring("few", full!("/media/few.glb")),
+                bring("many", full!("/media/many.glb")),
+            );
+            let film = bring("film", full!("/media/film.mp4"));
+            let start = serde_json::json!([few, many, put("few")]);
+            send(&mut registry, false, start).unwrap();
+            let start = serde_json::json!([few, film, put("film")]);
+            send(&mut films, false, start).unwrap();
+            let swap = |clip: &str, to: &str| serde_json::json!({"op": replace, "segment_id": clip, "material_id": to});
+            // The file it goes to has the number, and the one it had does not.
+            let there = serde_json::json!([swap("few", "many"), play("few", 2)]);
+            send(&mut registry, true, there.clone()).unwrap();
+            send(&mut registry, false, there).unwrap();
+            // And the other way round.
+            let back = serde_json::json!([swap("few", "few"), play("few", 2)]);
+            let why = send(&mut registry, false, back).unwrap_err();
+            assert!(
+                why.contains("request 1 set_model: few.glb has no animation 2"),
+                "{why}"
+            );
+            // A clip that was a film until then.
+            let filmed = serde_json::json!([swap("film", "few"), play("film", 2)]);
+            let why = send(&mut films, false, filmed).unwrap_err();
+            assert!(why.contains("few.glb has no animation 2"), "{why}");
+        }
+    }
+
+    #[test]
+    fn an_animation_is_looked_for_behind_a_cut_and_a_new_link_of_the_same_call() {
+        let temp = Temp::new();
+        let mut registry = models(&temp);
+        let start = serde_json::json!([bring("few", full!("/media/few.glb")), put("few")]);
+        send(&mut registry, false, start).unwrap();
+        let split = serde_json::json!({
+            "op": "split", "segment_id": "few", "at": 1_000_000, "right_id": "late"});
+        let cut = |number: u32| serde_json::json!([split, play("late", number)]);
+        let why = send(&mut registry, false, cut(2)).unwrap_err();
+        assert!(why.contains("few.glb has no animation 2"), "{why}");
+        send(&mut registry, true, cut(1)).unwrap();
+        let link = serde_json::json!({"op": "link_media", "material_id": "few",
+            "path": full!("/media/many.glb"), "width": 0, "height": 0, "duration": 3_000_000});
+        let linked = serde_json::json!([link, split, play("late", 2)]);
+        send(&mut registry, false, linked).unwrap();
+        // A clip that is not there is the session's to refuse.
+        let why = send(&mut registry, false, serde_json::json!([play("gone", 9)])).unwrap_err();
+        assert!(!why.contains("has no animation"), "{why}");
+    }
+
+    #[test]
+    fn a_dry_run_looks_for_an_animation_in_the_file_it_was_given() {
+        let temp = Temp::new();
+        let mut registry = models(&temp);
+        // Both would be kept under one name.
+        let both = |first: u32, second: u32| {
+            let mut later = put("many");
+            later["segment"]["target_timerange"]["start"] = 3_000_000.into();
+            serde_json::json!([
+                bring("few", full!("/media/few/robot.gltf")),
+                bring("many", full!("/media/many/robot.gltf")),
+                put("few"),
+                later,
+                play("few", first),
+                play("many", second),
+            ])
+        };
+        send(&mut registry, true, both(1, 2)).unwrap();
+        for (first, second, at) in [(2, 2, 4), (1, 3, 5)] {
+            let why = send(&mut registry, true, both(first, second)).unwrap_err();
+            assert!(why.contains(&format!("request {at} set_model")), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_probed_model_lists_its_animations_by_number_name_and_length() {
+        let temp = Temp::new();
+        let mut registry = models(&temp);
+        let call = registry
+            .parse("media.probe", full!("/media/robot.glb"))
+            .unwrap();
+        assert_eq!(
+            registry.invoke(call).unwrap(),
+            "type=model duration=3000000 width=500 height=1000 2 animations: \
+             0 \"Walk\" 1200000, 1 \"Run\" 700000"
+        );
+        let mut info = Models::default().probe("").unwrap();
+        info.animations = vec![(format!("a\nb\"{}", "é".repeat(90)), 5)];
+        let said = super::format_probe(&info);
+        assert!(said.contains("1 animation: 0 \"a\\nb\\\"é"), "{said}");
+        assert_eq!(said.matches('é').count(), 56, "{said}");
+        assert_eq!(said.lines().count(), 1);
+        info.animations = vec![("Turn".to_owned(), 1); 45];
+        let said = super::format_probe(&info);
+        assert!(said.contains("45 animations: "), "{said}");
+        assert!(said.ends_with("39 \"Turn\" 1, and 5 more"), "{said}");
+        info.animations.clear();
+        assert!(super::format_probe(&info).ends_with("height=1000 no animations"));
     }
 
     #[test]
@@ -4484,7 +5363,7 @@ mod tests {
             DraftTools::new(Session::open(draft)),
             SettingsTool::open(temp.file()).unwrap(),
             CountPlayer::default(),
-            Files(vec![("/media/real.mp4", 8_000_000)]),
+            Files(vec![(full!("/media/real.mp4"), 8_000_000)]),
             Talk::scripted(),
             Search::fixed(),
             (
@@ -4513,7 +5392,7 @@ mod tests {
                 .to_string(),
             })
         };
-        let ghost = import("/media/ghost.mp4", 8_000_000, false);
+        let ghost = import(full!("/media/ghost.mp4"), 8_000_000, false);
         assert!(ghost.is_error);
         assert!(
             ghost.content.contains("request 1 import"),
@@ -4522,15 +5401,15 @@ mod tests {
         );
         assert!(ghost.content.contains("media.probe"), "{}", ghost.content);
         // A dry run is checked the same way.
-        assert!(import("/media/ghost.mp4", 8_000_000, true).is_error);
-        let long = import("/media/real.mp4", 60_000_000, false);
+        assert!(import(full!("/media/ghost.mp4"), 8_000_000, true).is_error);
+        let long = import(full!("/media/real.mp4"), 60_000_000, false);
         assert!(long.is_error);
         assert!(long.content.contains("8000000 long"), "{}", long.content);
         // The file's own length, a frame of rounding, and a material with
         // no file at all are taken.
-        assert!(!import("/media/real.mp4", 8_050_000, true).is_error);
+        assert!(!import(full!("/media/real.mp4"), 8_050_000, true).is_error);
         assert!(!import("", 5_000_000, true).is_error);
-        let real = import("/media/real.mp4", 8_000_000, false);
+        let real = import(full!("/media/real.mp4"), 8_000_000, false);
         assert_eq!(real.content, "revision=1 committed=true");
         // A material linked to a file again is held to the same, and so is
         // a reversed copy named for a clip.
@@ -4550,7 +5429,7 @@ mod tests {
             serde_json::json!({"op": "link_media", "material_id": "m", "path": path,
                 "width": 1920, "height": 1080, "duration": duration})
         };
-        let ghost = dry(link("/media/ghost.mp4", 8_000_000));
+        let ghost = dry(link(full!("/media/ghost.mp4"), 8_000_000));
         assert!(ghost.is_error);
         assert!(
             ghost
@@ -4559,18 +5438,18 @@ mod tests {
             "{}",
             ghost.content
         );
-        let long = dry(link("/media/real.mp4", 60_000_000));
+        let long = dry(link(full!("/media/real.mp4"), 60_000_000));
         assert!(long.is_error);
         assert!(long.content.contains("8000000 long"), "{}", long.content);
         let near = dry(link("real.mp4", 8_000_000));
         assert!(near.content.contains("not a full path"), "{}", near.content);
-        let linked = dry(link("/media/real.mp4", 8_000_000));
+        let linked = dry(link(full!("/media/real.mp4"), 8_000_000));
         assert!(!linked.is_error, "{}", linked.content);
         let reverse = |path: &str| {
             serde_json::json!({"op": "set_reverse", "segment_id": "no clip", "reverse": true,
                 "path": path})
         };
-        let ghost = dry(reverse("/media/ghost.mp4"));
+        let ghost = dry(reverse(full!("/media/ghost.mp4")));
         assert!(
             ghost
                 .content
@@ -4583,7 +5462,7 @@ mod tests {
         let own = dry(reverse(""));
         assert!(own.is_error);
         assert!(!own.content.contains("cannot be read"), "{}", own.content);
-        let copy = dry(reverse("/media/real.mp4"));
+        let copy = dry(reverse(full!("/media/real.mp4")));
         assert!(!copy.content.contains("cannot be read"), "{}", copy.content);
     }
 
@@ -4601,7 +5480,7 @@ mod tests {
             DraftTools::new(Session::open(draft)),
             SettingsTool::open(temp.file()).unwrap(),
             CountPlayer::default(),
-            Files(vec![("/media/real.mp4", 5_833_333)]),
+            Files(vec![(full!("/media/real.mp4"), 5_833_333)]),
             Talk::scripted(),
             Search::fixed(),
             (
@@ -4626,13 +5505,13 @@ mod tests {
         };
         let bare = apply(
             0,
-            serde_json::json!({"video": {"id": "m-bare", "path": "/media/real.mp4"}}),
+            serde_json::json!({"video": {"id": "m-bare", "path": full!("/media/real.mp4")}}),
         );
         assert_eq!(bare.content, "revision=1 committed=true");
         let stated = apply(
             1,
             serde_json::json!({"video": {"id": "m-own", "type": "photo",
-                "path": "/media/real.mp4", "width": 640, "height": 360,
+                "path": full!("/media/real.mp4"), "width": 640, "height": 360,
                 "duration": 2_000_000}}),
         );
         assert_eq!(stated.content, "revision=2 committed=true");
@@ -4640,7 +5519,7 @@ mod tests {
         // to take the file's instead.
         let long = apply(
             2,
-            serde_json::json!({"video": {"id": "m-long", "path": "/media/real.mp4",
+            serde_json::json!({"video": {"id": "m-long", "path": full!("/media/real.mp4"),
                 "duration": 5_943_000}}),
         );
         assert!(long.is_error);
@@ -4649,6 +5528,13 @@ mod tests {
             "{}",
             long.content
         );
+        // One with a length stated, and sound it does not have.
+        let claimed = apply(
+            2,
+            serde_json::json!({"video": {"id": "m-claimed", "path": full!("/media/real.mp4"),
+                "duration": 2_000_000, "has_audio": true}}),
+        );
+        assert!(!claimed.is_error, "{}", claimed.content);
         let videos = &registry.draft.session().draft().materials.videos;
         let bare = videos.iter().find(|video| video.id.as_str() == "m-bare");
         let bare = bare.expect("imported");
@@ -4656,13 +5542,18 @@ mod tests {
         assert_eq!((bare.width, bare.height), (1920, 1080));
         assert_eq!(bare.duration.0, 5_833_333);
         // The test host's files have no sound stream.
-        assert!(!bare.has_audio);
+        assert!(!bare.has_audio && bare.no_sound);
         let own = videos.iter().find(|video| video.id.as_str() == "m-own");
         let own = own.expect("imported");
         assert_eq!(own.kind, "photo");
         assert_eq!((own.width, own.height), (640, 360));
         assert_eq!(own.duration.0, 2_000_000);
+        // A still has no sound to speak of.
+        assert!(!own.no_sound);
         assert!(!videos.iter().any(|video| video.id.as_str() == "m-long"));
+        let claimed = videos.iter().find(|video| video.id.as_str() == "m-claimed");
+        let claimed = claimed.expect("imported");
+        assert!(!claimed.has_audio && claimed.no_sound);
     }
 
     #[test]
@@ -4921,14 +5812,16 @@ mod tests {
     fn media_probe_uses_the_injected_trait() {
         let temp = Temp::new();
         let mut registry = open(&temp, Gate::refuse());
-        let call = registry.parse("media.probe", "/m/my clip.mov").unwrap();
+        let call = registry
+            .parse("media.probe", full!("/m/my clip.mov"))
+            .unwrap();
         let text = registry.invoke(call).unwrap();
         assert_eq!(
             text,
             "type=video duration=1500000 width=1280 height=720 streams=video,audio"
         );
         assert_eq!(registry.media.calls, 1);
-        assert_eq!(registry.media.path, "/m/my clip.mov");
+        assert_eq!(registry.media.path, full!("/m/my clip.mov"));
         assert_eq!(registry.draft.session().revision(), 0);
     }
 
@@ -4937,7 +5830,7 @@ mod tests {
         let temp = Temp::new();
         let mut registry = open(&temp, Gate::refuse());
         registry.media.info.kind = String::new();
-        let call = registry.parse("media.probe", "/m/clip.mov").unwrap();
+        let call = registry.parse("media.probe", full!("/m/clip.mov")).unwrap();
         assert_eq!(
             registry.invoke(call).unwrap(),
             "duration=1500000 width=1280 height=720 streams=video,audio"
@@ -5300,20 +6193,20 @@ mod tests {
         let temp = Temp::new();
         let mut registry = open(&temp, Gate::refuse());
         let call = registry
-            .parse("export.start", "replace /m/out file.mp4")
+            .parse("export.start", full!("replace ", "/m/out file.mp4"))
             .unwrap();
         let error = registry.invoke(call).unwrap_err();
         assert!(error.to_string().contains("refused"));
         assert!(matches!(
             error,
-            ToolError::Approval(refused) if refused.action == ApprovalAction::ExportReplace { path: "/m/out file.mp4".to_owned() }
+            ToolError::Approval(refused) if refused.action == ApprovalAction::ExportReplace { path: full!("/m/out file.mp4").to_owned() }
         ));
         assert_eq!(registry.export.calls, 0);
         assert_eq!(registry.draft.session().revision(), 0);
         assert_eq!(
             registry.approver.actions,
             vec![ApprovalAction::ExportReplace {
-                path: "/m/out file.mp4".to_owned(),
+                path: full!("/m/out file.mp4").to_owned(),
             }]
         );
     }
@@ -5323,27 +6216,31 @@ mod tests {
         let temp = Temp::new();
         let mut registry = open(&temp, Gate::allow());
         let created = registry
-            .invoke(registry.parse("export.start", "new /m/fresh.mp4").unwrap())
+            .invoke(
+                registry
+                    .parse("export.start", full!("new ", "/m/fresh.mp4"))
+                    .unwrap(),
+            )
             .unwrap();
         assert_eq!(created, "job=export-1");
         assert!(registry.approver.actions.is_empty());
         assert_eq!(registry.export.calls, 1);
-        assert_eq!(registry.export.path, "/m/fresh.mp4");
+        assert_eq!(registry.export.path, full!("/m/fresh.mp4"));
         let replaced = registry
             .invoke(
                 registry
-                    .parse("export.start", "replace /m/final cut.mp4")
+                    .parse("export.start", full!("replace ", "/m/final cut.mp4"))
                     .unwrap(),
             )
             .unwrap();
         assert_eq!(replaced, "job=export-1");
         assert_eq!(registry.export.calls, 2);
-        assert_eq!(registry.export.path, "/m/final cut.mp4");
+        assert_eq!(registry.export.path, full!("/m/final cut.mp4"));
         assert_eq!(registry.draft.session().revision(), 0);
         assert_eq!(
             registry.approver.actions,
             vec![ApprovalAction::ExportReplace {
-                path: "/m/final cut.mp4".to_owned(),
+                path: full!("/m/final cut.mp4").to_owned(),
             }]
         );
     }
@@ -5718,6 +6615,78 @@ mod tests {
     }
 
     #[test]
+    fn settings_set_takes_a_language_the_app_has_and_names_them_when_it_does_not() {
+        let temp = Temp::new();
+        let mut registry = open(&temp, Gate::refuse());
+        let set = |registry: &mut TestRegistry, changes: &str| {
+            let generation = registry.settings.generation();
+            ToolSink::run_tool(
+                registry,
+                &ToolCall {
+                    id: "s".to_owned(),
+                    name: "settings.set".to_owned(),
+                    arguments: format!(
+                        r#"{{"expected_generation":{generation},"changes":{changes}}}"#
+                    ),
+                },
+            )
+        };
+        // Any case is read, and written as the app writes it. Empty, or the
+        // key taken out, follows the system.
+        for (changes, kept) in [
+            (r#"{"language":"ja"}"#, "ja"),
+            (r#"{"language":""}"#, ""),
+            (r#"{"language":"PT-br"}"#, "pt-BR"),
+            (r#"{"language":null}"#, ""),
+            (r#"{"language":"de"}"#, "de"),
+        ] {
+            let done = set(&mut registry, changes);
+            assert!(!done.is_error, "{changes}: {}", done.content);
+            assert_eq!(registry.settings.settings().language, kept, "{changes}");
+        }
+        let before = registry.settings.generation();
+        for wrong in ["xx", "Japanese", "en-XA", " ", "ja\u{0}"] {
+            let changes = serde_json::json!({ "language": wrong }).to_string();
+            let refused = set(&mut registry, &changes);
+            assert!(refused.is_error, "{wrong:?}");
+            for named in [
+                format!("{wrong:?}").as_str(),
+                "follow the system",
+                "en (English)",
+                "ja (日本語)",
+                "zh-TW",
+            ] {
+                assert!(refused.content.contains(named), "{}", refused.content);
+            }
+        }
+        assert!(set(&mut registry, r#"{"language":7}"#).is_error);
+        assert_eq!(registry.settings.generation(), before, "nothing is written");
+        assert_eq!(registry.settings.settings().language, "de");
+    }
+
+    #[test]
+    fn settings_set_leaves_a_language_from_a_newer_version_alone() {
+        let temp = Temp::new();
+        let newer = Settings {
+            language: "tlh".to_owned(),
+            ..Settings::default()
+        };
+        cutlass_settings::save(&temp.file(), 0, &newer).unwrap();
+        let mut registry = open(&temp, Gate::refuse());
+        let done = ToolSink::run_tool(
+            &mut registry,
+            &ToolCall {
+                id: "s".to_owned(),
+                name: "settings.set".to_owned(),
+                arguments: r#"{"expected_generation":1,"changes":{"step_cap":9}}"#.to_owned(),
+            },
+        );
+        assert!(!done.is_error, "{}", done.content);
+        assert_eq!(registry.settings.settings().step_cap, 9);
+        assert_eq!(registry.settings.settings().language, "tlh");
+    }
+
+    #[test]
     fn settings_set_adds_changes_and_removes_one_list_entry_at_a_time() {
         let temp = Temp::new();
         let mut initial = Settings::default();
@@ -5960,6 +6929,54 @@ mod tests {
             )]
         );
         assert!(registry.approver.actions.is_empty());
+    }
+
+    #[test]
+    fn an_outside_call_answers_as_the_registry_does() {
+        let temp = Temp::new();
+        let mut initial = Settings::default();
+        initial
+            .mcp_servers
+            .push(server("on", true, McpServer::STDIO, "tool", ""));
+        initial
+            .mcp_servers
+            .push(server("off", false, McpServer::STDIO, "other", ""));
+        cutlass_settings::save(&temp.file(), 0, &initial).unwrap();
+        let mut registry = open(&temp, Gate::refuse());
+        for (name, arguments, fails) in [
+            (
+                "sandbox.run",
+                r#"{"source":"input","input":{"a":1}}"#,
+                false,
+            ),
+            ("mcp.call", "on\nping\n{}", false),
+            ("mcp.call", "off\nping\n{}", true),
+            ("mcp.call", "nobody\nping\n{}", true),
+            ("mcp.call", "on", true),
+        ] {
+            assert!(super::is_outside(name));
+            let call = ToolCall {
+                id: "1".to_owned(),
+                name: name.to_owned(),
+                arguments: arguments.to_owned(),
+            };
+            let there = registry.run_tool(&call);
+            let here =
+                super::run_outside(&call, &initial, &mut registry.sandbox, &mut registry.mcp);
+            assert_eq!(here.content, there.content);
+            assert_eq!(here.is_error, there.is_error);
+            assert_eq!(here.is_error, fails, "{arguments}: {}", here.content);
+        }
+        // Nothing else runs this way: it would miss the draft and the asks.
+        for name in TOOL_NAMES.iter().copied() {
+            let call = ToolCall {
+                id: "1".to_owned(),
+                name: name.to_owned(),
+                arguments: String::new(),
+            };
+            let ran = super::run_outside(&call, &initial, &mut registry.sandbox, &mut registry.mcp);
+            assert!(super::is_outside(name) || ran.is_error, "{name}");
+        }
     }
 
     #[test]

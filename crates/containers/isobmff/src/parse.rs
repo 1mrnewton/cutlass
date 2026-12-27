@@ -110,18 +110,24 @@ pub struct Atom<'a> {
     pub payload_at: u64,
 }
 
+/// Count one more box against [`MAX_ATOMS`].
+pub fn count_box(budget: &mut u32) -> Result<(), Error> {
+    *budget = budget.saturating_add(1);
+    if *budget > MAX_ATOMS {
+        return Err(Error::Limit {
+            what: "boxes",
+            value: u64::from(*budget),
+        });
+    }
+    Ok(())
+}
+
 /// Walk the boxes in `data`. `base` is the file offset of `data[0]`.
 pub fn atoms<'a>(data: &'a [u8], base: u64, budget: &mut u32) -> Result<Vec<Atom<'a>>, Error> {
     let mut out = Vec::new();
     let mut index = 0usize;
     while index + 8 <= data.len() {
-        *budget = budget.saturating_add(1);
-        if *budget > MAX_ATOMS {
-            return Err(Error::Limit {
-                what: "boxes",
-                value: u64::from(*budget),
-            });
-        }
+        count_box(budget)?;
         let at = base.saturating_add(u64::try_from(index).unwrap_or(u64::MAX));
         let size32 = u32::from_be_bytes([
             data[index],

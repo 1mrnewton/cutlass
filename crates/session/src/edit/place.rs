@@ -1,5 +1,5 @@
 use cutlass_model::{
-    ConstantSpeedError, Draft, MaterialRef, Micros, Segment, SpeedMode, TimeRange, TrackId,
+    Clip, ConstantSpeedError, Draft, MaterialRef, Micros, Segment, SpeedMode, TimeRange, TrackId,
 };
 
 use super::{EditError, ensure_unlocked};
@@ -123,7 +123,72 @@ fn speed_of(draft: &Draft, segment: &Segment) -> f64 {
     }
 }
 
+/// Refuse a place, size, turn, tilt or opacity that is not a number, as
+/// [`all_finite`] does.
+pub(super) fn finite_look(clip: &Clip, uniform_scale: f64) -> Result<(), EditError> {
+    let finite = |numbers: &[f64]| numbers.iter().all(|number| number.is_finite());
+    let space = &clip.space;
+    if !finite(&[clip.scale.x, clip.scale.y, uniform_scale]) {
+        return Err(EditError::Scale);
+    }
+    if !finite(&[clip.transform.x, clip.transform.y]) {
+        return Err(EditError::Position);
+    }
+    if !finite(&[clip.pivot.x, clip.pivot.y, space.pivot_z]) {
+        return Err(EditError::Pivot);
+    }
+    if !clip.rotation.is_finite() {
+        return Err(EditError::Angle);
+    }
+    if !finite(&[space.z, space.rotation_x, space.rotation_y]) {
+        return Err(EditError::Space);
+    }
+    if !finite(&[
+        space.thickness,
+        space.bend,
+        space.wave,
+        space.wave_length,
+        space.wave_phase,
+    ]) {
+        return Err(EditError::Solid);
+    }
+    if !space.own_lens.is_finite() {
+        return Err(EditError::OwnLens);
+    }
+    if !clip.alpha.is_finite() {
+        return Err(EditError::Opacity);
+    }
+    Ok(())
+}
+
+/// Refuse a clip that holds a number JSON cannot: it would be written as
+/// null, and the project would not open again.
+fn all_finite(segment: &Segment) -> Result<(), EditError> {
+    if !segment.speed.is_finite() {
+        return Err(EditError::Speed(ConstantSpeedError::NonPositiveSpeed));
+    }
+    if !segment.volume.is_finite() || !segment.last_nonzero_volume.is_finite() {
+        return Err(EditError::Volume);
+    }
+    finite_look(&segment.clip, segment.uniform_scale.value)?;
+    if !segment.move_blur.is_finite() {
+        return Err(EditError::MoveBlur);
+    }
+    super::keyframe::all_finite(&segment.common_keyframes)
+}
+
 pub fn place(draft: &mut Draft, track_id: &TrackId, segment: Segment) -> Result<(), EditError> {
+    all_finite(&segment)?;
+    // A 3D model's clip may start before 0, and a file has nothing there.
+    let model = matches!(
+        draft.materials.get(segment.material_id.as_str()),
+        Some(MaterialRef::Video(video)) if video.is_model()
+    );
+    if let Some(source) = &segment.source_range
+        && ((source.start.0 < 0 && !model) || source.duration.0 < 0)
+    {
+        return Err(EditError::SourceBounds);
+    }
     if segment.target.duration.0 <= 0 {
         return Err(EditError::Range(
             cutlass_model::RangeError::NonPositiveDuration,

@@ -7,20 +7,30 @@
 
 use egui::Ui;
 
+use cutlass_i18n::{decimal, t};
 use cutlass_model::MotionBlur;
 
 use crate::shell::{KeyedSetting, Shell};
-use crate::ui;
+use crate::{ui, widgets};
 
 use super::inspector::{InspectorState, body, label_row, note, section, send, setting_row, slider};
 
 /// What each choice is called.
-const DIRECTIONS: [(i64, &str); 3] = [
-    (MotionBlur::BOTH, "Both"),
-    (MotionBlur::FORWARD, "Forward"),
-    (MotionBlur::BACKWARD, "Backward"),
-];
-const SPEEDS: [(i64, &str); 4] = [(1, "Once"), (2, "Twice"), (4, "4 times"), (6, "6 times")];
+fn directions() -> [(i64, &'static str); 3] {
+    [
+        (MotionBlur::BOTH, t!("inspector-blur-both")),
+        (MotionBlur::FORWARD, t!("inspector-blur-forward")),
+        (MotionBlur::BACKWARD, t!("inspector-blur-backward")),
+    ]
+}
+fn speeds() -> [(i64, &'static str); 4] {
+    [
+        (1, t!("inspector-blur-once")),
+        (2, t!("inspector-blur-twice")),
+        (4, t!("inspector-blur-four-times")),
+        (6, t!("inspector-blur-six-times")),
+    ]
+}
 
 /// The settings a clip's Motion blur starts at and resets to.
 const FIRST: MotionBlur = MotionBlur {
@@ -37,7 +47,7 @@ pub(super) fn motion_blur(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorS
         ui,
         state,
         "motion-blur",
-        "Motion blur",
+        t!("inspector-blur"),
         Some((worn.is_some(), true)),
         true,
     );
@@ -57,23 +67,27 @@ pub(super) fn motion_blur(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorS
     let mut wanted = None;
     body(ui, |ui| {
         if let Some(done) = progress {
-            note(ui, &format!("Processing {:.1}%", done * 100.0));
+            let percent = decimal(f64::from(done) * 100.0, 1);
+            note(ui, &t!("inspector-processing", percent = percent));
         }
         let held = ui.input(|input| input.pointer.any_down());
         for (key, label, stored, setting) in [
             (
+                // i18n: not shown: what the slider's value is kept under.
                 "motion blur length",
-                "Blur",
+                t!("inspector-blur-length"),
                 blur.blur,
                 KeyedSetting::MotionBlurLength,
             ),
             (
+                // i18n: not shown: what the slider's value is kept under.
                 "motion blur blend",
-                "Blend",
+                t!("inspector-blur-blend"),
                 blur.blend,
                 KeyedSetting::MotionBlurBlend,
             ),
         ] {
+            // i18n: not shown: what a value waits under until the slider is let go.
             let pending = format!("{key} pending");
             let changed = setting_row(shell, ui, setting, true, |ui| {
                 slider(
@@ -105,14 +119,20 @@ pub(super) fn motion_blur(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorS
                 wanted = Some(next);
             }
         }
+        let (directions, speeds) = (directions(), speeds());
         for (salt, label, choices, current) in [
             (
                 "motion-blur-direction",
-                "Direction",
-                &DIRECTIONS[..],
+                t!("inspector-blur-direction"),
+                &directions[..],
                 blur.direction,
             ),
-            ("motion-blur-speed", "Speed", &SPEEDS[..], blur.times),
+            (
+                "motion-blur-speed",
+                t!("inspector-blur-speed"),
+                &speeds[..],
+                blur.times,
+            ),
         ] {
             let name = choices
                 .iter()
@@ -120,7 +140,7 @@ pub(super) fn motion_blur(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorS
                 .map_or("", |(_, name)| *name);
             let mut picked = None;
             label_row(ui, label, |ui| {
-                egui::ComboBox::from_id_salt(salt)
+                let pick = egui::ComboBox::from_id_salt(salt)
                     .width(ui.available_width())
                     .selected_text(name)
                     .show_ui(ui, |ui| {
@@ -133,6 +153,7 @@ pub(super) fn motion_blur(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorS
                             }
                         }
                     });
+                widgets::named_pick(&pick.response, label, name);
             });
             if let Some(value) = picked.filter(|value| *value != current) {
                 let mut next = wanted.clone().unwrap_or_else(|| blur.clone());

@@ -66,6 +66,56 @@ fn failed_frames_leave_the_decoder_as_it_was() {
     }
 }
 
+/// The bytes of a frame before its token partitions: the tag (and the key
+/// frame's start code and size) and the first partition.
+fn head_len(frame: &[u8]) -> usize {
+    let tag = crate::header::parse_tag(frame).expect("tag");
+    (if tag.key { 10 } else { 3 }) + tag.first_size
+}
+
+/// A partition that ends before its macroblocks do gave a picture made of
+/// zeros, so that ten bytes bought a decode of 67 million pixels.
+#[test]
+fn partitions_that_run_out_are_errors() {
+    // An 8192x8192 key frame with an empty first partition.
+    let tiny = [0x10, 0x00, 0x00, 0x9d, 0x01, 0x2a, 0x00, 0x20, 0x00, 0x20];
+    assert!(matches!(
+        Decoder::new().decode(&tiny),
+        Err(CodecError::Truncated { .. })
+    ));
+
+    let (frames, _) = encode_synthetic(320, 240, 3, Vp8Options::default());
+    let mut decoder = Decoder::new();
+    for (index, frame) in frames.iter().enumerate() {
+        let head = head_len(frame);
+        assert!(frame.len() > head + 64, "frame {index} has tokens");
+        // Its token partition cut after 4 bytes, and halfway.
+        for keep in [head, head + 4, (head + frame.len()) / 2] {
+            assert!(
+                matches!(
+                    decoder.decode(&frame[..keep]),
+                    Err(CodecError::Truncated { .. })
+                ),
+                "frame {index}, {keep} of {} bytes",
+                frame.len()
+            );
+        }
+        // Its first partition cut halfway, and the tag's size with it.
+        let tag = u32::from_le_bytes([frame[0], frame[1], frame[2], 0]);
+        let (size, short) = (tag >> 5, tag >> 6);
+        let start = head - size as usize;
+        let mut cut = frame.clone();
+        cut.drain(start + short as usize..head);
+        cut[..3].copy_from_slice(&((tag & 31) | (short << 5)).to_le_bytes()[..3]);
+        assert!(
+            matches!(decoder.decode(&cut), Err(CodecError::Truncated { .. })),
+            "frame {index}, first partition"
+        );
+        // The decoder is as it was: the whole frame still decodes.
+        assert!(decoder.decode(frame).expect("whole").is_some());
+    }
+}
+
 #[test]
 fn malformed_headers_are_rejected() {
     let (frames, _) = encode_synthetic(48, 32, 2, Vp8Options::default());

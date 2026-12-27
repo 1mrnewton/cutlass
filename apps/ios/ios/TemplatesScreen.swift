@@ -51,6 +51,9 @@ struct TemplatesScreen: View {
         .modifier(FixedTitle(name: "Templates"))
         .onAppear(perform: reload)
         .onChange(of: closed) { reload() }
+        #if DEBUG
+        .onAppear { TemplateBench.start { shown = $0 } }
+        #endif
         .navigationDestination(item: $shown) { template in
             TemplatePage(template: template, onOpen: onOpen, delete: { delete(template) })
                 .modifier(GrowsFrom(id: template.path, space: space, page: true))

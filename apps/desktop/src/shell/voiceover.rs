@@ -56,6 +56,14 @@ fn speech_cache() -> PathBuf {
     Shell::home().cache().join("Speech")
 }
 
+/// How long the speech file at `path` plays, in microseconds.
+fn spoken_length(path: &Path) -> Result<i64, ShellError> {
+    match probe::probe(path).map_err(|error| ShellError::Probe(error.to_string()))? {
+        Probed::Audio { duration } | Probed::Video { duration, .. } => Ok(duration),
+        Probed::Model { .. } => Err(ShellError::Probe("the speech is not sound".to_owned())),
+    }
+}
+
 /// Make `lines` into WAV files in `cache`, said by `voice` at `speed`,
 /// loading the model into `speaker` first when it is not. A line made
 /// before is used again. The files, in the order of `lines`.
@@ -129,7 +137,7 @@ impl Shell {
             return Ok(());
         }
         let models = Shell::home().models();
-        self.start_job("Download the voice model", move |progress| {
+        self.start_app_job("Download the voice model", move |progress| {
             progress.stage("Downloading the voice model");
             let result = catalog::download(&models, &|| progress.cancelled(), &|fraction| {
                 progress.fraction(fraction);
@@ -168,7 +176,31 @@ impl Shell {
     /// Pick a speed and keep it for the next launch.
     pub fn set_speech_speed(&mut self, speed: f32) {
         let speed = speed.clamp(SLOWEST, FASTEST);
+        // A held speed is already in the settings and not yet in the file.
+        if std::mem::take(&mut self.speech_speed_held) && self.settings.voice.speed == speed {
+            self.save_settings();
+            return;
+        }
         self.update_settings(|settings| settings.voice.speed = speed);
+    }
+
+    /// Take a speed from a slider that is still held. It is used at once
+    /// and written to the settings file by [`Self::keep_speech_speed`] when
+    /// the slider is let go: each settings write waits for the disk, so a
+    /// drag is one write and not one for every value it passes.
+    pub fn hold_speech_speed(&mut self, speed: f32) {
+        let speed = speed.clamp(SLOWEST, FASTEST);
+        if self.settings.voice.speed != speed {
+            self.settings.voice.speed = speed;
+            self.speech_speed_held = true;
+        }
+    }
+
+    /// Write a held speed to the settings file. Nothing held writes nothing.
+    pub fn keep_speech_speed(&mut self) {
+        if std::mem::take(&mut self.speech_speed_held) {
+            self.save_settings();
+        }
     }
 
     /// What the selected clip would say: one line for a text clip, one per
@@ -215,8 +247,7 @@ impl Shell {
             let mut placed = Vec::with_capacity(files.len());
             let mut copies = Vec::with_capacity(files.len());
             for file in files {
-                let (Probed::Audio { duration } | Probed::Video { duration, .. }) =
-                    probe::probe(file).map_err(|error| ShellError::Probe(error.to_string()))?;
+                let duration = spoken_length(file)?;
                 let (stored, copied) = place_in_project(&project, file, None, false)?;
                 copies.push(CopyGuard(copied));
                 placed.push(SpokenFile {
@@ -319,11 +350,7 @@ impl Shell {
             let made = make_speech(&speaker, &[line], voice, speed, &cache, progress)
                 .and_then(|files| {
                     let file = files.first().ok_or(ShellError::NoProject)?;
-                    let duration = match probe::probe(file)
-                        .map_err(|error| ShellError::Probe(error.to_string()))?
-                    {
-                        Probed::Audio { duration } | Probed::Video { duration, .. } => duration,
-                    };
+                    let duration = spoken_length(file)?;
                     let (stored, _) = place_in_project(&project, file, None, false)?;
                     // The import tool takes a full path.
                     let full = project.join(stored);
@@ -420,5 +447,116 @@ mod tests {
         assert_eq!(desktop.settings.voice.voice, "af_heart");
         desktop.update_settings(|settings| settings.voice.speed = 0.0);
         assert_eq!(desktop.speech_speed(), SLOWEST);
+    }
+
+    #[test]
+    fn a_held_speed_slider_writes_the_settings_once_when_it_is_let_go() {
+        let folder =
+            std::env::temp_dir().join(format!("cutlass-held-speed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("settings.json");
+        let mut desktop = shell();
+        desktop.keep_settings_file(file.clone(), 0);
+        desktop.set_speech_speed(1.5);
+        let generation = |file: &std::path::Path| cutlass_settings::load(file).unwrap().generation;
+        assert_eq!(generation(&file), 1);
+        // Forty values pass under the pointer: each is the speed spoken at
+        // once, and none is a write.
+        for step in 0..40_u8 {
+            desktop.hold_speech_speed(0.6 + f32::from(step) * 0.01);
+            assert_eq!(generation(&file), 1);
+        }
+        assert_eq!(desktop.speech_speed(), 0.6 + 39.0 * 0.01);
+        // Let go: one write, with the last value. Nothing held, no write.
+        desktop.keep_speech_speed();
+        assert_eq!(generation(&file), 2);
+        let kept = cutlass_settings::load(&file).unwrap().settings;
+        assert_eq!(kept.voice.speed, 0.6 + 39.0 * 0.01);
+        desktop.keep_speech_speed();
+        assert_eq!(generation(&file), 2);
+        // A value typed while one is held, the same or another, is written.
+        desktop.hold_speech_speed(1.2);
+        desktop.set_speech_speed(1.2);
+        assert_eq!(generation(&file), 3);
+        desktop.hold_speech_speed(1.3);
+        desktop.set_speech_speed(1.4);
+        assert_eq!(generation(&file), 4);
+        desktop.keep_speech_speed();
+        assert_eq!(generation(&file), 4);
+        assert_eq!(
+            cutlass_settings::load(&file).unwrap().settings.voice.speed,
+            1.4
+        );
+        // Another setting saved during a drag carries the held speed.
+        desktop.hold_speech_speed(0.9);
+        desktop.update_settings(|settings| settings.step_cap = 9);
+        assert_eq!(
+            cutlass_settings::load(&file).unwrap().settings.voice.speed,
+            0.9
+        );
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Half a second of silence as a sound file, for the Mac's test below.
+    #[cfg(target_os = "macos")]
+    fn write_quiet(path: &std::path::Path) {
+        let data = 8_000_u32;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16_u32.to_le_bytes());
+        bytes.extend_from_slice(&1_u16.to_le_bytes());
+        bytes.extend_from_slice(&1_u16.to_le_bytes());
+        bytes.extend_from_slice(&8_000_u32.to_le_bytes());
+        bytes.extend_from_slice(&16_000_u32.to_le_bytes());
+        bytes.extend_from_slice(&2_u16.to_le_bytes());
+        bytes.extend_from_slice(&16_u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data.to_le_bytes());
+        bytes.extend(std::iter::repeat_n(0_u8, data as usize));
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    /// A sample plays with the timeline paused, so nothing ticks it: its
+    /// stream held the Mac's device, and the Mac awake, until the next play
+    /// and pause.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "needs an audio output device"]
+    fn a_macs_device_is_let_go_after_a_voice_sample() {
+        use std::time::{Duration, Instant};
+
+        let temp = crate::shell::tests::Temp::new();
+        let sample = temp.path.join("sample.wav");
+        write_quiet(&sample);
+        let mut desktop = shell();
+        desktop.open_preview_audio(cutlass_playback::AudioHost::current());
+        if desktop.transport.output().clock().is_none() {
+            eprintln!("skipped: no audio device");
+            return;
+        }
+        desktop.play_sound_file(&sample).unwrap();
+        assert!(desktop.transport.is_streaming());
+        let began = Instant::now();
+        // As the window does: nothing but a look when asked to.
+        while let Some(wait) = desktop.rest_idle() {
+            desktop.advance(16_667);
+            assert!(began.elapsed() < Duration::from_secs(8), "still held");
+            std::thread::sleep(wait.min(Duration::from_millis(100)));
+        }
+        assert!(!desktop.transport.is_streaming(), "the sample is over");
+        assert!(
+            began.elapsed() >= Duration::from_millis(3_400),
+            "{:?}",
+            began.elapsed()
+        );
+        let sink = desktop.transport.output().sink().expect("sink");
+        sink.append(&[0_u8; 48_000]);
+        let before = desktop.transport.output().clock().expect("clock").played;
+        std::thread::sleep(Duration::from_millis(300));
+        let taken = desktop.transport.output().clock().expect("clock").played - before;
+        assert_eq!(taken, 0, "the device still runs after the sample");
     }
 }

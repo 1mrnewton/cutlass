@@ -19,7 +19,7 @@ impl Shell {
         );
         // A sound pulled out of a video keeps the video's material.
         self.picture_segment("").ok()?;
-        (boxed && !segment.frameless).then(|| {
+        (boxed && !segment.frameless && !cutlass_eval::shows_model(draft, segment)).then(|| {
             cutlass_model::clip_edge_at(segment, &draft.keyframe_graph_list, self.playhead)
         })
     }

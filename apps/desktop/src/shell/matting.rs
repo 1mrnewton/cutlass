@@ -191,7 +191,7 @@ impl Shell {
         let picture = super::placed(draft, &segment_id).is_some_and(|(segment, _)| {
             matches!(
                 draft.materials.get(segment.material_id.as_str()),
-                Some(MaterialRef::Video(_))
+                Some(MaterialRef::Video(video)) if !video.is_model()
             )
         });
         if !picture {
@@ -419,7 +419,7 @@ impl Shell {
         } else {
             &AUTO_DOWNLOAD
         };
-        self.start_job(MODEL_JOB, move |progress| {
+        self.start_app_job(MODEL_JOB, move |progress| {
             progress.stage("Downloading the model");
             let result = fetch_model(model, &models, progress).and_then(|published| {
                 progress.stage("Preparing the model");
@@ -444,10 +444,13 @@ impl Shell {
     /// assistant, or a project opened on another machine. Looked for once a
     /// revision; a matte whose job failed is not tried again. Once no matte
     /// is missing, AI remove's filled videos, the clips' enhanced, filled or
-    /// blurred copies, relit clips' depth, retouched clips' faces and
-    /// cleaned sounds are looked for the same way, in that order.
+    /// blurred copies, relit clips' depth, retouched clips' faces, cleaned
+    /// sounds, steadied clips' camera paths and reframed clips' subjects are
+    /// looked for the same way, in that order. A held
+    /// slider makes a revision every frame, so it all waits until the
+    /// pointer is let go.
     pub(super) fn sweep_mattes(&mut self) {
-        if self.job.is_some() || self.picking.is_some() || self.painting.is_some() {
+        if self.holding || self.job.is_some() || self.picking.is_some() || self.painting.is_some() {
             return;
         }
         let (Some(revision), Some(root)) = (self.revision(), self.path.clone()) else {
@@ -471,6 +474,12 @@ impl Shell {
             if self.job.is_none() {
                 self.sweep_voices(&root);
             }
+            if self.job.is_none() {
+                self.sweep_cameras(&root);
+            }
+            if self.job.is_none() {
+                self.sweep_subjects(&root);
+            }
             return;
         };
         let tried = failure_key(&ask);
@@ -482,10 +491,16 @@ impl Shell {
 
     /// The first clip's matte the project lacks whose model is here, and
     /// whether it is only for a body effect's subject. Clips inside
-    /// compound clips count, all the way down.
+    /// compound clips count, all the way down. A body effect among them
+    /// has the finder of its subject get ready.
     fn missing_matte(&self, root: &Path) -> Option<(MatteAsk, bool)> {
         missing_mattes(self.draft()?, root, None)
             .into_iter()
+            .inspect(|missing| {
+                if missing.body {
+                    super::subject::expect();
+                }
+            })
             .find(|missing| self.why_not_made(missing).is_none())
             .map(|missing| (missing.ask, missing.body))
     }

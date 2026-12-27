@@ -18,9 +18,11 @@ mod format;
 mod mastering;
 mod movie;
 mod pictures;
+mod place;
 mod prerender;
 mod proxy;
 mod run;
+mod scale;
 mod sidecars;
 mod sound;
 mod still;
@@ -40,7 +42,7 @@ pub use config::{
 };
 pub use cover::{COVER_ROWS, cover_image, picture_jpeg, write_cover};
 pub use cutlass_audio::{Levels, MAX_CEILING_DB, MIN_CEILING_DB};
-pub use format::MovieFormat;
+pub use format::{MovieFormat, codec_name};
 pub use mastering::{
     GainMeasure, LIMITER_CEILINGS, LOUDNESS_TARGETS, PlayGain, mastered_sound, measure_mix,
     mix_request,
@@ -50,6 +52,7 @@ pub use movie::{
     write_movie_with, write_sound,
 };
 pub use pictures::{PictureMovie, write_pictures, write_pictures_at};
+pub use place::keep_finished;
 pub use prerender::{
     PREVIEW_SIDE, read_render_name, render_key, render_name, render_request, render_side, stand_in,
 };

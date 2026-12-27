@@ -63,7 +63,9 @@ members = [
     "crates/font",
     "crates/fonts",
     "crates/generated",
+    "crates/glb",
     "crates/gpu",
+    "crates/i18n",
     "crates/icons",
     "crates/licenses",
     "crates/logger",
@@ -97,6 +99,7 @@ members = [
     "crates/voice",
     "crates/motion",
     "tools/h264-pgo",
+    "tools/i18n",
     "tools/icongen",
     "tools/licenses",
     "tools/media-bench",
@@ -203,6 +206,13 @@ opt-level = 3
 # and motion compensation miss a frame budget at 1080p. Overflow checks and
 # debug assertions stay on.
 [profile.dev.package.cutlass-mpeg4]
+opt-level = 3
+
+# A model file holds up to millions of vertices, each checked and gathered.
+# Unoptimised, the tests of its limits take eight seconds, and a debug build
+# of the app is as slow to open one. Overflow checks and debug assertions
+# stay on.
+[profile.dev.package.cutlass-glb]
 opt-level = 3
 
 # The H.264 decoder's hot paths cross many small functions; built as one

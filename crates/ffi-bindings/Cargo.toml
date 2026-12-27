@@ -23,5 +23,8 @@ cutlass-theme = { path = "../theme", version = "0.10.0" }
 cutlass-logger = { path = "../logger", version = "0.10.0" }
 uniffi = { version = "0.32.2", default-features = false }
 
+[dev-dependencies]
+cutlass-ffi = { path = "../ffi", version = "0.10.0", features = ["test-support"] }
+
 [lints]
 workspace = true

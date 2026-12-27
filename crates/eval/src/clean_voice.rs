@@ -171,7 +171,7 @@ pub(crate) fn sound_ask(
     let refuse = |reason: &str| Err(VoiceAskError(reason.into()));
     match draft.materials.get(segment.material_id.as_str()) {
         Some(MaterialRef::Audio(_)) => {}
-        Some(MaterialRef::Video(video)) if !video.is_still() && !video.has_sound_separated => {}
+        Some(MaterialRef::Video(video)) if !video.is_endless() && !video.has_sound_separated => {}
         _ => return refuse("the clip has no sound of its own"),
     }
     let Some(stored) = media_path(draft, segment).filter(|stored| !stored.is_empty()) else {

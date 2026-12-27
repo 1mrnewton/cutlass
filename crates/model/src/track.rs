@@ -1,10 +1,12 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::enums::{TrackAttribute, TrackFlag, TrackType};
-use crate::id::TrackId;
+use crate::id::{SegmentId, TrackId};
 use crate::segment::Segment;
-use crate::time::RangeError;
+use crate::time::{Micros, RangeError};
 
 /// One lane. The file order is the row order. Paint order is `render_index` on each segment.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -88,6 +90,37 @@ impl Track {
             }
         }
         Ok(false)
+    }
+}
+
+/// Which clips of a track start at each time, for a reader that asks for
+/// the clip after each of many: a walk of the track for each takes minutes
+/// on a track of a hundred thousand.
+#[derive(Debug, Default)]
+pub struct ClipStarts<'a> {
+    /// The first clip at each time, and the first of another id: one of the
+    /// two is not the clip asked about.
+    at: HashMap<Micros, (&'a Segment, Option<&'a Segment>)>,
+}
+
+impl<'a> ClipStarts<'a> {
+    #[must_use]
+    pub fn of(track: &'a Track) -> Self {
+        let mut at: HashMap<Micros, (&'a Segment, Option<&'a Segment>)> = HashMap::new();
+        for segment in &track.segments {
+            let (first, second) = at.entry(segment.target.start).or_insert((segment, None));
+            if second.is_none() && first.id != segment.id {
+                *second = Some(segment);
+            }
+        }
+        Self { at }
+    }
+
+    /// The first clip in file order that starts at `start` and is not `id`.
+    #[must_use]
+    pub fn other_at(&self, id: &SegmentId, start: Micros) -> Option<&'a Segment> {
+        let &(first, second) = self.at.get(&start)?;
+        if &first.id == id { second } else { Some(first) }
     }
 }
 

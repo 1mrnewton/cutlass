@@ -293,7 +293,8 @@ fn random_damage_never_panics() {
 }
 
 /// A longer campaign of the same: `cargo test --release -p cutlass-prores
-/// fuzz_campaign -- --ignored`. `PRORES_FUZZ_SECONDS` sets the budget.
+/// fuzz_campaign -- --ignored`. `PRORES_FUZZ_SECONDS` sets the budget and
+/// `PRORES_FUZZ_SEED` the damage.
 #[test]
 #[ignore = "time-budgeted campaign; run by hand"]
 fn fuzz_campaign() {
@@ -308,7 +309,11 @@ fn fuzz_campaign() {
         valid(Profile::Xq, 24, 40, true),
     ];
     let start = std::time::Instant::now();
-    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut state = std::env::var("PRORES_FUZZ_SEED")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0x9e37_79b9_7f4a_7c15)
+        | 1;
     let mut next = move || {
         state ^= state << 13;
         state ^= state >> 7;
@@ -390,6 +395,21 @@ fn a_refused_frame_leaves_the_decoder_as_it_was() {
     assert!(VideoDecoder::drain(&mut decoder).expect("drain").is_empty());
     VideoDecoder::reset(&mut decoder);
     assert_eq!(decoder.decode(&frame).expect("after reset"), first);
+}
+
+#[test]
+fn failed_frames_of_changing_size_do_not_pile_up_planes() {
+    let mut decoder = decoder();
+    for width in (32..=96).rev().step_by(2) {
+        let mut bad = valid(Profile::P4444, width, 32, true);
+        let picture = 8 + usize::from(u16::from_be_bytes([bad[8], bad[9]]));
+        // The quantization index of the first slice, after the slice table.
+        let slices = usize::from(u16::from_be_bytes([bad[picture + 5], bad[picture + 6]]));
+        bad[picture + 8 + 2 * slices + 1] = 0;
+        malformed(decoder.decode(&bad).map(|_| ()), "quantization index");
+        // Y, Cb, Cr and alpha of this frame, and none of an earlier size.
+        assert_eq!(decoder.spare_planes(), 4, "{width}");
+    }
 }
 
 #[test]

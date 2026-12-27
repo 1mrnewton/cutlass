@@ -17,6 +17,7 @@ struct EffectsPanel: View {
     /// Bumped when one of yours is deleted, so the grid reads again.
     @State private var shelf = 0
     @State private var live = LiveTiles()
+    @Environment(\.panelBeside) private var beside
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
 
@@ -66,7 +67,7 @@ struct EffectsPanel: View {
                         .frame(maxWidth: .infinity, minHeight: 84)
                 }
             }
-            .frame(height: 190)
+            .frame(height: beside ? nil : 190)
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 16)

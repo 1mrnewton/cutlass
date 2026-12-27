@@ -1,0 +1,95 @@
+# The word this language uses for each editing term. What a term means is in
+# locales/en/glossary.txt.
+
+# The project
+
+project = 项目
+media = 媒体
+library = 素材库
+timeline = 时间线
+clip = 片段
+track = 轨道
+main track = 主轨道
+playhead = 播放头
+preview = 预览
+canvas = 画布
+cover = 封面
+template = 模板
+compound clip = 复合片段
+multi-camera clip = 多机位片段
+angle = 机位
+export = 导出
+import = 导入
+
+# Editing on the timeline
+
+split = 分割
+trim = 修剪
+crop = 裁剪
+ripple delete = 波纹删除
+slip = 滑移
+freeze frame = 定格
+marker = 标记
+mark in = 入点
+mark out = 出点
+snap = 吸附
+magnet = 磁吸
+linkage = 联动
+group = 编组
+ungroup = 取消编组
+undo = 撤销
+redo = 重做
+
+# The picture
+
+keyframe = 关键帧
+transition = 转场
+effect = 特效
+filter = 滤镜
+adjustment = 调节
+overlay = 叠加
+opacity = 不透明度
+blend mode = 混合模式
+mask = 蒙版
+matte = 遮罩
+chroma key = 色度键
+cutout = 抠像
+stabilize = 防抖
+tracking = 跟踪
+motion blur = 动态模糊
+aspect ratio = 画面比例
+reframe = 重新构图
+frame = 帧
+frame rate = 帧率
+speed curve = 速度曲线
+reverse = 倒放
+LUT = LUT
+stroke = 描边
+letterbox = 黑边
+still = 静帧
+
+# Words on the picture
+
+title = 标题
+caption = 字幕
+sticker = 贴纸
+text style = 文字样式
+
+# Sound
+
+volume = 音量
+fade = 淡入淡出
+mute = 静音
+solo = 独奏
+beat = 节拍
+voiceover = 配音
+loudness = 响度
+limiter = 限制器
+
+# Files and speed
+
+proxy = 代理
+render = 渲染
+bitrate = 码率
+codec = 编解码器
+resolution = 分辨率

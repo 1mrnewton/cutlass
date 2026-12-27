@@ -25,6 +25,10 @@ pub(crate) const MAX_INFLATED_META: usize = 1024 * 1024;
 /// many small compressed chunks would hold far more than the file.
 pub(crate) const MAX_INFLATED_META_TOTAL: usize = 8 * 1024 * 1024;
 
+/// Most text chunks in one datastream. A text costs its record and a few small
+/// allocations however short it is, about ten times its bytes in the file.
+pub(crate) const MAX_TEXTS: usize = 65_536;
+
 pub(crate) fn edge_ok(width: u32, height: u32) -> bool {
     width > 0
         && height > 0

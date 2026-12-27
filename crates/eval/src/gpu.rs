@@ -1,6 +1,6 @@
 //! A frame as layers a GPU compositor draws, instead of composed pixels.
 //!
-//! A video clip with no effect is a decoded 4:2:0 picture and the maps that
+//! A video clip with no effect is a decoded Y′CbCr picture and the maps that
 //! place it, so the GPU converts and places it. Every other layer, and a
 //! clip the GPU path does not cover, is premultiplied RGBA from the CPU
 //! path. A recipe effect is a layer of its own that the GPU runs over the
@@ -16,13 +16,13 @@ use std::sync::Arc;
 
 use cutlass_decode::Surface;
 use cutlass_effects::{BlendMode, CanvasMasks, Colour, Lighting, Step, TransitionKind};
-use cutlass_gpu::{Affine, Placement, YuvTone};
+use cutlass_gpu::{Affine, Placement, YuvLayout, YuvTone};
 use cutlass_picture::CpuBytes;
 
 /// The pixels one layer draws.
 #[derive(Clone, Debug, PartialEq)]
 pub enum GpuSource {
-    /// 8-bit 4:2:0 in the range and matrix `tone` names, then its
+    /// Y′CbCr in the range and matrix `tone` names, then its
     /// transfer step, as the CPU conversion does.
     Yuv {
         width: u32,
@@ -105,6 +105,10 @@ pub enum GpuSource {
     /// A Lottie frame as geometry, drawn on a canvas of the scene's size
     /// by the renderer's vector pass, then placed like a picture.
     Vector(Arc<cutlass_lottie::Scene>),
+    /// A 3D model seen by its clip's camera, drawn by the renderer's mesh
+    /// pass over the whole canvas. Only its opacity is read from the
+    /// layer's placement. The CPU path draws none.
+    Model(Arc<ModelFrame>),
     /// Moment `t` of a built-in transition between two clips, each drawn
     /// on a canvas the size of the frame.
     Transition {
@@ -113,6 +117,86 @@ pub enum GpuSource {
         outgoing: Box<FrameLayers>,
         incoming: Box<FrameLayers>,
     },
+}
+
+/// A 3D model as one frame shows it.
+#[derive(Clone)]
+pub struct ModelFrame {
+    pub model: Arc<cutlass_glb::Model>,
+    /// Where its parts stand, from this model.
+    pub pose: cutlass_glb::Pose,
+    pub view: ModelView,
+    pub light: crate::ModelRig,
+    /// How high in the model's own space the ground its soft shadow lies on
+    /// is; `None` for a model with no shadow.
+    pub ground: Option<f64>,
+}
+
+impl PartialEq for ModelFrame {
+    /// The same model, not one like it: a model never changes once read.
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.model, &other.model)
+            && self.view == other.view
+            && self.light == other.light
+            && self.ground == other.ground
+            && self.pose == other.pose
+    }
+}
+
+impl std::fmt::Debug for ModelFrame {
+    /// Names the model by its id: its lists run to millions of numbers.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ModelFrame")
+            .field("model", &self.model.id())
+            .field("view", &self.view)
+            .field("light", &self.light)
+            .field("ground", &self.ground)
+            .finish_non_exhaustive()
+    }
+}
+
+/// How a camera sees a model: where the model's points are in the camera's
+/// own frame, and the canvas the camera draws them on. Every number is
+/// finite.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModelView {
+    /// Rows that take a point of the model, in the file's units, to the
+    /// camera's frame: x right, y up, looking down -z, in canvas pixels.
+    pub to_camera: [[f64; 4]; 3],
+    /// Rows that turn a direction in the canvas's space, x right, y up and
+    /// z toward the viewer, to the camera's frame. The light stands still in
+    /// the canvas's space.
+    pub turn: [[f64; 3]; 3],
+    /// In canvas pixels.
+    pub focal: f64,
+    /// Where what is straight ahead is drawn, from the canvas middle, right
+    /// and up.
+    pub shift: [f64; 2],
+    pub canvas: (u32, u32),
+}
+
+impl ModelView {
+    /// `point` of the model in the camera's frame.
+    #[must_use]
+    pub fn sees(&self, point: [f64; 3]) -> [f64; 3] {
+        self.to_camera
+            .map(|row| row[0] * point[0] + row[1] * point[1] + row[2] * point[2] + row[3])
+    }
+
+    /// Where on the canvas `point` of the model is drawn, in pixels from the
+    /// top left. `None` when it is not ahead of the camera.
+    #[must_use]
+    pub fn project(&self, point: [f64; 3]) -> Option<(f64, f64)> {
+        let [x, y, z] = self.sees(point);
+        if z.is_nan() || z >= 0.0 {
+            return None;
+        }
+        Some((
+            f64::from(self.canvas.0) / 2.0 + self.shift[0] - self.focal * x / z,
+            f64::from(self.canvas.1) / 2.0 - self.shift[1] + self.focal * y / z,
+        ))
+    }
 }
 
 /// How wide the disc that softens a clip off the camera's focus is at
@@ -364,11 +448,17 @@ pub struct SelectionCut {
     pub frame: cutlass_effects::MaskFrame,
 }
 
-/// Where a 4:2:0 layer's samples are.
+/// Where a Y′CbCr layer's samples are.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum YuvSamples {
-    /// Packed Y, then U, then V.
+    /// Packed Y, then U, then V, 8-bit 4:2:0.
     Bytes(Arc<Vec<u8>>),
+    /// Packed Y, then U, then V, as `layout` says: another chroma layout,
+    /// or wider samples.
+    Planar {
+        bytes: Arc<Vec<u8>>,
+        layout: YuvLayout,
+    },
     /// A platform GPU buffer. A renderer that cannot import it draws the
     /// bytes the surface copies out.
     Surface(Surface),
@@ -519,6 +609,21 @@ impl GpuLayer {
         }
     }
 
+    /// This layer as a clip's subject, what a body effect goes round: a 3D
+    /// model without the shadow it lays on the ground.
+    pub(crate) fn unshadowed(self) -> Self {
+        match self.source {
+            GpuSource::Model(frame) if frame.ground.is_some() => Self {
+                source: GpuSource::Model(Arc::new(ModelFrame {
+                    ground: None,
+                    ..ModelFrame::clone(&frame)
+                })),
+                ..self
+            },
+            _ => self,
+        }
+    }
+
     /// Layers drawn on a canvas of their own, then placed over the whole
     /// frame.
     pub(crate) fn nested(child: FrameLayers) -> Self {
@@ -618,4 +723,71 @@ pub struct FrameLayers {
     pub width: u32,
     pub height: u32,
     pub layers: Vec<GpuLayer>,
+}
+
+impl FrameLayers {
+    /// Whether a layer here, or in a frame inside it, is worked in the
+    /// pixels of the picture it is drawn on, so that drawn on a larger
+    /// picture than the canvas it would look another way: a grain one pixel
+    /// a grain becomes finer, a sharpening one pixel wide becomes weaker.
+    /// A renderer asked for a picture larger than the canvas draws such a
+    /// frame at the canvas's size and enlarges it, as the preview shows it.
+    ///
+    /// Layers that are placed, cut, mixed, softened by a stated radius or
+    /// coloured a pixel at a time are not: the renderer scales those.
+    #[must_use]
+    pub fn works_in_pixels(&self) -> bool {
+        self.layers
+            .iter()
+            .any(|layer| layer.source.works_in_pixels())
+    }
+}
+
+impl GpuSource {
+    /// See [`FrameLayers::works_in_pixels`]. Every kind is named, so a new
+    /// one has to say which it is.
+    fn works_in_pixels(&self) -> bool {
+        match self {
+            Self::Yuv { .. }
+            | Self::Rgba(_)
+            | Self::Cut(_)
+            | Self::Select(_)
+            | Self::Edge(_)
+            | Self::Defocus(_)
+            | Self::MoveBlur(_)
+            | Self::Vector(_) => false,
+            // A recipe effect is as its steps are: most are sized in shares
+            // of the frame, a few count grains, outlines and scratches in
+            // pixels.
+            Self::Effect(steps, _) => steps.iter().any(Step::works_in_pixels),
+            // The body effects, the glass, the stand-ins, the relighting,
+            // the retouching and the 3D models have not been measured at
+            // another size.
+            Self::BodyEffect { .. }
+            | Self::Model(_)
+            | Self::Glass { .. }
+            | Self::Package(_)
+            | Self::Relight { .. }
+            | Self::Retouch(_) => true,
+            Self::Colour { colour, .. } => colour
+                .passes()
+                .iter()
+                .any(cutlass_effects::ColourPass::works_in_pixels),
+            Self::Nested(layers) | Self::Erase(layers) => layers.works_in_pixels(),
+            Self::Blend { layers, .. } | Self::Matte { layers, .. } => layers.works_in_pixels(),
+            // A recipe transition is as its steps and its swap are at
+            // this moment; the built-in ones move, mix and wipe by shares.
+            Self::Transition {
+                kind,
+                t,
+                outgoing,
+                incoming,
+            } => {
+                kind.recipe()
+                    .is_some_and(|recipe| recipe.at(*t).works_in_pixels())
+                    || outgoing.works_in_pixels()
+                    || incoming.works_in_pixels()
+            }
+        }
+    }
 }

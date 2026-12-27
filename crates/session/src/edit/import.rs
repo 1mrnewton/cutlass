@@ -1,4 +1,4 @@
-use cutlass_model::{Draft, MaterialId};
+use cutlass_model::{Draft, MaterialId, Materials};
 
 use crate::request::ImportedMedium;
 
@@ -13,17 +13,39 @@ pub fn import(draft: &mut Draft, medium: ImportedMedium) -> Result<(), EditError
     if draft.materials.get(material_id.as_str()).is_some() {
         return Err(EditError::duplicate_material(material_id.as_str()));
     }
+    let length = match &medium {
+        ImportedMedium::Video(video) => video.duration.0,
+        ImportedMedium::Audio(audio) => audio.duration.0,
+        ImportedMedium::Template(_) => 0,
+    };
+    if length < 0 {
+        return Err(EditError::SourceBounds);
+    }
     match medium {
         ImportedMedium::Video(video) => draft.materials.videos.push(*video),
         ImportedMedium::Audio(audio) => draft.materials.audios.push(*audio),
         ImportedMedium::Template(mut template) => {
-            if template.draft.is_none() {
+            let Some(inside) = template.draft.as_mut() else {
                 return Err(EditError::Compound);
-            }
+            };
+            super::nest::settle_protocol(inside, &draft.new_version)?;
             template.template = true;
             draft.materials.drafts.push(*template);
         }
     }
+    Ok(())
+}
+
+/// Put `materials` back in the pools they came from.
+pub fn restore(draft: &mut Draft, materials: &Materials) -> Result<(), EditError> {
+    if let Some(id) = materials
+        .by_id()
+        .into_keys()
+        .find(|id| draft.materials.get(id).is_some())
+    {
+        return Err(EditError::duplicate_material(id));
+    }
+    draft.materials.absorb(materials.clone());
     Ok(())
 }
 
@@ -70,10 +92,20 @@ mod tests {
             session.apply(0, &[template(None)]).unwrap_err(),
             EditError::Compound
         );
-        session
-            .apply(0, &[template(Some(Draft::empty("in")))])
-            .unwrap();
+        // A template whose draft names no protocol takes the project's,
+        // and one this build cannot read is refused, as at an open.
+        let mut bare = Draft::empty("in");
+        bare.new_version.clear();
+        let mut newer = Draft::empty("in");
+        newer.new_version = "999.0.0".to_owned();
+        assert_eq!(
+            session.apply(0, &[template(Some(newer))]).unwrap_err(),
+            EditError::InsideProtocol
+        );
+        session.apply(0, &[template(Some(bare))]).unwrap();
         assert!(session.draft().materials.drafts[0].template);
+        let inside = session.draft().materials.drafts[0].draft.as_ref().unwrap();
+        assert_eq!(inside.new_version, "189.0.0");
     }
 
     #[test]

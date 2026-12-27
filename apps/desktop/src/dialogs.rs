@@ -11,6 +11,8 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use cutlass_i18n::t;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Picker {
     OpenProject,
@@ -78,7 +80,9 @@ impl Dialogs {
     }
 
     pub(crate) fn lut(&mut self, parent: Option<&eframe::Frame>) {
-        let dialog = dialog(parent).add_filter("LUT", &["cube", "CUBE"]);
+        // i18n: not shown: the ending of a file's name.
+        let endings = ["cube", "CUBE"];
+        let dialog = dialog(parent).add_filter(t!("dialog-lut-files"), &endings);
         self.start(Picker::Lut, async move {
             dialog
                 .pick_file()
@@ -88,8 +92,9 @@ impl Dialogs {
     }
 
     pub(crate) fn font(&mut self, parent: Option<&eframe::Frame>) {
-        let dialog =
-            dialog(parent).add_filter("Fonts", &["ttf", "otf", "ttc", "TTF", "OTF", "TTC"]);
+        // i18n: not shown: the endings of files' names.
+        let endings = ["ttf", "otf", "ttc", "TTF", "OTF", "TTC"];
+        let dialog = dialog(parent).add_filter(t!("dialog-font-files"), &endings);
         self.start(Picker::Font, async move {
             dialog
                 .pick_file()
@@ -122,8 +127,9 @@ impl Dialogs {
     /// A picture to make the project's cover.
     pub(crate) fn cover(&mut self, parent: Option<&eframe::Frame>) {
         let dialog = dialog(parent).add_filter(
-            "Pictures",
+            t!("dialog-picture-files"),
             &[
+                // i18n: not shown: the endings of files' names.
                 "png", "jpg", "jpeg", "webp", "gif", "PNG", "JPG", "JPEG", "WEBP", "GIF",
             ],
         );
@@ -150,26 +156,28 @@ impl Dialogs {
     /// Ask where to write a template's package, offering `name`.
     pub(crate) fn export_template(&mut self, parent: Option<&eframe::Frame>, name: &str) {
         let stem = if name.trim().is_empty() {
-            "Template"
+            t!("dialog-template-name")
         } else {
             name.trim()
         };
         let extension = cutlass_store::BUNDLE_EXTENSION;
         let dialog = dialog(parent)
             .set_file_name(format!("{stem}.{extension}"))
-            .add_filter("Cutlass template", &[extension]);
+            .add_filter(t!("dialog-template-files"), &[extension]);
         self.start(Picker::ExportTemplate, async move {
             dialog
                 .save_file()
                 .await
-                .map(|file| with_extension(file.path(), extension))
+                .map(|file| new_with_extension(file.path(), extension))
         });
     }
 
     /// Ask for a template package to add.
     pub(crate) fn install_template(&mut self, parent: Option<&eframe::Frame>) {
-        let dialog =
-            dialog(parent).add_filter("Cutlass template", &[cutlass_store::BUNDLE_EXTENSION]);
+        let dialog = dialog(parent).add_filter(
+            t!("dialog-template-files"),
+            &[cutlass_store::BUNDLE_EXTENSION],
+        );
         self.start(Picker::InstallTemplate, async move {
             dialog
                 .pick_file()
@@ -189,7 +197,9 @@ impl Dialogs {
     }
 
     pub(crate) fn captions(&mut self, parent: Option<&eframe::Frame>) {
-        let dialog = dialog(parent).add_filter("Subtitles", &["srt", "lrc", "SRT", "LRC"]);
+        // i18n: not shown: the endings of files' names.
+        let endings = ["srt", "lrc", "SRT", "LRC"];
+        let dialog = dialog(parent).add_filter(t!("dialog-caption-files"), &endings);
         self.start(Picker::Captions, async move {
             dialog
                 .pick_file()
@@ -204,7 +214,7 @@ impl Dialogs {
             .map(|kind| (*kind).to_owned())
             .collect();
         kinds.extend(kinds.clone().iter().map(|kind| kind.to_uppercase()));
-        let dialog = dialog(parent).add_filter("Stickers", &kinds);
+        let dialog = dialog(parent).add_filter(t!("dialog-sticker-files"), &kinds);
         self.start(Picker::Sticker, async move {
             dialog
                 .pick_file()
@@ -222,7 +232,7 @@ impl Dialogs {
         extension: &str,
     ) {
         let stem = if name.trim().is_empty() {
-            "Export"
+            t!("dialog-export-name")
         } else {
             name.trim()
         };
@@ -242,14 +252,17 @@ impl Dialogs {
     /// of those endings is saved as PNG.
     pub(crate) fn save_still(&mut self, parent: Option<&eframe::Frame>, name: &str) {
         let stem = if name.trim().is_empty() {
-            "Still"
+            t!("dialog-still-name")
         } else {
             name.trim()
         };
         let dialog = dialog(parent)
             .set_file_name(format!("{stem}.png"))
+            // i18n: not shown: a file format, the same in every language.
             .add_filter("PNG", &["png"])
+            // i18n: not shown: a file format, the same in every language.
             .add_filter("JPEG", &["jpg", "jpeg"])
+            // i18n: not shown: a file format, the same in every language.
             .add_filter("WebP", &["webp"]);
         self.start(Picker::SaveStill, async move {
             dialog.save_file().await.map(|file| {
@@ -262,7 +275,7 @@ impl Dialogs {
                 if known {
                     path.to_path_buf()
                 } else {
-                    with_extension(path, "png")
+                    new_with_extension(path, "png")
                 }
             })
         });
@@ -271,8 +284,8 @@ impl Dialogs {
     /// Ask where to write a copy of the log, as text.
     pub(crate) fn save_log(&mut self, parent: Option<&eframe::Frame>) {
         let dialog = dialog(parent)
-            .set_file_name("Cutlass log.txt")
-            .add_filter("Text", &["txt", "log"]);
+            .set_file_name(format!("{}.txt", t!("dialog-log-name")))
+            .add_filter(t!("dialog-text-files"), &["txt", "log"]);
         self.start(Picker::SaveLog, async move {
             dialog
                 .save_file()
@@ -314,6 +327,24 @@ impl Dialogs {
     }
 }
 
+/// [`with_extension`] for a file written without asking again. The dialog
+/// asked about the name as it was typed; when the extension was added here
+/// and that file is there already, it stays, and the new one is numbered.
+fn new_with_extension(path: &std::path::Path, extension: &str) -> PathBuf {
+    let named = with_extension(path, extension);
+    if named == path || !cutlass_files::is_taken(&named) {
+        return named;
+    }
+    (2_u32..)
+        .map(|number| {
+            let mut typed = path.as_os_str().to_owned();
+            typed.push(format!(" {number}.{extension}"));
+            PathBuf::from(typed)
+        })
+        .find(|numbered| !cutlass_files::is_taken(numbered))
+        .unwrap_or(named)
+}
+
 /// `path`, ending in `.extension` whatever case it was typed in.
 fn with_extension(path: &std::path::Path, extension: &str) -> PathBuf {
     let has = path
@@ -329,6 +360,26 @@ fn with_extension(path: &std::path::Path, extension: &str) -> PathBuf {
     }
 }
 
+/// Ask, as the app ends, whether to try a failed save once more. The
+/// window is gone by now, so the system's own box asks.
+pub(crate) fn save_again(reason: &str) -> bool {
+    let again = t!("dialog-save-again");
+    let answer = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Warning)
+        .set_title(t!("dialog-save-failed"))
+        .set_description(format!("{}\n\n{reason}", t!("dialog-save-failed-note")))
+        .set_buttons(rfd::MessageButtons::OkCancelCustom(
+            again.to_owned(),
+            t!("dialog-quit-unsaved").to_owned(),
+        ))
+        .show();
+    match answer {
+        rfd::MessageDialogResult::Ok => true,
+        rfd::MessageDialogResult::Custom(chosen) => chosen == again,
+        _ => false,
+    }
+}
+
 fn dialog(parent: Option<&eframe::Frame>) -> rfd::AsyncFileDialog {
     match parent {
         Some(parent) => rfd::AsyncFileDialog::new().set_parent(parent),
@@ -339,6 +390,23 @@ fn dialog(parent: Option<&eframe::Frame>) -> rfd::AsyncFileDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_the_dialog_did_not_ask_about_never_covers_a_file() {
+        let dir = std::env::temp_dir().join(format!("cutlass-dialogs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let typed = dir.join("photo");
+        assert_eq!(new_with_extension(&typed, "png"), dir.join("photo.png"));
+        std::fs::write(dir.join("photo.png"), b"mine").unwrap();
+        assert_eq!(new_with_extension(&typed, "png"), dir.join("photo 2.png"));
+        std::fs::write(dir.join("photo 2.png"), b"mine").unwrap();
+        assert_eq!(new_with_extension(&typed, "png"), dir.join("photo 3.png"));
+        // Typed whole, the dialog asked whether to replace it.
+        let whole = dir.join("photo.png");
+        assert_eq!(new_with_extension(&whole, "png"), whole);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_chosen_export_name_gets_its_extension_once() {

@@ -1,0 +1,57 @@
+Saved {} to Yours in Effects
+a bend belongs on a picture, title, sticker or shape
+a camera key belongs on a camera
+a color key belongs on text
+a key is already there
+a key is already there
+a line break is not a word to type over
+a placement belongs on a picture
+a shape key belongs on a shape
+a text style key belongs on text
+a turn belongs on a picture
+a word needs at least one letter
+adjustments belong on a picture
+an Amount key belongs on a filter
+colour keys belong on a picture
+corners and a border belong on a video, photo or compound clip
+keyframes belong on a picture or title
+keyframes belong on a picture or title
+keyframes belong on a picture or title
+keyframes belong on a picture or title
+move the playhead between two keyframes to ease them
+move the playhead between two keyframes to ease them
+move the playhead onto the clip to key it
+move the playhead onto the clip to key it
+no bubble is called {id}
+no caption says that
+no keyframe is selected
+no text effect is called {id}
+nothing is selected
+pick a LUT first
+pick a light first
+pick a mask shape first
+pick an effect clip to keep as a preset
+skin keys belong on a video or photo clip
+switch Canvas on first
+switch Chroma key on first
+switch Fill on first
+switch Motion blur on first
+switch the glow on first
+that effect is not on the selected clip
+that face is not installed
+that would leave a caption with no words; delete it instead
+the caption has no such word
+the card is not your effect
+the clip has no sound to key
+the clip is not on the timeline
+the effect has no animation to fit
+the effect has no such setting
+the first word already starts a line
+there is no next word on the line to join
+there is no presets folder
+there is no presets folder
+there is no such caption preset
+this setting cannot be keyed
+turn on Free layer in the project settings to arrange clips
+type the words to find
+words belong on a caption

@@ -31,6 +31,10 @@ pub const MAX_METADATA_BLOCKS: u32 = 4096;
 /// A bisection seek stops halving below this many bytes and walks frames.
 const WALK_BYTES: u64 = 256 * 1024;
 
+/// Bytes that may be looked at past a frame's likely end, for each byte of
+/// frames read.
+const LOOK_PER_BYTE: u64 = 8;
+
 /// Where a frame ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Split {
@@ -54,7 +58,18 @@ pub struct FlacDemux<R: Read + Seek> {
     nominal: u64,
     max_packet: u64,
     buf: Vec<u8>,
+    /// Bytes at the front of `buf` that are behind the last fill.
+    passed: usize,
+    /// File offset of `buf[passed]`.
     buf_at: u64,
+    /// Bytes that may still be looked at past the likely end of a frame
+    /// whose CRC-16 does not match, in the hope of an end that does. Frames
+    /// read add to it. A damaged file never uses it up; one with every
+    /// checksum wrong does, and its frames then end at the first header that
+    /// follows on. False frames a seek tries use it up too.
+    look: u64,
+    /// Bytes looked at to find where frames end.
+    looked: u64,
     cursor: u64,
     cancelled: bool,
     damaged_tail: bool,
@@ -215,7 +230,10 @@ impl<R: Read + Seek> FlacDemux<R> {
             nominal: u64::from(info.max_block),
             max_packet: limits.max_packet_bytes,
             buf: Vec::new(),
+            passed: 0,
             buf_at: first_frame,
+            look: limits.max_packet_bytes,
+            looked: 0,
             cursor: first_frame,
             cancelled: false,
             damaged_tail: false,
@@ -258,31 +276,47 @@ impl<R: Read + Seek> FlacDemux<R> {
         self.damaged_tail
     }
 
+    /// Bytes looked at so far to find where frames end.
+    #[must_use]
+    pub fn looked_at(&self) -> u64 {
+        self.looked
+    }
+
+    /// The buffered bytes from the last filled position on.
+    fn held(&self) -> &[u8] {
+        &self.buf[self.passed..]
+    }
+
     /// Makes `[from, from + need)` buffered, or as much of it as the file
     /// holds. Returns the bytes available from `from`.
     fn fill(&mut self, from: u64, need: usize) -> Result<usize, ReadError> {
-        let held_end = self.buf_at + self.buf.len() as u64;
+        let held_end = self.buf_at + self.held().len() as u64;
         if from < self.buf_at || from > held_end {
             self.input.seek(from).map_err(source)?;
             self.buf.clear();
-            self.buf_at = from;
-        } else if from > self.buf_at {
-            let drop = usize::try_from(from - self.buf_at).unwrap_or(usize::MAX);
-            self.buf.drain(..drop.min(self.buf.len()));
-            self.buf_at = from;
+            self.passed = 0;
+        } else {
+            self.passed += usize::try_from(from - self.buf_at).unwrap_or(0);
         }
-        while self.buf.len() < need {
-            let at = self.buf_at + self.buf.len() as u64;
+        self.buf_at = from;
+        while self.held().len() < need {
+            let at = self.buf_at + self.held().len() as u64;
             let left = self.data_end.saturating_sub(at);
             if left == 0 {
                 break;
             }
+            // Only here, so passing small frames does not move a large
+            // buffer once for each.
+            self.buf.drain(..self.passed);
+            self.passed = 0;
             let want = (need - self.buf.len()).max(CHUNK);
             let want = usize::try_from(left).map_or(want, |left| want.min(left));
             let start = self.buf.len();
             self.buf.resize(start + want, 0);
-            let got = self.input.read(&mut self.buf[start..]).map_err(source)?;
-            self.buf.truncate(start + got);
+            let read = self.input.read(&mut self.buf[start..]);
+            // Bytes that did not arrive are not kept as zeros.
+            self.buf.truncate(start + *read.as_ref().unwrap_or(&0));
+            let got = read.map_err(source)?;
             if got == 0 {
                 return Err(ReadError::Truncated {
                     expected: self.data_end,
@@ -290,13 +324,13 @@ impl<R: Read + Seek> FlacDemux<R> {
                 });
             }
         }
-        Ok(self.buf.len().min(need))
+        Ok(self.held().len().min(need))
     }
 
     /// The header at `at` when one is there and it fits this stream.
     fn header_at(&mut self, at: u64) -> Result<Option<FrameHeader>, ReadError> {
         let have = self.fill(at, MAX_HEADER_LEN)?;
-        match parse_header(&self.buf[..have]) {
+        match parse_header(&self.held()[..have]) {
             Header::Valid(header) if self.fits(&header) => Ok(Some(header)),
             _ => Ok(None),
         }
@@ -321,9 +355,14 @@ impl<R: Read + Seek> FlacDemux<R> {
     }
 
     /// Finds the end of the frame at `start`, reading at most the packet
-    /// limit.
+    /// limit. The frame's bytes pay for looking further in later ones.
     fn split(&mut self, start: u64) -> Result<Option<Split>, ReadError> {
-        self.split_within(start, self.max_packet)
+        let split = self.split_within(start, self.max_packet)?;
+        if let Some(split) = &split {
+            let earned = (split.end - start).saturating_mul(LOOK_PER_BYTE);
+            self.look = self.look.saturating_add(earned).min(self.max_packet);
+        }
+        Ok(split)
     }
 
     /// Finds the end of the frame at `start`, reading at most `bound` bytes.
@@ -334,26 +373,53 @@ impl<R: Read + Seek> FlacDemux<R> {
         if header.variable != self.variable {
             return Ok(None);
         }
-        let next = Self::next_number(&header);
-        let mut crc = 0u16;
-        let mut fallback = None;
         // A frame holds its header, at least one subframe byte, and the CRC.
         let mut q = 0usize;
+        let found = self.scan(start, header, bound, &mut q);
+        self.looked = self.looked.saturating_add(q as u64);
+        if let Ok(Some(split)) = &found
+            && !split.verified
+        {
+            let past = (start + q as u64).saturating_sub(split.end);
+            self.look = self.look.saturating_sub(past);
+        }
+        found
+    }
+
+    /// Looks for the end of the frame `header` starts at `start`. `q` is left
+    /// at the bytes looked at.
+    fn scan(
+        &mut self,
+        start: u64,
+        header: FrameHeader,
+        bound: u64,
+        q: &mut usize,
+    ) -> Result<Option<Split>, ReadError> {
+        let next = Self::next_number(&header);
         let header_len = header.len;
+        let mut crc = 0u16;
+        let mut fallback = None;
+        let mut stop = bound;
+        let unverified = |at: usize| Split {
+            header,
+            end: start + at as u64,
+            verified: false,
+        };
         loop {
-            let need = q + MAX_HEADER_LEN + CHUNK;
+            let need = *q + MAX_HEADER_LEN + CHUNK;
             let have = self.fill(start, need)?;
             let limit = have.saturating_sub(1);
-            while q < limit {
-                let byte = self.buf[q];
-                if q >= header_len + 3
-                    && is_sync(byte, self.buf[q + 1])
+            let held = &self.held()[..have];
+            while *q < limit {
+                let byte = held[*q];
+                if *q >= header_len + 3
+                    && is_sync(byte, held[*q + 1])
                     && (crc == 0 || fallback.is_none())
                 {
-                    if have - q < MAX_HEADER_LEN && (self.buf_at + have as u64) < self.data_end {
+                    if have - *q < MAX_HEADER_LEN && start + (have as u64) < self.data_end {
                         break;
                     }
-                    if let Header::Valid(candidate) = parse_header(&self.buf[q..have])
+                    if let Header::Valid(candidate) = parse_header(&held[*q..])
                         && candidate.variable == header.variable
                         && candidate.number == next
                         && self.fits(&candidate)
@@ -361,48 +427,40 @@ impl<R: Read + Seek> FlacDemux<R> {
                         if crc == 0 {
                             return Ok(Some(Split {
                                 header,
-                                end: start + q as u64,
+                                end: start + *q as u64,
                                 verified: true,
                             }));
                         }
-                        fallback = Some(q);
+                        fallback = Some(*q);
+                        stop = bound.min((*q as u64).saturating_add(self.look));
                     }
                 }
                 crc = crc16_byte(crc, byte);
-                q += 1;
-                if q as u64 > bound {
+                *q += 1;
+                if *q as u64 > stop {
                     return match fallback {
-                        Some(end) => Ok(Some(Split {
-                            header,
-                            end: start + end as u64,
-                            verified: false,
-                        })),
+                        Some(at) => Ok(Some(unverified(at))),
                         None => Err(ReadError::HostileSize {
-                            declared: q as u64,
+                            declared: *q as u64,
                             limit: bound,
                         }),
                     };
                 }
             }
             let at_end = start + have as u64 >= self.data_end;
-            if at_end && have - q <= 1 {
+            if at_end && have - *q <= 1 {
                 // The last byte, then the end of the data.
-                if have > q {
-                    crc = crc16_byte(crc, self.buf[q]);
+                if have > *q {
+                    crc = crc16_byte(crc, held[*q]);
                 }
-                let end = start + have as u64;
                 if crc == 0 && have > header_len + 2 {
                     return Ok(Some(Split {
                         header,
-                        end,
+                        end: start + have as u64,
                         verified: true,
                     }));
                 }
-                return Ok(fallback.map(|at| Split {
-                    header,
-                    end: start + at as u64,
-                    verified: false,
-                }));
+                return Ok(fallback.map(unverified));
             }
         }
     }
@@ -436,7 +494,7 @@ impl<R: Read + Seek> FlacDemux<R> {
             limit: self.max_packet,
         })?;
         self.fill(self.cursor, len)?;
-        let data = self.buf[..len].to_vec();
+        let data = self.held()[..len].to_vec();
         let pts = i64::try_from(self.pts(&split.header))
             .map_err(|_| malformed("timestamp does not fit"))?;
         self.cursor = split.end;
@@ -457,7 +515,24 @@ impl<R: Read + Seek> FlacDemux<R> {
         .map_err(|_| malformed("packet"))
     }
 
+    /// Bytes a candidate may take to prove it is a frame: the largest frame
+    /// STREAMINFO names, and never more than twice what the samples take
+    /// uncompressed, whatever STREAMINFO says.
+    fn largest_frame(&self) -> u64 {
+        let raw = u64::from(self.info.max_block)
+            * u64::from(self.info.channels)
+            * u64::from(self.info.bits)
+            / 8;
+        let bound = 2 * raw + CHUNK as u64;
+        match self.info.max_frame {
+            0 => bound,
+            named => bound.min(u64::from(named) + MAX_HEADER_LEN as u64),
+        }
+    }
+
     /// The first confirmed frame at or after `from` and before `before`.
+    /// Candidates that turn out false use up `look`; without any left there
+    /// is no answer, and the seek walks the frames instead.
     fn hunt(&mut self, from: u64, before: u64) -> Result<Option<(u64, Split)>, ReadError> {
         let mut at = from;
         while at < before.min(self.data_end) {
@@ -465,7 +540,7 @@ impl<R: Read + Seek> FlacDemux<R> {
             if have < 2 {
                 return Ok(None);
             }
-            let window = &self.buf[..have];
+            let window = &self.held()[..have];
             let Some(found) = window.windows(2).position(|pair| is_sync(pair[0], pair[1])) else {
                 at += have as u64 - 1;
                 continue;
@@ -474,17 +549,18 @@ impl<R: Read + Seek> FlacDemux<R> {
             if candidate >= before {
                 return Ok(None);
             }
-            // A false sync is bounded by the largest frame STREAMINFO names.
-            let bound = if self.info.max_frame > 0 {
-                u64::from(self.info.max_frame) + MAX_HEADER_LEN as u64
-            } else {
-                self.max_packet
-            };
+            let bound = self.largest_frame().min(self.look);
+            if bound == 0 {
+                return Ok(None);
+            }
+            let before_it = self.looked;
             match self.split_within(candidate, bound) {
                 Ok(Some(split)) if split.verified => return Ok(Some((candidate, split))),
                 Ok(_) | Err(ReadError::HostileSize { .. }) => {}
                 Err(error) => return Err(error),
             }
+            let spent = self.looked.saturating_sub(before_it);
+            self.look = self.look.saturating_sub(spent);
             at = candidate + 1;
         }
         Ok(None)

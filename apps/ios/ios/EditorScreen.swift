@@ -27,6 +27,9 @@ struct EditorScreen: View {
     /// The picker for what replaces the selected clip is open.
     @State private var pickingReplace = false
     @State private var pickingReplaceSound = false
+    /// The clip Replace was tapped on. A pick from iCloud can take long to
+    /// come, and another clip may be selected by then.
+    @State private var replacing: String?
     /// The picker for a video whose sound comes in is open.
     @State private var pickingExtract = false
     /// The preview fills the screen.
@@ -49,6 +52,9 @@ struct EditorScreen: View {
     @State private var resizeFrom: CGFloat?
     @Environment(\.displayScale) private var displayScale
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    /// The phone is on its side, too low for a panel under the timeline.
+    private var low: Bool { verticalSizeClass == .compact }
 
     /// The height last dragged to, kept while the app runs, so the next
     /// project opens with it, as the desktop keeps its split.
@@ -92,13 +98,14 @@ struct EditorScreen: View {
         _places = State(initialValue: places)
         _showsResult = State(initialValue: project.asTemplate || !places.isEmpty)
         self.home = home
-        _model = State(initialValue: EditorModel(project: project.path))
+        _model = State(initialValue: EditorModel.of(project: project.path))
     }
 
     var body: some View {
+        let _ = Built.screen()
         editor
             .onChange(of: model.isOpening, initial: true) { _, opening in
-                guard !opening else { return }
+                guard !opening, model.failedOpen == nil else { return }
                 if starting?.kind == .textToSpeech {
                     model.say("Type the words to say, then tap the check")
                     panel = .text(nil)
@@ -119,12 +126,30 @@ struct EditorScreen: View {
                     model.importFile(at: $0, libraryId: $1)
                 }
             }
-            .task { if PicksBench.steps != nil { await PicksBench.run(model) } }
         #if DEBUG
+            .task { if PicksBench.steps != nil { await PicksBench.run(model) } }
             .task {
+                if StepBench.project != nil { await StepBench.run(model) }
+                if EditBench.project != nil { await EditBench.run(model) }
+                if DownloadBench.project != nil { await DownloadBench.run(model) }
+                if VoiceBench.on { VoiceBench.run(model, panel: { panel = $0 ? .textToSpeech : nil }, home: home) }
+                if SoundBench.project != nil { await SoundBench.run(model) }
+                if LeaveBench.project != nil { await LeaveBench.run(model) }
                 if Bench.project != nil { await Bench.run(model) }
                 if AIBench.steps != nil { await AIBench.run(model) }
                 if GapsBench.steps != nil { await GapsBench.run(model) }
+                if ExportBench.asked != nil { await ExportBench.run(model) { exporting = true } }
+                if ScreenBench.check != nil {
+                    await ScreenBench.run(model, ScreenBench.Hands(
+                        panel: { panel = $0 }, export: { exporting = $0 },
+                        replace: {
+                            use(ToolItem(kind: .replace, label: "Replace", ready: true, opens: nil))
+                            pickingReplace = false
+                            replace(with: $0)
+                        },
+                        add: { importEach($0, inPlace: .main) { model.importFile(at: $0, libraryId: $1) } },
+                        heights: { (previewShown, timelineShown) }))
+                }
             }
         #endif
     }
@@ -153,7 +178,7 @@ struct EditorScreen: View {
     /// The system's bar over the editor: Home, the project's name, Export.
     private var editor: some View {
         NavigationStack {
-            workspace
+            page
                 .navigationTitle(name)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -167,6 +192,25 @@ struct EditorScreen: View {
                     }
                     ToolbarItem(placement: .topBarTrailing) { exportButton }
                 }
+        }
+    }
+
+    /// The editor, or why there is none.
+    @ViewBuilder private var page: some View {
+        if let reason = model.failedOpen {
+            ContentUnavailableView {
+                Label("This project did not open", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(reason)
+            } actions: {
+                Button("Back to Home", action: home)
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .tint(Palette.button)
+                    .foregroundStyle(Palette.buttonInk)
+            }
+        } else {
+            workspace
         }
     }
 
@@ -188,7 +232,7 @@ struct EditorScreen: View {
                 SpeechBanner(model: model)
                 if panel != .textToSpeech { VoiceBanner(model: model) }
                 AIBanner(model: model)
-                notice
+                NoticeCapsule(model: model)
             }
         }
         .animation(.easeOut(duration: 0.2), value: model.speech?.stage)
@@ -208,10 +252,10 @@ struct EditorScreen: View {
             get: { model.askSpeechModel },
             set: { if !$0 { model.askSpeechModel = false } }
         )) {
-            Button("Download") { model.acceptSpeechModel() }
+            Button(Connection.now.download) { model.acceptSpeechModel() }
             Button("Not now", role: .cancel) { model.declineSpeechModel() }
         } message: {
-            Text(model.speechQuestion)
+            Text(Connection.now.asking(model.speechQuestion))
         }
         .mediaBrowser(isPresented: $pickingMain, inProject: model.libraryIdsInUse, trims: true) {
             importEach($0, inPlace: .main) { model.importFile(at: $0, libraryId: $1) }
@@ -220,7 +264,7 @@ struct EditorScreen: View {
             importEach($0, inPlace: .overlay) { model.addOverlay(at: $0, libraryId: $1) }
         }
         .mediaBrowser(isPresented: $pickingReplace, most: 1, inProject: model.libraryIdsInUse) {
-            importEach($0) { model.replaceSelected(with: $0, libraryId: $1) }
+            replace(with: $0)
         }
         .mediaBrowser(isPresented: $pickingExtract, most: 1, kinds: .videos) {
             importEach($0) { url, _ in model.extractSound(at: url) }
@@ -252,7 +296,8 @@ struct EditorScreen: View {
                     allowsMultipleSelection: false
                 ) { result in
                     switch result {
-                    case let .success(urls): if let url = urls.first { model.replaceSelected(with: url) }
+                    case let .success(urls):
+                        if let url = urls.first, let clip = replacing { model.replace(clip, with: url) }
                     case let .failure(error): model.show(error)
                     }
                 }
@@ -315,11 +360,21 @@ struct EditorScreen: View {
 
     /// The preview, the timeline and its tools.
     private var timeline: some View {
-        VStack(spacing: 0) {
-            preview
-            transport
-            CompoundStrip(model: model)
-            grip
+        // One layout or the other of the same views, so turning the phone
+        // keeps what a panel holds.
+        let layout = if low {
+            AnyLayout(SideLayout())
+        } else if let previewHeight {
+            AnyLayout(UprightLayout(picture: previewHeight, stripLeast: Self.timelineMin))
+        } else {
+            AnyLayout(VStackLayout(spacing: 0))
+        }
+        return layout {
+            preview.editorPart(.preview)
+            transport.editorPart(.row)
+            CompoundStrip(model: model).editorPart(.row)
+            // On its side there is no height to give from one to the other.
+            if !low { grip.editorPart(.row) }
             TimelineStrip(
                 model: model, addMedia: { pickingMain = true }, openCut: { _ in panel = .transitions },
                 openCover: {
@@ -337,8 +392,11 @@ struct EditorScreen: View {
                 .frame(maxHeight: .infinity)
                 .background(Color(white: 0.09))
                 .onGeometryChange(for: CGFloat.self, of: \.size.height) { timelineShown = $0 }
+                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { Built.laid("strip", $0) }
+                .editorPart(.strip)
             bottom
         }
+        .environment(\.panelBeside, low)
         .animation(.easeOut(duration: 0.2), value: panel)
         .animation(.easeOut(duration: 0.15), value: model.selectedClip == nil)
         .animation(.easeOut(duration: 0.15), value: openBar)
@@ -347,9 +405,13 @@ struct EditorScreen: View {
 
     /// Export, top right as in the reference phone editor.
     private var exportButton: some View {
-        let ready = model.hasClips && !model.isOpening
+        // A movie made now would lack the clips still coming in.
+        let ready = model.hasClips && !model.isOpening && !model.isImporting
         return Button {
             model.pause()
+            // Words still in a field go into the project before the sheet
+            // can start the movie.
+            model.keepTyped()
             exporting = true
         } label: {
             Text("Export")
@@ -383,7 +445,7 @@ struct EditorScreen: View {
             WaitSpinner(busy: model.isOpening || model.isImporting)
         }
         .frame(maxWidth: .infinity)
-        .modifier(PreviewBox(height: previewHeight))
+        .modifier(PreviewBox(fills: low || previewHeight != nil))
         // A box larger than the preview stays inside it.
         .clipped()
         .onGeometryChange(for: CGSize.self, of: \.size) { size in
@@ -398,9 +460,13 @@ struct EditorScreen: View {
         Capsule()
             .fill(Color(white: resizeFrom == nil ? 0.32 : 0.6))
             .frame(width: 36, height: 4)
-            .frame(maxWidth: .infinity, minHeight: 14)
+            // 20 points of its own for a finger. It reaches nowhere outside
+            // them: above, the row's buttons end, and a tap low on Undo was
+            // the grip's; under it the strip, drawn later, takes the touch.
+            .frame(maxWidth: .infinity, minHeight: 20)
             .background(Color(white: 0.09))
-            .contentShape(Rectangle().inset(by: -6))
+            .contentShape(Rectangle())
+            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { Built.laid("grip", $0) }
             .gesture(
                 DragGesture(minimumDistance: 2, coordinateSpace: .global)
                     .onChanged { drag in
@@ -433,65 +499,65 @@ struct EditorScreen: View {
         previewHeight = min(max(height, Self.previewMin), most)
     }
 
-    /// The clock on the left, play pinned to the middle so it never moves
-    /// with the clock, undo and redo on the right. A selected picture or
-    /// title adds the keyframe button before undo, and the Graphs button
-    /// when the playhead is between two of its keyframes.
+    /// The clock on the left, play in the middle, undo and redo on the
+    /// right. A selected picture or title adds the keyframe button before
+    /// undo, and the Graphs button when the playhead is between two of its
+    /// keyframes. Both sides have the same width whatever they hold, so play
+    /// never moves; four buttons on the right of a small phone get a few
+    /// points less than 44 each.
     private var transport: some View {
-        HStack {
-            Button { fullScreen = true } label: { HugeIcon("fullScreen", size: 20) }
-                .disabled(!model.hasClips)
-                .accessibilityLabel("Full screen")
-                .padding(.trailing, 10)
-            Text(clock(timeUs: model.playheadUs) + " / " + clock(timeUs: model.durationUs))
-                .font(.footnote.monospacedDigit())
-                .foregroundStyle(.white.opacity(0.7))
-            Spacer()
-            if let keys = model.keys, keys.inSpan {
-                Button { panel = .graphs } label: { HugeIcon("graphs") }
-                    .accessibilityLabel("Graphs")
-                    .padding(.trailing, 16)
+        HStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Button { fullScreen = true } label: { HugeIcon("fullScreen", size: 20).fingerSized() }
+                    .disabled(!model.hasClips)
+                    .accessibilityLabel("Full screen")
+                PlayClock(model: model)
             }
-            if let keys = model.keys {
-                Button { model.toggleKeyframe() } label: {
-                    HugeIcon("keyframe")
-                        .overlay(alignment: .topTrailing) {
-                            Text(keys.here ? "−" : "+")
-                                .font(.system(size: 11, weight: .bold))
-                                .offset(x: 5, y: -5)
-                        }
-                }
-                .accessibilityLabel(keys.here ? "Remove keyframe" : "Add keyframe")
-                .padding(.trailing, 16)
-            }
-            if model.keys == nil {
-                Button { model.toggleLinkage() } label: {
-                    HugeIcon(model.linkage ? "linkage" : "unlink")
-                        .foregroundStyle(model.linkage ? Palette.accent : .white)
-                }
-                .accessibilityLabel("Linkage")
-                .accessibilityValue(model.linkage ? "On" : "Off")
-                .padding(.trailing, 16)
-            }
-            Button { model.undo() } label: { HugeIcon("undo") }
-                .accessibilityLabel("Undo")
-                .modifier(ClearUndoMenu(model: model))
-            Button { model.redo() } label: { HugeIcon("redo") }
-                .accessibilityLabel("Redo")
-                .padding(.leading, 16)
-        }
-        .overlay {
+            .padding(.leading, 4)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             Button {
                 model.togglePlay()
             } label: {
-                HugeIcon(model.isPlaying ? "pause" : "play", size: 24)
+                HugeIcon(model.isPlaying ? "pause" : "play", size: 24).fingerSized()
             }
             .disabled(!model.hasClips)
             .accessibilityLabel(model.isPlaying ? "Pause" : "Play")
+            HStack(spacing: 0) {
+                if let keys = model.keys, keys.inSpan {
+                    Button { panel = .graphs } label: { HugeIcon("graphs").fingerSized(least: 24) }
+                        .accessibilityLabel("Graphs")
+                }
+                if let keys = model.keys {
+                    Button { model.toggleKeyframe() } label: {
+                        HugeIcon("keyframe")
+                            .overlay(alignment: .topTrailing) {
+                                Text(keys.here ? "−" : "+")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .offset(x: 5, y: -5)
+                            }
+                            .fingerSized(least: 24)
+                    }
+                    .accessibilityLabel(keys.here ? "Remove keyframe" : "Add keyframe")
+                }
+                if model.keys == nil {
+                    Button { model.toggleLinkage() } label: {
+                        HugeIcon(model.linkage ? "linkage" : "unlink")
+                            .foregroundStyle(model.linkage ? Palette.accent : .white)
+                            .fingerSized(least: 24)
+                    }
+                    .accessibilityLabel("Linkage")
+                    .accessibilityValue(model.linkage ? "On" : "Off")
+                }
+                Button { model.undo() } label: { HugeIcon("undo").fingerSized(least: 24) }
+                    .accessibilityLabel("Undo")
+                    .modifier(ClearUndoMenu(model: model))
+                Button { model.redo() } label: { HugeIcon("redo").fingerSized(least: 24) }
+                    .accessibilityLabel("Redo")
+            }
+            .padding(.trailing, 3)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
     }
 
     /// A panel when one is open, the selected clip's bar, else the bar the
@@ -675,9 +741,11 @@ struct EditorScreen: View {
                 tap: use
             )
             .id("picked")
+            .editorPart(.bar)
         } else if model.selectionBar != nil, let bar = clipBar {
             ToolBarView(tools: toolBar(bar: bar), back: { clipBar = nil }, tap: use)
                 .id(bar)
+                .editorPart(.bar)
         } else if let bar = model.selectionBar {
             let linked = model.selectionLinked
             // AI remove shows on a photo only: filling every frame of a
@@ -692,6 +760,7 @@ struct EditorScreen: View {
                 back: { model.selectedClip = nil }, tap: use
             )
             .id(bar)
+            .editorPart(.bar)
         } else {
             ToolBarView(
                 tools: toolBar(bar: openBar),
@@ -699,6 +768,7 @@ struct EditorScreen: View {
                 tap: use
             )
             .id(openBar)
+            .editorPart(.bar)
         }
     }
 
@@ -812,27 +882,9 @@ struct EditorScreen: View {
             model.pause()
             panel = .textToSpeech
         case .replace:
+            replacing = model.selectedClip
             if model.selectionBar == .audioClip { pickingReplaceSound = true } else { pickingReplace = true }
         default: model.say("\(tool.label) is coming soon")
-        }
-    }
-
-    @ViewBuilder
-    private var notice: some View {
-        if let notice = model.notice {
-            Text(notice.text)
-                .font(.footnote.weight(.medium))
-                .lineLimit(2)
-                .foregroundStyle(.black)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(.white, in: Capsule())
-                .padding(.top, 8)
-                .transition(.move(edge: .top).combined(with: .opacity))
-                .task(id: notice.id) {
-                    try? await Task.sleep(for: .seconds(2.5))
-                    if model.notice == notice { withAnimation { model.clearNotice() } }
-                }
         }
     }
 
@@ -841,10 +893,17 @@ struct EditorScreen: View {
         [UTType(filenameExtension: "srt"), UTType(filenameExtension: "lrc")].compactMap { $0 }
         + [.plainText]
 
+    /// Put the pick in place of the media of the clip Replace was tapped on.
+    private func replace(with picked: [PickedMedia]) {
+        guard let clip = replacing else { return }
+        importEach(picked) { model.replace(clip, with: $0, libraryId: $1) }
+    }
+
     /// Write each picked item to a file and hand it to `use`, in pick
     /// order, then drop the copy once Rust has read it. With `inPlace`, a
     /// library video is instead written straight into the project and
-    /// placed there, with no copy.
+    /// placed there, with no copy, and a library item the project already
+    /// has is placed from its file.
     private func importEach(
         _ items: [PickedMedia], inPlace: EditorModel.Placement? = nil,
         then done: @escaping () -> Void = {},
@@ -863,6 +922,8 @@ struct EditorScreen: View {
                     continue
                 }
                 do {
+                    if let inPlace, case let .library(asset, part) = item,
+                       try await model.placeAgain(asset, inPlace, part: part) { continue }
                     let file = try await item.load()
                     use(file, item.libraryId)
                     // Rust reads the copy off the main thread: drop it after.
@@ -879,15 +940,41 @@ struct EditorScreen: View {
     }
 }
 
-/// The preview's box: the usual 16:10, or the height the grip set.
+/// The preview's box: the usual 16:10, or all the room it is given where
+/// it `fills`, on its side and at the height the grip set.
 private struct PreviewBox: ViewModifier {
-    let height: CGFloat?
+    let fills: Bool
 
     func body(content: Content) -> some View {
-        if let height {
-            content.frame(height: height)
+        if fills {
+            content
         } else {
             content.aspectRatio(16 / 10, contentMode: .fit)
+        }
+    }
+}
+
+/// What the model last said, for a moment, at the top or the foot of what
+/// it is laid over. A sheet over the editor needs one of its own.
+struct NoticeCapsule: View {
+    let model: EditorModel
+    var edge = Edge.top
+
+    var body: some View {
+        if let notice = model.notice {
+            Text(notice.text)
+                .font(.footnote.weight(.medium))
+                .lineLimit(2)
+                .foregroundStyle(.black)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.white, in: Capsule())
+                .padding(edge == .top ? .top : .bottom, 8)
+                .transition(.move(edge: edge).combined(with: .opacity))
+                .task(id: notice.id) {
+                    try? await Task.sleep(for: .seconds(2.5))
+                    if model.notice == notice { withAnimation { model.clearNotice() } }
+                }
         }
     }
 }
@@ -913,5 +1000,35 @@ struct WaitSpinner: View {
             try? await Task.sleep(for: .milliseconds(300))
             if !Task.isCancelled { waited = true }
         }
+    }
+}
+
+/// The playhead's time and the project's length. A view of its own: read
+/// in the editor screen, the playhead built the whole screen and its
+/// timeline again on every step of play or a scrub.
+private struct PlayClock: View {
+    let model: EditorModel
+
+    var body: some View {
+        let now = clock(timeUs: model.playheadUs)
+        let length = clock(timeUs: model.durationUs)
+        // On two lines where one would run under Play.
+        ViewThatFits(in: .horizontal) {
+            Text(now + " / " + length)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(now)
+                Text(length)
+            }
+            .minimumScaleFactor(0.5)
+        }
+        .lineLimit(1)
+        .font(.footnote.monospacedDigit())
+        .foregroundStyle(.white.opacity(0.7))
+        // Larger text than this would take the timeline's height: holding
+        // the clock shows it large instead, as on the system's own bars.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(now + " / " + length)
+        .accessibilityShowsLargeContentViewer { Text(now + " / " + length) }
     }
 }

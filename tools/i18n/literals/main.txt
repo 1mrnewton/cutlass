@@ -1,0 +1,7 @@
+cutlass mcp
+cutlass mcp
+cutlass new
+cutlass new
+cutlass: no option {option}\n\n{}
+name the folder: cutlass new /path/to/folder
+the Cutlass window

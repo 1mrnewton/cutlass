@@ -1498,20 +1498,20 @@ fn stsd_visual() -> Vec<u8> {
     fullbox(&body)
 }
 
-fn fullbox(payload: &[u8]) -> Vec<u8> {
+pub(crate) fn fullbox(payload: &[u8]) -> Vec<u8> {
     let mut body = vec![0, 0, 0, 0];
     body.extend_from_slice(payload);
     body
 }
 
-fn box_of(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+pub(crate) fn box_of(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
     let mut out = u32_bytes(u32::try_from(payload.len() + 8).unwrap());
     out.extend_from_slice(kind);
     out.extend_from_slice(payload);
     out
 }
 
-fn u32_bytes(value: u32) -> Vec<u8> {
+pub(crate) fn u32_bytes(value: u32) -> Vec<u8> {
     value.to_be_bytes().to_vec()
 }
 

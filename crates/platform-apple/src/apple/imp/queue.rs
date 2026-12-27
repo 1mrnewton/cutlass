@@ -1,7 +1,8 @@
 //! The preview output queue.
 //!
 //! The render callback walks the stored samples. Past the end it writes
-//! silence, so the device keeps running. It does not decode or mix.
+//! silence, so the device keeps running until [`OutputQueue::rest`]. It does
+//! not decode or mix.
 //!
 //! A slice set with [`OutputQueue::set_sample`] replaces what is held.
 //! Samples added with [`OutputQueue::append`] play after what is already
@@ -73,13 +74,24 @@ impl StreamSink {
 
 /// A Core Audio output queue. The callback copies one stored sample.
 pub struct OutputQueue {
+    /// Null while resting: no device is held then.
     queue: AudioQueueRef,
     stream: Arc<Stream>,
+    format: AudioStreamBasicDescription,
 }
 
 impl OutputQueue {
     /// Open the default output at `rate` hertz and `channels` of interleaved `f32`.
     pub fn open(rate: u32, channels: u16) -> Result<Self, QueueError> {
+        let mut output = Self::open_resting(rate, channels)?;
+        output.resume()?;
+        Ok(output)
+    }
+
+    /// An output that holds no device until [`Self::resume`]. On iOS a
+    /// queue that starts takes the sound from other apps, so an editor
+    /// starts none before it has something to play.
+    pub fn open_resting(rate: u32, channels: u16) -> Result<Self, QueueError> {
         let channels_usize = usize::from(channels);
         if audio_ok(rate, channels_usize).is_err() {
             return Err(QueueError::Format);
@@ -100,19 +112,28 @@ impl OutputQueue {
             bits: 32,
             reserved: 0,
         };
+        Ok(Self {
+            queue: ptr::null_mut(),
+            stream,
+            format,
+        })
+    }
+
+    /// Make the queue and fill its buffers with silence. It is not started.
+    fn make(&mut self) -> Result<(), QueueError> {
         let mut queue = ptr::null_mut();
-        // SAFETY: `format` is borrowed for the call and copied. The user
-        // pointer is the `Stream` that `stream` keeps alive; it moves into
-        // the returned `OutputQueue`, whose `Drop` disposes the queue
-        // synchronously before the `Arc` field drops, so `render` never sees
-        // a freed `Stream`. `render` matches `AudioQueueOutputCallback`. A null
-        // run loop runs callbacks on Core Audio's own thread, and `Stream` is
-        // `Sync`. `queue` is a live out pointer.
+        // SAFETY: `self.format` is borrowed for the call and copied. The user
+        // pointer is the `Stream` that `self.stream` keeps alive; `rest`,
+        // which `Drop` calls, disposes the queue synchronously before that
+        // `Arc` drops, so `render` never sees a freed `Stream`. `render`
+        // matches `AudioQueueOutputCallback`. A null run loop runs callbacks
+        // on Core Audio's own thread, and `Stream` is `Sync`. `queue` is a
+        // live out pointer.
         let status = unsafe {
             sys::AudioQueueNewOutput(
-                &format,
+                &self.format,
                 render,
-                Arc::as_ptr(&stream).cast_mut().cast(),
+                Arc::as_ptr(&self.stream).cast_mut().cast(),
                 ptr::null_mut(),
                 ptr::null(),
                 0,
@@ -122,15 +143,8 @@ impl OutputQueue {
         if status != 0 || queue.is_null() {
             return Err(QueueError::NoDevice);
         }
-        let output = Self { queue, stream };
-        output.prime()?;
-        // SAFETY: `output.queue` is the live queue made above. A null start
-        // time means as soon as possible.
-        let started = unsafe { sys::AudioQueueStart(output.queue, ptr::null()) };
-        if started != 0 {
-            return Err(QueueError::NoDevice);
-        }
-        Ok(output)
+        self.queue = queue;
+        self.prime()
     }
 
     /// Replace the slice the callback walks. An empty slice is silence.
@@ -181,18 +195,42 @@ impl OutputQueue {
         self.stream.clear();
     }
 
-    /// Start the device again. iOS stops a queue when another app or the
-    /// system takes the audio, and it stays silent until started. Starting a
-    /// running queue does nothing.
-    pub fn resume(&self) -> Result<(), QueueError> {
-        // SAFETY: `self.queue` is live until `Drop`. A null start time means as
-        // soon as possible.
+    /// Start the device: the first time, after [`Self::rest`], or again.
+    /// iOS stops a queue when another app or the system takes the audio, and
+    /// it stays silent until started. Starting a running queue does nothing.
+    pub fn resume(&mut self) -> Result<(), QueueError> {
+        if self.queue.is_null()
+            && let Err(error) = self.make()
+        {
+            self.rest();
+            return Err(error);
+        }
+        // SAFETY: `self.queue` is the live queue `make` made. A null start
+        // time means as soon as possible.
         let started = unsafe { sys::AudioQueueStart(self.queue, ptr::null()) };
         if started == 0 {
             Ok(())
         } else {
             Err(QueueError::NoDevice)
         }
+    }
+
+    /// Let the device go until [`Self::resume`]. Samples held and the played
+    /// count stay. What the device had taken and not yet played is dropped,
+    /// so the next sound does not begin with the end of the last.
+    pub fn rest(&mut self) {
+        if self.queue.is_null() {
+            return;
+        }
+        // SAFETY: `self.queue` is live and non-null, and is nulled after. With
+        // `immediate` set, stop and dispose are synchronous, so no `render`
+        // call runs after dispose returns and the `Stream` it reads is still
+        // held by `self.stream` until then.
+        unsafe {
+            let _ = sys::AudioQueueStop(self.queue, 1);
+            let _ = sys::AudioQueueDispose(self.queue, 1);
+        }
+        self.queue = ptr::null_mut();
     }
 
     /// A handle another thread can append through while this queue plays.
@@ -248,18 +286,7 @@ impl OutputQueue {
 
 impl Drop for OutputQueue {
     fn drop(&mut self) {
-        if self.queue.is_null() {
-            return;
-        }
-        // SAFETY: `self.queue` is live and non-null, and is nulled after. With
-        // `immediate` set, stop and dispose are synchronous, so no `render`
-        // call runs after dispose returns and the `Stream` it reads is still
-        // held by `self.stream` until then.
-        unsafe {
-            let _ = sys::AudioQueueStop(self.queue, 1);
-            let _ = sys::AudioQueueDispose(self.queue, 1);
-        }
-        self.queue = ptr::null_mut();
+        self.rest();
     }
 }
 
@@ -365,5 +392,43 @@ mod tests {
         queue.sink().append(&[0_u8; 8]).expect("sink");
         assert_eq!(queue.buffer_frames(), 512);
         assert_eq!(queue.latency_frames(), 1_536);
+    }
+
+    #[test]
+    fn a_resting_output_still_refuses_a_bad_format() {
+        assert!(matches!(
+            OutputQueue::open_resting(0, 2),
+            Err(QueueError::Format)
+        ));
+        let mut queue = OutputQueue::open_resting(48_000, 2).expect("no device is asked for");
+        queue.append(&[0_u8; 8]).expect("append");
+        queue.rest();
+        assert_eq!(queue.buffered_frames(), 1);
+        assert_eq!(queue.played_frames().0, 0);
+    }
+
+    #[test]
+    #[ignore = "opens the default Core Audio output"]
+    fn a_resting_queue_takes_no_sound_until_it_is_resumed() {
+        let wait = || std::thread::sleep(std::time::Duration::from_millis(300));
+        let second = vec![0_u8; 48_000 * 8];
+        let mut queue = OutputQueue::open_resting(48_000, 2).expect("format");
+        queue.append(&second).expect("append");
+        wait();
+        assert_eq!(queue.played_frames().0, 0, "opened, not started");
+        queue.resume().expect("device");
+        wait();
+        let first = queue.played_frames().0;
+        assert!(first > 0, "started");
+        queue.rest();
+        let resting = queue.played_frames().0;
+        wait();
+        assert_eq!(queue.played_frames().0, resting, "resting");
+        queue.sink().append(&second[..8_000]).expect("sink");
+        queue.resume().expect("again");
+        wait();
+        assert!(queue.played_frames().0 > resting, "started again");
+        queue.rest();
+        queue.rest();
     }
 }

@@ -6,7 +6,7 @@
 //! that clip alone, and is linked to it so it moves with it. Every screen
 //! places an effect through here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use cutlass_effects::bundled;
 use cutlass_model::{
@@ -151,7 +151,14 @@ pub struct EffectPlace {
 /// effect as a movie does.
 #[must_use]
 pub fn effect_target(draft: &Draft, clip: &SegmentId) -> Option<(Micros, Micros)> {
-    draft
+    effect_clips(draft)
+        .find(|segment| &segment.id == clip)
+        .map(|segment| (segment.target.start, segment.target.duration))
+}
+
+/// The clips an effect can run over: pictures, stickers and texts that last.
+fn effect_clips(draft: &Draft) -> impl Iterator<Item = &Segment> {
+    let clips = draft
         .tracks
         .iter()
         .filter(|track| {
@@ -161,8 +168,10 @@ pub fn effect_target(draft: &Draft, clip: &SegmentId) -> Option<(Micros, Micros)
             )
         })
         .flat_map(|track| &track.segments)
-        .find(|segment| &segment.id == clip && segment.target.duration.0 > 0)
-        .map(|segment| (segment.target.start, segment.target.duration))
+        .filter(|segment| segment.target.duration.0 > 0);
+    #[cfg(test)]
+    let clips = clips.inspect(|_| tests::LOOKED_AT.set(tests::LOOKED_AT.get() + 1));
+    clips
 }
 
 /// The effect row a clip-long effect over `clip` goes on: the first one
@@ -202,12 +211,19 @@ pub fn rides_on_clip(draft: &Draft, segment: &Segment) -> bool {
 /// timeline draws no row for it.
 #[must_use]
 pub fn carries_clip_effects(draft: &Draft, track: &Track) -> bool {
-    track.kind == TrackType::Effect
-        && !track.segments.is_empty()
-        && track
-            .segments
-            .iter()
-            .all(|segment| rides_on_clip(draft, segment))
+    if track.kind != TrackType::Effect || track.segments.is_empty() {
+        return false;
+    }
+    let bound: Option<HashSet<SegmentId>> =
+        track.segments.iter().map(Segment::bound_clip).collect();
+    // One pass over the clips, however many effects the row holds: the rows
+    // are worked out again after every edit.
+    bound.is_some_and(|mut clips| {
+        effect_clips(draft).any(|segment| {
+            clips.remove(&segment.id);
+            clips.is_empty()
+        })
+    })
 }
 
 /// Every clip's own effects, by the clip they run over, each list in the
@@ -355,10 +371,17 @@ mod filter_tests {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use cutlass_model::{Segment, TimeRange};
     use cutlass_session::Session;
 
     use super::*;
+
+    thread_local! {
+        /// How many clips `effect_clips` has given on this thread.
+        pub(super) static LOOKED_AT: Cell<usize> = const { Cell::new(0) };
+    }
 
     fn draft() -> Draft {
         let mut draft = Draft::empty("D");
@@ -604,6 +627,77 @@ mod tests {
             crate::append_placement(&only_riding, TrackType::Effect).lane,
             crate::AppendLane::New(TrackType::Effect)
         );
+    }
+
+    /// A search for each effect's clip looks at half a million here.
+    #[test]
+    fn the_rows_look_at_each_clip_once_however_many_effects_ride_on_them() {
+        const CLIPS: usize = 1_000;
+        let mut draft = Draft::empty("D");
+        let mut effects = Track::main("effects");
+        effects.kind = TrackType::Effect;
+        for index in 0..CLIPS {
+            let span = TimeRange::new(i64::try_from(index).unwrap() * 10, 10);
+            let clip = Segment::new(format!("clip-{index}").as_str(), "m", span.clone());
+            let mut effect = Segment::new(format!("effect-{index}").as_str(), "look", span);
+            effect.bind_to(Some(&clip.id));
+            draft.tracks[0].segments.push(clip);
+            effects.segments.push(effect);
+        }
+        draft.tracks.push(effects);
+        LOOKED_AT.set(0);
+        assert_eq!(crate::lanes(&draft).len(), 1, "main alone has a row");
+        assert_eq!(LOOKED_AT.get(), CLIPS);
+    }
+
+    #[test]
+    fn a_row_is_carried_only_when_every_effect_on_it_rides_on_a_clip() {
+        let mut draft = with_rows(&[
+            (
+                "both on one",
+                &[("a", Some("clip"), 0, 1), ("b", Some("clip"), 1, 1)],
+            ),
+            (
+                "one lost",
+                &[("c", Some("clip"), 0, 1), ("d", Some("lost"), 1, 1)],
+            ),
+            ("one free", &[("e", Some("clip"), 0, 1), ("f", None, 1, 1)]),
+            ("on nothing long", &[("g", Some("still"), 0, 1)]),
+            ("on a sound", &[("h", Some("song"), 0, 1)]),
+            ("empty", &[]),
+        ]);
+        let mut titles = Track::main("titles");
+        titles.kind = TrackType::Text;
+        titles
+            .segments
+            .push(Segment::new("still", "m", TimeRange::new(0, 0)));
+        draft.tracks.push(titles);
+        let mut sounds = Track::main("sounds");
+        sounds.kind = TrackType::Audio;
+        sounds
+            .segments
+            .push(Segment::new("song", "m", TimeRange::new(0, 1_000_000)));
+        draft.tracks.push(sounds);
+        let carried: Vec<&str> = draft
+            .tracks
+            .iter()
+            .filter(|track| carries_clip_effects(&draft, track))
+            .map(|track| track.id.as_str())
+            .collect();
+        assert_eq!(carried, ["both on one"]);
+        for track in draft
+            .tracks
+            .iter()
+            .filter(|track| track.kind == TrackType::Effect && !track.segments.is_empty())
+        {
+            assert_eq!(
+                carries_clip_effects(&draft, track),
+                track
+                    .segments
+                    .iter()
+                    .all(|segment| rides_on_clip(&draft, segment))
+            );
+        }
     }
 
     #[test]

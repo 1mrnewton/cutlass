@@ -457,8 +457,10 @@ impl<'a, 'p, P: Pixel> SliceDecoder<'a, 'p, P> {
             return None;
         }
         let mv = cand.mv[which];
-        let col_diff = col_poc - cand.poc[which];
-        let cur_diff = self.pic.poc - target.poc;
+        // A conforming stream keeps these within 16 bits (clause 8.3.1); a
+        // long-term picture of another may lie further off than 32.
+        let col_diff = col_poc.wrapping_sub(cand.poc[which]);
+        let cur_diff = self.pic.poc.wrapping_sub(target.poc);
         if target.long_term || col_diff == cur_diff {
             Some(mv)
         } else {
@@ -507,7 +509,11 @@ impl<'a, 'p, P: Pixel> SliceDecoder<'a, 'p, P> {
                 if r.long_term || target.long_term {
                     return Some(m.mv[l]);
                 }
-                return Some(scale(m.mv[l], cur_poc - r.poc, cur_poc - target.poc));
+                return Some(scale(
+                    m.mv[l],
+                    cur_poc.wrapping_sub(r.poc),
+                    cur_poc.wrapping_sub(target.poc),
+                ));
             }
             None
         };

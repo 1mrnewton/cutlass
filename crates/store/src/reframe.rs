@@ -121,6 +121,17 @@ pub fn save_subject_path(
     write_bytes(&project, &file, &bytes)
 }
 
+/// Whether the project at `project` keeps a file for `key`, unread: enough
+/// for a look after every edit, where reading a long clip's path is not.
+#[must_use]
+pub fn has_subject_path(project: &Path, key: &ReframeKey) -> bool {
+    project
+        .canonicalize()
+        .ok()
+        .and_then(|project| key.files(&project).ok())
+        .is_some_and(|files| files.iter().any(|file| file.is_file()))
+}
+
 /// The path kept for `key` in the project at `project`, or `None` when
 /// there is none, the source changed since, or the file is not one this
 /// build reads.
@@ -131,6 +142,13 @@ pub fn load_subject_path(project: &Path, key: &ReframeKey) -> Option<SubjectPath
         .ok()?
         .iter()
         .find_map(|file| load_from(&project, file))
+}
+
+/// Copy the subject paths of the project or template at `from` into the
+/// project at `to`, as mattes are copied (`matte.rs`), and return the
+/// copies.
+pub(crate) fn carry_subject_paths(from: &Path, to: &Path) -> Result<Vec<PathBuf>, StoreError> {
+    crate::matte::carry_made_as(from, to, REFRAME_DIR, "json")
 }
 
 /// The path kept in `file`, as [`load_subject_path`] reads it.

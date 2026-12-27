@@ -7,14 +7,12 @@ extension EditorModel {
 
     func setCoverFrame(_ time: Int64) {
         pause()
-        edit { try $0.setCoverFrame(timeUs: time) }
-        say("Cover saved")
+        edit { try $0.setCoverFrame(timeUs: time) } then: { self.say("Cover saved") }
     }
 
     func setCoverImage(_ url: URL) {
         let path = url.path
-        edit { try $0.setCoverImage(path: path) }
-        say("Cover saved")
+        edit { try $0.setCoverImage(path: path) } then: { self.say("Cover saved") }
     }
 
     func clearCover() {
@@ -50,6 +48,8 @@ struct CoverSheet: View {
             }
             .padding(16)
             .background(Color(white: 0.08))
+            // The editor's own notice is under this sheet.
+            .overlay(alignment: .bottom) { NoticeCapsule(model: model, edge: .bottom) }
             .navigationTitle("Cover")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -114,13 +114,15 @@ struct CoverSheet: View {
                 Color(white: 0.14)
                 if case .picture = model.cover(), let image = model.coverImage {
                     Image(uiImage: image).resizable().scaledToFit()
-                } else {
+                } else if !model.isImporting {
                     Text("A picture from your library, cut to the canvas")
                         .font(.footnote)
                         .foregroundStyle(.white.opacity(0.55))
                         .multilineTextAlignment(.center)
                         .padding()
                 }
+                // A picture kept in iCloud downloads first.
+                WaitSpinner(busy: model.isImporting)
             }
             .aspectRatio(model.canvasAspect, contentMode: .fit)
             .frame(maxHeight: 300)
@@ -137,14 +139,6 @@ struct CoverSheet: View {
 
     private func usePicked(_ items: [PickedMedia]) {
         guard let item = items.first else { return }
-        Task {
-            do {
-                let file = try await item.load()
-                model.setCoverImage(file)
-                model.afterSent { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-            } catch {
-                model.show(error)
-            }
-        }
+        model.bring(item) { [model] in model.setCoverImage($0) }
     }
 }

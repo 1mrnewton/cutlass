@@ -15,19 +15,28 @@ extension EditorModel {
 
     func fillTemplateSlot(_ clip: String, _ slot: String, with url: URL) {
         let path = url.path(percentEncoded: false)
-        edit { try $0.fillTemplateSlot(clipId: clip, slotId: slot, path: path) }
+        edit { try $0.fillTemplateSlot(clipId: clip, slotId: slot, path: path) } then: {
+            self.sweepMattes()
+        }
     }
 
-    func setTemplateText(_ clip: String, _ text: String, _ words: String) {
-        edit { try $0.setTemplateText(clipId: clip, textId: text, words: words) }
+    /// Read the template again behind everything sent; `then` hears once
+    /// `templateView` gives what was read.
+    func readTemplateView(_ clip: String, then: @escaping () -> Void) {
+        readAgain("templateView:" + clip, or: nil as TemplateView?, { try $0.templateView(clipId: clip) }, then: then)
+    }
+
+    /// `read` hears that the project was read again, the words kept or not.
+    func setTemplateText(_ clip: String, _ text: String, _ words: String, read: @escaping () -> Void = {}) {
+        edit({ try $0.setTemplateText(clipId: clip, textId: text, words: words) }, read: read)
     }
 
     func setTemplateMusic(_ clip: String, with url: URL) {
-        let scoped = url.startAccessingSecurityScopedResource()
+        let access = FileAccess(url)
         let path = url.path(percentEncoded: false)
         // The file stays open to the app until Rust has read it.
-        edit { try $0.setTemplateMusic(clipId: clip, path: path) } then: {
-            if scoped { url.stopAccessingSecurityScopedResource() }
+        edit { try $0.setTemplateMusic(clipId: clip, path: path) } read: {
+            access.end()
         }
     }
 
@@ -69,8 +78,15 @@ struct TemplatePanel: View {
     /// What the place being filled takes, so the browser shows only that.
     @State private var fillingKinds = MediaLibrary.Kinds.all
     @State private var choosingMusic = false
+    /// The words typed that the project is not yet seen to hold, by text,
+    /// and the texts typed in since their words were last sent. A field
+    /// with no entry says what the project says, so it follows an Undo.
     @State private var words: [String: String] = [:]
-    @State private var volume = 1.0
+    @State private var unsent: Set<String> = []
+    /// How many times each text's words were sent: only the last send's
+    /// answer lets the field go back to the project's words.
+    @State private var sends: [String: Int] = [:]
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         let _ = model.edits
@@ -84,24 +100,31 @@ struct TemplatePanel: View {
                             "Words",
                             text: Binding(
                                 get: { words[text.textId] ?? text.words },
-                                set: { words[text.textId] = $0 }),
-                            onCommit: {
-                                if let typed = words[text.textId] {
-                                    model.setTemplateText(clip, text.textId, typed)
-                                }
-                            }
+                                set: { typed in
+                                    guard typed != words[text.textId] ?? text.words else { return }
+                                    words[text.textId] = typed
+                                    unsent.insert(text.textId)
+                                })
                         )
+                        // Done sends what the field says whether or not it
+                        // was typed just now: Rust drops words that are no
+                        // change, and saves again after a save that failed.
+                        .onSubmit { send(text.textId, words[text.textId] ?? text.words) }
                         .textFieldStyle(.roundedBorder)
                         .submitLabel(.done)
                         .accessibilityLabel("Template words")
                     }
-                    if view.hasMusic { music }
+                    if view.hasMusic { music(view.musicVolume) }
                 }
-                .onAppear { volume = view.musicVolume }
             } else {
                 Text("Select a template clip").font(.footnote).foregroundStyle(Palette.muted)
             }
         }
+        .onDisappear(perform: keepWords)
+        .onChange(of: scenePhase) { was, _ in
+            if was == .active { keepWords() }
+        }
+        .onChange(of: model.typedAsks) { keepWords() }
         .mediaBrowser(isPresented: $picking, most: 1, kinds: fillingKinds) { fill($0) }
         .fileImporter(
             isPresented: $choosingMusic, allowedContentTypes: [.audio], allowsMultipleSelection: false
@@ -173,7 +196,7 @@ struct TemplatePanel: View {
         }
     }
 
-    private var music: some View {
+    private func music(_ volume: Double) -> some View {
         HStack(spacing: 12) {
             Button { choosingMusic = true } label: {
                 Text("Replace music")
@@ -183,28 +206,47 @@ struct TemplatePanel: View {
                     .background(Color(white: 0.2), in: RoundedRectangle(cornerRadius: 6))
             }
             .buttonStyle(.plain)
-            Slider(value: $volume, in: 0...2) { editing in
-                if !editing { model.setTemplateMusicVolume(clip, volume) }
+            VolumeSlider(label: "Music volume", volume: volume) {
+                model.setTemplateMusicVolume(clip, $0)
             }
-            .tint(Palette.accent)
-            .accessibilityLabel("Music volume")
-            Text("\(Int((volume * 100).rounded()))")
-                .font(.footnote.monospacedDigit())
-                .frame(width: 36, alignment: .trailing)
+        }
+    }
+
+    /// Give the project the words typed since they were last sent: when
+    /// the panel closes, when the app leaves the screen, where iOS may
+    /// remove it, and when Export is tapped.
+    private func keepWords() {
+        for text in unsent {
+            if let typed = words[text] { send(text, typed) }
+        }
+    }
+
+    /// Give the project `typed` as the words of `text`. Once the template
+    /// is read again behind that edit the field says what it says, unless
+    /// more was typed or sent meanwhile: so words that were refused, or
+    /// taken back by Undo, do not stay in the field as if the project held
+    /// them. Until that reading is here the field keeps the typed words:
+    /// the one held from before the edit would put the old words back for
+    /// a moment, and a letter typed then would be added to those.
+    private func send(_ text: String, _ typed: String) {
+        // Closed because its clip went, or while an export has the project.
+        guard model.takesEdits, model.lanes.contains(where: { $0.clips.contains { $0.id == clip } })
+        else { return }
+        unsent.remove(text)
+        let mine = (sends[text] ?? 0) + 1
+        sends[text] = mine
+        let clip = clip
+        model.setTemplateText(clip, text, typed) {
+            model.readTemplateView(clip) {
+                if sends[text] == mine, !unsent.contains(text) { words[text] = nil }
+            }
         }
     }
 
     private func fill(_ items: [PickedMedia]) {
         guard let item = items.first, let slot = filling else { return }
-        Task {
-            do {
-                let file = try await item.load()
-                model.fillTemplateSlot(clip, slot, with: file)
-                model.afterSent { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-            } catch {
-                model.show(error)
-            }
-        }
+        let clip = clip
+        model.bring(item) { [model] in model.fillTemplateSlot(clip, slot, with: $0) }
     }
 }
 

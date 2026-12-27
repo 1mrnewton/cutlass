@@ -68,8 +68,7 @@ struct GradeHslPage: View {
         _ label: String, _ part: WritableKeyPath<HslColor, Double>, stored: HslColor
     ) -> some View {
         let value = (moving ?? stored)[keyPath: part]
-        return HStack(spacing: 12) {
-            Text(label).font(.footnote).frame(width: 74, alignment: .leading)
+        return SliderRow(label, width: 74) {
             Slider(
                 value: Binding(
                     get: { (moving ?? stored)[keyPath: part] },
@@ -86,9 +85,10 @@ struct GradeHslPage: View {
             }
             .tint(Palette.accent)
             .accessibilityLabel(label)
+        } end: {
             Text("\(Int((value * 100).rounded()))")
                 .font(.footnote.monospacedDigit())
-                .frame(width: 36, alignment: .trailing)
+                .frame(minWidth: 36, alignment: .trailing)
         }
     }
 }

@@ -417,6 +417,14 @@ impl Codec {
         Ok(())
     }
 
+    /// Stop the codec and leave it stopped, so every later call fails.
+    #[cfg(test)]
+    pub fn stop(&mut self) {
+        // SAFETY: the codec is live; stopping a started codec is allowed.
+        let _ = unsafe { AMediaCodec_stop(self.raw()) };
+        self.started = false;
+    }
+
     /// Drop every queued buffer. The configuration stays.
     pub fn flush(&mut self) -> Result<(), Status> {
         // SAFETY: the codec is live; flushing a started codec is allowed.

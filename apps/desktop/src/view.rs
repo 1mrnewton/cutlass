@@ -8,17 +8,21 @@ use egui::{
 };
 
 use cutlass_editor::ruler_ticks;
+use cutlass_i18n::t;
 use cutlass_model::{FrameRate, Micros, SegmentId, TrackId};
 use cutlass_session::TrimEdge;
 
 use crate::dialogs::{Dialogs, Finished, Picker};
+use crate::direction::{island, island_here, upright};
 use crate::icons;
 use crate::shell::{ExportRequest, ListedProject, MovePreview, Shell, ShellError};
 use crate::tokens;
 use crate::ui;
 use crate::widgets;
+use under_dialog::under_dialog;
 
 mod ai_remove;
+mod angle_viewer;
 mod assistant;
 mod audio;
 mod backgrounds;
@@ -33,7 +37,12 @@ mod grade;
 mod inspector;
 mod markdown;
 mod mask;
+mod model3d;
 mod motion_blur;
+mod multicam;
+#[cfg(test)]
+mod names;
+mod notice;
 mod reframe;
 mod relight;
 mod remove_bg;
@@ -42,10 +51,15 @@ mod scene;
 mod shape;
 mod space;
 mod speed;
+mod sync;
 mod template;
 mod track_matte;
+mod under_dialog;
 
 pub(crate) use markdown::install_fonts;
+use notice::paint_notice;
+#[cfg(test)]
+use notice::{notice_alpha, notice_layer};
 
 /// An imported file's card in the Media and Audio bins: a wide picture, as
 /// the files mostly are.
@@ -93,33 +107,33 @@ impl Shelf {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Media => "Media",
-            Self::Audio => "Audio",
-            Self::Text => "Text",
-            Self::Stickers => "Stickers",
-            Self::Shapes => "Shapes",
-            Self::Effects => "Effects",
-            Self::Transitions => "Transitions",
-            Self::Filters => "Filters",
-            Self::Adjustments => "Adjustments",
-            Self::Camera => "Camera",
-            Self::Templates => "Templates",
+            Self::Media => t!("library-media"),
+            Self::Audio => t!("library-audio"),
+            Self::Text => t!("library-text"),
+            Self::Stickers => t!("library-stickers"),
+            Self::Shapes => t!("library-shapes"),
+            Self::Effects => t!("library-effects"),
+            Self::Transitions => t!("library-transitions"),
+            Self::Filters => t!("library-filters"),
+            Self::Adjustments => t!("library-adjustments"),
+            Self::Camera => t!("library-camera"),
+            Self::Templates => t!("library-templates"),
         }
     }
 
     fn hint(self) -> &'static str {
         match self {
-            Self::Media => "Search media",
-            Self::Audio => "Search audio",
-            Self::Text => "Search text",
-            Self::Stickers => "Search stickers",
-            Self::Shapes => "Search shapes",
-            Self::Effects => "Search effects",
-            Self::Transitions => "Search transitions",
-            Self::Filters => "Search filters",
-            Self::Adjustments => "Search adjustments",
-            Self::Camera => "Search camera moves",
-            Self::Templates => "Search templates",
+            Self::Media => t!("library-search-media"),
+            Self::Audio => t!("library-search-audio"),
+            Self::Text => t!("library-search-text"),
+            Self::Stickers => t!("library-search-stickers"),
+            Self::Shapes => t!("library-search-shapes"),
+            Self::Effects => t!("library-search-effects"),
+            Self::Transitions => t!("library-search-transitions"),
+            Self::Filters => t!("library-search-filters"),
+            Self::Adjustments => t!("library-search-adjustments"),
+            Self::Camera => t!("library-search-camera"),
+            Self::Templates => t!("library-search-templates"),
         }
     }
 
@@ -141,18 +155,18 @@ impl Shelf {
 
     fn empty(self) -> &'static str {
         match self {
-            Self::Media => "No media yet. Use File › Import.",
-            Self::Audio => "No audio yet. Use File › Import.",
-            Self::Text => "No title matches the search.",
-            Self::Stickers => "No stickers.",
-            Self::Shapes => "No shapes.",
-            Self::Effects => "No effect matches the search.",
-            Self::Transitions => "No transitions in this project.",
-            Self::Filters => "No filters in this project.",
-            Self::Adjustments => "No adjustments in this project.",
-            Self::Camera => "No camera move matches the search.",
+            Self::Media => t!("library-none-media"),
+            Self::Audio => t!("library-none-audio"),
+            Self::Text => t!("library-none-text"),
+            Self::Stickers => t!("library-none-stickers"),
+            Self::Shapes => t!("library-none-shapes"),
+            Self::Effects => t!("library-none-effects"),
+            Self::Transitions => t!("library-none-transitions"),
+            Self::Filters => t!("library-none-filters"),
+            Self::Adjustments => t!("library-none-adjustments"),
+            Self::Camera => t!("library-none-camera"),
             Self::Templates => {
-                "No templates yet. Mark clips as slots, then File › Save as template."
+                t!("library-none-templates")
             }
         }
     }
@@ -231,6 +245,11 @@ pub struct ViewState {
     settings_tab: SettingsTab,
     /// The action whose new keys the settings window waits for.
     recording: Option<&'static str>,
+    /// A text field had the keyboard when this frame began. Its keys are
+    /// its own for the whole frame, also when one of them ends the typing.
+    typing: bool,
+    /// A text field had the keyboard as the last frame ended.
+    typing_last: bool,
     /// Each server's arguments as typed, by row, while the window is open.
     server_args: std::collections::HashMap<usize, String>,
     /// The assistant's notes as typed, while the settings window is open.
@@ -243,6 +262,8 @@ pub struct ViewState {
     approval: Option<Approval>,
     /// The Linkage settings dialog is open, with the kinds as ticked so far.
     linkage_kinds: Option<cutlass_model::KindSwitches>,
+    /// The Sync dialog's choice to mute the video's sound, while it is open.
+    sync_mute: Option<bool>,
     /// The model and language picked beside Transcribe while its menu is
     /// open, by id and code; `None` until it opens, when the settings' fill it.
     transcribe_with: Option<(String, String)>,
@@ -254,7 +275,14 @@ pub struct ViewState {
     export_format: cutlass_export::MovieFormat,
     /// A typed bitrate in Mbps, used instead of the quality step.
     export_mbps: Option<String>,
-    replace_prompt: bool,
+    /// The files the dialog asks to replace, and the place it was headed
+    /// for when it asked: the agreement holds for that place and those
+    /// files only.
+    replace_prompt: Option<ReplaceAsk>,
+    /// The project the place in `export_path` was picked for.
+    export_project: Option<std::path::PathBuf>,
+    /// Where the export in the making goes; empty until the save panel
+    /// names it, and empty again once that export starts or is given up.
     export_path: String,
     /// The camera button was pressed; ask where to save the still.
     ask_still: bool,
@@ -331,6 +359,12 @@ pub struct ViewState {
     /// The app itself asked to quit (to restart after an update), so a
     /// close is not turned back into a return to the projects.
     pub(crate) quitting: bool,
+    /// The question a quit during an export asks is up.
+    asking_quit: bool,
+    /// Why the save a quit makes failed, while that question is up.
+    quit_unsaved: Option<String>,
+    /// The user chose to quit without the edits that cannot be saved.
+    pub(crate) quit_without_saving: bool,
     listed: Vec<ListedProject>,
     listed_stamp: String,
     /// The Templates tab, Save as template, and the fill sheet.
@@ -387,18 +421,22 @@ impl Default for ViewState {
             settings_open: false,
             settings_tab: SettingsTab::General,
             recording: None,
+            typing: false,
+            typing_last: false,
             server_args: std::collections::HashMap::new(),
             notes: None,
             cloud_key: None,
             local_models: None,
             approval: None,
             linkage_kinds: None,
+            sync_mute: None,
             transcribe_with: None,
             transcribe_search: String::new(),
             export: ExportRequest::default(),
             export_format: cutlass_export::MovieFormat::Mp4,
             export_mbps: None,
-            replace_prompt: false,
+            replace_prompt: None,
+            export_project: None,
             export_path: String::new(),
             ask_still: false,
             preview_zoom: None,
@@ -439,6 +477,9 @@ impl Default for ViewState {
             library_renaming: None,
             projects_root: None,
             quitting: false,
+            asking_quit: false,
+            quit_unsaved: None,
+            quit_without_saving: false,
             listed: Vec::new(),
             recent: Vec::new(),
             recent_stamp: String::new(),
@@ -461,6 +502,14 @@ impl ViewState {
 }
 
 pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option<&eframe::Frame>) {
+    // Whether a text field had the keyboard as the last frame ended, which
+    // is before this frame's keys were read: Escape takes the keyboard from
+    // a field before anything here is drawn. A frame drawn again after a
+    // discard reads the same keys once more, and keeps its first answer.
+    if ui.ctx().current_pass_index() == 0 {
+        view.typing = view.typing_last;
+    }
+    view.typing |= ui.ctx().text_edit_focused();
     if let Some(finished) = view.dialogs.poll(ui.ctx()) {
         apply_dialog(shell, view, finished);
     }
@@ -537,7 +586,8 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
             set_full_screen(ui, view, false);
         }
         panel(ui, full);
-        preview_panel(shell, ui, view, full);
+        island(ui, full, |ui| preview_panel(shell, ui, view, full));
+        paint_notice(shell, ui, full.center().x, full.top() + 24.0);
         job_strip(shell, ui, full);
         shortcuts(shell, ui, view);
         if shell.playing() || shell.preview_pending() {
@@ -545,8 +595,9 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
         }
     } else if shell.draft().is_none() {
         projects_home(shell, ui, view, full, parent);
+        job_strip(shell, ui, full);
     } else {
-        view.listed.clear();
+        // Home looks at once on the way back, and reads what was saved.
         view.listed_stamp.clear();
         let sizes = sizes(shell, full.size());
         project_bar(shell, ui, view, full, sizes.head, parent);
@@ -619,6 +670,9 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
     if view.linkage_kinds.is_some() {
         linkage_dialog(shell, ui, view);
     }
+    if view.sync_mute.is_some() {
+        sync::dialog(shell, ui, view);
+    }
     if shell.wants_speech_model() {
         speech_model_dialog(shell, ui);
     }
@@ -628,9 +682,17 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
     if shell.update_offer().is_some() {
         update_dialog(shell, ui);
     }
+    if view.asking_quit {
+        quit_prompt(shell, ui, view);
+    }
+    if view.quit_unsaved.is_some() {
+        quit_unsaved_prompt(shell, ui, view);
+    }
     restart_for_update(shell, ui, view);
     let templates = template::templates_root(&projects_root(view));
     dropped_files(shell, ui, &templates);
+    ui::focus::paint_ring(ui.ctx());
+    view.typing_last = ui.ctx().text_edit_focused();
 }
 
 /// Files dragged over the window are named on a scrim; dropped, a project
@@ -656,9 +718,9 @@ fn dropped_files(shell: &mut Shell, ui: &Ui, templates: &std::path::Path) {
         ));
         ui::Surface::scrim().paint(&painter, rect);
         let words = if shell.project_folder().is_some() {
-            "Drop to import"
+            t!("library-drop")
         } else {
-            "Drop a project folder to open it"
+            t!("home-drop")
         };
         painter.text(
             rect.center(),
@@ -685,60 +747,112 @@ fn dropped_files(shell: &mut Shell, ui: &Ui, templates: &std::path::Path) {
     }
 }
 
-/// The running job above the foot of the window: what it is, where it has
-/// got to, and Cancel.
+/// The jobs above the foot of the window, one strip over the next: each
+/// that failed and why, the movie the last export wrote, and the running
+/// job with where it has got to and Cancel. None hides another, so a
+/// failed import left unclosed does not cover an export that finished, and
+/// a later failure does not take an earlier one's place.
 fn job_strip(shell: &mut Shell, ui: &Ui, full: Rect) {
     const WIDTH: f32 = 340.0;
-    let Some(job) = shell.job() else {
-        exported_strip(shell, ui, full, WIDTH);
+    let job = shell.job();
+    if job.is_none() && shell.failed_job().is_none() && shell.exported().is_none() {
         return;
-    };
-    let top_left = Pos2::new(full.center().x - WIDTH / 2.0, full.bottom() - 72.0);
-    egui::Area::new(ui.scope_id().with("job"))
+    }
+    let area = egui::Area::new(ui.scope_id().with("job"))
         .order(egui::Order::Foreground)
-        .fixed_pos(top_left)
+        .pivot(Align2::CENTER_BOTTOM)
+        .fixed_pos(Pos2::new(full.center().x, full.bottom() - 20.0))
         .show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.set_width(WIDTH);
-                ui.horizontal(|ui| {
-                    let line = if job.stage.is_empty() {
-                        job.label.clone()
-                    } else {
-                        format!("{}: {}", job.label, job.stage)
-                    };
-                    ui.label(line);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(ui::Button::new("Cancel")).clicked() {
-                            shell.cancel_job();
-                        }
-                    });
-                });
-                let bar = egui::ProgressBar::new(job.fraction.unwrap_or(0.0));
-                ui.add(match (job.fraction, job.left) {
-                    (Some(_), Some(left)) => bar.text(format!(
-                        "{:.0}%, about {} left",
-                        job.fraction.unwrap_or(0.0) * 100.0,
-                        spoken_duration(left)
-                    )),
-                    (Some(_), None) => bar.show_percentage(),
-                    (None, _) => bar.animate(true),
-                });
+            ui.spacing_mut().item_spacing.y = 6.0;
+            failed_strips(shell, ui, WIDTH);
+            exported_strip(shell, ui, WIDTH);
+            if let Some(job) = job {
+                running_strip(shell, ui, &job, WIDTH);
+            }
+        });
+    widgets::keep_clear_of_strip(ui.ctx(), area.response.rect);
+}
+
+/// The running job: what it is, where it has got to, and Cancel.
+fn running_strip(shell: &mut Shell, ui: &mut Ui, job: &crate::jobs::JobView, width: f32) {
+    egui::Frame::popup(ui.style()).show(ui, |ui| {
+        ui.set_width(width);
+        ui.horizontal(|ui| {
+            let name = crate::shell::job_name(&job.label);
+            let line = if job.stage.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{name}: {}", job.stage)
+            };
+            ui.label(line);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(ui::Button::new(t!("common-cancel"))).clicked() {
+                    shell.cancel_job();
+                }
             });
         });
+        let bar = egui::ProgressBar::new(job.fraction.unwrap_or(0.0));
+        ui.add(match (job.fraction, job.left) {
+            (Some(done), Some(left)) => bar.text(t!(
+                "job-progress",
+                percent = percent(done),
+                time = spoken_duration(left)
+            )),
+            (Some(_), None) => bar.show_percentage(),
+            (None, _) => bar.animate(true),
+        });
+    });
+}
+
+/// `done` of 1 as a whole number of hundredths.
+fn percent(done: f32) -> i64 {
+    (done * 100.0).round() as i64
 }
 
 /// A wait as people say it: seconds under two minutes, then minutes.
 pub(crate) fn spoken_duration(left: std::time::Duration) -> String {
     let seconds = left.as_secs().max(1);
     if seconds < 120 {
-        format!("{seconds} s")
+        t!("job-seconds", count = seconds)
     } else {
-        format!("{} min", seconds.div_ceil(60))
+        t!("job-minutes", count = seconds.div_ceil(60))
+    }
+}
+
+/// Each job that failed and why, until it is closed: whoever left it
+/// running reads it on coming back. A strip grows with its reason.
+fn failed_strips(shell: &mut Shell, ui: &mut Ui, width: f32) {
+    let failed: Vec<(String, String)> = shell
+        .failed_jobs()
+        .map(|(label, reason)| {
+            let label = crate::shell::job_name(label);
+            (t!("job-failed", job = label), reason.to_owned())
+        })
+        .collect();
+    let mut closed = None;
+    for (index, (title, reason)) in failed.into_iter().enumerate() {
+        ui.push_id(("failed", index), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_width(width);
+                ui.horizontal(|ui| {
+                    ui.label(title);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add(ui::Button::new(t!("common-close"))).clicked() {
+                            closed = Some(index);
+                        }
+                    });
+                });
+                ui.add(egui::Label::new(RichText::new(reason).color(tokens::MUTED)).wrap());
+            });
+        });
+    }
+    if let Some(index) = closed {
+        shell.forget_failed_job(index);
     }
 }
 
 /// The movie the last export wrote, with a way to its folder.
-fn exported_strip(shell: &mut Shell, ui: &Ui, full: Rect, width: f32) {
+fn exported_strip(shell: &mut Shell, ui: &mut Ui, width: f32) {
     let Some(path) = shell.exported().map(std::path::Path::to_path_buf) else {
         return;
     };
@@ -746,32 +860,26 @@ fn exported_strip(shell: &mut Shell, ui: &Ui, full: Rect, width: f32) {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let top_left = Pos2::new(full.center().x - width / 2.0, full.bottom() - 72.0);
-    egui::Area::new(ui.scope_id().with("exported"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(top_left)
-        .show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.set_width(width);
-                ui.horizontal(|ui| {
-                    ui.label(format!("Exported {name}"));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(ui::Button::new("Close")).clicked() {
-                            shell.forget_export();
-                        }
-                        if ui
-                            .add(ui::Button::new(crate::shell::REVEAL_LABEL))
-                            .clicked()
-                        {
-                            if let Err(error) = crate::shell::reveal(&path) {
-                                shell.notice_error(&error);
-                            }
-                            shell.forget_export();
-                        }
-                    });
-                });
+    egui::Frame::popup(ui.style()).show(ui, |ui| {
+        ui.set_width(width);
+        ui.horizontal(|ui| {
+            ui.label(t!("notice-exported", name = name));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(ui::Button::new(t!("common-close"))).clicked() {
+                    shell.forget_export();
+                }
+                if ui
+                    .add(ui::Button::new(crate::shell::reveal_label()))
+                    .clicked()
+                {
+                    if let Err(error) = crate::shell::reveal(&path) {
+                        shell.notice_error(&error);
+                    }
+                    shell.forget_export();
+                }
             });
         });
+    });
 }
 
 fn projects_root(view: &ViewState) -> std::path::PathBuf {
@@ -799,10 +907,10 @@ fn projects_home(
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(menu), |ui| {
         ui.horizontal_centered(|ui| {
-            ui.menu_button(RichText::new("File").color(tokens::FAINT), |ui| {
+            ui.menu_button(RichText::new(t!("menu-file")).color(tokens::MUTED), |ui| {
                 file_menu(shell, ui, view, parent);
             });
-            ui.menu_button(RichText::new("Help").color(tokens::FAINT), |ui| {
+            ui.menu_button(RichText::new(t!("menu-help")).color(tokens::MUTED), |ui| {
                 help_menu(shell, ui, view, parent);
             });
         });
@@ -810,7 +918,7 @@ fn projects_home(
     ui.painter().text(
         bar.center(),
         Align2::CENTER_CENTER,
-        "Projects",
+        t!("menu-projects"),
         FontId::proportional(14.0),
         tokens::TEXT,
     );
@@ -836,7 +944,7 @@ fn projects_home(
             ui.add_space(20.0);
             if !recent.is_empty() {
                 ui.label(
-                    RichText::new("Recent, elsewhere")
+                    RichText::new(t!("home-recent"))
                         .size(tokens::TYPE_SIZE)
                         .color(tokens::MUTED),
                 );
@@ -855,7 +963,7 @@ fn projects_home(
             }
             if projects.is_empty() {
                 ui.label(
-                    RichText::new("No projects yet.")
+                    RichText::new(t!("home-none"))
                         .size(tokens::TYPE_SIZE)
                         .color(tokens::MUTED),
                 );
@@ -878,8 +986,8 @@ fn projects_home(
 const PROJECTS_CHECK: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The projects under the projects folder and the recent ones elsewhere.
-/// Each is read again only when a check, once a second, finds a project
-/// added, removed, renamed or saved; between, the last reading is kept.
+/// A check, once a second, finds a project added, removed, renamed or saved,
+/// and only that one is read again; the last reading of the rest is kept.
 fn listed_projects(
     shell: &Shell,
     view: &mut ViewState,
@@ -892,7 +1000,7 @@ fn listed_projects(
         let root = projects_root(view);
         let stamp = format!("{}|{}", root.display(), directory_stamp(&root));
         if view.listed_stamp != stamp {
-            view.listed = Shell::list_projects(&root);
+            view.listed = Shell::list_projects_again(&root, &view.listed);
             view.listed_stamp = stamp;
         }
         let recent = &shell.settings().recent_projects;
@@ -949,7 +1057,7 @@ fn open_created(shell: &mut Shell, root: &std::path::Path) {
 
 fn new_project_button(ui: &mut Ui) -> bool {
     ui.add(
-        ui::Button::primary("New project")
+        ui::Button::primary(t!("home-new"))
             .text_size(14.0)
             .min_size(Vec2::new(148.0, 36.0)),
     )
@@ -985,6 +1093,7 @@ fn card(
     const WIDTH: f32 = 220.0;
     const PICTURE: f32 = 124.0;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(WIDTH, PICTURE + 60.0), Sense::click());
+    widgets::named(&response, name);
     let fill = if response.hovered() {
         tokens::ACTIVE
     } else {
@@ -1068,18 +1177,129 @@ fn utc_date(seconds: u64) -> String {
 
 /// The window's close button with a project open saves it and goes back
 /// to the projects, as leaving the editor does, instead of quitting. At the
-/// projects the button closes the app. Quit from the menu or the Dock ends
-/// the app without asking the window, so it is never held here.
+/// projects the button closes the app, asking first while an export runs.
+/// Quit from the Dock ends the app without asking the window, so it is
+/// never held here; [`Shell::save_at_exit`] is its last word.
 pub fn close_to_projects(shell: &mut Shell, view: &mut ViewState, ctx: &egui::Context) {
-    if view.quitting
-        || shell.draft().is_none()
-        || !ctx.input(|input| input.viewport().close_requested())
-    {
+    if view.quitting || !ctx.input(|input| input.viewport().close_requested()) {
+        return;
+    }
+    if shell.draft().is_none() {
+        if shell.exporting() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            quit(shell, view, ctx);
+        }
         return;
     }
     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
     cutlass_logger::info!("window closed with a project open: back to the projects");
     return_to_projects(shell, view);
+}
+
+/// Quit the app; while an export runs, or when the project cannot be
+/// saved, ask first, on a window that can be seen.
+pub fn quit(shell: &mut Shell, view: &mut ViewState, ctx: &egui::Context) {
+    if shell.exporting() {
+        view.asking_quit = true;
+        show_window(ctx);
+    } else {
+        save_and_quit(shell, view, ctx);
+    }
+}
+
+fn show_window(ctx: &egui::Context) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+}
+
+/// Save what is not saved and close the app. When it cannot be saved the
+/// app stays, and says why.
+fn save_and_quit(shell: &mut Shell, view: &mut ViewState, ctx: &egui::Context) {
+    if shell.unsaved()
+        && let Err(error) = shell.save()
+    {
+        view.quit_unsaved = Some(error.to_string());
+        show_window(ctx);
+        return;
+    }
+    view.quitting = true;
+    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+}
+
+/// What a quit asks when the project cannot be saved. A save that gets
+/// through meanwhile takes the question with it.
+fn quit_unsaved_prompt(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
+    let Some(reason) = view.quit_unsaved.clone() else {
+        return;
+    };
+    if !shell.unsaved() {
+        view.quit_unsaved = None;
+        return;
+    }
+    let (leave, end) = widgets::sheet(
+        ui,
+        t!("dialog-save-failed"),
+        460.0,
+        t!("common-try-again"),
+        |ui| {
+            let line = |text: String, color| {
+                RichText::new(text)
+                    .size(tokens::TYPE_SIZE + 1.0)
+                    .color(color)
+            };
+            ui.label(line(t!("dialog-save-failed-note").to_owned(), tokens::TEXT));
+            ui.add_space(8.0);
+            ui.label(line(reason, tokens::MUTED));
+            ui.add_space(14.0);
+            ui.add(ui::Button::new(t!("dialog-unsaved-quit"))).clicked()
+        },
+    );
+    if leave {
+        cutlass_logger::warn!("quit without saving, as the user chose");
+        view.quit_unsaved = None;
+        view.quit_without_saving = true;
+        view.quitting = true;
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        return;
+    }
+    match end {
+        widgets::SheetEnd::Open => {}
+        widgets::SheetEnd::Cancel => view.quit_unsaved = None,
+        widgets::SheetEnd::Confirm => {
+            view.quit_unsaved = None;
+            save_and_quit(shell, view, ui.ctx());
+        }
+    }
+}
+
+/// What a quit during an export asks. An export that ends meanwhile takes
+/// the question with it.
+fn quit_prompt(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
+    if !shell.exporting() {
+        view.asking_quit = false;
+        return;
+    }
+    let ((), end) = widgets::sheet(
+        ui,
+        t!("dialog-exporting"),
+        420.0,
+        t!("dialog-exporting-quit"),
+        |ui| {
+            ui.label(
+                RichText::new(t!("dialog-exporting-note"))
+                    .size(tokens::TYPE_SIZE + 1.0)
+                    .color(tokens::TEXT),
+            );
+        },
+    );
+    match end {
+        widgets::SheetEnd::Open => {}
+        widgets::SheetEnd::Cancel => view.asking_quit = false,
+        widgets::SheetEnd::Confirm => {
+            view.asking_quit = false;
+            save_and_quit(shell, view, ui.ctx());
+        }
+    }
 }
 
 fn return_to_projects(shell: &mut Shell, view: &mut ViewState) {
@@ -1089,6 +1309,7 @@ fn return_to_projects(shell: &mut Shell, view: &mut ViewState) {
     }
     view.preview = None;
     view.export_open = false;
+    forget_export_place(view);
     view.library_query.clear();
 }
 
@@ -1120,12 +1341,24 @@ fn sizes(shell: &Shell, window: Vec2) -> Sizes {
             0.0
         }
     };
-    let library = side(PANEL_LIBRARY, shell.library_width());
-    let inspector = side(PANEL_INSPECTOR, shell.inspector_width());
+    let mut library = side(PANEL_LIBRARY, shell.library_width());
+    let mut inspector = side(PANEL_INSPECTOR, shell.inspector_width());
     let gaps = [library, inspector]
         .iter()
         .filter(|width| **width > 0.0)
         .count() as f32;
+    // In a window too narrow for them all, the side panels give up what
+    // they have over their least before the preview goes under its own.
+    let short = tokens::PREVIEW_MIN_WIDTH - (window.x - library - inspector - tokens::SPLIT * gaps);
+    if short > 0.0 {
+        let over = [
+            (library - tokens::LIBRARY_MIN).max(0.0),
+            (inspector - tokens::INSPECTOR_MIN).max(0.0),
+        ];
+        let part = (short / (over[0] + over[1]).max(short)).min(1.0);
+        library -= over[0] * part;
+        inspector -= over[1] * part;
+    }
     let preview = (window.x - library - inspector - tokens::SPLIT * gaps).max(0.0);
     Sizes {
         head,
@@ -1139,7 +1372,12 @@ fn sizes(shell: &Shell, window: Vec2) -> Sizes {
 
 fn style(ui: &mut Ui) {
     ui.ctx().set_theme(egui::ThemePreference::Dark);
+    // The usual zoom keys are the timeline's, not the whole window's, whose
+    // larger controls would have no room and no way back in any menu.
+    ui.ctx()
+        .options_mut(|options| options.zoom_with_keyboard = false);
     install_fonts(ui.ctx());
+    crate::direction::install(ui.ctx());
     ui.style_mut().interaction.selectable_labels = false;
     ui.ctx().global_style_mut(install_style);
     ui.ctx().style_mut_of(egui::Theme::Dark, install_style);
@@ -1217,51 +1455,66 @@ fn project_bar(
     window_buttons(shell, ui, bar);
     // On macOS the menus live in the system's menu bar; the window's own
     // are the fallback when that could not be built, and elsewhere.
-    if !view.system_menus {
-        menus(shell, ui, view, bar, parent);
-    }
-    ui.painter().text(
-        bar.center(),
-        Align2::CENTER_CENTER,
-        shell.project_name(),
-        FontId::proportional(14.0),
-        tokens::TEXT,
+    let taken = if view.system_menus {
+        bar.left() + MENUS_LEFT
+    } else {
+        menus(shell, ui, view, bar, parent)
+    };
+    // The two buttons keep their right ends and grow to the left, as their
+    // words are longer in some languages.
+    let open = view.assistant.open;
+    let buttons = Rect::from_min_max(
+        Pos2::new(taken, bar.center().y - 13.0),
+        Pos2::new(bar.right() - caption_width() - 12.0, bar.center().y + 13.0),
     );
-    let export = Rect::from_min_size(
-        bar.right_center() - Vec2::new(CAPTION_WIDTH + 12.0 + 72.0, 13.0),
-        Vec2::new(72.0, 26.0),
-    );
-    let response = ui
-        .scope_builder(egui::UiBuilder::new().max_rect(export), |ui| {
-            widgets::export_button(ui)
-        })
+    let (export, toggle) = ui
+        .scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(buttons)
+                .layout(Layout::right_to_left(Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                let export = widgets::export_button(ui);
+                let toggle = ui.add(
+                    ui::Button::ghost(t!("settings-tab-assistant"))
+                        .text_size(12.0)
+                        .on(open)
+                        .min_size(Vec2::new(84.0, 26.0)),
+                );
+                (export, toggle)
+            },
+        )
         .inner;
-    if response.clicked() {
+    if export.clicked() {
         view.export_open = true;
     }
     shell.chrome.export = true;
-    let toggle = Rect::from_min_size(
-        export.left_center() - Vec2::new(12.0 + 84.0, 13.0),
-        Vec2::new(84.0, 26.0),
-    );
-    let open = view.assistant.open;
-    let response = ui
-        .scope_builder(egui::UiBuilder::new().max_rect(toggle), |ui| {
-            ui.add(
-                ui::Button::ghost("Assistant")
-                    .text_size(12.0)
-                    .on(open)
-                    .min_size(toggle.size()),
-            )
-        })
-        .inner
-        .on_hover_text(format!(
-            "Ask Cutlass to edit ({})",
-            cutlass_settings::keys_words("primary+j", MAC)
-        ));
+    project_title(ui, bar, taken..=toggle.rect.left(), shell.project_name());
+    let response = toggle.on_hover_text(t!(
+        "window-assistant-tip",
+        keys = cutlass_settings::keys_words("primary+j", MAC)
+    ));
     if response.clicked() {
         view.assistant.open = !open;
     }
+}
+
+/// The project's name in the middle of the bar, moved aside and cut short to
+/// stay in `room`, between the menus, whose words are longer in some
+/// languages, and the buttons.
+fn project_title(ui: &Ui, bar: Rect, room: std::ops::RangeInclusive<f32>, name: String) {
+    const GAP: f32 = 12.0;
+    let (left, right) = (room.start() + GAP, room.end() - GAP);
+    let mut job =
+        egui::text::LayoutJob::simple_singleline(name, FontId::proportional(14.0), tokens::TEXT);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((right - left).max(0.0));
+    let galley = ui.painter().layout_job(job);
+    let size = galley.size();
+    let x = (bar.center().x - size.x / 2.0)
+        .min(right - size.x)
+        .max(left);
+    let at = Pos2::new(x, bar.center().y - size.y / 2.0);
+    ui.painter().galley(at, galley, tokens::TEXT);
 }
 
 /// Where the window's own menus start on the bar: past the system's window
@@ -1271,11 +1524,39 @@ const MENUS_LEFT: f32 = 78.0;
 #[cfg(not(target_os = "macos"))]
 const MENUS_LEFT: f32 = 8.0;
 
-/// What the window buttons take from the right end of the bar.
+/// What the window buttons take from the right end of the bar, as it is laid
+/// out.
 #[cfg(target_os = "macos")]
-const CAPTION_WIDTH: f32 = 0.0;
+fn caption_width() -> f32 {
+    caption_room(buttons_at_right(), cutlass_i18n::current().rtl())
+}
+
+/// macOS puts its buttons by the system's language and not by Cutlass's. They
+/// are at the end of the bar where the two run different ways: at the left in a
+/// window that is turned over, or at the right in one that is not.
+#[cfg(target_os = "macos")]
+fn caption_room(buttons_at_right: bool, turned_over: bool) -> f32 {
+    if buttons_at_right == turned_over {
+        0.0
+    } else {
+        MENUS_LEFT
+    }
+}
+
+/// Whether macOS has put the window's buttons at its right end.
+#[cfg(target_os = "macos")]
+fn buttons_at_right() -> bool {
+    static SIDE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    // Without a window yet the answer is not kept.
+    SIDE.get().copied().unwrap_or_else(|| {
+        cutlass_platform_apple::window_buttons_at_right()
+            .is_some_and(|side| *SIDE.get_or_init(|| side))
+    })
+}
 #[cfg(not(target_os = "macos"))]
-const CAPTION_WIDTH: f32 = 3.0 * tokens::CAPTION_BUTTON;
+fn caption_width() -> f32 {
+    3.0 * tokens::CAPTION_BUTTON
+}
 
 #[cfg(not(target_os = "macos"))]
 #[derive(Clone, Copy, PartialEq)]
@@ -1300,7 +1581,7 @@ fn window_buttons(shell: &mut Shell, ui: &mut Ui, bar: Rect) {
     let drag = ui.interact(
         bar,
         egui::Id::unique("cutlass window drag"),
-        Sense::click_and_drag(),
+        Sense::CLICK | Sense::DRAG,
     );
     if drag.drag_started_by(egui::PointerButton::Primary) {
         ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -1311,7 +1592,7 @@ fn window_buttons(shell: &mut Shell, ui: &mut Ui, bar: Rect) {
     let size = Vec2::new(tokens::CAPTION_BUTTON, bar.height());
     let buttons = [Caption::Minimize, Caption::Maximize, Caption::Close];
     for (index, caption) in buttons.into_iter().enumerate() {
-        let left = bar.right() - CAPTION_WIDTH + index as f32 * size.x;
+        let left = bar.right() - caption_width() + index as f32 * size.x;
         let rect = Rect::from_min_size(Pos2::new(left, bar.top()), size);
         let response = ui.interact(
             rect,
@@ -1337,12 +1618,20 @@ fn window_buttons(shell: &mut Shell, ui: &mut Ui, bar: Rect) {
             tokens::TEXT
         };
         paint_caption_glyph(ui.painter(), rect.center(), caption, maximized, ink);
-        let response = response.on_hover_text(match caption {
-            Caption::Minimize => "Minimize",
-            Caption::Maximize if maximized => "Restore Down",
-            Caption::Maximize => "Maximize",
-            Caption::Close => "Close",
-        });
+        let tip = match caption {
+            Caption::Minimize => t!("window-minimize"),
+            Caption::Maximize if maximized => t!("window-restore"),
+            Caption::Maximize => t!("window-maximize"),
+            Caption::Close => t!("common-close"),
+        };
+        // Apart from a dialog's own Close.
+        let name = if caption == Caption::Close {
+            t!("window-close")
+        } else {
+            tip
+        };
+        widgets::named(&response, name);
+        let response = response.on_hover_text(tip);
         if !response.clicked() {
             continue;
         }
@@ -1436,64 +1725,81 @@ fn paint_caption_glyph(
     }
 }
 
+/// The window's own menus. Returns where they end on the bar.
 fn menus(
     shell: &mut Shell,
     ui: &mut Ui,
     view: &mut ViewState,
     bar: Rect,
     parent: Option<&eframe::Frame>,
-) {
+) -> f32 {
     let menu = Rect::from_min_size(
         bar.min + Vec2::new(MENUS_LEFT, 0.0),
         Vec2::new(400.0, bar.height()),
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(menu), |ui| {
         ui.horizontal_centered(|ui| {
-            if ui.add(ui::Button::ghost("Projects")).clicked() {
+            if ui.add(ui::Button::ghost(t!("menu-projects"))).clicked() {
                 return_to_projects(shell, view);
             }
-            ui.menu_button(RichText::new("File").color(tokens::FAINT), |ui| {
+            ui.menu_button(RichText::new(t!("menu-file")).color(tokens::MUTED), |ui| {
                 file_menu(shell, ui, view, parent);
             });
-            ui.menu_button(RichText::new("Edit").color(tokens::FAINT), |ui| {
+            ui.menu_button(RichText::new(t!("menu-edit")).color(tokens::MUTED), |ui| {
                 edit_menu(shell, ui);
-                menu_items(shell, ui, view, parent, "Edit", &["undo", "redo"]);
+                menu_items(shell, ui, view, parent, "edit", &["undo", "redo"]);
             });
-            for title in ["Clip", "Playback"] {
-                ui.menu_button(RichText::new(title).color(tokens::FAINT), |ui| {
-                    menu_items(shell, ui, view, parent, title, &[]);
-                });
+            for menu in ["clip", "timeline", "playback"]
+                .into_iter()
+                .filter_map(crate::menubar::menu)
+            {
+                ui.menu_button(
+                    RichText::new(menu.title.text()).color(tokens::MUTED),
+                    |ui| {
+                        menu_items(shell, ui, view, parent, menu.id, &[]);
+                    },
+                );
             }
-            ui.menu_button(RichText::new("Help").color(tokens::FAINT), |ui| {
+            let help = ui.menu_button(RichText::new(t!("menu-help")).color(tokens::MUTED), |ui| {
                 help_menu(shell, ui, view, parent);
             });
-        });
-    });
+            help.response.rect.right()
+        })
+        .inner
+    })
+    .inner
 }
 
 fn file_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option<&eframe::Frame>) {
-    if ui.button("Open…").clicked() {
+    if ui.button(t!("menu-open")).clicked() {
         ui.close();
         view.dialogs.open_project(parent);
     }
-    if menu_row(ui, "Settings…", shell.settings().keys_for("settings"), true).clicked() {
+    if menu_row(
+        ui,
+        t!("menu-settings"),
+        shell.settings().keys_for("settings"),
+        true,
+    )
+    .clicked()
+    {
         ui.close();
         view.settings_open = true;
     }
     if shell.draft().is_none() {
         return;
     }
-    if ui.button("Save").clicked() {
+    if ui.button(t!("menu-save")).clicked() {
         ui.close();
         if let Err(error) = shell.save() {
             shell.notice_error(&error);
         }
     }
-    if ui.button("Import…").clicked() {
+    if ui.button(t!("menu-import")).clicked() {
         ui.close();
         view.dialogs.import(parent);
     }
-    if ui.button("Import captions…").clicked() {
+    if ui.button(t!("menu-import-captions")).clicked() {
         ui.close();
         view.dialogs.captions(parent);
     }
@@ -1543,20 +1849,17 @@ fn menu_row(ui: &mut Ui, label: &str, chord: &str, enabled: bool) -> egui::Respo
     response
 }
 
-/// The items of the menu bar's `title` menu, but those in `skip`, each
+/// The items of the menu bar's menu `id`, but those in `skip`, each
 /// running its command. A separator stays between groups.
 fn menu_items(
     shell: &mut Shell,
     ui: &mut Ui,
     view: &mut ViewState,
     parent: Option<&eframe::Frame>,
-    title: &str,
+    id: &str,
     skip: &[&str],
 ) {
-    let Some(menu) = crate::menubar::MENUS
-        .iter()
-        .find(|menu| menu.title == title)
-    else {
+    let Some(menu) = crate::menubar::menu(id) else {
         return;
     };
     let mut chosen = None;
@@ -1567,7 +1870,7 @@ fn menu_items(
             Some(item) => {
                 drawn = true;
                 let chord = shell.settings().keys_for(item.id).to_owned();
-                if menu_row(ui, item.label, &chord, true).clicked() {
+                if menu_row(ui, item.label.text(), &chord, true).clicked() {
                     ui.close();
                     chosen = Some(item.id);
                 }
@@ -1601,7 +1904,7 @@ pub fn menu_chosen(
     if ctx.text_edit_focused() && to_text_field(ctx, id) {
         return;
     }
-    if (view.settings_open || view.licenses.is_some()) && !crate::menubar::is_window_command(id) {
+    if under_dialog(shell, view) && !crate::menubar::is_window_command(id) {
         return;
     }
     run_menu(shell, view, parent, id);
@@ -1706,15 +2009,15 @@ pub fn run_menu(shell: &mut Shell, view: &mut ViewState, parent: Option<&eframe:
 }
 
 fn help_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option<&eframe::Frame>) {
-    if ui.button("Check for updates…").clicked() {
+    if ui.button(t!("menu-check-for-updates")).clicked() {
         ui.close();
         shell.check_for_updates();
     }
-    if ui.button("Licenses").clicked() {
+    if ui.button(t!("menu-licenses")).clicked() {
         ui.close();
         view.licenses = Some(cutlass_licenses::notices());
     }
-    if ui.button("Export log…").clicked() {
+    if ui.button(t!("menu-export-log")).clicked() {
         ui.close();
         view.dialogs.save_log(parent);
     }
@@ -1726,16 +2029,16 @@ fn licenses_window(ui: &mut Ui, view: &mut ViewState) {
     let Some(notices) = view.licenses.as_ref() else {
         return;
     };
-    let ((), closed) = widgets::dialog(ui, "Licenses", |ui| {
+    let ((), closed) = widgets::dialog(ui, t!("menu-licenses"), |ui| {
         ui.horizontal(|ui| {
             ui.add_space(16.0);
             ui.vertical(|ui| {
                 ui.set_max_width(372.0);
                 ui.label(
-                    RichText::new(format!(
-                        "Cutlass is licensed {}. It is built with these {} crates.",
-                        cutlass_licenses::CUTLASS_LICENSE,
-                        notices.crates.len()
+                    RichText::new(t!(
+                        "licenses-app",
+                        license = cutlass_licenses::CUTLASS_LICENSE,
+                        count = notices.crates.len()
                     ))
                     .color(tokens::MUTED),
                 );
@@ -1752,7 +2055,7 @@ fn licenses_window(ui: &mut Ui, view: &mut ViewState) {
                         .show(ui, |ui| {
                             ui.label(RichText::new(&krate.license).color(tokens::MUTED));
                             if !krate.repository.is_empty() {
-                                ui.label(RichText::new(&krate.repository).color(tokens::FAINT));
+                                ui.label(RichText::new(&krate.repository).color(tokens::MUTED));
                             }
                             for text in notices.texts_of(krate) {
                                 ui.add_space(4.0);
@@ -1771,14 +2074,16 @@ fn licenses_window(ui: &mut Ui, view: &mut ViewState) {
 /// The open sticker sets downloaded: each set, who made it, its license
 /// and its home, and the license text under it.
 fn sticker_credits(ui: &mut Ui) {
-    ui.label(RichText::new("Stickers").strong());
+    ui.label(RichText::new(t!("library-stickers")).strong());
     for credit in cutlass_stickers::credits() {
-        ui.label(format!(
-            "{} by {}, licensed {}.",
-            credit.set, credit.author, credit.license
+        ui.label(t!(
+            "licenses-by",
+            name = credit.set,
+            author = credit.author,
+            license = credit.license
         ));
-        ui.label(RichText::new(credit.link).color(tokens::FAINT));
-        egui::CollapsingHeader::new(format!("{} license", credit.set))
+        ui.label(RichText::new(credit.link).color(tokens::MUTED));
+        egui::CollapsingHeader::new(t!("licenses-of", name = credit.set))
             .id_salt(("sticker license", credit.set))
             .show(ui, |ui| {
                 ui.label(RichText::new(credit.text).monospace().size(10.0));
@@ -1791,14 +2096,16 @@ fn sticker_credits(ui: &mut Ui) {
 /// home, and the notices and license text.
 fn word_list_credits(ui: &mut Ui) {
     let words = cutlass_text::LINE_BREAK_WORDS;
-    egui::CollapsingHeader::new("Word lists for Thai, Lao, Khmer and Burmese")
+    egui::CollapsingHeader::new(t!("licenses-words"))
         .id_salt("word lists license")
         .show(ui, |ui| {
-            ui.label(format!(
-                "{} by {}, licensed under the {}.",
-                words.name, words.author, words.license
+            ui.label(t!(
+                "licenses-under",
+                name = words.name,
+                author = words.author,
+                license = words.license
             ));
-            ui.label(RichText::new(words.link).color(tokens::FAINT));
+            ui.label(RichText::new(words.link).color(tokens::MUTED));
             ui.label(RichText::new(words.text).monospace().size(10.0));
         });
 }
@@ -1809,17 +2116,20 @@ fn word_list_credits(ui: &mut Ui) {
 fn model_credits(ui: &mut Ui) {
     for (title, salt, model) in [
         (
-            "Person finder for body effects",
+            t!("licenses-person"),
+            // i18n: not shown: the key the row is kept under.
             "person model license",
             cutlass_vision::HUMANSEG_CREDIT,
         ),
         (
-            "Box finder for tracking",
+            t!("licenses-tracking"),
+            // i18n: not shown: the key the row is kept under.
             "track model license",
             cutlass_vision::NANOTRACK_CREDIT,
         ),
         (
-            "Voice model for Reduce noise, Enhance voice and Isolate voice",
+            t!("licenses-voice"),
+            // i18n: not shown: the key the row is kept under.
             "voice model license",
             cutlass_ai::models::VOICE_CREDIT,
         ),
@@ -1827,11 +2137,13 @@ fn model_credits(ui: &mut Ui) {
         egui::CollapsingHeader::new(title)
             .id_salt(salt)
             .show(ui, |ui| {
-                ui.label(format!(
-                    "{} by {}, licensed under the {}.",
-                    model.name, model.author, model.license
+                ui.label(t!(
+                    "licenses-under",
+                    name = model.name,
+                    author = model.author,
+                    license = model.license
                 ));
-                ui.label(RichText::new(model.link).color(tokens::FAINT));
+                ui.label(RichText::new(model.link).color(tokens::MUTED));
                 ui.label(RichText::new(model.text).monospace().size(10.0));
             });
     }
@@ -1841,14 +2153,16 @@ fn model_credits(ui: &mut Ui) {
 /// license and its home, and the license text under it. The title
 /// families are many, and are listed when `shown`, which a link turns.
 fn font_credits(ui: &mut Ui, shown: &mut bool) {
-    ui.label(RichText::new("Fonts").strong());
+    ui.label(RichText::new(t!("licenses-fonts")).strong());
     for face in crate::face::BUILT_IN {
-        ui.label(format!(
-            "{} by {}, licensed under the {}.",
-            face.family, face.author, face.license
+        ui.label(t!(
+            "licenses-under",
+            name = face.family,
+            author = face.author,
+            license = face.license
         ));
-        ui.label(RichText::new(face.link).color(tokens::FAINT));
-        egui::CollapsingHeader::new(format!("{} license", face.family))
+        ui.label(RichText::new(face.link).color(tokens::MUTED));
+        egui::CollapsingHeader::new(t!("licenses-of", name = face.family))
             .id_salt(("font license", face.name))
             .show(ui, |ui| {
                 ui.label(RichText::new(face.text).monospace().size(10.0));
@@ -1856,26 +2170,25 @@ fn font_credits(ui: &mut Ui, shown: &mut bool) {
     }
     // The faces signs no other face draws are found in.
     for family in cutlass_fonts::SYMBOLS {
-        ui.label(format!(
-            "{} by {}, licensed under the {}.",
-            family.name, family.author, family.license
+        ui.label(t!(
+            "licenses-under",
+            name = family.name,
+            author = family.author,
+            license = family.license
         ));
-        ui.label(RichText::new(family.link).color(tokens::FAINT));
-        egui::CollapsingHeader::new(format!("{} license", family.name))
+        ui.label(RichText::new(family.link).color(tokens::MUTED));
+        egui::CollapsingHeader::new(t!("licenses-of", name = family.name))
             .id_salt(("symbol font license", family.name))
             .show(ui, |ui| {
                 ui.label(RichText::new(family.text).monospace().size(10.0));
             });
     }
     let families = cutlass_fonts::FAMILIES;
-    ui.label(format!(
-        "{} title families by other makers ship with the app, each under an open license.",
-        families.len()
-    ));
+    ui.label(t!("licenses-families", count = families.len()));
     let turn = if *shown {
-        "Hide the title families"
+        t!("licenses-families-hide")
     } else {
-        "Show the title families"
+        t!("licenses-families-show")
     };
     if ui.link(turn).clicked() {
         *shown = !*shown;
@@ -1884,12 +2197,14 @@ fn font_credits(ui: &mut Ui, shown: &mut bool) {
         return;
     }
     for family in families {
-        ui.label(format!(
-            "{} by {}, licensed under the {}.",
-            family.name, family.author, family.license
+        ui.label(t!(
+            "licenses-under",
+            name = family.name,
+            author = family.author,
+            license = family.license
         ));
-        ui.label(RichText::new(family.link).color(tokens::FAINT));
-        egui::CollapsingHeader::new(format!("{} license", family.name))
+        ui.label(RichText::new(family.link).color(tokens::MUTED));
+        egui::CollapsingHeader::new(t!("licenses-of", name = family.name))
             .id_salt(("font family license", family.name))
             .show(ui, |ui| {
                 ui.label(RichText::new(family.text).monospace().size(10.0));
@@ -1901,7 +2216,7 @@ fn font_credits(ui: &mut Ui, shown: &mut bool) {
 /// window, and while a shortcut is being changed the next chord is its new
 /// keys. Escape stops the change.
 fn settings_keys(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
-    if ui.ctx().text_edit_focused() {
+    if typing(ui, view) {
         return;
     }
     if let Some(action) = view.recording {
@@ -1909,28 +2224,43 @@ fn settings_keys(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
             view.recording = None;
             return;
         }
-        let Some(chord) = ui.input(pressed_chord) else {
+        let Some(chord) = ui.input(pressed_chords).into_iter().next() else {
             return;
         };
         view.recording = None;
         if let Some(displaced) = shell.set_shortcut(action, &chord) {
-            shell.set_notice(format!(
-                "{} took {} from {}",
-                cutlass_settings::action_label(action),
+            shell.set_notice(t!(
+                "settings-shortcut-took",
+                action = action_name(action),
                 // In words: a notice is text, and the fonts lack a Mac's
                 // key symbols.
-                cutlass_settings::keys_words(&chord, MAC),
-                cutlass_settings::action_label(&displaced)
+                keys = cutlass_settings::keys_words(&chord, MAC),
+                other = action_name(&displaced)
             ));
         }
         return;
     }
     if !view.settings_open
         && view.licenses.is_none()
-        && let Some(chord) = ui.input(pressed_chord)
-        && shell.settings().action_for(&chord) == Some("settings")
+        && ui
+            .input(pressed_chords)
+            .iter()
+            .any(|chord| shell.settings().action_for(chord) == Some("settings"))
     {
         view.settings_open = true;
+    }
+}
+
+/// An action's name in the language of the window, or the action itself when
+/// a newer version bound it and this one does not know it.
+fn action_name(action: &str) -> &str {
+    if cutlass_settings::ACTIONS
+        .iter()
+        .any(|(known, _)| *known == action)
+    {
+        cutlass_i18n::text(&format!("action-{}", action.replace('_', "-")))
+    } else {
+        action
     }
 }
 
@@ -1942,8 +2272,8 @@ const SETTINGS_WIDTH: f32 = 540.0;
 const SETTINGS_HEIGHT: f32 = 700.0;
 /// The space between the dialog's edge and its rows, on each side.
 const SETTINGS_PAD: f32 = 20.0;
-/// On the Shortcuts page, the width of the button that shows an action's
-/// keys, and of the room kept after it for Clear.
+/// On the Shortcuts page, the least width of the button that shows an
+/// action's keys, and of the room kept after it for Clear.
 const SHORTCUT_KEYS: f32 = 120.0;
 const SHORTCUT_CLEAR: f32 = 52.0;
 
@@ -1967,223 +2297,287 @@ fn settings_window(
     };
     let ((), closed) = widgets::dialog_sized(
         ui,
-        "Settings",
+        t!("settings-title"),
         page,
         SETTINGS_WIDTH,
         Some(SETTINGS_HEIGHT),
         |ui| {
             ui.horizontal(|ui| {
-            ui.add_space(SETTINGS_PAD);
-            ui.vertical(|ui| {
-                // Every row ends at the same edge: a field or a line of
-                // words takes what its row has left and no more.
-                ui.set_width(SETTINGS_WIDTH - 2.0 * SETTINGS_PAD);
-                ui::Segmented::show(ui, |ui| {
-                    for (tab, name) in [
-                        (SettingsTab::General, "General"),
-                        (SettingsTab::Assistant, "Assistant"),
-                        (SettingsTab::Shortcuts, "Shortcuts"),
-                    ] {
-                        if ui
-                            .add(ui::Choice::new(view.settings_tab == tab, name))
-                            .clicked()
-                        {
-                            view.settings_tab = tab;
-                        }
-                    }
-                });
-                match view.settings_tab {
-                    SettingsTab::General => {
-                        settings_heading(ui, "Playback");
-                        ui.add(ui::Check::new(&mut settings.playback.loop_playback, "Loop at the end"));
-                        ui.add(ui::Check::new(
-                            &mut settings.playback.scrub_audio,
-                            "Play sound while the playhead is dragged",
-                        ));
-                        // One row: off, or the resolution a new project's
-                        // proxies are drawn at.
-                        choices_row(ui, "Proxies", |ui| {
-                            let playback = &mut settings.playback;
-                            let hint = "A new project makes a smaller copy of each clip larger than this for the viewer. Each project keeps its own choice in its settings.";
+                ui.add_space(SETTINGS_PAD);
+                ui.vertical(|ui| {
+                    // Every row ends at the same edge: a field or a line of
+                    // words takes what its row has left and no more.
+                    ui.set_width(SETTINGS_WIDTH - 2.0 * SETTINGS_PAD);
+                    ui::Segmented::show(ui, |ui| {
+                        for (tab, name) in [
+                            (SettingsTab::General, t!("settings-tab-general")),
+                            (SettingsTab::Assistant, t!("settings-tab-assistant")),
+                            (SettingsTab::Shortcuts, t!("settings-tab-shortcuts")),
+                        ] {
                             if ui
-                                .add(ui::Choice::new(!playback.proxies, "Off"))
-                                .on_hover_text(hint)
+                                .add(ui::Choice::new(view.settings_tab == tab, name))
                                 .clicked()
                             {
-                                playback.proxies = false;
+                                view.settings_tab = tab;
                             }
-                            for value in cutlass_export::PROXY_SIDES {
-                                let chosen = playback.proxies
-                                    && cutlass_export::proxy_side(playback.proxy_side) == value;
+                        }
+                    });
+                    match view.settings_tab {
+                        SettingsTab::General => {
+                            language_setting(ui, &mut settings.language, shell.window_faces());
+                            settings_heading(ui, t!("settings-playback"));
+                            ui.add(
+                                ui::Check::new(
+                                    &mut settings.playback.loop_playback,
+                                    t!("settings-loop"),
+                                )
+                                .wrap(),
+                            );
+                            ui.add(
+                                ui::Check::new(
+                                    &mut settings.playback.scrub_audio,
+                                    t!("settings-scrub-audio"),
+                                )
+                                .wrap(),
+                            );
+                            // One row: off, or the resolution a new project's
+                            // proxies are drawn at.
+                            choices_row(ui, t!("settings-proxies"), |ui| {
+                                let playback = &mut settings.playback;
+                                let hint = t!("settings-proxies-hint");
                                 if ui
-                                    .add(ui::Choice::new(chosen, format!("{value}p")))
+                                    .add(ui::Choice::new(
+                                        !playback.proxies,
+                                        t!("settings-proxies-off"),
+                                    ))
                                     .on_hover_text(hint)
                                     .clicked()
                                 {
-                                    playback.proxies = true;
-                                    playback.proxy_side = value;
+                                    playback.proxies = false;
                                 }
-                            }
-                        });
-                        choices_row(ui, "Preview", |ui| {
-                            let quality = &mut settings.playback.preview_quality;
-                            for (value, name, _) in PREVIEW_QUALITIES {
-                                if ui.add(ui::Choice::new(*quality == value, name)).clicked() {
-                                    *quality = value;
-                                }
-                            }
-                        });
-                        choices_row(ui, "A seek", |ui| {
-                            let seek = &mut settings.playback.seek_during_playback;
-                            for (value, name) in [
-                                (
-                                    cutlass_settings::SeekDuringPlayback::KeepPlaying,
-                                    "keeps playing",
-                                ),
-                                (cutlass_settings::SeekDuringPlayback::Pause, "pauses"),
-                            ] {
-                                if ui.add(ui::Choice::new(*seek == value, name)).clicked() {
-                                    *seek = value;
-                                }
-                            }
-                        });
-                        settings_heading(ui, "Panels");
-                        for (id, name) in
-                            [(PANEL_LIBRARY, "Library"), (PANEL_INSPECTOR, "Inspector")]
-                        {
-                            let mut open = settings.panel_open(id);
-                            if ui.add(ui::Check::new(&mut open, name)).changed() {
-                                settings.set_panel_open(id, open);
-                            }
-                        }
-                        settings_heading(ui, "Import");
-                        let mut copy = !settings.import.link;
-                        if ui
-                            .add(ui::Check::new(&mut copy, "Copy imported files into the project"))
-                            .changed()
-                        {
-                            settings.import.link = !copy;
-                        }
-                        settings_note(ui, "Off, the project points at each file where it is.");
-                        speech_settings(ui, &mut settings.speech);
-                        settings_heading(ui, "Hardware codecs");
-                        ui.add(ui::Check::new(
-                            &mut settings.hardware.decode,
-                            "Decode with the system codecs",
-                        ));
-                        ui.add(ui::Check::new(
-                            &mut settings.hardware.encode,
-                            "Encode with the system codecs",
-                        ));
-                        settings_note(ui, "These take effect when Cutlass opens again.");
-                        settings_heading(ui, "Updates");
-                        ui.add(ui::Check::new(&mut settings.updates.check, "Check for updates"));
-                        settings_note(
-                            ui,
-                            &format!(
-                                "Cutlass {} looks for a new release once a day. Off, it never asks.",
-                                crate::shell::RUNNING_VERSION
-                            ),
-                        );
-                    }
-                    SettingsTab::Assistant => {
-                        let notes = view.notes.get_or_insert_with(|| shell.assistant_notes());
-                        let provider = settings.model.cloud_provider.clone();
-                        let key = view.cloud_key.get_or_insert_with(|| {
-                            crate::cloud::key(&crate::cloud::keys_file(), &provider)
-                        });
-                        let (notes_changed, key_changed) = assistant_settings(
-                            ui,
-                            &mut settings,
-                            &mut view.server_args,
-                            notes,
-                            key,
-                            &mut view.local_models,
-                            &mut add_folder,
-                        );
-                        if key_changed
-                            && let Err(error) =
-                                crate::cloud::set_key(&crate::cloud::keys_file(), &provider, key)
-                        {
-                            cutlass_logger::warn!("{error}");
-                        }
-                        if settings.model.cloud_provider != provider {
-                            // The other provider's key, if one was kept.
-                            view.cloud_key = None;
-                        }
-                        if notes_changed && let Err(error) = shell.set_assistant_notes(notes) {
-                            cutlass_logger::warn!("assistant notes: {error}");
-                        }
-                    }
-                    SettingsTab::Shortcuts => {
-                        ui.add_space(8.0);
-                        reset = ui.add(ui::Button::new("Reset shortcuts")).clicked();
-                        ui.add_space(4.0);
-                        for (action, label) in cutlass_settings::ACTIONS {
-                            let keys = settings.keys_for(action);
-                            // Bound keys are drawn as the menus draw them,
-                            // over a button with no words of its own.
-                            let shown = if view.recording == Some(*action) {
-                                "Press keys…"
-                            } else if keys.is_empty() {
-                                "None"
-                            } else {
-                                ""
-                            };
-                            // The keys line up in a column at the right
-                            // edge, with room kept for Clear on every row.
-                            row_with_trail(
-                                ui,
-                                |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(*label).color(tokens::MUTED),
-                                        )
-                                        .truncate(),
-                                    );
-                                },
-                                |ui| {
-                                    let (slot, _) = ui.allocate_exact_size(
-                                        Vec2::new(SHORTCUT_CLEAR, 20.0),
-                                        Sense::hover(),
-                                    );
-                                    if !keys.is_empty()
-                                        && ui
-                                            .put(slot, ui::Button::new("Clear").text_size(12.0))
-                                            .clicked()
+                                for value in cutlass_export::PROXY_SIDES {
+                                    let chosen = playback.proxies
+                                        && cutlass_export::proxy_side(playback.proxy_side) == value;
+                                    if ui
+                                        .add(ui::Choice::new(chosen, format!("{value}p")))
+                                        .on_hover_text(hint)
+                                        .clicked()
                                     {
-                                        clear = Some(*action);
+                                        playback.proxies = true;
+                                        playback.proxy_side = value;
                                     }
-                                    let button = ui
-                                        .add(
-                                            ui::Button::new(shown)
-                                                .min_size(Vec2::new(SHORTCUT_KEYS, 20.0)),
-                                        )
-                                        .on_hover_text("Click, then press the new keys");
-                                    if shown.is_empty() {
-                                        let drawn = crate::menu::shortcut_for(keys);
-                                        let width = crate::menu::keys_width(ui.ctx(), &drawn);
-                                        crate::menu::paint_keys(
-                                            ui.ctx(),
-                                            ui.painter(),
-                                            Pos2::new(
-                                                button.rect.center().x + width * 0.5,
-                                                button.rect.center().y,
-                                            ),
-                                            &drawn,
-                                            tokens::TEXT,
-                                        );
+                                }
+                            });
+                            choices_row(ui, t!("settings-preview"), |ui| {
+                                let quality = &mut settings.playback.preview_quality;
+                                for (value, name) in [
+                                    (
+                                        cutlass_settings::PreviewQuality::Full,
+                                        t!("settings-quality-full"),
+                                    ),
+                                    (
+                                        cutlass_settings::PreviewQuality::High,
+                                        t!("settings-quality-high"),
+                                    ),
+                                    (
+                                        cutlass_settings::PreviewQuality::Medium,
+                                        t!("settings-quality-medium"),
+                                    ),
+                                    (
+                                        cutlass_settings::PreviewQuality::Low,
+                                        t!("settings-quality-low"),
+                                    ),
+                                ] {
+                                    if ui.add(ui::Choice::new(*quality == value, name)).clicked() {
+                                        *quality = value;
                                     }
-                                    if button.clicked() {
-                                        record = Some(*action);
+                                }
+                            });
+                            choices_row(ui, t!("settings-seek"), |ui| {
+                                let seek = &mut settings.playback.seek_during_playback;
+                                for (value, name) in [
+                                    (
+                                        cutlass_settings::SeekDuringPlayback::KeepPlaying,
+                                        t!("settings-seek-plays"),
+                                    ),
+                                    (
+                                        cutlass_settings::SeekDuringPlayback::Pause,
+                                        t!("settings-seek-pauses"),
+                                    ),
+                                ] {
+                                    if ui.add(ui::Choice::new(*seek == value, name)).clicked() {
+                                        *seek = value;
                                     }
-                                },
+                                }
+                            });
+                            settings_heading(ui, t!("settings-panels"));
+                            for (id, name) in [
+                                (PANEL_LIBRARY, t!("settings-panel-library")),
+                                (PANEL_INSPECTOR, t!("settings-panel-inspector")),
+                            ] {
+                                let mut open = settings.panel_open(id);
+                                if ui.add(ui::Check::new(&mut open, name).wrap()).changed() {
+                                    settings.set_panel_open(id, open);
+                                }
+                            }
+                            settings_heading(ui, t!("settings-import"));
+                            let mut copy = !settings.import.link;
+                            if ui
+                                .add(ui::Check::new(&mut copy, t!("settings-import-copy")).wrap())
+                                .changed()
+                            {
+                                settings.import.link = !copy;
+                            }
+                            settings_note(ui, t!("settings-import-note"));
+                            speech_settings(ui, &mut settings.speech);
+                            settings_heading(ui, t!("settings-hardware"));
+                            ui.add(
+                                ui::Check::new(
+                                    &mut settings.hardware.decode,
+                                    t!("settings-hardware-decode"),
+                                )
+                                .wrap(),
+                            );
+                            ui.add(
+                                ui::Check::new(
+                                    &mut settings.hardware.encode,
+                                    t!("settings-hardware-encode"),
+                                )
+                                .wrap(),
+                            );
+                            settings_note(ui, t!("settings-hardware-note"));
+                            settings_heading(ui, t!("settings-updates"));
+                            ui.add(
+                                ui::Check::new(
+                                    &mut settings.updates.check,
+                                    t!("settings-updates-check"),
+                                )
+                                .wrap(),
+                            );
+                            settings_note(
+                                ui,
+                                &t!(
+                                    "settings-updates-note",
+                                    version = crate::shell::RUNNING_VERSION
+                                ),
                             );
                         }
+                        SettingsTab::Assistant => {
+                            let notes = view.notes.get_or_insert_with(|| shell.assistant_notes());
+                            let provider = settings.model.cloud_provider.clone();
+                            let key = view.cloud_key.get_or_insert_with(|| {
+                                crate::cloud::key(&crate::cloud::keys_file(), &provider)
+                            });
+                            let (notes_changed, key_changed) = assistant_settings(
+                                ui,
+                                &mut settings,
+                                &mut view.server_args,
+                                notes,
+                                key,
+                                &mut view.local_models,
+                                &mut add_folder,
+                            );
+                            if key_changed
+                                && let Err(error) = crate::cloud::set_key(
+                                    &crate::cloud::keys_file(),
+                                    &provider,
+                                    key,
+                                )
+                            {
+                                cutlass_logger::warn!("{error}");
+                            }
+                            if settings.model.cloud_provider != provider {
+                                // The other provider's key, if one was kept.
+                                view.cloud_key = None;
+                            }
+                            if notes_changed && let Err(error) = shell.set_assistant_notes(notes) {
+                                cutlass_logger::warn!("assistant notes: {error}");
+                            }
+                        }
+                        SettingsTab::Shortcuts => {
+                            ui.add_space(8.0);
+                            reset = ui
+                                .add(ui::Button::new(t!("settings-shortcuts-reset")))
+                                .clicked();
+                            ui.add_space(4.0);
+                            // The two columns hold their longest words.
+                            let clear_name = t!("settings-shortcut-clear");
+                            let clear_width =
+                                ui::Button::width_of(ui, clear_name, 12.0).max(SHORTCUT_CLEAR);
+                            let keys_width =
+                                [t!("settings-shortcut-press"), t!("settings-shortcut-none")]
+                                    .into_iter()
+                                    .map(|words| ui::Button::width_of(ui, words, tokens::TYPE_SIZE))
+                                    .fold(SHORTCUT_KEYS, f32::max);
+                            for (action, _) in cutlass_settings::ACTIONS {
+                                let keys = settings.keys_for(action);
+                                // Bound keys are drawn as the menus draw them,
+                                // over a button with no words of its own.
+                                let shown = if view.recording == Some(*action) {
+                                    t!("settings-shortcut-press")
+                                } else if keys.is_empty() {
+                                    t!("settings-shortcut-none")
+                                } else {
+                                    ""
+                                };
+                                // The keys line up in a column at the right
+                                // edge, with room kept for Clear on every row.
+                                row_with_trail(
+                                    ui,
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(action_name(action))
+                                                    .color(tokens::MUTED),
+                                            )
+                                            .wrap(),
+                                        );
+                                    },
+                                    |ui| {
+                                        let (slot, _) = ui.allocate_exact_size(
+                                            Vec2::new(clear_width, 20.0),
+                                            Sense::hover(),
+                                        );
+                                        if !keys.is_empty()
+                                            && ui
+                                                .put(
+                                                    slot,
+                                                    ui::Button::new(clear_name).text_size(12.0),
+                                                )
+                                                .clicked()
+                                        {
+                                            clear = Some(*action);
+                                        }
+                                        let button = ui
+                                            .add(
+                                                ui::Button::new(shown)
+                                                    .min_size(Vec2::new(keys_width, 20.0)),
+                                            )
+                                            .on_hover_text(t!("settings-shortcut-hint"));
+                                        if shown.is_empty() {
+                                            let drawn = crate::menu::shortcut_for(keys);
+                                            let width = crate::menu::keys_width(ui.ctx(), &drawn);
+                                            crate::menu::paint_keys(
+                                                ui.ctx(),
+                                                ui.painter(),
+                                                Pos2::new(
+                                                    button.rect.center().x + width * 0.5,
+                                                    button.rect.center().y,
+                                                ),
+                                                &drawn,
+                                                tokens::TEXT,
+                                            );
+                                        }
+                                        if button.clicked() {
+                                            record = Some(*action);
+                                        }
+                                    },
+                                );
+                            }
+                        }
                     }
-                }
+                });
             });
-        });
         },
     );
     if let Some(action) = clear {
@@ -2233,7 +2627,7 @@ fn approval_dialog(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
         return;
     };
     let mut answer = None;
-    let ((), closed) = widgets::dialog(ui, "Allow this?", |ui| {
+    let ((), closed) = widgets::dialog(ui, t!("dialog-allow"), |ui| {
         ui.horizontal(|ui| {
             ui.add_space(16.0);
             ui.vertical(|ui| {
@@ -2243,10 +2637,10 @@ fn approval_dialog(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
                     ui.add_space(6.0);
                 }
                 ui.horizontal(|ui| {
-                    if ui.add(ui::Button::new("Allow")).clicked() {
+                    if ui.add(ui::Button::new(t!("dialog-allow-yes"))).clicked() {
                         answer = Some(true);
                     }
-                    if ui.add(ui::Button::new("Don't allow")).clicked() {
+                    if ui.add(ui::Button::new(t!("dialog-allow-no"))).clicked() {
                         answer = Some(false);
                     }
                 });
@@ -2271,7 +2665,7 @@ fn update_dialog(shell: &mut Shell, ui: &mut Ui) {
     let Some(offer) = shell.update_offer() else {
         return;
     };
-    let title = format!("Cutlass {} is available", offer.version);
+    let title = t!("update-title", version = offer.version.to_string());
     let notes: Vec<String> = offer.notes_head(6).into_iter().map(str::to_owned).collect();
     let mut answer = None;
     let ((), closed) = widgets::dialog(ui, &title, |ui| {
@@ -2279,19 +2673,16 @@ fn update_dialog(shell: &mut Shell, ui: &mut Ui) {
             ui.add_space(16.0);
             ui.vertical(|ui| {
                 ui.set_max_width(372.0);
-                ui.label(format!(
-                    "You have Cutlass {}. The update downloads, replaces this copy and opens again.",
-                    crate::shell::RUNNING_VERSION
-                ));
+                ui.label(t!("update-note", version = crate::shell::RUNNING_VERSION));
                 for line in &notes {
                     ui.label(RichText::new(line).color(tokens::MUTED));
                 }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.add(ui::Button::primary("Update and restart")).clicked() {
+                    if ui.add(ui::Button::primary(t!("update-now"))).clicked() {
                         answer = Some(true);
                     }
-                    if ui.add(ui::Button::new("Later")).clicked() {
+                    if ui.add(ui::Button::new(t!("update-later"))).clicked() {
                         answer = Some(false);
                     }
                 });
@@ -2312,20 +2703,24 @@ fn update_dialog(shell: &mut Shell, ui: &mut Ui) {
 }
 
 /// An update is in place: start the new version once this one quits, and
-/// close. The project is saved on the way out.
+/// close. The project is saved first: when it cannot be, the app stays.
 fn restart_for_update(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
     let Some(relaunch) = shell.take_restart() else {
         return;
     };
+    if shell.unsaved()
+        && let Err(error) = shell.save()
+    {
+        shell.notice_error(&t!("update-unsaved", error = error.to_string()));
+        return;
+    }
     match relaunch.spawn() {
         Ok(()) => {
             cutlass_logger::info!("update installed; restarting");
             view.quitting = true;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        Err(error) => shell.notice_error(&format!(
-            "The update is installed. Open Cutlass again to use it ({error})."
-        )),
+        Err(error) => shell.notice_error(&t!("update-reopen", error = error.to_string())),
     }
 }
 
@@ -2341,10 +2736,10 @@ fn speech_model_dialog(shell: &mut Shell, ui: &mut Ui) {
                 ui.label(shell.speech_model_question());
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.add(ui::Button::primary("Download")).clicked() {
+                    if ui.add(ui::Button::primary(t!("common-download"))).clicked() {
                         answer = Some(true);
                     }
-                    if ui.add(ui::Button::new("Not now")).clicked() {
+                    if ui.add(ui::Button::new(t!("common-not-now"))).clicked() {
                         answer = Some(false);
                     }
                 });
@@ -2367,7 +2762,7 @@ fn speech_model_dialog(shell: &mut Shell, ui: &mut Ui) {
 /// Text to speech found no voice model: offer to download it.
 fn voice_model_dialog(shell: &mut Shell, ui: &mut Ui) {
     let mut answer = None;
-    let ((), closed) = widgets::dialog(ui, "Download the voice model?", |ui| {
+    let ((), closed) = widgets::dialog(ui, t!("dialog-voice-model"), |ui| {
         ui.horizontal(|ui| {
             ui.add_space(16.0);
             ui.vertical(|ui| {
@@ -2375,10 +2770,10 @@ fn voice_model_dialog(shell: &mut Shell, ui: &mut Ui) {
                 ui.label(shell.voice_model_question());
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.add(ui::Button::primary("Download")).clicked() {
+                    if ui.add(ui::Button::primary(t!("common-download"))).clicked() {
                         answer = Some(true);
                     }
-                    if ui.add(ui::Button::new("Not now")).clicked() {
+                    if ui.add(ui::Button::new(t!("common-not-now"))).clicked() {
                         answer = Some(false);
                     }
                 });
@@ -2410,15 +2805,15 @@ fn assistant_settings(
     add_folder: &mut bool,
 ) -> (bool, bool) {
     use cutlass_settings::McpServer;
-    settings_heading(ui, "Model");
-    ui.add(ui::Check::new(&mut settings.model.local, "Local model"));
+    settings_heading(ui, t!("settings-model"));
+    ui.add(ui::Check::new(&mut settings.model.local, t!("settings-model-local")).wrap());
     if settings.model.local {
-        choice_row(ui, "Address", |ui| {
+        choice_row(ui, t!("settings-model-address"), |ui| {
             ui::Field::new(&mut settings.model.local_url)
                 .hint(cutlass_settings::DEFAULT_LOCAL_URL)
                 .show(ui);
         });
-        choice_row(ui, "Model", |ui| {
+        choice_row(ui, t!("settings-model-name"), |ui| {
             row_with_trail(
                 ui,
                 |ui| {
@@ -2428,7 +2823,7 @@ fn assistant_settings(
                 },
                 |ui| {
                     if ui
-                        .add(ui::Button::new("Find models").text_size(12.0))
+                        .add(ui::Button::new(t!("settings-model-find")).text_size(12.0))
                         .clicked()
                     {
                         *local_models = Some(find_local_models(&settings.model.local_url));
@@ -2440,7 +2835,8 @@ fn assistant_settings(
             Some(Ok(models)) if models.is_empty() => {
                 settings_hint(
                     ui,
-                    "The server has no models yet. With Ollama, run: ollama pull qwen3",
+                    // i18n: not shown: a command to type, the same in every language.
+                    &t!("settings-model-none", command = "ollama pull qwen3"),
                 );
             }
             Some(Ok(models)) => {
@@ -2459,43 +2855,26 @@ fn assistant_settings(
             Some(Err(error)) => settings_hint(ui, error.as_str()),
             None => {}
         }
-        settings_hint(
-            ui,
-            "A chat server on this computer, such as Ollama or llama.cpp.",
-        );
+        settings_hint(ui, t!("settings-model-local-hint"));
         ui.add_space(SETTINGS_GAP);
     }
-    ui.add(ui::Check::new(
-        &mut settings.model.cloud,
-        "Cloud model (sends messages off this computer)",
-    ));
+    ui.add(ui::Check::new(&mut settings.model.cloud, t!("settings-model-cloud")).wrap());
     let key_changed = cloud_settings(ui, &mut settings.model, key);
-    settings_heading(ui, "Code");
-    ui.add(ui::Check::new(
-        &mut settings.sandbox.local,
-        "Run code on this computer",
-    ));
+    settings_heading(ui, t!("settings-code"));
+    ui.add(ui::Check::new(&mut settings.sandbox.local, t!("settings-code-local")).wrap());
     // No Cutlass service runs code yet, so the switch cannot be turned on
     // here; one already on can still be turned off.
     ui.add_enabled(
         settings.sandbox.online,
-        ui::Check::new(&mut settings.sandbox.online, "Run code online"),
+        ui::Check::new(&mut settings.sandbox.online, t!("settings-code-online")).wrap(),
     );
-    settings_hint(
-        ui,
-        "Running code online needs a Cutlass account, which is not available yet. Scripts run on this computer.",
-    );
-    settings_heading(ui, "Memory");
-    ui.add(ui::Check::new(
-        &mut settings.memory,
-        "Remember across conversations",
-    ));
+    settings_hint(ui, t!("settings-code-note"));
+    settings_heading(ui, t!("settings-memory"));
+    ui.add(ui::Check::new(&mut settings.memory, t!("settings-memory-on")).wrap());
     let mut notes_changed = false;
     if settings.memory {
         notes_changed = ui::Field::multiline(notes, 4)
-            .hint(
-                "Notes the assistant reads at the start of every chat, such as how you like titles",
-            )
+            .hint(t!("settings-memory-hint"))
             .show(ui)
             .response
             .changed();
@@ -2506,18 +2885,18 @@ fn assistant_settings(
             |ui| {
                 ui.add(
                     egui::Label::new(
-                        RichText::new(
-                            "Kept on this computer, with each project's chat. Sent to a model only as part of the chat.",
-                        )
-                        .size(11.0)
-                        .color(tokens::FAINT),
+                        RichText::new(t!("settings-memory-note"))
+                            .size(11.0)
+                            .color(tokens::MUTED),
                     )
                     .wrap(),
                 );
             },
             |ui| {
                 forget = !notes.is_empty()
-                    && ui.add(ui::Button::new("Forget").text_size(12.0)).clicked();
+                    && ui
+                        .add(ui::Button::new(t!("settings-forget")).text_size(12.0))
+                        .clicked();
             },
         );
         if forget {
@@ -2525,11 +2904,17 @@ fn assistant_settings(
             notes_changed = true;
         }
     }
-    settings_heading(ui, "Turns");
-    choice_row(ui, "Steps a turn", |ui| {
-        ui.add(egui::DragValue::new(&mut settings.step_cap).range(1..=1000));
+    settings_heading(ui, t!("settings-turns"));
+    choice_row(ui, t!("settings-turns-steps"), |ui| {
+        let drag = egui::DragValue::new(&mut settings.step_cap).range(1..=1000);
+        let steps = island_here(ui, |ui| ui.add(drag));
+        steps.widget_info(|| {
+            let mut info = egui::WidgetInfo::drag_value(true, f64::from(settings.step_cap));
+            info.label = Some(t!("settings-turns-steps").to_owned());
+            info
+        });
     });
-    settings_heading(ui, "MCP servers");
+    settings_heading(ui, t!("settings-servers"));
     let mut remove = None;
     for (index, server) in settings.mcp_servers.iter_mut().enumerate() {
         ui.push_id(("server", index), |ui| {
@@ -2537,19 +2922,25 @@ fn assistant_settings(
             row_with_trail(
                 ui,
                 |ui| {
-                    ui.add(ui::Check::new(&mut server.enabled, ""));
-                    ui::Field::new(&mut server.name).hint("Name").show(ui);
+                    ui.add(ui::Check::new(&mut server.enabled, "").name(t!("settings-server-use")));
+                    ui::Field::new(&mut server.name)
+                        .hint(t!("settings-server-name"))
+                        .show(ui);
                 },
                 |ui| {
-                    if ui.add(ui::Button::new("Remove").text_size(12.0)).clicked() {
+                    if ui
+                        .add(ui::Button::new(t!("settings-remove")).text_size(12.0))
+                        .clicked()
+                    {
                         remove = Some(index);
                     }
                     // This end of the row is laid from the right, so the
                     // last choice comes first.
                     ui::Segmented::show(ui, |ui| {
-                        for (kind, name) in
-                            [(McpServer::REMOTE, "URL"), (McpServer::STDIO, "Program")]
-                        {
+                        for (kind, name) in [
+                            (McpServer::REMOTE, t!("settings-server-url")),
+                            (McpServer::STDIO, t!("settings-server-program")),
+                        ] {
                             if ui.add(ui::Choice::new(server.kind == kind, name)).clicked() {
                                 kind.clone_into(&mut server.kind);
                             }
@@ -2564,14 +2955,14 @@ fn assistant_settings(
                     // The program and its arguments share the row.
                     let program = (ui.available_width() - ui.spacing().item_spacing.x) * 0.5;
                     ui::Field::new(&mut server.command)
-                        .hint("Program")
+                        .hint(t!("settings-server-program"))
                         .width(program)
                         .show(ui);
                     let args = server_args
                         .entry(index)
                         .or_insert_with(|| server.args.join(" "));
                     if ui::Field::new(args)
-                        .hint("Arguments")
+                        .hint(t!("settings-server-arguments"))
                         .show(ui)
                         .response
                         .changed()
@@ -2587,10 +2978,10 @@ fn assistant_settings(
         settings.mcp_servers.remove(index);
         server_args.clear();
     }
-    if ui.add(ui::Button::new("Add server")).clicked() {
+    if ui.add(ui::Button::new(t!("settings-server-add"))).clicked() {
         settings.mcp_servers.push(McpServer::default());
     }
-    settings_heading(ui, "Skill folders");
+    settings_heading(ui, t!("settings-skills"));
     let mut remove = None;
     for (index, folder) in settings.skill_folders.iter().enumerate() {
         // A long path is cut short, whole under the pointer, so Remove
@@ -2604,7 +2995,10 @@ fn assistant_settings(
                 .on_hover_text(&folder.path);
             },
             |ui| {
-                if ui.add(ui::Button::new("Remove").text_size(12.0)).clicked() {
+                if ui
+                    .add(ui::Button::new(t!("settings-remove")).text_size(12.0))
+                    .clicked()
+                {
                     remove = Some(index);
                 }
             },
@@ -2613,8 +3007,61 @@ fn assistant_settings(
     if let Some(index) = remove {
         settings.skill_folders.remove(index);
     }
-    *add_folder = ui.add(ui::Button::new("Add folder…")).clicked();
+    *add_folder = ui.add(ui::Button::new(t!("settings-skill-add"))).clicked();
     (notes_changed, key_changed)
+}
+
+/// The language the app is shown in: the system's, or one chosen by its own
+/// name, which reads the same whatever the app is in now.
+///
+/// A language that no face of `faces` draws says so, and can be picked all
+/// the same: a font may be added for it later.
+fn language_setting(
+    ui: &mut Ui,
+    setting: &mut String,
+    faces: &std::sync::Arc<crate::face::FaceTable>,
+) {
+    use crate::ui_fonts::label;
+    let chosen = crate::language::chosen(setting);
+    let system = t!(
+        "settings-language-system",
+        language = crate::language::system().name()
+    );
+    ui.add_space(10.0);
+    choice_row(ui, t!("settings-language"), |ui| {
+        let list = egui::ComboBox::from_id_salt("app-language")
+            .selected_text(chosen.map_or(system.as_str().into(), |language| label(language, faces)))
+            .height(420.0)
+            .show_ui(ui, |ui| {
+                if ui
+                    .add(ui::Choice::new(chosen.is_none(), system.as_str()).wide())
+                    .clicked()
+                {
+                    setting.clear();
+                }
+                for language in cutlass_i18n::languages() {
+                    let name = label(*language, faces);
+                    let choice = ui::Choice::new(chosen == Some(*language), name.as_ref()).wide();
+                    let mut choice = ui.add(choice);
+                    if name != language.name() {
+                        choice = choice.on_hover_text(t!("settings-language-no-font-hint"));
+                    }
+                    if choice.clicked() {
+                        language.tag().clone_into(setting);
+                    }
+                }
+            });
+        if list.response.hovered() || list.response.has_focus() {
+            crate::ui_fonts::read_ahead(faces, ui.ctx());
+        }
+        name_list(ui, &list.response, t!("settings-language"));
+    });
+}
+
+/// Tells a screen reader the name of a list, which its row only paints.
+fn name_list(ui: &Ui, list: &egui::Response, name: &str) {
+    ui.ctx()
+        .accesskit_node_builder(list.id, |node| node.set_label(name));
 }
 
 /// The cloud model's service, name and key, while it is on. True when the
@@ -2628,11 +3075,12 @@ fn cloud_settings(
     if !model.cloud {
         return false;
     }
-    choice_row(ui, "Service", |ui| {
+    choice_row(ui, t!("settings-cloud-service"), |ui| {
         ui::Segmented::show(ui, |ui| {
             for (provider, name) in [
+                // i18n: not shown: a name, the same in every language.
                 (ModelChoice::CLAUDE, "Claude"),
-                (ModelChoice::OPENAI, "Chat completions"),
+                (ModelChoice::OPENAI, t!("settings-cloud-chat")),
             ] {
                 if ui
                     .add(ui::Choice::new(model.cloud_provider == provider, name))
@@ -2650,13 +3098,13 @@ fn cloud_settings(
         });
     });
     if model.cloud_provider == ModelChoice::OPENAI {
-        choice_row(ui, "Address", |ui| {
+        choice_row(ui, t!("settings-model-address"), |ui| {
             ui::Field::new(&mut model.cloud_url)
                 .hint(cutlass_settings::OPENAI_CHAT_URL)
                 .show(ui);
         });
     }
-    choice_row(ui, "Model", |ui| {
+    choice_row(ui, t!("settings-model-name"), |ui| {
         ui::Field::new(&mut model.cloud_name)
             .hint(if model.cloud_provider == ModelChoice::CLAUDE {
                 cutlass_settings::DEFAULT_CLOUD_NAME
@@ -2666,22 +3114,25 @@ fn cloud_settings(
             .show(ui);
     });
     let mut changed = false;
-    choice_row(ui, "Key", |ui| {
+    choice_row(ui, t!("settings-cloud-key"), |ui| {
         let mut forget = false;
         let has_key = !key.is_empty();
         row_with_trail(
             ui,
             |ui| {
                 changed = ui::Field::new(key)
-                    .hint("Paste your API key")
-                    .name("API key")
+                    .hint(t!("settings-cloud-key-hint"))
+                    .name(t!("settings-cloud-key-name"))
                     .secret()
                     .show(ui)
                     .response
                     .changed();
             },
             |ui| {
-                forget = has_key && ui.add(ui::Button::new("Forget").text_size(12.0)).clicked();
+                forget = has_key
+                    && ui
+                        .add(ui::Button::new(t!("settings-forget")).text_size(12.0))
+                        .clicked();
             },
         );
         if forget {
@@ -2689,10 +3140,7 @@ fn cloud_settings(
             changed = true;
         }
     });
-    settings_hint(
-        ui,
-        "Your own key, kept in its own file on this computer and sent only to this service. It is not a setting and the assistant never sees it.",
-    );
+    settings_hint(ui, t!("settings-cloud-note"));
     ui.add_space(SETTINGS_GAP);
     changed
 }
@@ -2708,9 +3156,6 @@ fn find_local_models(url: &str) -> Result<Vec<String>, String> {
 /// The space between two groups of rows on a Settings page.
 const SETTINGS_GAP: f32 = 6.0;
 
-/// The width of the name a [`choice_row`] starts with, and the gap after.
-const ROW_NAME: f32 = 84.0;
-
 fn settings_heading(ui: &mut Ui, text: &str) {
     ui.add_space(14.0);
     ui.label(RichText::new(text).color(tokens::TEXT).strong());
@@ -2720,18 +3165,18 @@ fn settings_heading(ui: &mut Ui, text: &str) {
 /// A line of small words about the rows above it, wrapped in the page's
 /// width.
 fn settings_hint(ui: &mut Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).size(11.0).color(tokens::FAINT)).wrap());
+    ui.add(egui::Label::new(RichText::new(text).size(11.0).color(tokens::MUTED)).wrap());
 }
 
 /// A line of words about the switch above it, wrapped in the page's width.
 /// The speech model captions and the assistant's hearing use, and, for a
 /// model that hears more than one, the language spoken.
 fn speech_settings(ui: &mut Ui, speech: &mut cutlass_settings::Speech) {
-    use cutlass_speech::model::{MODELS, chosen};
+    use cutlass_speech::model::{Kind, MODELS, chosen};
 
-    settings_heading(ui, "Speech");
+    settings_heading(ui, t!("settings-speech"));
     let model = chosen(&speech.model);
-    choices_row(ui, "Model", |ui| {
+    choices_row(ui, t!("settings-speech-model"), |ui| {
         for choice in MODELS {
             if ui
                 .add(ui::Choice::new(choice == model, choice.short))
@@ -2749,16 +3194,19 @@ fn speech_settings(ui: &mut Ui, speech: &mut cutlass_settings::Speech) {
             .languages
             .iter()
             .find(|(code, _)| *code == speech.language)
-            .map_or("Tell from the speech", |(_, name)| name);
-        choice_row(ui, "Language", |ui| {
-            egui::ComboBox::from_id_salt("speech-language")
+            .map_or(t!("settings-speech-detect"), |(_, name)| name);
+        choice_row(ui, t!("settings-speech-language"), |ui| {
+            let list = egui::ComboBox::from_id_salt("speech-language")
                 .selected_text(named)
                 .height(320.0)
                 .show_ui(ui, |ui| {
                     if ui
                         .add(
-                            ui::Choice::new(speech.language.is_empty(), "Tell from the speech")
-                                .wide(),
+                            ui::Choice::new(
+                                speech.language.is_empty(),
+                                t!("settings-speech-detect"),
+                            )
+                            .wide(),
                         )
                         .clicked()
                     {
@@ -2773,27 +3221,31 @@ fn speech_settings(ui: &mut Ui, speech: &mut cutlass_settings::Speech) {
                         }
                     }
                 });
+            widgets::named_pick(&list.response, t!("settings-speech-language"), named);
         });
     }
     settings_note(
         ui,
-        &format!(
-            "{} {:.1} GB, downloaded the first time it is needed, under the {}.",
-            model.note,
-            model.bytes() as f64 / 1e9,
-            model.license
+        &t!(
+            "settings-speech-note",
+            about = match model.kind {
+                Kind::Parakeet => t!("settings-speech-parakeet"),
+                Kind::Whisper => t!("settings-speech-whisper"),
+            },
+            size = cutlass_i18n::decimal(model.bytes() as f64 / 1e9, 1),
+            license = model.license
         ),
     );
 }
 
 fn settings_note(ui: &mut Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).color(tokens::FAINT)).wrap());
+    ui.add(egui::Label::new(RichText::new(text).color(tokens::MUTED)).wrap());
 }
 
 /// `add`, indented to start where the fields of the [`choice_row`]s do.
 fn under_fields(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
-        ui.add_space(ROW_NAME);
+        ui.add_space(ui::names_width(ui));
         ui.vertical(add);
     });
 }
@@ -2815,13 +3267,13 @@ fn edit_menu(shell: &mut Shell, ui: &mut Ui) {
     let (undo, redo) = (shell.can_undo(), shell.can_redo());
     let keys = |action| shell.settings().keys_for(action).to_owned();
     let (undo_keys, redo_keys) = (keys("undo"), keys("redo"));
-    if menu_row(ui, "Undo", &undo_keys, undo).clicked() {
+    if menu_row(ui, t!("action-undo"), &undo_keys, undo).clicked() {
         ui.close();
         if let Err(error) = shell.undo() {
             shell.notice_error(&error);
         }
     }
-    if menu_row(ui, "Redo", &redo_keys, redo).clicked() {
+    if menu_row(ui, t!("action-redo"), &redo_keys, redo).clicked() {
         ui.close();
         if let Err(error) = shell.redo() {
             shell.notice_error(&error);
@@ -2850,7 +3302,7 @@ fn regions(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, row: Rect, size
         Vec2::new(sizes.preview, row.height()),
     );
     panel(ui, preview);
-    preview_panel(shell, ui, view, preview);
+    island(ui, preview, |ui| preview_panel(shell, ui, view, preview));
     shell.chrome.preview = true;
     if sizes.inspector <= 0.0 {
         return;
@@ -2907,16 +3359,15 @@ fn shelf_rail(ui: &mut Ui, view: &mut ViewState, rect: Rect) {
 fn shelf_button(ui: &mut Ui, shelf: Shelf, active: bool) -> egui::Response {
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 52.0), Sense::click());
+    widgets::named_choice(&response, shelf.label(), active);
     if active {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(10), tokens::ACTIVE);
     }
-    let color = if active {
+    let color = if active || response.hovered() {
         tokens::TEXT
-    } else if response.hovered() {
-        tokens::MUTED
     } else {
-        tokens::FAINT
+        tokens::MUTED
     };
     let mark = Rect::from_center_size(rect.center() - Vec2::new(0.0, 8.0), Vec2::splat(20.0));
     ui.painter().text(
@@ -2932,7 +3383,7 @@ fn shelf_button(ui: &mut Ui, shelf: Shelf, active: bool) -> egui::Response {
             Align2::CENTER_CENTER,
             error.to_string(),
             FontId::proportional(9.0),
-            tokens::FAINT,
+            tokens::MUTED,
         );
     }
     response.on_hover_text(shelf.label())
@@ -2944,7 +3395,7 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
     let stock = shelf == Shelf::Media && view.library_stock;
     ui::Field::new(&mut view.library_query)
         .hint(if stock {
-            "Search free stock"
+            t!("library-search-stock")
         } else {
             shelf.hint()
         })
@@ -2961,13 +3412,13 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
             let import = column
                 .add_enabled(
                     shell.draft().is_some(),
-                    ui::Button::new("Import")
+                    ui::Button::new(t!("library-import"))
                         .with_icon("plus")
                         .min_size(Vec2::new(0.0, 34.0))
                         .full_width()
-                        .tip("Import a photo, video or sound into this project"),
+                        .tip(t!("library-import-tip")),
                 )
-                .on_disabled_hover_text("Open a project first");
+                .on_disabled_hover_text(t!("common-open-first"));
             if import.clicked() {
                 view.wants_import = true;
             }
@@ -2978,13 +3429,13 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
         let import = column
             .add_enabled(
                 shell.draft().is_some(),
-                ui::Button::new("Import captions")
+                ui::Button::new(t!("library-import-captions"))
                     .with_icon("plus")
                     .min_size(Vec2::new(0.0, 34.0))
                     .full_width()
-                    .tip("Bring in an SRT or LRC file as captions on a new lane"),
+                    .tip(t!("library-import-captions-tip")),
             )
-            .on_disabled_hover_text("Open a project first");
+            .on_disabled_hover_text(t!("common-open-first"));
         if import.clicked() {
             view.wants_captions = true;
         }
@@ -2994,7 +3445,7 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
         if let Some(group) = segmented(
             &mut column,
             "sticker-group",
-            &STICKER_GROUPS,
+            &sticker_groups(),
             view.sticker_group,
         ) {
             view.sticker_group = group;
@@ -3005,7 +3456,7 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
         if let Some(group) = segmented(
             &mut column,
             "effect-group",
-            &EFFECT_GROUPS,
+            &[t!("library-video-effects"), t!("library-body-effects")],
             view.effect_group,
         ) {
             view.effect_group = group;
@@ -3058,7 +3509,7 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
     let grid = column.available_rect_before_wrap();
     // The space between and below the cards. Cards sit above it, so a
     // click here missed every card.
-    let back = column.interact(grid, column.scope_id().with("library-back"), Sense::click());
+    let back = column.interact(grid, column.scope_id().with("library-back"), Sense::CLICK);
     if back.clicked() {
         view.library_picked.clear();
         view.library_anchor = None;
@@ -3092,7 +3543,7 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
             if stock {
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new("Free stock needs a source. None is set up yet.")
+                    RichText::new(t!("library-none-stock"))
                         .size(tokens::TYPE_SIZE)
                         .color(tokens::MUTED),
                 );
@@ -3103,7 +3554,7 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("GIPHY search will show here.")
+                        RichText::new(t!("library-none-giphy"))
                             .size(tokens::TYPE_SIZE)
                             .color(tokens::MUTED),
                     );
@@ -3181,13 +3632,13 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
             fill_looks(shell, ui.ctx(), &mut cards);
             if cards.is_empty() {
                 let message = if !query.trim().is_empty() {
-                    "No matches."
+                    t!("common-no-matches")
                 } else if !view.library_folder.is_empty() {
-                    "This folder is empty."
+                    t!("library-none-folder")
                 } else if shell.draft().is_some() {
                     shelf.empty()
                 } else {
-                    "Open a project, then import a file."
+                    t!("library-none-open")
                 };
                 ui.add_space(8.0);
                 ui.label(
@@ -3254,19 +3705,16 @@ fn size_label(bytes: u64) -> String {
 /// offers to look again.
 fn sticker_sets(shell: &mut Shell, ui: &mut Ui) {
     ui.add_space(16.0);
-    ui.label(RichText::new("Sticker sets").strong());
+    ui.label(RichText::new(t!("library-sets")).strong());
     ui.add_space(4.0);
     let sets = shell.sticker_sets();
     if sets.is_empty() {
         let (message, retry) = if shell.content_refreshing() {
-            ("Looking for sticker sets…", false)
+            (t!("library-sets-looking"), false)
         } else if shell.content_failed().is_some() {
-            (
-                "Sticker sets download from cutlass.sh. Connect to the internet and try again.",
-                true,
-            )
+            (t!("library-sets-offline"), true)
         } else {
-            ("No sticker sets are offered yet.", true)
+            (t!("library-sets-none"), true)
         };
         ui.label(
             RichText::new(message)
@@ -3275,7 +3723,7 @@ fn sticker_sets(shell: &mut Shell, ui: &mut Ui) {
         );
         if retry
             && ui
-                .add(ui::Button::new("Try again").min_size(Vec2::new(0.0, 28.0)))
+                .add(ui::Button::new(t!("common-try-again")).min_size(Vec2::new(0.0, 28.0)))
                 .clicked()
         {
             shell.refresh_content();
@@ -3291,7 +3739,7 @@ fn sticker_sets(shell: &mut Shell, ui: &mut Ui) {
                 ui.label(RichText::new(&set.name).size(tokens::TYPE_SIZE));
                 let mut meta = Vec::new();
                 if set.stickers > 0 {
-                    meta.push(format!("{} stickers", set.stickers));
+                    meta.push(t!("library-sets-count", count = set.stickers));
                 }
                 if set.bytes > 0 && set.installed.is_none() {
                     meta.push(size_label(set.bytes));
@@ -3307,9 +3755,9 @@ fn sticker_sets(shell: &mut Shell, ui: &mut Ui) {
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (label, download) = match (&set.installed, set.update) {
-                    (None, _) => ("Download", true),
-                    (Some(_), true) => ("Update", true),
-                    (Some(_), false) => ("Remove", false),
+                    (None, _) => (t!("common-download"), true),
+                    (Some(_), true) => (t!("library-sets-update"), true),
+                    (Some(_), false) => (t!("settings-remove"), false),
                 };
                 let button = ui.add_enabled(
                     !busy || !download,
@@ -3336,7 +3784,12 @@ fn sticker_sets(shell: &mut Shell, ui: &mut Ui) {
 /// Project or Free stock, over the media shelf.
 fn source_switch(ui: &mut Ui, view: &mut ViewState) {
     let current = usize::from(view.library_stock);
-    if let Some(picked) = segmented(ui, "library-source", &["Project", "Free stock"], current) {
+    if let Some(picked) = segmented(
+        ui,
+        "library-source",
+        &[t!("library-project"), t!("library-stock")],
+        current,
+    ) {
         view.library_stock = picked == 1;
         view.library_picked.clear();
         view.library_anchor = None;
@@ -3349,11 +3802,11 @@ fn source_switch(ui: &mut Ui, view: &mut ViewState) {
 fn yours(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, query: &str) {
     ui.add_space(4.0);
     let import = ui.add(
-        ui::Button::new("Import stickers")
+        ui::Button::new(t!("library-yours-import"))
             .with_icon("plus")
             .min_size(Vec2::new(0.0, 34.0))
             .full_width()
-            .tip("Keep a PNG, GIF, WebP or Lottie file here for every project"),
+            .tip(t!("library-yours-import-tip")),
     );
     if import.clicked() {
         view.wants_sticker = true;
@@ -3374,9 +3827,9 @@ fn yours(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, query: &str) {
         .collect();
     if cards.is_empty() {
         let message = if shell.own_stickers().is_empty() {
-            "Import a picture or animation to keep it here for every project."
+            t!("library-yours-none")
         } else {
-            "No matches."
+            t!("common-no-matches")
         };
         ui.label(
             RichText::new(message)
@@ -3429,7 +3882,10 @@ fn own_sticker_menu(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
 }
 
 /// The parts of the sticker shelf, in switch order.
-const STICKER_GROUPS: [&str; 3] = ["Yours", "Stickers", "GIPHY"];
+fn sticker_groups() -> [&'static str; 3] {
+    // i18n: not shown: GIPHY is a name, the same in every language.
+    [t!("library-yours"), t!("library-stickers"), "GIPHY"]
+}
 const YOURS: usize = 0;
 const STICKERS: usize = 1;
 const GIPHY: usize = 2;
@@ -3438,7 +3894,8 @@ const GIPHY: usize = 2;
 /// sideways when there are more than fit; the mouse wheel scrolls it too.
 /// `picked` is the category shown, empty for All.
 fn category_chips(ui: &mut Ui, id: &str, categories: &[&str], picked: &mut String) {
-    let names = std::iter::once("All").chain(categories.iter().copied());
+    let chips = std::iter::once((t!("library-all"), ""))
+        .chain(categories.iter().map(|category| (*category, *category)));
     let row = ui.available_rect_before_wrap();
     let hovered =
         ui.rect_contains_pointer(Rect::from_min_size(row.min, Vec2::new(row.width(), 28.0)));
@@ -3454,8 +3911,7 @@ fn category_chips(ui: &mut Ui, id: &str, categories: &[&str], picked: &mut Strin
     ui::Scroll::horizontal(id).without_bar().show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            for name in names {
-                let value = if name == "All" { "" } else { name };
+            for (name, value) in chips {
                 let chip = ui::Button::new(name)
                     .on(*picked == value)
                     .text_size(12.0)
@@ -3469,7 +3925,6 @@ fn category_chips(ui: &mut Ui, id: &str, categories: &[&str], picked: &mut Strin
 }
 
 /// The parts of the effects shelf, in switch order.
-const EFFECT_GROUPS: [&str; 2] = ["Video effects", "Body effects"];
 const VIDEO_EFFECTS: usize = 0;
 const BODY_EFFECTS: usize = 1;
 
@@ -3488,6 +3943,7 @@ fn segmented(ui: &mut Ui, id: &str, labels: &[&str], current: usize) -> Option<u
         );
         let response = ui.interact(segment, ui.scope_id().with((id, index)), Sense::click());
         let on = index == current;
+        widgets::named_choice(&response, label, on);
         if on {
             ui.painter()
                 .rect_filled(segment, CornerRadius::same(8), tokens::ACTIVE);
@@ -3495,7 +3951,7 @@ fn segmented(ui: &mut Ui, id: &str, labels: &[&str], current: usize) -> Option<u
         let color = if on || response.hovered() {
             tokens::TEXT
         } else {
-            tokens::FAINT
+            tokens::MUTED
         };
         ui.painter().text(
             segment.center(),
@@ -3534,10 +3990,10 @@ fn shape_cards(query: &str) -> Vec<BinCard> {
             look: CardLook::Pen,
         });
     }
-    if query.is_empty() || "draw".contains(query) {
+    if query.is_empty() || cutlass_i18n::matches("library-draw", query) {
         cards.push(BinCard {
             id: cutlass_editor::DRAW_CARD.to_owned(),
-            name: "Draw".to_owned(),
+            name: t!("library-draw").to_owned(),
             meta: String::new(),
             on_timeline: false,
             look: CardLook::Brush,
@@ -3712,13 +4168,14 @@ fn paint_shape_mark(painter: &egui::Painter, rect: Rect, kind: cutlass_model::Sh
 /// goes there; a card dropped on one moves into it. At the top it is not
 /// shown.
 fn path_bar(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
-    let trail: Vec<(String, String)> = std::iter::once((String::new(), "All".to_owned()))
-        .chain(
-            cutlass_editor::folder_trail(shell.library_store(), &view.library_folder)
-                .into_iter()
-                .map(|folder| (folder.id.clone(), folder.display_name.clone())),
-        )
-        .collect();
+    let trail: Vec<(String, String)> =
+        std::iter::once((String::new(), t!("library-all").to_owned()))
+            .chain(
+                cutlass_editor::folder_trail(shell.library_store(), &view.library_folder)
+                    .into_iter()
+                    .map(|folder| (folder.id.clone(), folder.display_name.clone())),
+            )
+            .collect();
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         for (index, (id, name)) in trail.iter().enumerate() {
@@ -3738,6 +4195,7 @@ fn path_bar(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
                 )
                 .sense(Sense::click()),
             );
+            widgets::named(&response, name);
             drop_into_folder(shell, &response, id);
             if response.clicked() {
                 view.library_folder.clone_from(id);
@@ -3819,12 +4277,12 @@ fn library_action(
             .map(|id| start_folder_name(shell, view, id)),
         ("sort-name", _) => {
             view.library_sort = cutlass_editor::LibrarySort::Name;
-            shell.set_notice("Sorted by name");
+            shell.set_notice(t!("notice-sorted-name"));
             Ok(())
         }
         ("sort-duration", _) => {
             view.library_sort = cutlass_editor::LibrarySort::Duration;
-            shell.set_notice("Sorted by duration");
+            shell.set_notice(t!("notice-sorted-duration"));
             Ok(())
         }
         ("open-file", LibraryTarget::Files) => match picked.first() {
@@ -3870,7 +4328,7 @@ fn library_action(
             })
         }
         _ => {
-            shell.set_notice(format!("{} is not built yet", item.label));
+            shell.set_notice(t!("menu-not-built", name = item.label.text()));
             Ok(())
         }
     };
@@ -3970,7 +4428,10 @@ fn card_grid(
     // view so a box can start under the last row.
     let room = (ui.clip_rect().bottom() - ui.cursor().top()).max(0.0);
     let (area, space) = if bin {
-        ui.allocate_exact_size(Vec2::new(width, height.max(room)), Sense::click_and_drag())
+        ui.allocate_exact_size(
+            Vec2::new(width, height.max(room)),
+            Sense::CLICK | Sense::DRAG,
+        )
     } else {
         ui.allocate_exact_size(Vec2::new(width, height), Sense::hover())
     };
@@ -4048,6 +4509,8 @@ fn card_grid(
             Sense::click_and_drag()
         };
         let response = ui.interact(rect, ui.scope_id().with(&card.id), sense);
+        response
+            .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, lit, &card.name));
         if response.hovered() && plays_on_hover(&card.id) {
             hovered_effect = Some(card.id.as_str());
         }
@@ -4061,9 +4524,9 @@ fn card_grid(
                 added = Some(card.id.clone());
             }
             response.on_hover_text(if pen {
-                "Draw a shape on the preview"
+                t!("library-pen-tip")
             } else {
-                "Draw freehand lines on the preview"
+                t!("library-draw-tip")
             });
             continue;
         }
@@ -4177,6 +4640,7 @@ fn folder_name_field(
         Vec2::new(rect.width(), CARD_LABEL - 2.0),
     );
     let field = ui::Field::new(&mut *typed)
+        .name(t!("library-folder-name"))
         .text_size(12.0)
         .focus()
         .show_in(ui, label);
@@ -4201,7 +4665,8 @@ fn card_plus(ui: &mut Ui, card: Rect, picture_height: f32, id: &str) -> bool {
     let rect = Rect::from_center_size(center, Vec2::splat(CARD_PLUS_RADIUS * 2.0));
     let response = ui
         .interact(rect, ui.scope_id().with(("card-plus", id)), Sense::click())
-        .on_hover_text("Add to timeline");
+        .on_hover_text(t!("library-add"));
+    widgets::named(&response, t!("library-add"));
     let (fill, ink) = if response.hovered() {
         (Color32::WHITE, tokens::PANEL)
     } else {
@@ -4220,8 +4685,11 @@ fn card_plus(ui: &mut Ui, card: Rect, picture_height: f32, id: &str) -> bool {
 /// drawn once the drawing has begun.
 fn proxy_progress(done: Option<f32>) -> String {
     match done {
-        Some(done) => format!("Making a proxy: {:.0}%", done.clamp(0.0, 1.0) * 100.0),
-        None => "Waiting to make a proxy".to_owned(),
+        Some(done) => t!(
+            "library-proxy-making",
+            percent = percent(done.clamp(0.0, 1.0))
+        ),
+        None => t!("library-proxy-waiting").to_owned(),
     }
 }
 
@@ -4234,19 +4702,22 @@ const PROXY_CLOCK_ROOM: f32 = 16.0;
 fn paint_proxy_clock(painter: &egui::Painter, center: Pos2, seconds: f64) {
     const RADIUS: f32 = 5.5;
     let stroke = egui::Stroke::new(1.2, tokens::MUTED);
-    painter.circle_stroke(center, RADIUS, stroke);
     let turn = (seconds / 2.0).fract() as f32 * std::f32::consts::TAU;
-    for (angle, reach) in [(turn, RADIUS - 1.8), (turn / 12.0, RADIUS - 3.0)] {
-        let hand = Vec2::new(angle.sin(), -angle.cos()) * reach;
-        painter.line_segment([center, center + hand], stroke);
-    }
+    let face = Rect::from_center_size(center, Vec2::splat(2.0 * RADIUS));
+    upright(painter, face, |painter| {
+        painter.circle_stroke(center, RADIUS, stroke);
+        for (angle, reach) in [(turn, RADIUS - 1.8), (turn / 12.0, RADIUS - 3.0)] {
+            let hand = Vec2::new(angle.sin(), -angle.cos()) * reach;
+            painter.line_segment([center, center + hand], stroke);
+        }
+    });
 }
 
 /// The badge before the name of a file that plays its proxy. Returns the
 /// width the name gives up to it.
 fn paint_proxy_badge(painter: &egui::Painter, at: Pos2) -> f32 {
     let galley = painter.layout_no_wrap(
-        "Proxy".to_owned(),
+        t!("library-proxy").to_owned(),
         FontId::proportional(11.0),
         tokens::PANEL,
     );
@@ -4509,7 +4980,7 @@ fn fill_looks(shell: &mut Shell, ctx: &egui::Context, cards: &mut [BinCard]) {
                     };
                     card.look = CardLook::Picture(Some((texture, [width, height])));
                 }
-                CardLook::Picture(_) => {
+                CardLook::Picture(_) | CardLook::Model => {
                     if let Some((key, Some(thumb))) = shell.poster(&card.id) {
                         let texture = film_texture(ctx, textures, key, &thumb);
                         card.look = CardLook::Picture(Some((texture, [thumb.width, thumb.height])));
@@ -4553,14 +5024,17 @@ fn paint_card_face(painter: &egui::Painter, rect: Rect, card: &BinCard) {
         }
         CardLook::Shape(kind) => {
             painter.rect_filled(rect, radius, tokens::ICON_BUTTON);
-            paint_shape_mark(painter, rect, *kind);
+            upright(painter, rect, |painter| {
+                paint_shape_mark(painter, rect, *kind);
+            });
         }
         CardLook::Camera(preset) => {
             painter.rect_filled(rect, radius, tokens::ICON_BUTTON);
-            match card_hovered_for(painter.ctx(), &card.id) {
+            let hovered = card_hovered_for(painter.ctx(), &card.id);
+            upright(painter, rect, |painter| match hovered {
                 Some(elapsed) => paint_camera_peek(painter, rect, preset, elapsed),
                 None => paint_camera_mark(painter, rect, preset),
-            }
+            });
         }
         CardLook::Pen => {
             painter.rect_filled(rect, radius, tokens::ICON_BUTTON);
@@ -4589,6 +5063,15 @@ fn paint_card_face(painter: &egui::Painter, rect: Rect, card: &BinCard) {
                 tokens::MUTED,
             );
         }
+        CardLook::Model => {
+            painter.rect_filled(rect, radius, tokens::ICON_BUTTON);
+            let _ = icons::paint(
+                painter,
+                Rect::from_center_size(rect.center(), Vec2::splat(40.0)),
+                MODEL_ICON,
+                tokens::MUTED,
+            );
+        }
         CardLook::Picture(None) => {
             painter.rect_filled(rect, radius, tokens::ICON_BUTTON);
         }
@@ -4608,12 +5091,18 @@ fn paint_card_face(painter: &egui::Painter, rect: Rect, card: &BinCard) {
                 under_picture: false,
                 muted: false,
             };
-            paint_wave(painter, &wave, rect.left(), rect, rect, WaveColors::AUDIO);
+            upright(painter, rect, |painter| {
+                paint_wave(painter, &wave, rect.left(), rect, rect, WaveColors::AUDIO);
+            });
         }
     }
     let small = FontId::proportional(11.0);
     if card.on_timeline {
-        let galley = painter.layout_no_wrap("Added".to_owned(), small.clone(), Color32::WHITE);
+        let galley = painter.layout_no_wrap(
+            t!("library-added").to_owned(),
+            small.clone(),
+            Color32::WHITE,
+        );
         let chip = Rect::from_min_size(
             rect.left_top() + Vec2::new(6.0, 6.0),
             galley.size() + Vec2::new(10.0, 4.0),
@@ -4658,6 +5147,9 @@ struct BinCard {
     look: CardLook,
 }
 
+/// The mark of a 3D model: the cube.
+const MODEL_ICON: &str = "ad";
+
 /// What fills a library card's picture.
 #[derive(Clone, Debug, PartialEq)]
 enum CardLook {
@@ -4665,6 +5157,9 @@ enum CardLook {
     Swatch,
     /// A file's first frame, and its size in pixels, once read.
     Picture(Option<(egui::TextureId, [u32; 2])>),
+    /// A 3D model, until its picture is drawn, or for good where nothing can
+    /// draw one.
+    Model,
     /// A sound file's levels, one per point across the card, once read.
     Sound(std::sync::Arc<[f32]>),
     /// A library folder.
@@ -4749,7 +5244,16 @@ fn bin_cards(
     match shelf {
         Shelf::Media => {
             for file in files(cutlass_editor::LibraryShelf::Media) {
-                cards.push(file_card(file, CardLook::Picture(None)));
+                let model = matches!(
+                    draft.materials.get(&file.id),
+                    Some(cutlass_model::MaterialRef::Video(video)) if video.is_model()
+                );
+                let look = if model {
+                    CardLook::Model
+                } else {
+                    CardLook::Picture(None)
+                };
+                cards.push(file_card(file, look));
             }
         }
         Shelf::Audio => {
@@ -4782,10 +5286,10 @@ fn bin_cards(
             }
         }
         Shelf::Adjustments => {
-            if query.is_empty() || "adjustment".contains(&query) {
+            if query.is_empty() || cutlass_i18n::matches("name-adjustment", &query) {
                 cards.push(BinCard {
                     id: cutlass_editor::ADJUSTMENT_CARD.to_owned(),
-                    name: "Adjustment".to_owned(),
+                    name: t!("name-adjustment").to_owned(),
                     meta: card_meta(cutlass_editor::EFFECT_LENGTH.0),
                     on_timeline: false,
                     look: CardLook::Swatch,
@@ -4976,6 +5480,12 @@ fn preview_panel(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
         rect.min + Vec2::new(16.0, 16.0),
         Pos2::new(rect.max.x - 16.0, transport.min.y - 8.0),
     );
+    let (wall, frame) = if shell.angle_viewer_showing() {
+        let (wall, frame) = angle_viewer::split(frame);
+        (Some(wall), frame)
+    } else {
+        (None, frame)
+    };
     let canvas = shell.draft().map(|draft| {
         Vec2::new(
             draft.canvas_config.width.max(1) as f32,
@@ -4983,7 +5493,7 @@ fn preview_panel(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
         )
     });
     if view.preview_zoom.is_some() {
-        let pan = ui.interact(frame, ui.scope_id().with("preview-pan"), Sense::drag());
+        let pan = ui.interact(frame, ui.scope_id().with("preview-pan"), Sense::DRAG);
         view.preview_pan += pan.drag_delta();
     } else {
         view.preview_pan = Vec2::ZERO;
@@ -5051,16 +5561,20 @@ fn preview_panel(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
             }
         }
         Some(Err(error)) if shell.draft().is_some() => {
-            ui.painter().text(
-                frame.center(),
-                Align2::CENTER_CENTER,
-                error.to_string(),
-                FontId::proportional(tokens::TYPE_SIZE),
-                tokens::MUTED,
-            );
+            // A model's notice says all the error does, by the file's name.
+            if shell.model_notice().is_none() {
+                ui.painter().text(
+                    frame.center(),
+                    Align2::CENTER_CENTER,
+                    error.to_string(),
+                    FontId::proportional(tokens::TYPE_SIZE),
+                    tokens::MUTED,
+                );
+            }
         }
         Some(Err(_)) => {}
     }
+    model3d::notice(shell, ui, frame);
     if view.preview_guides
         && let Some(canvas) = view.preview_canvas
     {
@@ -5090,6 +5604,12 @@ fn preview_panel(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
         view.scene_map.drag = None;
         view.scene_map.drawn = None;
     }
+    if let Some(wall) = wall {
+        angle_viewer::show(shell, ui, wall);
+        if shell.angle_viewer_pending() {
+            ui.ctx().request_repaint();
+        }
+    }
     transport_bar(shell, ui, view, transport);
 }
 
@@ -5109,7 +5629,7 @@ fn pen_layer(shell: &mut Shell, ui: &mut Ui, frame: Rect, placed: Rect, size: Ve
         .interact(
             area,
             ui.scope_id().with("preview-pen"),
-            Sense::click_and_drag(),
+            Sense::CLICK | Sense::DRAG,
         )
         .on_hover_cursor(egui::CursorIcon::Crosshair);
     let to_canvas = |pos: Pos2| {
@@ -5156,9 +5676,9 @@ fn pen_layer(shell: &mut Shell, ui: &mut Ui, frame: Rect, placed: Rect, size: Ve
     };
     let painter = ui.painter().with_clip_rect(frame.intersect(ui.clip_rect()));
     let hint = if pen.points().is_empty() {
-        "Click to put a point down, drag to curve it"
+        t!("viewer-pen-start")
     } else {
-        "Click the first point to close, Enter to finish, Esc to stop"
+        t!("viewer-pen-end")
     };
     let galley =
         painter.layout_no_wrap(hint.to_owned(), FontId::proportional(12.0), Color32::WHITE);
@@ -5266,6 +5786,7 @@ fn draw_layer(
             .on_hover_text(*color);
         painter.circle_filled(center, swatch / 2.0, swatch_color(color));
         let on = color.eq_ignore_ascii_case(&chosen);
+        widgets::named_choice(&response, &t!("viewer-brush-color", color = *color), on);
         let ring = if on {
             tokens::ACCENT
         } else {
@@ -5291,13 +5812,14 @@ fn draw_layer(
             slider_rect,
             egui::Slider::new(&mut width, thinnest..=thickest).show_value(false),
         )
-        .on_hover_text("Width");
+        .on_hover_text(t!("viewer-brush-width"));
+    slid.widget_info(|| egui::WidgetInfo::slider(true, width, t!("viewer-brush-width")));
     if slid.changed() {
         shell.set_brush_width(width);
     }
     let area = placed.intersect(frame);
     let response = ui
-        .interact(area, ui.scope_id().with("preview-draw"), Sense::drag())
+        .interact(area, ui.scope_id().with("preview-draw"), Sense::DRAG)
         .on_hover_cursor(egui::CursorIcon::Crosshair);
     let over_bar = response
         .interact_pointer_pos()
@@ -5334,7 +5856,7 @@ fn draw_layer(
         ));
     }
     if view.draw_trace.is_empty() {
-        let hint = "Drag on the picture to draw. Esc puts the brush down";
+        let hint = t!("viewer-brush");
         let galley =
             painter.layout_no_wrap(hint.to_owned(), FontId::proportional(12.0), Color32::WHITE);
         let chip = Rect::from_center_size(
@@ -5566,7 +6088,7 @@ fn stage_input(
     let response = ui.interact(
         area.intersect(frame),
         ui.scope_id().with("preview-stage"),
-        Sense::click_and_drag(),
+        Sense::CLICK | Sense::DRAG,
     );
     let selected = shell
         .selected()
@@ -5745,14 +6267,7 @@ const STAGE_SEEN: usize = 8;
 /// selected since then, or a picture from a render, takes the box the draft
 /// gives now.
 fn shown_stage_boxes(shell: &Shell, view: &mut ViewState) -> Vec<cutlass_editor::StageBox> {
-    let mut ids: Vec<SegmentId> = shell.selection().to_vec();
-    if let Some(moving) = shell.stage_moving()
-        && !ids.contains(moving)
-    {
-        ids.push(moving.clone());
-    }
-    let now: Vec<cutlass_editor::StageBox> =
-        ids.iter().filter_map(|id| shell.stage_box(id)).collect();
+    let now = shell.selected_stage_boxes();
     if let Some(revision) = shell.revision() {
         view.stage_seen.retain(|(seen, _)| *seen != revision);
         view.stage_seen.push((revision, now.clone()));
@@ -5908,7 +6423,7 @@ fn pick_layer(shell: &mut Shell, ui: &mut Ui, frame: Rect, placed: Rect, size: V
     }
     let area = placed.intersect(frame);
     let response = ui
-        .interact(area, ui.scope_id().with("preview-pick"), Sense::click())
+        .interact(area, ui.scope_id().with("preview-pick"), Sense::CLICK)
         .on_hover_cursor(egui::CursorIcon::Crosshair);
     if response.clicked()
         && let Some(pos) = response.interact_pointer_pos()
@@ -5944,7 +6459,7 @@ fn paint_layer(shell: &mut Shell, ui: &mut Ui, frame: Rect, placed: Rect, size: 
     }
     let area = placed.intersect(frame);
     let response = ui
-        .interact(area, ui.scope_id().with("preview-paint"), Sense::drag())
+        .interact(area, ui.scope_id().with("preview-paint"), Sense::DRAG)
         .on_hover_cursor(egui::CursorIcon::None);
     if (response.drag_started() || response.dragged())
         && let Some(pos) = response.interact_pointer_pos()
@@ -6053,7 +6568,7 @@ fn track_layer(
         .interact(
             area,
             ui.scope_id().with("preview-track"),
-            Sense::click_and_drag(),
+            Sense::CLICK | Sense::DRAG,
         )
         .on_hover_cursor(egui::CursorIcon::Crosshair);
     let pointer = response
@@ -6244,7 +6759,11 @@ fn transport_bar(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
     // A narrow preview drops what it has no room for: the guides button
     // first, then the zoom buttons, and the timecode keeps the playhead
     // alone.
-    let room = transport_room(rect.width(), live);
+    // The angle viewer's button takes a place on the right from them.
+    let angles = shell.has_multicam()
+        && rect.width() / 2.0 - PLAY_RADIUS - TRANSPORT_GAP >= ROUND_REACH + 120.0;
+    let taken = if angles { 80.0 } else { 0.0 };
+    let room = transport_room(rect.width() - taken, live);
     let font = FontId::monospace(tokens::TIMECODE_SIZE);
     let both = format!("{}  /  {}", shell.timecode(), duration_label(shell));
     let fits = ui
@@ -6282,7 +6801,13 @@ fn transport_bar(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
         glyph,
         Color32::from_rgb(0x12, 0x13, 0x0f),
     );
-    play_response.on_hover_text(if shell.playing() { "Pause" } else { "Play" });
+    let tip = if shell.playing() {
+        t!("viewer-pause")
+    } else {
+        t!("viewer-play")
+    };
+    widgets::named(&play_response, tip);
+    play_response.on_hover_text(tip);
     if room.zoom {
         zoom_buttons(
             ui,
@@ -6301,9 +6826,9 @@ fn transport_bar(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
         let guides = still.translate(Vec2::new(next, 0.0));
         next -= 40.0;
         let tip = if view.preview_guides {
-            "Hide safe-area guides"
+            t!("viewer-guides-hide")
         } else {
-            "Show safe-area guides"
+            t!("viewer-guides-show")
         };
         if round_button(ui, guides, "guides", tip, view.preview_guides).clicked() {
             view.preview_guides = !view.preview_guides;
@@ -6325,11 +6850,15 @@ fn transport_bar(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
         if room.quality {
             quality_button(shell, ui, still.translate(Vec2::new(next, 0.0)));
         }
+        if angles {
+            let place = if room.quality { next - 40.0 } else { next };
+            angle_viewer::button(shell, ui, still.translate(Vec2::new(place, 0.0)));
+        }
         let full = view.preview_full;
         let tip = if full {
-            "Leave full screen"
+            t!("viewer-full-screen-leave")
         } else {
-            "Full screen"
+            t!("viewer-full-screen")
         };
         if round_button(ui, screen, "full-screen", tip, full).clicked() {
             set_full_screen(ui, view, !full);
@@ -6348,7 +6877,8 @@ fn transport_bar(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
         .circle_filled(still.center(), 16.0, tokens::ICON_BUTTON);
     let camera = Rect::from_center_size(still.center(), Vec2::splat(16.0));
     let _ = icons::paint(ui.painter(), camera, "camera", tokens::MUTED);
-    still_response.on_hover_text("Export still frame");
+    widgets::named(&still_response, t!("viewer-still"));
+    still_response.on_hover_text(t!("viewer-still"));
     shell.chrome.transport = true;
 }
 
@@ -6391,28 +6921,27 @@ fn transport_room(width: f32, live: bool) -> TransportRoom {
 }
 
 /// The preview qualities, with their names and what each does.
-const PREVIEW_QUALITIES: [(cutlass_settings::PreviewQuality, &str, &str); 4] = [
-    (
-        cutlass_settings::PreviewQuality::Full,
-        "Full",
-        "The canvas's own size",
-    ),
-    (
-        cutlass_settings::PreviewQuality::High,
-        "High",
-        "Half size: smooth playback",
-    ),
-    (
-        cutlass_settings::PreviewQuality::Medium,
-        "Medium",
-        "A third: smoother playback",
-    ),
-    (
-        cutlass_settings::PreviewQuality::Low,
-        "Low",
-        "A quarter: smoothest playback",
-    ),
-];
+fn preview_qualities() -> [(cutlass_settings::PreviewQuality, &'static str, &'static str); 4] {
+    use cutlass_settings::PreviewQuality::{Full, High, Low, Medium};
+    [
+        (
+            Full,
+            t!("viewer-quality-full"),
+            t!("viewer-quality-full-note"),
+        ),
+        (
+            High,
+            t!("viewer-quality-high"),
+            t!("viewer-quality-high-note"),
+        ),
+        (
+            Medium,
+            t!("viewer-quality-medium"),
+            t!("viewer-quality-medium-note"),
+        ),
+        (Low, t!("viewer-quality-low"), t!("viewer-quality-low-note")),
+    ]
+}
 
 /// The preview quality button: its short name on a round button, and a
 /// menu of the four qualities. Export is drawn at full quality whatever
@@ -6420,15 +6949,14 @@ const PREVIEW_QUALITIES: [(cutlass_settings::PreviewQuality, &str, &str); 4] = [
 fn quality_button(shell: &mut Shell, ui: &mut Ui, rect: Rect) {
     let current = shell.settings().playback.preview_quality;
     let short = match current {
-        cutlass_settings::PreviewQuality::Full => "Full",
-        cutlass_settings::PreviewQuality::High => "High",
-        cutlass_settings::PreviewQuality::Medium => "Med",
-        cutlass_settings::PreviewQuality::Low => "Low",
+        cutlass_settings::PreviewQuality::Full => t!("viewer-quality-full-short"),
+        cutlass_settings::PreviewQuality::High => t!("viewer-quality-high-short"),
+        cutlass_settings::PreviewQuality::Medium => t!("viewer-quality-medium-short"),
+        cutlass_settings::PreviewQuality::Low => t!("viewer-quality-low-short"),
     };
     let id = egui::Id::unique("preview-quality-menu");
     let open = egui::Popup::is_id_open(ui.ctx(), id);
-    let response = round_button(ui, rect, "preview-quality", "Preview quality", open);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Preview quality"));
+    let response = round_button(ui, rect, "preview-quality", t!("viewer-quality"), open);
     ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
@@ -6449,8 +6977,7 @@ fn quality_button(shell: &mut Shell, ui: &mut Ui, rect: Rect) {
         )
         .show(|ui| {
             ui.set_width(252.0);
-            for (value, name, detail) in PREVIEW_QUALITIES {
-                let label = format!("{name} quality");
+            for (value, label, detail) in preview_qualities() {
                 let (row, row_response) =
                     ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::click());
                 row_response.widget_info(|| {
@@ -6458,7 +6985,7 @@ fn quality_button(shell: &mut Shell, ui: &mut Ui, rect: Rect) {
                         egui::Role::RadioButton,
                         true,
                         value == current,
-                        &label,
+                        label,
                     )
                 });
                 if row_response.hovered() {
@@ -6467,19 +6994,18 @@ fn quality_button(shell: &mut Shell, ui: &mut Ui, rect: Rect) {
                 }
                 if value == current {
                     let c = Pos2::new(row.left() + 16.0, row.center().y - 8.0);
-                    ui.painter().add(egui::Shape::line(
-                        vec![
-                            c + Vec2::new(-5.0, 0.0),
-                            c + Vec2::new(-1.5, 3.5),
-                            c + Vec2::new(5.0, -4.0),
-                        ],
+                    let points = [(-5.0, 0.0), (-1.5, 3.5), (5.0, -4.0)];
+                    ui::tick(
+                        ui.painter(),
+                        c,
+                        points,
                         egui::Stroke::new(2.0, tokens::ACCENT),
-                    ));
+                    );
                 }
                 ui.painter().text(
                     Pos2::new(row.left() + 32.0, row.center().y - 8.0),
                     Align2::LEFT_CENTER,
-                    &label,
+                    label,
                     FontId::proportional(tokens::TYPE_SIZE),
                     tokens::TEXT,
                 );
@@ -6499,9 +7025,9 @@ fn quality_button(shell: &mut Shell, ui: &mut Ui, rect: Rect) {
             ui.horizontal(|ui| {
                 ui.add_space(10.0);
                 ui.label(
-                    RichText::new("Export is always full quality.")
+                    RichText::new(t!("viewer-quality-export"))
                         .size(11.5)
-                        .color(tokens::FAINT),
+                        .color(tokens::MUTED),
                 );
             });
             ui.add_space(4.0);
@@ -6520,6 +7046,7 @@ fn round_button(ui: &Ui, rect: Rect, name: &str, tip: &str, on: bool) -> egui::R
         tokens::ICON_BUTTON
     };
     ui.painter().circle_filled(rect.center(), 16.0, fill);
+    widgets::named(&response, tip);
     response.on_hover_text(tip)
 }
 
@@ -6552,13 +7079,13 @@ fn paint_corners(ui: &Ui, mark: Rect, inward: bool) {
 /// − , the zoom, + from `left`: a step smaller, back to fit, a step bigger.
 fn zoom_buttons(ui: &Ui, view: &mut ViewState, left: Pos2) {
     let label = match view.preview_zoom {
-        None => "Fit".to_owned(),
+        None => t!("viewer-zoom-fit").to_owned(),
         Some(zoom) => format!("{:.0}%", zoom * 100.0),
     };
     let buttons = [
-        ("−", 22.0, "Zoom out"),
-        (label.as_str(), 44.0, "Fit the canvas"),
-        ("+", 22.0, "Zoom in"),
+        ("−", 22.0, t!("menu-zoom-out")),
+        (label.as_str(), 44.0, t!("viewer-zoom-fit-tip")),
+        ("+", 22.0, t!("menu-zoom-in")),
     ];
     let mut x = left.x;
     for (index, (text, width, tip)) in buttons.into_iter().enumerate() {
@@ -6577,6 +7104,16 @@ fn zoom_buttons(ui: &Ui, view: &mut ViewState, left: Pos2) {
             FontId::proportional(if index == 1 { 12.0 } else { 16.0 }),
             ink,
         );
+        if index == 1 {
+            // The words on it are the size shown now.
+            response.widget_info(|| {
+                let mut info = egui::WidgetInfo::labeled(egui::Role::Button, true, tip);
+                info.current_text_value = Some(text.to_owned());
+                info
+            });
+        } else {
+            widgets::named(&response, tip);
+        }
         if response.on_hover_text(tip).clicked() {
             match index {
                 1 => view.preview_zoom = None,
@@ -6627,11 +7164,13 @@ fn background_toggle(shell: &mut Shell, ui: &Ui, button: Rect) {
             egui::StrokeKind::Inside,
         );
     }
-    response.on_hover_text(if shell.preview_black() {
-        "Show the canvas clear"
+    let tip = if shell.preview_black() {
+        t!("viewer-canvas-clear")
     } else {
-        "Show the canvas on black"
-    });
+        t!("viewer-canvas-black")
+    };
+    widgets::named(&response, tip);
+    response.on_hover_text(tip);
 }
 
 fn duration_label(shell: &Shell) -> String {
@@ -6668,17 +7207,14 @@ fn inspector_panel(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: R
         let response = foot_ui.place(
             button,
             egui::Button::new(
-                RichText::new("Modify")
+                RichText::new(t!("project-modify"))
                     .size(tokens::TYPE_SIZE + 1.0)
                     .color(tokens::TEXT),
             )
             .fill(tokens::MENU_HOVER)
             .corner_radius(CornerRadius::same(tokens::EXPORT_RADIUS)),
         );
-        if response
-            .on_hover_text("Change the project settings")
-            .clicked()
-        {
+        if response.on_hover_text(t!("project-modify-tip")).clicked() {
             view.project_dialog = shell.project_settings();
         }
         body
@@ -6703,7 +7239,7 @@ fn inspector_panel(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: R
         header.set_clip_rect(body);
         header.add_space(6.0);
         if transition.is_some() {
-            inspector::tabs(&mut header, &["Transition"], &mut 0);
+            inspector::tabs(&mut header, &[t!("inspector-transition")], &mut 0);
         } else if let Some(inspection) = &inspection {
             inspector::clip_tabs(shell, &mut header, view, inspection);
         }
@@ -6738,7 +7274,7 @@ fn inspector_panel(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: R
                 inspector::clip_panel(shell, ui, view, inspection);
             } else {
                 ui.add_space(14.0);
-                section_title(ui, "Details");
+                section_title(ui, t!("project-details"));
                 project_facts(shell, ui, view, content_width);
             }
         });
@@ -6761,7 +7297,7 @@ const PROJECT_FOOT: f32 = 56.0;
 /// them. Name and background stay editable here.
 fn project_facts(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, width: f32) {
     let Some(settings) = shell.project_settings() else {
-        fact(ui, "Name", &shell.project_name(), width);
+        fact(ui, t!("project-name"), &shell.project_name(), width);
         return;
     };
     let stored = settings.name.clone();
@@ -6772,15 +7308,20 @@ fn project_facts(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, width: f3
     }
     let saved = shell
         .project_folder()
-        .map_or_else(|| "Not saved".to_owned(), short_folder);
-    fact(ui, "Saved", &saved, width);
+        .map_or_else(|| t!("project-not-saved").to_owned(), short_folder);
+    fact(ui, t!("project-saved"), &saved, width);
     fact(
         ui,
-        "Color space",
+        t!("project-color-space"),
         &cutlass_editor::color_space_name(settings.color_space),
         width,
     );
-    fact(ui, "Free layer", turned(settings.free_layer), width);
+    fact(
+        ui,
+        t!("project-free-layer"),
+        turned(settings.free_layer),
+        width,
+    );
     ui.add_space(6.0);
     let span = ui.available_rect_before_wrap().x_range();
     let y = ui.cursor().min.y;
@@ -6794,11 +7335,11 @@ fn project_facts(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, width: f3
             || ratio_label(&settings.ratio),
             |(_, name)| (*name).to_owned(),
         );
-    fact(ui, "Ratio", &ratio, width);
+    fact(ui, t!("project-ratio"), &ratio, width);
     let resolution = cutlass_editor::PROJECT_RESOLUTIONS
         .iter()
         .find(|(side, _)| *side == settings.short_side)
-        .map_or("Adapted", |(_, name)| name);
+        .map_or(t!("project-adapted"), |(_, name)| name);
     let canvas = shell
         .draft()
         .map(|draft| (draft.canvas_config.width, draft.canvas_config.height));
@@ -6806,29 +7347,42 @@ fn project_facts(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, width: f3
         Some((w, h)) => format!("{resolution} · {w}×{h}"),
         None => resolution.to_owned(),
     };
-    fact(ui, "Resolution", &resolution, width);
+    fact(ui, t!("project-resolution"), &resolution, width);
     fact(
         ui,
-        "Frame rate",
+        t!("project-frame-rate"),
         &cutlass_editor::rate_label(settings.rate),
         width,
     );
     if shell.drop_frame_available() {
-        fact(ui, "Drop frame", turned(shell.drop_frame_enabled()), width);
+        fact(
+            ui,
+            t!("project-drop-frame"),
+            turned(shell.drop_frame_enabled()),
+            width,
+        );
     }
     let background = shell
         .draft()
         .and_then(|draft| draft.canvas_config.background.clone())
         .unwrap_or_default();
-    if let Some(color) = color_field(ui, "Background", &mut view.background_buffer, &background)
-        && let Err(error) = shell.set_canvas_background(&color)
+    if let Some(color) = color_field(
+        ui,
+        t!("project-background"),
+        &mut view.background_buffer,
+        &background,
+    ) && let Err(error) = shell.set_canvas_background(&color)
     {
         shell.notice_error(&error);
     }
 }
 
 fn turned(on: bool) -> &'static str {
-    if on { "Turned on" } else { "Turned off" }
+    if on {
+        t!("project-on")
+    } else {
+        t!("project-off")
+    }
 }
 
 /// Where the inspector keeps the id of the clip it is showing this frame.
@@ -6837,7 +7391,9 @@ const INSPECTED: &str = "inspector-clip";
 /// Whether a field's typing lands: it lost focus on the clip it was typed
 /// for, and not because Escape was pressed. A click on another clip moves
 /// the selection before the field reports losing focus, so the clip is
-/// remembered while the field has focus.
+/// remembered while the field has focus. egui says a field lost focus for
+/// two frames, and by the second the field shows what was stored before: it
+/// is forgotten at the first, so the typing lands once.
 fn commits(ui: &Ui, response: &egui::Response) -> bool {
     let clip: String = ui
         .ctx()
@@ -6853,7 +7409,7 @@ fn commits(ui: &Ui, response: &egui::Response) -> bool {
     }
     let typed_for: Option<String> = ui.ctx().data_mut(|data| data.remove_temp(owner));
     let escaped = ui.input(|input| input.key_pressed(egui::Key::Escape));
-    !escaped && typed_for.is_none_or(|typed_for| typed_for == clip)
+    !escaped && typed_for.is_some_and(|typed_for| typed_for == clip)
 }
 
 /// The label column of the project's details.
@@ -6885,15 +7441,21 @@ fn fact_field(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
         fact_label(ui, label);
-        let response = ui.add(
+        let letters = crate::direction::Letters {
+            font: FontId::proportional(FACT_SIZE),
+            ..crate::direction::Letters::body(ui, tokens::TEXT)
+        };
+        let width = ui.available_width();
+        let response = crate::direction::edit(ui, text, &letters, |text| {
             egui::TextEdit::singleline(text)
                 .frame(egui::Frame::NONE)
                 .margin(egui::Margin::symmetric(0, 7))
                 .hint_text(RichText::new(hint).color(tokens::FAINT))
                 .text_color(tokens::TEXT)
                 .font(FontId::proportional(FACT_SIZE))
-                .desired_width(ui.available_width()),
-        );
+                .desired_width(width)
+        });
+        widgets::named_text(&response, label, text);
         if commits(ui, &response) {
             edited = Some(text.clone());
         }
@@ -6905,7 +7467,7 @@ fn fact_field(
 }
 
 fn name_field(ui: &mut Ui, text: &mut String, stored: &str) -> Option<String> {
-    fact_field(ui, "Name", text, stored, "Untitled")
+    fact_field(ui, t!("project-name"), text, stored, t!("name-untitled"))
 }
 
 fn fact(ui: &mut Ui, label: &str, value: &str, row_width: f32) {
@@ -6935,7 +7497,7 @@ fn fact(ui: &mut Ui, label: &str, value: &str, row_width: f32) {
 
 fn ratio_label(ratio: &str) -> String {
     if ratio.eq_ignore_ascii_case("original") {
-        "Original".to_owned()
+        t!("project-ratio-original").to_owned()
     } else {
         ratio.to_owned()
     }
@@ -6943,7 +7505,7 @@ fn ratio_label(ratio: &str) -> String {
 
 /// A hex color typed in place; empty is clear.
 fn color_field(ui: &mut Ui, label: &str, text: &mut String, stored: &str) -> Option<String> {
-    fact_field(ui, label, text, stored, "Clear").filter(|value| value != stored)
+    fact_field(ui, label, text, stored, t!("project-clear")).filter(|value| value != stored)
 }
 
 fn timeline_panel(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect) {
@@ -6962,17 +7524,9 @@ fn timeline_panel(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Re
         toolbar.bottom(),
         egui::Stroke::new(1.0, tokens::GAP),
     );
-    let body = Rect::from_min_max(toolbar.left_bottom(), rect.max);
-    let meter = Rect::from_min_max(
-        Pos2::new(body.right() - tokens::METER_WIDTH, body.top()),
-        body.max,
-    );
-    let body = Rect::from_min_max(body.min, Pos2::new(meter.left(), body.bottom()));
-    ruler_and_lanes(shell, ui, view, body);
-    paint_meter(ui, meter, shell.meter());
-    paint_clip_menu(shell, ui, view);
-    paint_gap_menu(shell, ui);
-    paint_track_menu(shell, ui, view);
+    let lanes = Rect::from_min_max(toolbar.left_bottom(), rect.max);
+    // Time runs from left to right in every language.
+    island(ui, lanes, |ui| lanes_and_meter(shell, ui, view, lanes));
     let handle = Rect::from_min_size(
         Pos2::new(rect.min.x, rect.min.y - tokens::SPLIT),
         Vec2::new(rect.width(), tokens::SPLIT),
@@ -6983,12 +7537,27 @@ fn timeline_panel(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Re
     });
 }
 
+/// What is under the toolbar: the ruler, the lanes and the level meter, with
+/// the menus asked for on them.
+fn lanes_and_meter(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, body: Rect) {
+    let meter = Rect::from_min_max(
+        Pos2::new(body.right() - tokens::METER_WIDTH, body.top()),
+        body.max,
+    );
+    let body = Rect::from_min_max(body.min, Pos2::new(meter.left(), body.bottom()));
+    ruler_and_lanes(shell, ui, view, body);
+    paint_meter(ui, meter, shell.meter());
+    paint_clip_menu(shell, ui, view);
+    paint_gap_menu(shell, ui);
+    paint_track_menu(shell, ui, view);
+}
+
 fn paint_toolbar(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect) {
     let inner = rect.shrink2(Vec2::new(10.0, 4.0));
     // Snap through zoom keep to the right edge, apart from the edit tools,
     // which scroll sideways in the room left of them.
     let right = Rect::from_min_max(
-        Pos2::new(inner.right() - tools_width(TOOLS_RIGHT), inner.top()),
+        Pos2::new(inner.right() - tools_width(&right_tools()), inner.top()),
         inner.max,
     );
     let left = Rect::from_min_max(
@@ -7007,14 +7576,18 @@ fn paint_toolbar(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
                 ui.spacing_mut().item_spacing.x = TOOL_SPACING;
                 if shell.compound_depth() > 0 {
                     if ui
-                        .add(ui::Button::new("‹ Back").text_size(12.0))
-                        .on_hover_text("Back to the timeline the compound clip is on")
+                        .add(ui::Button::new(t!("timeline-back")).text_size(12.0))
+                        .on_hover_text(t!("timeline-back-tip"))
                         .clicked()
                         && let Err(error) = shell.close_compound()
                     {
                         shell.notice_error(&error);
                     }
-                    ui.label(RichText::new(COMPOUND_TITLE).size(12.0).color(tokens::TEXT));
+                    ui.label(
+                        RichText::new(t!("timeline-compound"))
+                            .size(12.0)
+                            .color(tokens::TEXT),
+                    );
                     toolbar_separator(ui);
                 }
                 paint_tool_picker(shell, ui);
@@ -7024,7 +7597,12 @@ fn paint_toolbar(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
                 } else {
                     shell.selected_track_kind()
                 };
-                let tools = left_tools(picked.as_ref());
+                let mut tools = left_tools(picked.as_ref());
+                if shell.model_look().is_some() {
+                    tools.retain(|tool| {
+                        tool.is_none_or(|(name, _)| !NOT_FOR_MODELS.contains(&name))
+                    });
+                }
                 paint_tools(shell, ui, view, &tools);
             });
         });
@@ -7034,7 +7612,7 @@ fn paint_toolbar(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
             .layout(Layout::left_to_right(Align::Center)),
     );
     pinned.spacing_mut().item_spacing.x = TOOL_SPACING;
-    paint_tools(shell, &mut pinned, view, TOOLS_RIGHT);
+    paint_tools(shell, &mut pinned, view, &right_tools());
 }
 
 /// The space between two toolbar items, and between the two groups.
@@ -7088,20 +7666,20 @@ fn paint_tools(
                     _ => false,
                 };
                 let tip = match *name {
-                    "linkage" if shell.linkage_enabled() => "Linkage on",
-                    "linkage" => "Linkage off",
-                    "magnet" if shell.magnet_enabled() => "Magnet on",
-                    "magnet" => "Magnet off",
-                    "snap" if shell.snap_enabled() => "Snap on",
-                    "snap" => "Snap off",
-                    "reverse" if shell.reversed() => "Reversed",
-                    "reverse" => "Reverse",
-                    "mirror" if shell.mirrored() => "Mirrored",
-                    "mirror" => "Mirror",
-                    "rotate" if shell.rotated() => "Rotated",
-                    "rotate" => "Rotate",
-                    "crop" if shell.cropped() => "Cropped",
-                    "crop" => "Crop",
+                    "linkage" if shell.linkage_enabled() => t!("timeline-linkage-on"),
+                    "linkage" => t!("timeline-linkage-off"),
+                    "magnet" if shell.magnet_enabled() => t!("timeline-magnet-on"),
+                    "magnet" => t!("timeline-magnet-off"),
+                    "snap" if shell.snap_enabled() => t!("timeline-snap-on"),
+                    "snap" => t!("timeline-snap-off"),
+                    "reverse" if shell.reversed() => t!("timeline-reversed"),
+                    "reverse" => t!("menu-reverse"),
+                    "mirror" if shell.mirrored() => t!("timeline-mirrored"),
+                    "mirror" => t!("menu-mirror"),
+                    "rotate" if shell.rotated() => t!("timeline-rotated"),
+                    "rotate" => t!("menu-rotate"),
+                    "crop" if shell.cropped() => t!("timeline-cropped"),
+                    "crop" => t!("menu-crop"),
                     _ => tip,
                 };
                 if toolbar_button(ui, name, tip, enabled, active).clicked() {
@@ -7219,8 +7797,13 @@ fn paint_tool_picker(shell: &mut Shell, ui: &mut Ui) {
         Vec2::new(TOOL_BUTTON + LINKAGE_CHEVRON, TOOL_BUTTON),
         Sense::click(),
     );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Tools"));
-    let response = response.on_hover_text(if blade { "Split tool" } else { "Select tool" });
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t!("timeline-tools")));
+    let response = response.on_hover_text(if blade {
+        t!("action-blade-tool")
+    } else {
+        t!("action-select-tool")
+    });
     let id = egui::Id::unique("tool-picker");
     let open = egui::Popup::is_id_open(ui.ctx(), id);
     if response.hovered() || open {
@@ -7260,8 +7843,8 @@ fn paint_tool_picker(shell: &mut Shell, ui: &mut Ui) {
         .show(|ui| {
             ui.set_width(192.0);
             for (pick_blade, icon, label, action) in [
-                (false, "select", "Select", "select_tool"),
-                (true, "blade", "Split", "blade_tool"),
+                (false, "select", t!("timeline-select"), "select_tool"),
+                (true, "blade", t!("timeline-split"), "blade_tool"),
             ] {
                 let (row, row_response) =
                     ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
@@ -7321,9 +7904,13 @@ fn transcribe_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, enabled
         },
     );
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Transcribe options")
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            enabled,
+            t!("timeline-transcribe-options"),
+        )
     });
-    let response = response.on_hover_text("Transcribe with a model and language");
+    let response = response.on_hover_text(t!("timeline-transcribe-tip"));
     let open = egui::Popup::is_id_open(ui.ctx(), id);
     if enabled && (response.hovered() || open) {
         ui.painter()
@@ -7367,22 +7954,22 @@ fn transcribe_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, enabled
                 let (model, language) = shell.speech_choice();
                 (model.id.to_owned(), language.unwrap_or_default())
             });
-            let faint = |ui: &mut Ui, text: &str| {
+            let heading = |ui: &mut Ui, text: &str| {
                 ui.label(
                     RichText::new(text)
                         .size(tokens::TYPE_SIZE - 1.0)
-                        .color(tokens::FAINT),
+                        .color(tokens::MUTED),
                 );
             };
-            faint(ui, "Model");
+            heading(ui, t!("settings-speech-model"));
             for model in MODELS {
                 let here = shell.speech_model_present(model);
-                let label = format!(
-                    "{} · {:.1} GB{}",
-                    model.short,
-                    model.bytes() as f64 / 1e9,
-                    if here { "" } else { " · downloads first" }
-                );
+                let size = cutlass_i18n::decimal(model.bytes() as f64 / 1e9, 1);
+                let label = if here {
+                    t!("timeline-model", model = model.short, size = size)
+                } else {
+                    t!("timeline-model-first", model = model.short, size = size)
+                };
                 if ui
                     .add(ui::Choice::new(model.id == model_id.as_str(), label).wide())
                     .on_hover_text(model.name)
@@ -7396,10 +7983,10 @@ fn transcribe_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, enabled
             let model = chosen(model_id);
             if model.multilingual() {
                 ui.add_space(6.0);
-                faint(ui, "Language");
+                heading(ui, t!("timeline-speech-language"));
                 ui::Field::new(&mut view.transcribe_search)
-                    .hint("Search languages")
-                    .name("Search languages")
+                    .hint(t!("timeline-speech-search"))
+                    .name(t!("timeline-speech-search"))
                     .icon("search")
                     .show(ui);
                 let query = view.transcribe_search.to_lowercase();
@@ -7410,8 +7997,11 @@ fn transcribe_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, enabled
                         if query.is_empty()
                             && ui
                                 .add(
-                                    ui::Choice::new(language.is_empty(), "Tell from the speech")
-                                        .wide(),
+                                    ui::Choice::new(
+                                        language.is_empty(),
+                                        t!("settings-speech-detect"),
+                                    )
+                                    .wide(),
                                 )
                                 .clicked()
                         {
@@ -7432,7 +8022,7 @@ fn transcribe_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, enabled
             }
             ui.add_space(8.0);
             if ui
-                .add(ui::Button::primary("Transcribe").full_width())
+                .add(ui::Button::primary(t!("timeline-transcribe")).full_width())
                 .clicked()
             {
                 go = Some((
@@ -7451,8 +8041,10 @@ fn transcribe_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, enabled
 
 fn linkage_menu(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(LINKAGE_CHEVRON, 28.0), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Linkage options"));
-    let response = response.on_hover_text("Linkage settings");
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, t!("timeline-linkage-options"))
+    });
+    let response = response.on_hover_text(t!("timeline-linkage-settings"));
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Id::unique("linkage-menu"));
     if response.hovered() || open {
         ui.painter()
@@ -7483,7 +8075,7 @@ fn linkage_menu(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
             let (row, row_response) =
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
             row_response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, true, "Linkage settings")
+                egui::WidgetInfo::labeled(egui::Role::Button, true, t!("timeline-linkage-settings"))
             });
             if row_response.hovered() {
                 ui.painter()
@@ -7492,7 +8084,7 @@ fn linkage_menu(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
             ui.painter().text(
                 row.left_center() + Vec2::new(10.0, 0.0),
                 Align2::LEFT_CENTER,
-                "Linkage settings",
+                t!("timeline-linkage-settings"),
                 FontId::proportional(tokens::TYPE_SIZE),
                 tokens::TEXT,
             );
@@ -7508,15 +8100,17 @@ type KindField = fn(&mut cutlass_model::KindSwitches) -> &mut bool;
 
 /// The kinds of clip that move or go with their main-track clip, as boxes
 /// to tick, in the order the timeline's lanes name them.
-const LINKAGE_KINDS: [(&str, KindField); 7] = [
-    ("Text", |kinds| &mut kinds.text),
-    ("Effects", |kinds| &mut kinds.effect),
-    ("Stickers", |kinds| &mut kinds.sticker),
-    ("Filters", |kinds| &mut kinds.filter),
-    ("Adjust", |kinds| &mut kinds.adjust),
-    ("Overlay", |kinds| &mut kinds.overlay),
-    ("Audio", |kinds| &mut kinds.audio),
-];
+fn linkage_kinds() -> [(&'static str, KindField); 7] {
+    [
+        (t!("library-text"), |kinds| &mut kinds.text),
+        (t!("library-effects"), |kinds| &mut kinds.effect),
+        (t!("library-stickers"), |kinds| &mut kinds.sticker),
+        (t!("library-filters"), |kinds| &mut kinds.filter),
+        (t!("timeline-kind-adjust"), |kinds| &mut kinds.adjust),
+        (t!("timeline-kind-overlay"), |kinds| &mut kinds.overlay),
+        (t!("library-audio"), |kinds| &mut kinds.audio),
+    ]
+}
 
 /// Choose which kinds follow their main-track clip. Done keeps the choice;
 /// Cancel, Escape and the close button leave it as it was.
@@ -7525,22 +8119,19 @@ fn linkage_dialog(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
         return;
     };
     let mut answer = None;
-    let ((), closed) = widgets::dialog(ui, "Linkage settings", |ui| {
+    let ((), closed) = widgets::dialog(ui, t!("timeline-linkage-settings"), |ui| {
         ui.horizontal(|ui| {
             ui.add_space(16.0);
             ui.vertical(|ui| {
                 ui.set_max_width(372.0);
-                ui.label(
-                    "With linkage on, the ticked kinds move, split and are deleted with \
-                     the main-track clip they sit on. Audio includes sound effects.",
-                );
+                ui.label(t!("timeline-linkage-note"));
                 ui.add_space(8.0);
                 egui::Grid::new("linkage-kinds")
                     .num_columns(2)
                     .spacing(Vec2::new(24.0, 10.0))
                     .show(ui, |ui| {
-                        for (index, (label, field)) in LINKAGE_KINDS.iter().enumerate() {
-                            ui.add(ui::Check::new(field(&mut kinds), *label));
+                        for (index, (label, field)) in linkage_kinds().into_iter().enumerate() {
+                            ui.add(ui::Check::new(field(&mut kinds), label));
                             if index % 2 == 1 {
                                 ui.end_row();
                             }
@@ -7549,16 +8140,19 @@ fn linkage_dialog(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     let mut all = kinds == cutlass_model::KindSwitches::ALL;
-                    if ui.add(ui::Check::new(&mut all, "Select all")).changed() {
-                        for (_, field) in &LINKAGE_KINDS {
+                    if ui
+                        .add(ui::Check::new(&mut all, t!("action-select-all")))
+                        .changed()
+                    {
+                        for (_, field) in linkage_kinds() {
                             *field(&mut kinds) = all;
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(ui::Button::primary("Done")).clicked() {
+                        if ui.add(ui::Button::primary(t!("common-done"))).clicked() {
                             answer = Some(true);
                         }
-                        if ui.add(ui::Button::new("Cancel")).clicked() {
+                        if ui.add(ui::Button::new(t!("common-cancel"))).clicked() {
                             answer = Some(false);
                         }
                     });
@@ -7581,131 +8175,78 @@ fn linkage_dialog(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
     }
 }
 
-/// What the toolbar says while a compound clip is open.
-const COMPOUND_TITLE: &str = "Compound clip";
+/// A tool's name in the code and its words, or None for a separator.
+type Tool = Option<(&'static str, &'static str)>;
 
-/// The tools at the toolbar's left, after the tool picker, whether or not
-/// a clip is picked.
-const TOOLS_LEFT: &[Option<(&str, &str)>] = &[
-    Some(("undo", "Undo")),
-    Some(("redo", "Redo")),
-    None,
-    Some(("splitAt", "Split at the playhead")),
-    Some(("trimLeft", "Delete left of the playhead")),
-    Some(("trimRight", "Delete right of the playhead")),
-    Some(("delete", "Delete")),
-    None,
-    Some(("marker", "Add marker at the playhead")),
-];
-
-/// The tools left of the pinned group: [`TOOLS_LEFT`], and when a clip is
-/// picked, a separator and the tools for its lane's kind: [`TOOLS_AUDIO`]
-/// for a sound clip, [`TOOLS_CLIP`] for the rest.
-fn left_tools(
-    picked: Option<&cutlass_model::TrackType>,
-) -> Vec<Option<(&'static str, &'static str)>> {
-    let mut tools = TOOLS_LEFT.to_vec();
+/// The tools left of the pinned group, after the tool picker: the ones that
+/// are always there, and when a clip is picked, a separator and the tools
+/// for its lane's kind: [`audio_tools`] for a sound clip, [`clip_tools`]
+/// for the rest.
+fn left_tools(picked: Option<&cutlass_model::TrackType>) -> Vec<Tool> {
+    let mut tools = vec![
+        Some(("undo", t!("action-undo"))),
+        Some(("redo", t!("action-redo"))),
+        None,
+        Some(("splitAt", t!("action-split"))),
+        Some(("trimLeft", t!("action-delete-left"))),
+        Some(("trimRight", t!("action-delete-right"))),
+        Some(("delete", t!("action-delete"))),
+        None,
+        Some(("marker", t!("timeline-marker-add"))),
+    ];
     if let Some(kind) = picked {
         tools.push(None);
-        tools.extend_from_slice(match kind {
+        match kind {
             cutlass_model::TrackType::Audio | cutlass_model::TrackType::TextToVideoTextAudio => {
-                TOOLS_AUDIO
+                tools.extend(audio_tools());
             }
-            _ => TOOLS_CLIP,
-        });
+            _ => tools.extend(clip_tools()),
+        }
     }
     tools
 }
 
 /// The tools a picked audio clip adds. The last three are drawn dimmed
 /// until they are built.
-const TOOLS_AUDIO: &[Option<(&str, &str)>] = &[
-    Some(("transcribe", "Transcribe")),
-    Some(("beat", "Beat")),
-    Some(("normalize", "Normalize loudness (later)")),
-    Some(("enhanceVoice", "Enhance voice (later)")),
-    Some(("reduceNoise", "Reduce noise (later)")),
-];
+fn audio_tools() -> [Tool; 5] {
+    [
+        Some(("transcribe", t!("timeline-transcribe"))),
+        Some(("beat", t!("menu-beat"))),
+        Some(("normalize", t!("timeline-normalize"))),
+        Some(("enhanceVoice", t!("timeline-enhance-voice"))),
+        Some(("reduceNoise", t!("timeline-reduce-noise"))),
+    ]
+}
 
 /// The tools a picked clip adds after them.
-const TOOLS_CLIP: &[Option<(&str, &str)>] = &[
-    Some(("freeze", "Freeze frame")),
-    Some(("reverse", "Reverse")),
-    Some(("mirror", "Mirror")),
-    Some(("rotate", "Rotate")),
-    Some(("crop", "Crop")),
-    Some(("transcribe", "Transcribe")),
-    Some(("splitScenes", "Split scenes")),
-];
+fn clip_tools() -> [Tool; 7] {
+    [
+        Some(("freeze", t!("timeline-freeze"))),
+        Some(("reverse", t!("menu-reverse"))),
+        Some(("mirror", t!("menu-mirror"))),
+        Some(("rotate", t!("menu-rotate"))),
+        Some(("crop", t!("menu-crop"))),
+        Some(("transcribe", t!("timeline-transcribe"))),
+        Some(("splitScenes", t!("menu-split-scenes"))),
+    ]
+}
+
+/// The ones of [`clip_tools`] a 3D model has nothing for: no edges, no
+/// sound, no scenes.
+const NOT_FOR_MODELS: [&str; 3] = ["crop", "transcribe", "splitScenes"];
 
 /// Snap through zoom, kept at the toolbar's right edge.
-const TOOLS_RIGHT: &[Option<(&str, &str)>] = &[
-    Some(("snap", "Snap")),
-    Some(("magnet", "Magnet")),
-    Some(("linkage", "Linkage")),
-    None,
-    Some(("zoomFit", "Zoom to fit")),
-    Some(("zoomOut", "Zoom out")),
-    Some(("zoomIn", "Zoom in")),
-];
-
-/// The notice as a toast that fades in, holds, then fades out and goes.
-fn paint_notice(shell: &mut Shell, ui: &Ui, center_x: f32, top: f32) {
-    shell.expire_notice();
-    if shell.notice().is_empty() {
-        return;
-    }
-    let age = shell.notice_age();
-    let alpha = notice_alpha(age);
-    let left = crate::shell::NOTICE_SHOWN.saturating_sub(age);
-    if alpha < 1.0 {
-        ui.ctx().request_repaint();
-    } else {
-        ui.ctx()
-            .request_repaint_after(left.saturating_sub(crate::shell::NOTICE_FADE));
-    }
-    let ink = Color32::from_rgb(0x14, 0x14, 0x14).gamma_multiply(alpha);
-    let galley = ui.ctx().fonts_mut(|fonts| {
-        fonts.layout_no_wrap(shell.notice().to_owned(), FontId::proportional(12.0), ink)
-    });
-    let size = galley.size() + Vec2::new(24.0, 12.0);
-    let rect = Rect::from_min_size(Pos2::new(center_x - size.x / 2.0, top), size);
-    let painter = notice_painter(ui.ctx());
-    painter.rect_filled(
-        rect,
-        CornerRadius::same(99),
-        Color32::WHITE.gamma_multiply(alpha),
-    );
-    painter.galley(
-        rect.left_center() + Vec2::new(12.0, -galley.size().y / 2.0),
-        galley,
-        ink,
-    );
-}
-
-/// The toast's own layer, above every panel, ruler, menu and drag: the
-/// tooltip order, moved to the top of it each frame, with the whole window as
-/// its clip so nothing painted later covers it.
-fn notice_painter(ctx: &egui::Context) -> egui::Painter {
-    let layer = notice_layer();
-    ctx.move_to_top(layer);
-    ctx.layer_painter(layer).with_clip_rect(ctx.content_rect())
-}
-
-fn notice_layer() -> egui::LayerId {
-    egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("notice-toast"))
-}
-
-/// How opaque a notice is `age` after it was set: a quick fade in, a hold,
-/// and [`crate::shell::NOTICE_FADE`] out at the end.
-fn notice_alpha(age: std::time::Duration) -> f32 {
-    const FADE_IN: f32 = 0.04;
-    let age = age.as_secs_f32();
-    let shown = crate::shell::NOTICE_SHOWN.as_secs_f32();
-    let fade = crate::shell::NOTICE_FADE.as_secs_f32();
-    let rising = if age < FADE_IN { age / FADE_IN } else { 1.0 };
-    let falling = ((shown - age) / fade).clamp(0.0, 1.0);
-    rising.min(falling)
+fn right_tools() -> [Tool; 7] {
+    [
+        // The three switches say whether they are on: see `paint_tools`.
+        Some(("snap", "")),
+        Some(("magnet", "")),
+        Some(("linkage", "")),
+        None,
+        Some(("zoomFit", t!("menu-zoom-fit"))),
+        Some(("zoomOut", t!("menu-zoom-out"))),
+        Some(("zoomIn", t!("menu-zoom-in"))),
+    ]
 }
 
 /// Where this frame's key diamonds keep their hit rects.
@@ -7792,7 +8333,7 @@ fn ruler_and_lanes(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: R
     let marquee = ui.interact(
         lane_area,
         ui.scope_id().with("marquee"),
-        Sense::click_and_drag(),
+        Sense::CLICK | Sense::DRAG,
     );
     if rows.is_empty() {
         paint_empty_main(ui, lane_area);
@@ -7800,6 +8341,11 @@ fn ruler_and_lanes(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: R
     // Lanes scrolled past the ruler or the panel's foot are cut there.
     let clip = ui.clip_rect();
     ui.set_clip_rect(clip.intersect(tracks));
+    let notes = ClipNotes::of(shell);
+    let lanes = LanesAt {
+        boxes: &boxes,
+        notes: &notes,
+    };
     for (index, lane) in rows.iter().enumerate() {
         let (Some(row), Some(band)) = (drawn.get(index).copied(), laid.bands.get(index)) else {
             continue;
@@ -7814,7 +8360,7 @@ fn ruler_and_lanes(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: R
             continue;
         }
         ui.set_clip_rect(cut);
-        paint_lane(shell, ui, lane, row, lanes_left, index, &boxes);
+        paint_lane(shell, ui, lane, row, lanes_left, index, lanes);
         lane_head(shell, ui, view, lane, row, index);
         resize_lane(
             ui,
@@ -7882,7 +8428,7 @@ fn ruler_and_lanes(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: R
     let ruler_hit = ui.interact(
         lane_ruler(ruler, lanes_left),
         ui.scope_id().with("ruler"),
-        Sense::click_and_drag(),
+        Sense::CLICK | Sense::DRAG,
     );
     let mut scrubbing = false;
     if (lanes_left..=tracks.right()).contains(&playhead_x) {
@@ -7890,7 +8436,7 @@ fn ruler_and_lanes(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: R
             Pos2::new(playhead_x - 5.5, ruler.top() + 2.0),
             Vec2::new(11.0, 14.0),
         );
-        let response = ui.interact(mark, ui.scope_id().with("playhead"), Sense::drag());
+        let response = ui.interact(mark, ui.scope_id().with("playhead"), Sense::DRAG);
         // The line drags too, over the lanes and the clips on them.
         let line = Rect::from_min_max(
             Pos2::new(playhead_x - PLAYHEAD_GRAB, mark.bottom()),
@@ -7908,7 +8454,7 @@ fn ruler_and_lanes(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: R
         let body = if on_key && !ui.ctx().is_being_dragged(body_id) {
             None
         } else {
-            Some(ui.interact(line, body_id, Sense::drag()))
+            Some(ui.interact(line, body_id, Sense::DRAG))
         };
         for grab in std::iter::once(&response).chain(body.as_ref()) {
             if grab.hovered() || grab.dragged() {
@@ -7931,7 +8477,7 @@ fn ruler_and_lanes(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: R
             mark.bottom()..=tracks.bottom(),
             egui::Stroke::new(1.0, tokens::PLAYHEAD),
         );
-        response.on_hover_text("Playhead");
+        response.on_hover_text(t!("timeline-playhead"));
     }
     shell.set_scrubbing(scrubbing || ruler_hit.dragged());
     if ruler_hit.dragged()
@@ -8329,16 +8875,30 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
         shell.close_clip_menu();
         return;
     };
+    let cameras = shell.multicam();
+    let angles = multicam::menu_rows(cameras.as_ref());
+    let angle_rows = multicam::menu_entries(&angles);
     // Two or more clips picked: the menu of rows that act on all of them.
     let entries = if shell.selection().len() > 1 {
         let mix = shell.selection_mix();
         crate::menu::multi_entries(mix.sound, mix.compound)
+    } else if shell.model_look().is_some() {
+        crate::menu::MODEL
+    } else if cameras.is_some() {
+        crate::menu::multicam_entries(shell.recover_audio_enabled())
     } else {
         crate::menu::clip_entries_for(
             &kind,
             shell.recover_audio_enabled(),
             shell.compound_selected(),
         )
+    };
+    let with_transcript;
+    let entries = if shell.picked_cuts().len() > 1 {
+        with_transcript = crate::menu::with_transcript(entries);
+        &with_transcript
+    } else {
+        entries
     };
     // Edit effects picks the clip's one effect, or opens a row for each
     // when it has several. The rows are made for this frame.
@@ -8358,9 +8918,19 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
     } else {
         entries
     };
+    let with_angles = crate::menu::with_children(entries, "angle", &angle_rows);
+    let entries: &[crate::menu::Entry<'_>] = &with_angles;
     let enabled = |id: &str| match id {
+        // These two always answer: what is picked may not do, and only a
+        // press can say why.
+        "multicam" | "sync" => true,
+        "angle" => !angle_rows.is_empty(),
+        id if id.starts_with(multicam::ANGLE_ROW) => {
+            let shown = cameras.as_ref().map(|view| view.shown.as_str());
+            multicam::row_angle(cameras.as_ref(), id)
+                .is_some_and(|angle| Some(angle.id.as_str()) != shown)
+        }
         "edit-effects" => !effects.is_empty(),
-        "sync" => shell.sync_enabled(),
         "auto-beats" => shell.auto_beats_enabled(),
         "edit-freeze" => shell.freeze_enabled(),
         "edit-reverse" => shell.reverse_enabled(),
@@ -8395,7 +8965,7 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
         shell.close_clip_menu();
         let result = match item.id {
             _ if !item.built => {
-                shell.set_notice(format!("{} is not built yet", item.label));
+                shell.set_notice(t!("menu-not-built", name = item.label.text()));
                 Ok(())
             }
             "copy" => shell.copy_selected(),
@@ -8413,10 +8983,9 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
             "flip" => shell.toggle_mirror(),
             "deactivate" => shell.toggle_active(),
             "open-file" => shell.reveal_selected_file(),
-            "replace" => {
+            "replace" => shell.ensure_replaceable().map(|()| {
                 view.wants_replace = true;
-                Ok(())
-            }
+            }),
             "compound" => shell.create_compound(),
             "render-preview" => shell.render_selected(false),
             "render-full" => shell.render_selected(true),
@@ -8430,7 +8999,18 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
             }
             "open-compound" => shell.open_compound(),
             "preprocess-compound" => shell.precompile_selected(),
-            "sync" => shell.start_sync(),
+            "sync" => sync::begin(shell, view),
+            "multicam" => shell.start_multicam(),
+            "flatten-multicam" => shell.flatten_multicam(),
+            "join-cut" => shell.remove_cut(),
+            "join-cuts" => shell.remove_cuts(),
+            "angle-viewer" => shell.toggle_angle_viewer(),
+            id if id.starts_with(multicam::ANGLE_ROW) => {
+                match multicam::row_angle(cameras.as_ref(), id) {
+                    Some(angle) => shell.set_angle(&angle.id),
+                    None => Ok(()),
+                }
+            }
             "auto-beats" => shell.auto_beats(),
             "edit-effects" => match effects.first() {
                 Some(effect) => shell.edit_clip_effect(&effect.segment_id),
@@ -8557,7 +9137,7 @@ fn paint_meter(ui: &Ui, rect: Rect, channels: [cutlass_playback::ChannelReading;
             Align2::RIGHT_CENTER,
             format!("{}", -db as i32),
             FontId::proportional(8.0),
-            tokens::FAINT,
+            tokens::MUTED,
         );
     }
     let bar_width = (span.width() - 2.0) / 2.0;
@@ -8690,6 +9270,7 @@ fn lane_head(
         && track_id == &lane.track_id
     {
         let field = ui::Field::new(&mut *typed)
+            .name(t!("timeline-track-name"))
             .text_size(12.0)
             .focus()
             .show_in(ui, label);
@@ -8714,7 +9295,8 @@ fn lane_head(
             ui.scope_id().with(("head", index)),
             Sense::click(),
         )
-        .on_hover_text(format!("{name} · double-click to rename"));
+        .on_hover_text(t!("timeline-track-rename", name = name.as_str()));
+    widgets::named(&response, &name);
     if response.double_clicked() {
         track_action(shell, view, &lane.track_id, "rename-track");
     }
@@ -8775,7 +9357,7 @@ fn resize_lane(
         .interact(
             edge,
             ui.scope_id().with(("lane-edge", index)),
-            Sense::click_and_drag(),
+            Sense::CLICK | Sense::DRAG,
         )
         .on_hover_cursor(egui::CursorIcon::ResizeVertical);
     if response.double_clicked() {
@@ -8905,13 +9487,9 @@ fn release_library_drop(
     ui.data_mut(|data| data.insert_temp(library_bar_id(), bar.is_some()));
     if let Some((rect, kind, name)) = bar {
         let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("library-bar"));
-        let painter = ui
-            .ctx()
-            .layer_painter(layer)
-            .with_clip_rect(Rect::from_x_y_ranges(
-                lanes_left..=tracks.right(),
-                tracks.y_range(),
-            ));
+        let painter = crate::direction::painter_over(ui.ctx(), layer).with_clip_rect(
+            Rect::from_x_y_ranges(lanes_left..=tracks.right(), tracks.y_range()),
+        );
         paint_drop_bar(&painter, rect, &kind, &name);
     }
     if !ui.input(|input| input.pointer.any_released()) {
@@ -8919,7 +9497,7 @@ fn release_library_drop(
     }
     let _ = egui::DragAndDrop::take_payload::<LibraryDrop>(ui.ctx());
     let Some(y) = y else {
-        shell.notice_error(&"the drag missed the lanes");
+        shell.notice_error(&t!("refusal-drag-missed"));
         return;
     };
     let landed = shell.drop_media(&carried, x, y, gap);
@@ -9045,7 +9623,8 @@ fn paint_library_ghost(shell: &mut Shell, ui: &Ui) {
     });
     let rect = Rect::from_center_size(pos, card_face(file));
     let layer = egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("library-ghost"));
-    paint_card_face(&ui.ctx().layer_painter(layer), rect, &card);
+    let painter = crate::direction::painter_at_pointer(ui.ctx(), layer);
+    paint_card_face(&painter, rect, &card);
 }
 
 /// Whether this frame carries a library drag over the lanes as a clip bar.
@@ -9304,7 +9883,7 @@ fn paint_empty_main(ui: &Ui, area: Rect) {
     ui.painter().text(
         lane.left_center() + Vec2::new(14.0, 0.0),
         Align2::LEFT_CENTER,
-        "No clips",
+        t!("timeline-no-clips"),
         FontId::proportional(12.0),
         tokens::MUTED,
     );
@@ -9318,7 +9897,7 @@ fn paint_lane(
     row: Rect,
     lanes_left: f32,
     index: usize,
-    boxes: &[Rect],
+    lanes: LanesAt<'_>,
 ) {
     // The head and the row take the lane fill; the cover column between
     // them is left bare, so the panel shows there, and the hairline between
@@ -9340,7 +9919,7 @@ fn paint_lane(
         ui.painter().text(
             row.left_center() + Vec2::new(14.0, 0.0),
             Align2::LEFT_CENTER,
-            "No clips",
+            t!("timeline-no-clips"),
             FontId::proportional(12.0),
             tokens::MUTED,
         );
@@ -9351,7 +9930,7 @@ fn paint_lane(
         .filter(|preview| preview.track_id == lane.track_id)
         .collect();
     for clip in &lane.clips {
-        let at = RowAt { index, row, boxes };
+        let at = RowAt { index, row, lanes };
         paint_clip(shell, ui, lane, clip, lanes_left, at);
     }
     // A right-click on the row but off its clips may be over a gap.
@@ -9452,14 +10031,14 @@ fn lane_switches(
         let rect = Rect::from_center_size(center, Vec2::splat(22.0));
         let response = ui.interact(rect, ui.scope_id().with((button, index)), Sense::click());
         let (icon, color, tip) = match button {
-            "lock" if lane.lock => ("lock", tokens::TEXT, "Unlock"),
-            "lock" => ("unlock", tokens::TEXT, "Lock"),
-            "hide" if lane.hide => ("viewOff", tokens::MUTED, "Show"),
-            "hide" => ("view", tokens::TEXT, "Hide"),
-            "mute" if lane.mute => ("volumeOff", tokens::MUTED, "Unmute"),
-            "mute" if lane.mute_by_solo => ("volumeOff", tokens::FAINT, "Muted by solo"),
-            "mute" => ("volume", tokens::TEXT, "Mute"),
-            _ => ("more", tokens::TEXT, "More"),
+            "lock" if lane.lock => ("lock", tokens::TEXT, t!("timeline-unlock")),
+            "lock" => ("unlock", tokens::TEXT, t!("common-lock")),
+            "hide" if lane.hide => ("viewOff", tokens::MUTED, t!("timeline-show")),
+            "hide" => ("view", tokens::TEXT, t!("common-hide")),
+            "mute" if lane.mute => ("volumeOff", tokens::MUTED, t!("timeline-unmute")),
+            "mute" if lane.mute_by_solo => ("volumeOff", tokens::FAINT, t!("timeline-solo-muted")),
+            "mute" => ("volume", tokens::TEXT, t!("common-mute")),
+            _ => ("more", tokens::TEXT, t!("timeline-more")),
         };
         let color = if response.hovered() {
             tokens::TEXT
@@ -9496,6 +10075,7 @@ fn lane_switches(
                 }
             }
         }
+        widgets::named(&response, tip);
         response.on_hover_text(tip);
     }
 }
@@ -9796,6 +10376,7 @@ fn paint_transitions(
                     bar.name,
                     bar.duration.0 as f64 / 1_000_000.0
                 ));
+            widgets::named(&response, &bar.name);
             if response.clicked() || response.drag_started() {
                 shell.select_transition(Some(id.clone()));
             }
@@ -9816,7 +10397,7 @@ fn paint_transitions(
                 strip,
                 ui.scope_id()
                     .with((&salt, edge == cutlass_editor::BarEdge::Start)),
-                Sense::drag(),
+                Sense::DRAG,
             );
             if response.hovered() || response.dragged() {
                 ui.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
@@ -10282,14 +10863,46 @@ fn paint_speed_curve(ui: &Ui, area: Rect, visible: Rect, curve: &[(f64, f64)]) {
     ));
 }
 
-/// A clip's lane: its index, its whole row (part of it may be scrolled out
-/// of its band), and the part of every row that shows, which a body drag
-/// reads for the row under the pointer.
+/// The markers and beats on each clip, read once for a repaint: reading
+/// them goes through the whole project.
+#[derive(Default)]
+struct ClipNotes {
+    markers: std::collections::HashMap<SegmentId, Vec<crate::shell::MarkerView>>,
+    beats: std::collections::HashMap<SegmentId, Vec<crate::shell::BeatView>>,
+}
+
+impl ClipNotes {
+    fn of(shell: &Shell) -> Self {
+        let mut notes = Self::default();
+        for mark in shell.markers() {
+            if let Some(id) = mark.segment_id.clone() {
+                notes.markers.entry(id).or_default().push(mark);
+            }
+        }
+        for beat in shell.beats() {
+            let id = beat.segment_id.clone();
+            notes.beats.entry(id).or_default().push(beat);
+        }
+        notes
+    }
+}
+
+/// What every lane is drawn with: the part of every row that shows, which a
+/// body drag reads for the row under the pointer, and the clips' markers
+/// and beats.
+#[derive(Clone, Copy)]
+struct LanesAt<'a> {
+    boxes: &'a [Rect],
+    notes: &'a ClipNotes,
+}
+
+/// A clip's lane: its index and its whole row (part of it may be scrolled
+/// out of its band).
 #[derive(Clone, Copy)]
 struct RowAt<'a> {
     index: usize,
     row: Rect,
-    boxes: &'a [Rect],
+    lanes: LanesAt<'a>,
 }
 
 fn paint_clip(
@@ -10301,7 +10914,8 @@ fn paint_clip(
     at: RowAt<'_>,
 ) {
     // The whole row, so a clip keeps its height while its row is part hidden.
-    let RowAt { index, row, boxes } = at;
+    let RowAt { index, row, lanes } = at;
+    let LanesAt { boxes, notes } = lanes;
     let (start, duration) = preview_bounds(shell, clip);
     let clip_rect = clip_bounds(shell, lane_size(lane), start, duration, row, lanes_left);
     let visible = clip_rect.intersect(row);
@@ -10399,7 +11013,11 @@ fn paint_clip(
     }
     let span = format!(
         "{} · {}–{}",
-        clip.name,
+        if clip.multicam {
+            t!("timeline-multicam", name = clip.name.as_str())
+        } else {
+            clip.name.clone()
+        },
         shell.timecode_at(start),
         shell.timecode_at(Micros(start.0.saturating_add(duration.0)))
     );
@@ -10412,7 +11030,7 @@ fn paint_clip(
         let response = ui.interact(
             body,
             ui.scope_id().with(("clip", index, clip.id.as_str())),
-            Sense::click(),
+            Sense::CLICK,
         );
         response.clone().on_hover_text(span.clone());
         if response.hovered() {
@@ -10430,7 +11048,7 @@ fn paint_clip(
         let response = ui.interact(
             body,
             ui.scope_id().with(("clip", index, clip.id.as_str())),
-            Sense::click(),
+            Sense::CLICK,
         );
         response.clone().on_hover_text(span.clone());
         if response.hovered() {
@@ -10448,7 +11066,7 @@ fn paint_clip(
         let response = ui.interact(
             body,
             ui.scope_id().with(("clip", index, clip.id.as_str())),
-            Sense::drag(),
+            Sense::DRAG,
         );
         response.clone().on_hover_text(span.clone());
         // A double-click on a compound clip opens it.
@@ -10563,8 +11181,8 @@ fn paint_clip(
         index,
     );
     if !ghost {
-        paint_clip_markers(shell, ui, clip, lanes_left, row);
-        paint_clip_beats(shell, ui, clip, lanes_left, row);
+        paint_clip_markers(shell, ui, clip, notes, lanes_left, row);
+        paint_clip_beats(shell, ui, clip, notes, lanes_left, row);
         if shell.is_selected(&clip.id) {
             paint_clip_keys(shell, ui, clip, clip_rect, row);
         }
@@ -10633,7 +11251,7 @@ fn paint_clip_effects(
         );
         let _ = icons::paint(&painter, icon, "effects", tokens::CLIP_TEXT);
         let label = if clip.effects.len() == 1 {
-            format!("Effect: {}", effect.name)
+            t!("timeline-effect", name = effect.name.as_str())
         } else {
             effect.name.clone()
         };
@@ -10657,6 +11275,7 @@ fn paint_clip_effects(
         if response.hovered() {
             ui.set_cursor_icon(egui::CursorIcon::PointingHand);
         }
+        widgets::named(&response, &effect.name);
         if response.clicked() {
             shell.select(Some(effect.segment_id.clone()));
         }
@@ -10698,6 +11317,10 @@ fn paint_clip_keys(
             ui.scope_id().with(("key", clip.id.as_str(), time.0)),
             Sense::click_and_drag(),
         );
+        response.widget_info(|| {
+            let name = t!("timeline-key", time = shell.timecode_at(time));
+            egui::WidgetInfo::labeled(egui::Role::Button, true, name)
+        });
         ui.data_mut(|data| {
             data.get_temp_mut_or_default::<Vec<Rect>>(key_hits_id())
                 .push(hit);
@@ -10757,9 +11380,7 @@ fn paint_clip_keys(
                 shell.select_clip_key(&clip.id, time);
             }
         }
-        response.on_hover_text(
-            "Keyframe: click to pick it and go to it, Shift-click to pick more, drag to move, Delete to remove",
-        );
+        response.on_hover_text(t!("timeline-key-tip"));
     }
 }
 
@@ -10779,11 +11400,21 @@ fn drag_clip_edge(
         rect,
         ui.scope_id()
             .with(("clip-edge", index, clip.id.as_str(), edge_name(edge))),
-        Sense::drag(),
+        Sense::DRAG,
     );
-    response.clone().on_hover_text(&clip.name);
-    if response.hovered() || response.dragged_by(egui::PointerButton::Primary) {
-        ui.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    let dragged = response.dragged_by(egui::PointerButton::Primary);
+    if response.hovered() || dragged {
+        // The hint and the pointer say what a press would do now.
+        ui.set_cursor_icon(if shell.edge_rolls(&clip.id, edge) {
+            egui::CursorIcon::ResizeColumn
+        } else {
+            egui::CursorIcon::ResizeHorizontal
+        });
+        let hint = shell.shared_edge(&clip.id, edge).map_or_else(
+            || clip.name.clone(),
+            |cameras| format!("{}\n{}", clip.name, multicam::edge_hint(cameras)),
+        );
+        response.clone().on_hover_text(hint);
     }
     if response.drag_started_by(egui::PointerButton::Primary)
         && let Some(pos) = pointer_pos(ui, &response)
@@ -10875,15 +11506,11 @@ fn paint_clip_markers(
     shell: &mut Shell,
     ui: &mut Ui,
     clip: &crate::shell::ClipSpan,
+    notes: &ClipNotes,
     lanes_left: f32,
     row: Rect,
 ) {
-    let marks: Vec<_> = shell
-        .markers()
-        .into_iter()
-        .filter(|mark| mark.segment_id.as_ref() == Some(&clip.id))
-        .collect();
-    for mark in marks {
+    for mark in notes.markers.get(&clip.id).into_iter().flatten() {
         let x = lane_x(
             lanes_left,
             shell.pixel_size(),
@@ -10894,7 +11521,7 @@ fn paint_clip_markers(
         if !row.intersects(flag) {
             continue;
         }
-        let _ = paint_marker_flag(shell, ui, &mark, flag, clip.id.as_str());
+        let _ = paint_marker_flag(shell, ui, mark, flag, clip.id.as_str());
     }
 }
 
@@ -10925,6 +11552,7 @@ fn paint_marker_flag(
             egui::StrokeKind::Inside,
         );
     }
+    widgets::named(&response, marker_tip(&mark.title));
     response.clone().on_hover_text(marker_tip(&mark.title));
     if response.clicked() {
         shell.select_marker(mark.segment_id.clone(), mark.stored_start);
@@ -10937,15 +11565,11 @@ fn paint_clip_beats(
     shell: &mut Shell,
     ui: &mut Ui,
     clip: &crate::shell::ClipSpan,
+    notes: &ClipNotes,
     lanes_left: f32,
     row: Rect,
 ) {
-    let beats: Vec<_> = shell
-        .beats()
-        .into_iter()
-        .filter(|beat| beat.segment_id == clip.id)
-        .collect();
-    for beat in beats {
+    for beat in notes.beats.get(&clip.id).into_iter().flatten() {
         let x = lane_x(
             lanes_left,
             shell.pixel_size(),
@@ -10969,7 +11593,8 @@ fn paint_clip_beats(
             ui.painter()
                 .circle_stroke(center, 6.0, egui::Stroke::new(1.5, tokens::SELECTED));
         }
-        response.clone().on_hover_text("Beat");
+        widgets::named(&response, t!("menu-beat"));
+        response.clone().on_hover_text(t!("menu-beat"));
         if response.clicked() {
             shell.select_beat(clip.id.clone(), beat.source);
         }
@@ -10977,7 +11602,11 @@ fn paint_clip_beats(
 }
 
 fn marker_tip(title: &str) -> &str {
-    if title.is_empty() { "Marker" } else { title }
+    if title.is_empty() {
+        t!("timeline-marker")
+    } else {
+        title
+    }
 }
 
 fn marker_color(hex: &str) -> Color32 {
@@ -11063,17 +11692,22 @@ fn slip_clip(
 /// How far a slip has moved the media, as the label over the clip reads:
 /// "Slip +1.20 s" plays later footage, "Slip -0.40 s" earlier.
 fn slip_label(shift: i64) -> String {
-    let seconds = shift as f64 / 1_000_000.0;
-    format!("Slip {seconds:+.2} s")
+    // The sign goes in with the number, or the two would change places in a
+    // sentence read from the right.
+    let seconds =
+        format!("{:+.2}", shift as f64 / 1_000_000.0).replace('.', t!("language-decimal"));
+    t!("timeline-slip", seconds = seconds)
 }
 
 /// The keys held now, for the drag under way: Shift keeps it on one axis,
 /// and the primary key (Command on a Mac, Control elsewhere) lets go of
-/// snapping.
+/// snapping. Option (Alt elsewhere) rolls an edge that would trim, and
+/// trims one that would roll.
 fn drag_keys(ui: &Ui) -> cutlass_editor::DragKeys {
     ui.input(|input| cutlass_editor::DragKeys {
         lock_axis: input.modifiers.shift,
         no_snap: input.modifiers.command,
+        other_edge: input.modifiers.alt,
     })
 }
 
@@ -11178,10 +11812,8 @@ fn paint_floating_clip(
     rect: Rect,
     lanes_left: f32,
 ) {
-    let painter = ui.ctx().layer_painter(egui::LayerId::new(
-        egui::Order::Foreground,
-        egui::Id::unique("floating-clip"),
-    ));
+    let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("floating-clip"));
+    let painter = crate::direction::painter_over(ui.ctx(), layer);
     // The whole track sheet, not this lane's band: the clip can be carried
     // into the band above main, onto main, or under it.
     let sheet = ui
@@ -11341,19 +11973,21 @@ fn lane_rects(kinds: Vec<(bool, f32)>, area: Rect) -> Vec<Rect> {
 
 fn lane_name(kind: &cutlass_model::TrackType, main: bool) -> String {
     if main {
-        return "Main".to_owned();
+        return t!("timeline-main").to_owned();
     }
     match kind {
-        cutlass_model::TrackType::Audio => "Audio",
+        cutlass_model::TrackType::Audio => t!("timeline-lane-audio"),
         cutlass_model::TrackType::Text
         | cutlass_model::TrackType::TextToVideoText
-        | cutlass_model::TrackType::TextToVideoTextAudio => "Text",
-        cutlass_model::TrackType::Sticker => "Sticker",
-        cutlass_model::TrackType::Effect | cutlass_model::TrackType::PluginEffect => "Effect",
-        cutlass_model::TrackType::Filter => "Filter",
-        cutlass_model::TrackType::Adjust => "Adjust",
+        | cutlass_model::TrackType::TextToVideoTextAudio => t!("timeline-lane-text"),
+        cutlass_model::TrackType::Sticker => t!("timeline-lane-sticker"),
+        cutlass_model::TrackType::Effect | cutlass_model::TrackType::PluginEffect => {
+            t!("timeline-lane-effect")
+        }
+        cutlass_model::TrackType::Filter => t!("timeline-lane-filter"),
+        cutlass_model::TrackType::Adjust => t!("timeline-lane-adjust"),
         cutlass_model::TrackType::Other(name) => return name.clone(),
-        _ => "Video",
+        _ => t!("timeline-lane-video"),
     }
     .to_owned()
 }
@@ -11388,6 +12022,9 @@ fn lane_color(kind: &cutlass_model::TrackType) -> Color32 {
     }
 }
 
+/// How wide the Export sheet is.
+const EXPORT_WIDTH: f32 = 520.0;
+
 fn export_dialog(
     shell: &mut Shell,
     ui: &mut Ui,
@@ -11400,44 +12037,134 @@ fn export_dialog(
         view.export.audio.ceiling = draft.mastering.ceiling;
         view.export.audio.loudness = draft.mastering.loudness;
     }
-    let ((), closed) = widgets::dialog(ui, "Export", |ui| {
-        ui.horizontal(|ui| {
-            ui.add_space(16.0);
-            ui.vertical(|ui| {
-                export_choices(shell, ui, view);
-                let audio = view.export.audio;
-                if let Err(error) = shell.set_mastering(audio.ceiling, audio.loudness) {
-                    shell.notice_error(&error);
-                }
-                ui.add_space(8.0);
-                if view.replace_prompt {
-                    ui.label("Replace the existing file?");
-                }
-                let busy = shell.job().is_some();
-                if ui
-                    .add_enabled(!busy, ui::Button::primary("Export"))
-                    .clicked()
-                {
-                    if view.export_path.is_empty() {
-                        let name = shell
-                            .draft()
-                            .map_or_else(String::new, |draft| draft.name.clone());
-                        view.dialogs
-                            .save_export(parent, &name, export_extension(view));
-                    } else {
-                        match write_export(shell, view) {
-                            Ok(()) => view.export_open = false,
-                            Err(ShellError::Overwrite(_)) => view.replace_prompt = true,
-                            Err(error) => shell.notice_error(&error),
-                        }
-                    }
-                }
-            });
-        });
+    keep_export_place_of(shell, view);
+    let question = replace_asked(view).map(replace_question);
+    let foot = widgets::SheetFoot {
+        confirm: t!("common-export"),
+        ready: shell.job().is_none(),
+        question: question.as_deref(),
+    };
+    let ((), end) = widgets::sheet_with_foot(ui, t!("common-export"), EXPORT_WIDTH, foot, |ui| {
+        export_choices(shell, ui, view);
+        let audio = view.export.audio;
+        if let Err(error) = shell.set_mastering(audio.ceiling, audio.loudness) {
+            shell.notice_error(&error);
+        }
     });
-    if closed {
-        view.export_open = false;
-        view.replace_prompt = false;
+    match end {
+        widgets::SheetEnd::Open => {}
+        widgets::SheetEnd::Cancel => {
+            view.export_open = false;
+            forget_export_place(view);
+        }
+        widgets::SheetEnd::Confirm if view.export_path.is_empty() => {
+            let name = shell
+                .draft()
+                .map_or_else(String::new, |draft| draft.name.clone());
+            view.dialogs
+                .save_export(parent, &name, export_extension(view));
+        }
+        widgets::SheetEnd::Confirm => start_export(shell, view),
+    }
+}
+
+/// The files in the way of an export, as the dialog asks about them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ReplaceAsk {
+    /// Where the export was headed when the files were found.
+    target: std::path::PathBuf,
+    /// Every file that would be written over: the main file, and the GIF
+    /// and the caption file beside it when they are asked for and there.
+    taken: Vec<std::path::PathBuf>,
+}
+
+/// Where the dialog's choices send the export.
+fn export_target(view: &ViewState) -> std::path::PathBuf {
+    std::path::PathBuf::from(&view.export_path).with_extension(export_extension(view))
+}
+
+/// The files the dialog asks to replace, while the export still heads
+/// where it did when they were found. A change of format or place drops
+/// the question, so a yes never covers a file that was not named.
+fn replace_asked(view: &ViewState) -> Option<&[std::path::PathBuf]> {
+    view.replace_prompt
+        .as_ref()
+        .filter(|ask| ask.target == export_target(view))
+        .map(|ask| ask.taken.as_slice())
+}
+
+/// The question that names every file in `taken`: the first by its whole
+/// path, the ones beside it by name.
+fn replace_question(taken: &[std::path::PathBuf]) -> String {
+    let mut names: Vec<String> = Vec::with_capacity(taken.len());
+    for (place, path) in taken.iter().enumerate() {
+        let beside = place > 0 && path.parent() == taken[0].parent();
+        names.push(match path.file_name() {
+            Some(name) if beside => name.to_string_lossy().into_owned(),
+            _ => path.display().to_string(),
+        });
+    }
+    let last = names.pop().unwrap_or_default();
+    if names.is_empty() {
+        t!("export-replace", file = last)
+    } else {
+        t!("export-replace-many", files = names.join(", "), last = last)
+    }
+}
+
+/// Forget where the last export went and any yes to replacing a file, so
+/// the next export, of this project or another, asks for its own place.
+fn forget_export_place(view: &mut ViewState) {
+    view.export_path.clear();
+    view.export_project = None;
+    view.replace_prompt = None;
+}
+
+/// Send the export in the making to `path`, for the project now open.
+fn set_export_place(shell: &Shell, view: &mut ViewState, path: &std::path::Path) {
+    view.export_path = path.display().to_string();
+    view.export_project = shell.project_folder().map(std::path::Path::to_path_buf);
+}
+
+/// Forget the place and the yes when they were given for another project
+/// than the one now open: one opened from the Finder or dropped on the
+/// window takes the place of the last without going by the projects.
+fn keep_export_place_of(shell: &Shell, view: &mut ViewState) {
+    if (!view.export_path.is_empty() || view.replace_prompt.is_some())
+        && view.export_project.as_deref() != shell.project_folder()
+    {
+        forget_export_place(view);
+    }
+}
+
+/// Start the export to the chosen place. Once it runs the place is
+/// forgotten. Files in the way are asked about by name first, every one
+/// of them, and Export pressed again is a yes to those files only: if the
+/// files in the way are no longer the ones named, it asks again.
+fn start_export(shell: &mut Shell, view: &mut ViewState) {
+    keep_export_place_of(shell, view);
+    if view.export_path.is_empty() {
+        return;
+    }
+    // Without leave to replace first: this finds what is in the way now.
+    let mut started = write_export(shell, view, false);
+    if let Err(ShellError::Overwrite(taken)) = &started
+        && replace_asked(view) == Some(taken.as_slice())
+    {
+        started = write_export(shell, view, true);
+    }
+    match started {
+        Ok(()) => {
+            view.export_open = false;
+            forget_export_place(view);
+        }
+        Err(ShellError::Overwrite(taken)) => {
+            view.replace_prompt = Some(ReplaceAsk {
+                target: export_target(view),
+                taken,
+            });
+        }
+        Err(error) => shell.notice_error(&error),
     }
 }
 
@@ -11447,7 +12174,7 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
     use cutlass_decode::CodecId;
     use cutlass_export::{GIF_SHORT_SIDES, ProresProfile, SidecarKind};
     let export = &mut view.export;
-    choices_row(ui, "Range", |ui| {
+    choices_row(ui, t!("export-range"), |ui| {
         let picked = !shell.selection().is_empty();
         let marked = shell.marked_span().is_some();
         let files = shell.library_export().len();
@@ -11463,13 +12190,13 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
         // The library's own row is there only when its menu asked.
         let library = match files {
             0 => None,
-            1 => Some((ExportSpan::Library, "Library file")),
-            _ => Some((ExportSpan::Library, "Library files")),
+            1 => Some((ExportSpan::Library, t!("export-range-file"))),
+            _ => Some((ExportSpan::Library, t!("export-range-files"))),
         };
         for (span, name) in [
-            (ExportSpan::Whole, "Whole timeline"),
-            (ExportSpan::Marked, "In to out"),
-            (ExportSpan::Selected, "Selected clips"),
+            (ExportSpan::Whole, t!("export-range-all")),
+            (ExportSpan::Marked, t!("export-range-marked")),
+            (ExportSpan::Selected, t!("export-range-picked")),
         ]
         .into_iter()
         .chain(library)
@@ -11480,9 +12207,9 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
             }
         }
     });
-    ui.add(ui::Check::new(&mut export.picture, "Video"));
+    ui.add(ui::Check::new(&mut export.picture, t!("export-video")));
     if export.picture {
-        choices_row(ui, "Format", |ui| {
+        choices_row(ui, t!("export-format"), |ui| {
             for format in cutlass_export::MovieFormat::ALL {
                 let on = view.export_format == format;
                 if ui.add(ui::Choice::new(on, format.label())).clicked() {
@@ -11496,21 +12223,22 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
         if !fits(export.codec) {
             export.codec = format.first_picture();
         }
-        choices_row(ui, "Codec", |ui| {
-            for (codec, name) in [
-                (CodecId::H264, "H.264"),
-                (CodecId::Hevc, "HEVC"),
-                (CodecId::Av1, "AV1"),
-                (CodecId::Mpeg4, "MPEG-4"),
-                (CodecId::Vp8, "VP8"),
-                (CodecId::Vp9, "VP9"),
-                (CodecId::Mpeg2, "MPEG-2"),
-                (CodecId::Prores, "ProRes"),
-                (CodecId::Mjpeg, "Motion JPEG"),
+        choices_row(ui, t!("export-codec"), |ui| {
+            for codec in [
+                CodecId::H264,
+                CodecId::Hevc,
+                CodecId::Av1,
+                CodecId::Mpeg4,
+                CodecId::Vp8,
+                CodecId::Vp9,
+                CodecId::Mpeg2,
+                CodecId::Prores,
+                CodecId::Mjpeg,
             ] {
                 if !fits(codec) {
                     continue;
                 }
+                let name = cutlass_export::codec_name(codec);
                 let label = ui::Choice::new(export.codec == codec, name);
                 if ui.add_enabled(shell.encodes(codec), label).clicked() {
                     export.codec = codec;
@@ -11518,7 +12246,7 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
             }
         });
         if export.codec == CodecId::Prores {
-            choices_row(ui, "Profile", |ui| {
+            choices_row(ui, t!("export-profile"), |ui| {
                 for profile in ProresProfile::ALL {
                     if ui
                         .add(ui::Choice::new(export.prores == profile, profile.label()))
@@ -11529,12 +12257,12 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
                 }
             });
         } else {
-            choice_row(ui, "Quality", |ui| {
+            choice_row(ui, t!("export-quality"), |ui| {
                 ui::Segmented::show(ui, |ui| {
                     for (quality, name) in [
-                        (ExportQuality::Lower, "Lower"),
-                        (ExportQuality::Recommended, "Recommended"),
-                        (ExportQuality::Higher, "Higher"),
+                        (ExportQuality::Lower, t!("export-quality-lower")),
+                        (ExportQuality::Recommended, t!("export-quality-recommended")),
+                        (ExportQuality::Higher, t!("export-quality-higher")),
                     ] {
                         let on = view.export_mbps.is_none() && export.quality == quality;
                         if ui.add(ui::Choice::new(on, name)).clicked() {
@@ -11543,7 +12271,10 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
                         }
                     }
                     if ui
-                        .add(ui::Choice::new(view.export_mbps.is_some(), "Custom"))
+                        .add(ui::Choice::new(
+                            view.export_mbps.is_some(),
+                            t!("export-quality-custom"),
+                        ))
                         .clicked()
                         && view.export_mbps.is_none()
                     {
@@ -11553,18 +12284,23 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
                     }
                 });
                 if let Some(text) = &mut view.export_mbps {
-                    ui::Field::new(text).width(48.0).show(ui);
-                    ui.label("Mbps");
+                    ui::Field::new(text)
+                        .name(t!("export-mbps"))
+                        .width(48.0)
+                        .show(ui);
+                    ui.label(t!("export-mbps"));
                 }
             });
-            choices_row(ui, "Rate", |ui| {
+            choices_row(ui, t!("export-rate"), |ui| {
                 if ui
+                    // i18n: not shown: the sign of the technique, the same in every language.
                     .add(ui::Choice::new(!export.constant_rate, "VBR"))
                     .clicked()
                 {
                     export.constant_rate = false;
                 }
                 if ui
+                    // i18n: not shown: the sign of the technique, the same in every language.
                     .add(ui::Choice::new(export.constant_rate, "CBR"))
                     .clicked()
                 {
@@ -11578,9 +12314,9 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
         let holds = |side: i32, rate: Option<FrameRate>| {
             !mpeg2 || shell.mpeg2_refusal(side, rate, 0).is_none()
         };
-        choices_row(ui, "Frame rate", |ui| {
+        choices_row(ui, t!("project-frame-rate"), |ui| {
             for (rate, name) in [
-                (None, "Project"),
+                (None, t!("export-rate-project")),
                 (Some(FrameRate::FPS_24), "24"),
                 (Some(FrameRate::FPS_25), "25"),
                 (Some(FrameRate::FPS_30), "30"),
@@ -11596,7 +12332,7 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
                 }
             }
         });
-        choices_row(ui, "Short side", |ui| {
+        choices_row(ui, t!("export-short-side"), |ui| {
             for side in crate::shell::SHORT_SIDES {
                 let label = ui::Choice::new(export.short_side == side, side.to_string());
                 if ui
@@ -11616,7 +12352,7 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
             }
         }
     }
-    ui.add(ui::Check::new(&mut export.sound, "Audio"));
+    ui.add(ui::Check::new(&mut export.sound, t!("export-audio")));
     // With a picture, the movie file decides which sound it holds. Sound
     // alone goes in a file of its own codec's kind (PCM in a WAV, Opus in
     // an Ogg), so every codec fits.
@@ -11631,18 +12367,19 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
     }
     if export.sound {
         let audio = &mut export.audio;
-        choices_row(ui, "Codec", |ui| {
-            for (codec, name) in [
-                (CodecId::Aac, "AAC"),
-                (CodecId::Mp3, "MP3"),
-                (CodecId::Alac, "ALAC"),
-                (CodecId::Ac3, "AC-3"),
-                (CodecId::Eac3, "E-AC-3"),
-                (CodecId::Pcm, "PCM"),
-                (CodecId::Flac, "FLAC"),
-                (CodecId::Opus, "Opus"),
-                (CodecId::Vorbis, "Vorbis"),
+        choices_row(ui, t!("export-codec"), |ui| {
+            for codec in [
+                CodecId::Aac,
+                CodecId::Mp3,
+                CodecId::Alac,
+                CodecId::Ac3,
+                CodecId::Eac3,
+                CodecId::Pcm,
+                CodecId::Flac,
+                CodecId::Opus,
+                CodecId::Vorbis,
             ] {
+                let name = cutlass_export::codec_name(codec);
                 let choice = ui::Choice::new(audio.codec == codec, name);
                 if ui.add_enabled(sound_fits(codec), choice).clicked() {
                     audio.codec = codec;
@@ -11653,9 +12390,11 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
                 }
             }
         });
-        choices_row(ui, "Sample rate", |ui| {
+        choices_row(ui, t!("export-sample-rate"), |ui| {
             for rate in SoundFormat::SAMPLE_RATES {
-                let name = if rate == 44_100 { "44.1 kHz" } else { "48 kHz" };
+                let places = usize::from(rate % 1000 != 0);
+                let khz = cutlass_i18n::decimal(f64::from(rate) / 1000.0, places);
+                let name = t!("export-khz", rate = khz);
                 // Opus is coded at 48 kHz only.
                 let fits = rate == 48_000 || audio.codec != CodecId::Opus;
                 let button = ui::Choice::new(audio.sample_rate == rate, name);
@@ -11664,8 +12403,8 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
                 }
             }
         });
-        choices_row(ui, "Channels", |ui| {
-            for (channels, name) in [(2, "Stereo"), (1, "Mono")] {
+        choices_row(ui, t!("export-channels"), |ui| {
+            for (channels, name) in [(2, t!("export-stereo")), (1, t!("export-mono"))] {
                 if ui
                     .add(ui::Choice::new(audio.channels == channels, name))
                     .clicked()
@@ -11676,12 +12415,12 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
         });
         // Lossless sound has no bitrate to choose.
         if !audio.lossless() {
-            choices_row(ui, "Bitrate", |ui| {
+            choices_row(ui, t!("export-bitrate"), |ui| {
                 for rate in SoundFormat::BITRATES {
                     if ui
                         .add(ui::Choice::new(
                             audio.bitrate == rate,
-                            format!("{} kbps", rate / 1000),
+                            t!("export-kbps", rate = rate / 1000),
                         ))
                         .clicked()
                     {
@@ -11692,8 +12431,9 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
         }
         // A true-peak limiter holds the mix under its ceiling instead of
         // letting the file clip; on at -1 dBTP unless turned off.
-        choices_row(ui, "Limiter", |ui| {
+        choices_row(ui, t!("export-limiter"), |ui| {
             for ceiling in SoundFormat::CEILINGS {
+                // i18n: not shown: a unit, the same in every language.
                 let name = format!("{ceiling} dBTP");
                 if ui
                     .add(ui::Choice::new(audio.ceiling == Some(ceiling), name))
@@ -11703,21 +12443,28 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
                 }
             }
             if ui
-                .add(ui::Choice::new(audio.ceiling.is_none(), "No limiter"))
+                .add(ui::Choice::new(
+                    audio.ceiling.is_none(),
+                    t!("export-limiter-none"),
+                ))
                 .clicked()
             {
                 audio.ceiling = None;
             }
         });
         // One gain brings the whole mix to a set loudness, before the limiter.
-        choices_row(ui, "Loudness", |ui| {
+        choices_row(ui, t!("export-loudness"), |ui| {
             if ui
-                .add(ui::Choice::new(audio.loudness.is_none(), "As mixed"))
+                .add(ui::Choice::new(
+                    audio.loudness.is_none(),
+                    t!("export-loudness-none"),
+                ))
                 .clicked()
             {
                 audio.loudness = None;
             }
             for target in SoundFormat::LOUDNESS_TARGETS {
+                // i18n: not shown: a unit, the same in every language.
                 let name = format!("{target} LUFS");
                 if ui
                     .add(ui::Choice::new(audio.loudness == Some(target), name))
@@ -11729,19 +12476,22 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
         });
     }
     let mut gif_on = export.gif.is_some();
+    // i18n: not shown: a file format, the same in every language.
     if ui.add(ui::Check::new(&mut gif_on, "GIF")).changed() {
         export.gif = gif_on.then(GifExport::default);
     }
     if let Some(gif) = &mut export.gif {
-        choices_row(ui, "Format", |ui| {
+        choices_row(ui, t!("export-format"), |ui| {
+            // i18n: not shown: a file format, the same in every language.
             if ui.add(ui::Choice::new(!gif.webp, "GIF")).clicked() {
                 gif.webp = false;
             }
+            // i18n: not shown: a file format, the same in every language.
             if ui.add(ui::Choice::new(gif.webp, "WebP")).clicked() {
                 gif.webp = true;
             }
         });
-        choices_row(ui, "Size", |ui| {
+        choices_row(ui, t!("export-size"), |ui| {
             for side in GIF_SHORT_SIDES {
                 if ui
                     .add(ui::Choice::new(gif.short_side == side, side.to_string()))
@@ -11751,7 +12501,7 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
                 }
             }
         });
-        choices_row(ui, "Frame rate", |ui| {
+        choices_row(ui, t!("project-frame-rate"), |ui| {
             for rate in GIF_RATES {
                 if ui
                     .add(ui::Choice::new(
@@ -11767,24 +12517,31 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
                 }
             }
         });
-        choices_row(ui, "Loop", |ui| {
-            if ui.add(ui::Choice::new(!gif.looped, "Once")).clicked() {
+        choices_row(ui, t!("export-loop"), |ui| {
+            if ui
+                .add(ui::Choice::new(!gif.looped, t!("export-once")))
+                .clicked()
+            {
                 gif.looped = false;
             }
-            if ui.add(ui::Choice::new(gif.looped, "Loop")).clicked() {
+            if ui
+                .add(ui::Choice::new(gif.looped, t!("export-loop")))
+                .clicked()
+            {
                 gif.looped = true;
             }
         });
     }
     let mut captions_on = export.captions.is_some();
     if ui
-        .add(ui::Check::new(&mut captions_on, "Caption file"))
+        .add(ui::Check::new(&mut captions_on, t!("export-captions")))
         .changed()
     {
         export.captions = captions_on.then_some(SidecarKind::Srt);
     }
     if let Some(kind) = &mut export.captions {
-        choices_row(ui, "File", |ui| {
+        choices_row(ui, t!("export-file"), |ui| {
+            // i18n: not shown: file formats, the same in every language.
             for (choice, name) in [(SidecarKind::Srt, "SRT"), (SidecarKind::Plain, "TXT")] {
                 if ui.add(ui::Choice::new(*kind == choice, name)).clicked() {
                     *kind = choice;
@@ -11807,29 +12564,31 @@ fn export_extension(view: &ViewState) -> &'static str {
 
 /// The question Clear undo history asks before it forgets every step.
 fn clear_history_prompt(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
-    let ((), end) = widgets::sheet(ui, "Clear undo history", 420.0, "Clear", |ui| {
-        ui.label(
-            RichText::new(CLEAR_HISTORY_QUESTION)
-                .size(tokens::TYPE_SIZE + 1.0)
-                .color(tokens::TEXT),
-        );
-    });
+    let ((), end) = widgets::sheet(
+        ui,
+        t!("dialog-clear-history"),
+        420.0,
+        t!("dialog-clear-history-yes"),
+        |ui| {
+            ui.label(
+                RichText::new(t!("dialog-clear-history-note"))
+                    .size(tokens::TYPE_SIZE + 1.0)
+                    .color(tokens::TEXT),
+            );
+        },
+    );
     match end {
         widgets::SheetEnd::Open => {}
         widgets::SheetEnd::Cancel => view.clearing_history = false,
         widgets::SheetEnd::Confirm => {
             view.clearing_history = false;
             match shell.clear_undo_history() {
-                Ok(()) => shell.set_notice("Undo history cleared".to_owned()),
+                Ok(()) => shell.set_notice(t!("notice-history-cleared").to_owned()),
                 Err(error) => shell.notice_error(&error),
             }
         }
     }
 }
-
-/// What Clear undo history asks.
-const CLEAR_HISTORY_QUESTION: &str = "Undo and Redo forget every step, the ones saved with the \
-    project too, and what was deleted from it leaves its folder. This cannot be undone.";
 
 /// The question a transition dropped on a cut that has one asks: replace
 /// it or leave it, with a tick that stops the question from then on.
@@ -11838,15 +12597,21 @@ fn transition_prompt(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
         return;
     };
     let never = &mut view.never_ask_transition;
-    let ((), end) = widgets::sheet(ui, "Replace transition", 420.0, "Replace", |ui| {
-        ui.label(
-            RichText::new(format!("This cut has {old}. Replace it with {new}?"))
-                .size(tokens::TYPE_SIZE + 1.0)
-                .color(tokens::TEXT),
-        );
-        ui.add_space(12.0);
-        ui.add(ui::Check::new(never, "Do not ask again"));
-    });
+    let ((), end) = widgets::sheet(
+        ui,
+        t!("dialog-transition"),
+        420.0,
+        t!("common-replace"),
+        |ui| {
+            ui.label(
+                RichText::new(t!("dialog-transition-note", old = old, new = new))
+                    .size(tokens::TYPE_SIZE + 1.0)
+                    .color(tokens::TEXT),
+            );
+            ui.add_space(12.0);
+            ui.add(ui::Check::new(never, t!("dialog-transition-never")));
+        },
+    );
     let answered = match end {
         widgets::SheetEnd::Open => return,
         widgets::SheetEnd::Cancel => shell.answer_transition(false, false),
@@ -11866,8 +12631,8 @@ fn project_performance(
     now: (bool, u32),
 ) {
     let mut on = proxies.unwrap_or(now.0);
-    widgets::form_row(ui, "Proxy", |ui| {
-        if widgets::switch(ui, &mut on, true).changed() {
+    widgets::form_row(ui, t!("project-proxy"), |ui| {
+        if widgets::switch(ui, t!("project-proxy"), &mut on, true).changed() {
             *proxies = Some(on);
         }
     });
@@ -11877,15 +12642,18 @@ fn project_performance(
         .map(|side| format!("{side}p"))
         .collect();
     let names: Vec<&str> = labels.iter().map(String::as_str).collect();
-    widgets::form_row(ui, "Resolution", |ui| {
-        if let Some(index) = widgets::select(ui, "project-proxy-side", &current, &names) {
+    widgets::form_row(ui, t!("project-resolution"), |ui| {
+        if let Some(index) = widgets::select(
+            ui,
+            "project-proxy-side",
+            t!("project-resolution"),
+            &current,
+            &names,
+        ) {
             *side = Some(cutlass_export::PROXY_SIDES[index]);
         }
     });
-    widgets::form_hint(
-        ui,
-        "Only clips larger than this get a smaller copy for the viewer. Export reads the original files.",
-    );
+    widgets::form_hint(ui, t!("project-proxy-note"));
 }
 
 /// Name, canvas, frame rate and color space under Details, and proxies
@@ -11898,9 +12666,12 @@ fn project_dialog(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
     let Some(settings) = view.project_dialog.as_mut() else {
         return;
     };
-    let ((), end) = widgets::sheet(ui, "Project settings", 560.0, "Save", |ui| {
+    let ((), end) = widgets::sheet(ui, t!("project-settings"), 560.0, t!("menu-save"), |ui| {
         ui::Segmented::show(ui, |ui| {
-            for (tab, name) in [(false, "Details"), (true, "Performance")] {
+            for (tab, name) in [
+                (false, t!("project-details")),
+                (true, t!("project-performance")),
+            ] {
                 if ui.add(ui::Choice::new(*performance == tab, name)).clicked() {
                     *performance = tab;
                 }
@@ -11911,12 +12682,12 @@ fn project_dialog(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
             project_performance(ui, proxies, side, now);
             return;
         }
-        widgets::form_section(ui, "Details");
-        widgets::form_row(ui, "Name", |ui| {
-            widgets::text_box(ui, "Name", &mut settings.name);
+        widgets::form_section(ui, t!("project-details"));
+        widgets::form_row(ui, t!("project-name"), |ui| {
+            widgets::text_box(ui, t!("project-name"), &mut settings.name);
         });
         if let Some(folder) = &folder {
-            widgets::form_row(ui, "Save to", |ui| {
+            widgets::form_row(ui, t!("project-save-to"), |ui| {
                 ui.add_space(8.0);
                 ui.add(
                     egui::Label::new(
@@ -11934,21 +12705,24 @@ fn project_dialog(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
             .collect();
         let names: Vec<&str> = spaces.iter().map(|(_, name)| *name).collect();
         let current = cutlass_editor::color_space_name(settings.color_space);
-        widgets::form_row(ui, "Color space", |ui| {
-            if let Some(index) = widgets::select(ui, "project-color-space", &current, &names) {
+        widgets::form_row(ui, t!("project-color-space"), |ui| {
+            if let Some(index) = widgets::select(
+                ui,
+                "project-color-space",
+                t!("project-color-space"),
+                &current,
+                &names,
+            ) {
                 settings.color_space = spaces[index].0;
             }
         });
-        widgets::form_row(ui, "Free layer", |ui| {
-            widgets::switch(ui, &mut settings.free_layer, true);
+        widgets::form_row(ui, t!("project-free-layer"), |ui| {
+            widgets::switch(ui, t!("project-free-layer"), &mut settings.free_layer, true);
         });
-        widgets::form_hint(
-            ui,
-            "Picture clips stack by the order Arrange gives them, not by their tracks.",
-        );
+        widgets::form_hint(ui, t!("project-free-layer-note"));
 
         ui.add_space(8.0);
-        widgets::form_section(ui, "Timeline");
+        widgets::form_section(ui, t!("menu-timeline"));
         let ratio = cutlass_editor::PROJECT_RATIOS
             .iter()
             .find(|(ratio, _)| *ratio == settings.ratio)
@@ -11958,21 +12732,29 @@ fn project_dialog(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
             .iter()
             .map(|(_, name)| *name)
             .collect();
-        widgets::form_row(ui, "Ratio", |ui| {
-            if let Some(index) = widgets::select(ui, "project-ratio", &ratio, &names) {
+        widgets::form_row(ui, t!("project-ratio"), |ui| {
+            if let Some(index) =
+                widgets::select(ui, "project-ratio", t!("project-ratio"), &ratio, &names)
+            {
                 settings.ratio = cutlass_editor::PROJECT_RATIOS[index].0.to_owned();
             }
         });
         let size = cutlass_editor::PROJECT_RESOLUTIONS
             .iter()
             .find(|(side, _)| *side == settings.short_side)
-            .map_or("Adapted", |(_, name)| name);
+            .map_or(t!("project-adapted"), |(_, name)| name);
         let names: Vec<&str> = cutlass_editor::PROJECT_RESOLUTIONS
             .iter()
             .map(|(_, name)| *name)
             .collect();
-        widgets::form_row(ui, "Resolution", |ui| {
-            if let Some(index) = widgets::select(ui, "project-resolution", size, &names) {
+        widgets::form_row(ui, t!("project-resolution"), |ui| {
+            if let Some(index) = widgets::select(
+                ui,
+                "project-resolution",
+                t!("project-resolution"),
+                size,
+                &names,
+            ) {
                 settings.short_side = cutlass_editor::PROJECT_RESOLUTIONS[index].0;
             }
         });
@@ -11982,25 +12764,31 @@ fn project_dialog(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
             .collect();
         let names: Vec<&str> = labels.iter().map(String::as_str).collect();
         let current = cutlass_editor::rate_label(settings.rate);
-        widgets::form_row(ui, "Frame rate", |ui| {
-            if let Some(index) = widgets::select(ui, "project-rate", &current, &names) {
+        widgets::form_row(ui, t!("project-frame-rate"), |ui| {
+            if let Some(index) = widgets::select(
+                ui,
+                "project-rate",
+                t!("project-frame-rate"),
+                &current,
+                &names,
+            ) {
                 settings.rate = cutlass_editor::PROJECT_RATES[index];
                 settings.drop_frame = cutlass_editor::is_drop_rate(settings.rate);
             }
         });
         let drop = cutlass_editor::is_drop_rate(settings.rate);
-        widgets::form_row(ui, "Drop frame", |ui| {
+        widgets::form_row(ui, t!("project-drop-frame"), |ui| {
             let mut on = settings.drop_frame && drop;
-            if widgets::switch(ui, &mut on, drop).changed() {
+            if widgets::switch(ui, t!("project-drop-frame"), &mut on, drop).changed() {
                 settings.drop_frame = on;
             }
         });
         widgets::form_hint(
             ui,
             if drop {
-                "29.97 drops 2 frame numbers a minute, 59.94 drops 4. Every tenth minute keeps them."
+                t!("project-drop-frame-note")
             } else {
-                "Only 29.97 and 59.94 fps can drop frame numbers."
+                t!("project-drop-frame-none")
             },
         );
     });
@@ -12052,22 +12840,13 @@ fn short_folder(path: &std::path::Path) -> String {
 /// A choice row whose options sit in one well.
 fn choices_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     choice_row(ui, label, |ui| {
-        ui::Segmented::show(ui, add);
+        ui::Segmented::wrapped(ui, add);
     });
 }
 
 fn choice_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
-        // As tall as a well of choices, so the name sits on its middle.
-        let tall = tokens::CHOICE_HEIGHT + 2.0 * f32::from(tokens::SEGMENT_PAD);
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(ROW_NAME, tall), Sense::hover());
-        ui.painter().text(
-            rect.left_center(),
-            Align2::LEFT_CENTER,
-            label,
-            FontId::proportional(12.0),
-            tokens::MUTED,
-        );
+        ui::row_name(ui, label);
         add(ui);
     });
 }
@@ -12082,8 +12861,9 @@ fn apply_dialog(shell: &mut Shell, view: &mut ViewState, finished: Finished) {
         Picker::Captions => shell.import_captions(&path),
         Picker::Sticker => shell.import_own_stickers(&[path]),
         Picker::SaveExport => {
-            view.export_path = path.display().to_string();
-            write_export(shell, view)
+            set_export_place(shell, view, &path);
+            start_export(shell, view);
+            Ok(())
         }
         Picker::SaveStill => shell.export_still(&path),
         Picker::SkillFolder => {
@@ -12118,7 +12898,10 @@ fn apply_dialog(shell: &mut Shell, view: &mut ViewState, finished: Finished) {
         }
         Picker::ExportTemplate => match view.template.exporting.take() {
             Some(template) => Shell::export_template(&template, &path).map(|()| {
-                shell.set_notice(format!("Exported the template to {}", path.display()));
+                shell.set_notice(t!(
+                    "notice-template-exported",
+                    path = path.display().to_string()
+                ));
             }),
             None => Ok(()),
         },
@@ -12128,15 +12911,11 @@ fn apply_dialog(shell: &mut Shell, view: &mut ViewState, finished: Finished) {
             shell.install_templates(&[path], &root)
         }
         Picker::SaveLog => Shell::export_log(&path).map(|()| {
-            shell.set_notice(format!("Saved the log to {}", path.display()));
+            shell.set_notice(t!("notice-log-saved", path = path.display().to_string()));
         }),
     };
     match result {
-        Ok(()) if finished.picker == Picker::SaveExport => view.export_open = false,
         Ok(()) => {}
-        Err(ShellError::Overwrite(_)) if finished.picker == Picker::SaveExport => {
-            view.replace_prompt = true;
-        }
         Err(error) => shell.notice_error(&error),
     }
 }
@@ -12153,16 +12932,19 @@ fn show_imported(shell: &mut Shell, view: &mut ViewState) {
     view.library_query.clear();
 }
 
-fn write_export(shell: &mut Shell, view: &ViewState) -> Result<(), ShellError> {
+/// Start the export the dialog describes; `replace` lets it write over
+/// the files in its way.
+fn write_export(shell: &mut Shell, view: &ViewState, replace: bool) -> Result<(), ShellError> {
     let bitrate = match &view.export_mbps {
-        Some(text) => Some(parse_mbps(text).ok_or_else(|| {
-            ShellError::Unavailable("type the bitrate in Mbps, like 16".to_owned())
-        })?),
+        Some(text) => Some(
+            parse_mbps(text)
+                .ok_or_else(|| ShellError::Unavailable(t!("refusal-bitrate-typed").to_owned()))?,
+        ),
         None => None,
     };
     shell.export(ExportRequest {
-        path: std::path::PathBuf::from(&view.export_path).with_extension(export_extension(view)),
-        replace: view.replace_prompt,
+        path: export_target(view),
+        replace,
         bitrate,
         ..view.export.clone()
     })
@@ -12179,14 +12961,24 @@ fn parse_mbps(text: &str) -> Option<u32> {
 }
 
 fn shortcuts(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
-    if !view.settings_open
-        && shell.draft().is_some()
-        && ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::J))
+    // A dialog drawn this frame counts too: the key that closes it is not
+    // also a key for the project.
+    if under_dialog(shell, view) || widgets::dialog_drawn(ui.ctx()) {
+        return;
+    }
+    // Read from the press, as the shortcuts below are: Cmd or Ctrl may be
+    // let go again in the frame that pressed J.
+    if shell.draft().is_some()
+        && ui.input(|input| {
+            presses(input)
+                .iter()
+                .any(|(key, modifiers)| *key == egui::Key::J && modifiers.command)
+        })
     {
         view.assistant.open = !view.assistant.open;
         return;
     }
-    if ui.ctx().text_edit_focused() || view.settings_open || view.licenses.is_some() {
+    if typing(ui, view) {
         return;
     }
     if shell.pen().is_some() && pen_keys(shell, ui) {
@@ -12196,23 +12988,67 @@ fn shortcuts(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
         shell.stop_drawing();
         return;
     }
-    if let Some(chord) = ui.input(pressed_chord)
-        && let Err(error) = shell.run_shortcut(&chord)
-        && !error.to_string().contains("not available")
-    {
-        shell.notice_error(&error);
+    for (key, modifiers) in ui.input(presses) {
+        // A key for the control the keyboard is on is not also a shortcut.
+        if ui::focus::takes_key(ui.ctx(), key, modifiers) {
+            continue;
+        }
+        if let Some(chord) = chord_of(key, modifiers)
+            && let Err(error) = shell.run_shortcut(&chord)
+            && !error.is_quiet()
+        {
+            shell.notice_error(&error);
+        }
     }
 }
 
-/// The chord a key press makes, like `primary+shift+s`, whatever it is
-/// bound to. Modifier keys alone make none.
-fn pressed_chord(input: &egui::InputState) -> Option<String> {
-    let key = input
-        .keys_down
-        .iter()
-        .find(|key| input.key_pressed(**key))?;
-    let name = key_name(*key)?;
-    let modifiers = input.modifiers;
+/// Whether this frame's keys are a text field's: one has the keyboard, or
+/// had it when the frame began. A field lets go of the keyboard as soon as
+/// it takes Enter or Escape, and the keys typed into it in that same frame
+/// are still in the frame's events: read after it, a letter typed before
+/// Enter was also a shortcut.
+fn typing(ui: &Ui, view: &ViewState) -> bool {
+    view.typing || ui.ctx().text_edit_focused()
+}
+
+/// This frame's key presses with the modifiers held at each, in the order
+/// they were pressed. Read from the presses and not from the keys still
+/// down, as a key can be let go in the frame that pressed it. A key held
+/// through a slow frame counts once in it.
+fn presses(input: &egui::InputState) -> Vec<(egui::Key, egui::Modifiers)> {
+    let mut presses = Vec::new();
+    for event in &input.events {
+        if let egui::Event::Key {
+            key,
+            pressed: true,
+            repeat,
+            modifiers,
+            ..
+        } = event
+            && !(*repeat && presses.contains(&(*key, *modifiers)))
+        {
+            presses.push((*key, *modifiers));
+        }
+    }
+    presses
+}
+
+/// The chords this frame's key presses make, in the order they were
+/// pressed; a press that makes none is left out.
+fn pressed_chords(input: &egui::InputState) -> Vec<String> {
+    let mut chords = Vec::new();
+    for (key, modifiers) in presses(input) {
+        if let Some(chord) = chord_of(key, modifiers) {
+            chords.push(chord);
+        }
+    }
+    chords
+}
+
+/// The chord `key` makes with `modifiers`, like `primary+shift+s`, whatever
+/// it is bound to. Modifier keys alone make none.
+fn chord_of(key: egui::Key, modifiers: egui::Modifiers) -> Option<String> {
+    let name = key_name(key)?;
     let mut parts = Vec::new();
     // Control apart from the primary key, as on a Mac.
     if modifiers.ctrl && !modifiers.command {
@@ -12221,7 +13057,8 @@ fn pressed_chord(input: &egui::InputState) -> Option<String> {
     if modifiers.command {
         parts.push("primary");
     }
-    if modifiers.shift {
+    // Whether + takes Shift is up to the keyboard, so it is no part of it.
+    if modifiers.shift && name != "plus" {
         parts.push("shift");
     }
     if modifiers.alt {
@@ -12244,6 +13081,9 @@ fn key_name(key: egui::Key) -> Option<String> {
             Key::Delete | Key::Backspace => "delete",
             Key::Comma => "comma",
             Key::Period => "period",
+            // One key on many keyboards, where + is = with Shift held.
+            Key::Plus | Key::Equals => "plus",
+            Key::Minus => "minus",
             Key::Home => "home",
             Key::End => "end",
             Key::Escape | Key::Tab | Key::Enter => return None,
@@ -12269,7 +13109,7 @@ fn panel(ui: &mut Ui, rect: Rect) {
 }
 
 fn drag_gap(ui: &mut Ui, rect: Rect, mut on_drag: impl FnMut(Vec2)) {
-    let response = ui.allocate_rect(rect, Sense::drag());
+    let response = ui.allocate_rect(rect, Sense::DRAG);
     if response.dragged() {
         on_drag(response.drag_delta());
     }
@@ -12335,7 +13175,9 @@ mod tests {
     /// software and takes about 24 seconds; the ones after take a few
     /// milliseconds. A wait that times out leaves its frame running, so
     /// paint again until a frame lands, for up to a minute.
-    fn window_image<State>(harness: &mut egui_kittest::Harness<'_, State>) -> image::RgbaImage {
+    pub(super) fn window_image<State>(
+        harness: &mut egui_kittest::Harness<'_, State>,
+    ) -> image::RgbaImage {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         loop {
             match harness.render() {
@@ -12371,6 +13213,61 @@ mod tests {
         let mut kept: Vec<i64> = textures.shown.keys().map(|key| key.time.0).collect();
         kept.sort_unstable();
         assert_eq!(kept, [0, 6, 7]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_bar_keeps_clear_of_the_macs_buttons_on_either_side() {
+        assert_eq!(caption_room(false, false), 0.0, "an English Mac and window");
+        assert_eq!(caption_room(false, true), MENUS_LEFT, "an Arabic window");
+        assert_eq!(caption_room(true, false), MENUS_LEFT, "an Arabic Mac");
+        assert_eq!(caption_room(true, true), 0.0, "both in Arabic");
+    }
+
+    #[test]
+    fn a_proxy_clock_runs_clockwise_in_every_language() {
+        // Half a second on, the long hand points at three, and then goes down.
+        let hands = |tag: &str, time: f64| -> Vec<Vec2> {
+            let language = cutlass_i18n::Language::from_tag(tag).unwrap();
+            cutlass_i18n::within(language, || {
+                let ctx = egui::Context::default();
+                crate::direction::install(&ctx);
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0))),
+                    time: Some(time),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    let card = BinCard {
+                        id: "movie".to_owned(),
+                        name: "movie.mp4".to_owned(),
+                        meta: String::new(),
+                        on_timeline: false,
+                        look: CardLook::Swatch,
+                    };
+                    let place = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::splat(120.0));
+                    let making = crate::shell::ProxyState::Making(None);
+                    paint_bin_card(ui, place, 90.0, &card, false, making);
+                });
+                output.textures_delta.clear();
+                let hands = output.shapes.iter().filter_map(|one| match one.shape {
+                    egui::Shape::LineSegment { points, .. } => Some(points[1] - points[0]),
+                    _ => None,
+                });
+                hands.collect()
+            })
+        };
+        for time in [0.5, 0.7] {
+            let english = hands("en", time);
+            assert_eq!(english.len(), 2, "a long hand and a short one");
+            assert!(english[0].x > 1.0, "{english:?}");
+            for (english, arabic) in english.iter().zip(hands("ar", time)) {
+                assert!(
+                    (*english - arabic).length() < 0.01,
+                    "{english:?} {arabic:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -12415,6 +13312,63 @@ mod tests {
         let painted = painted_text(&output);
         output.textures_delta.clear();
         assert!(painted.lines().any(|line| line == "Project"), "{painted}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Home reads a project again when it was saved, not when another was,
+    /// nor on the way back from one.
+    #[test]
+    fn home_reads_again_only_the_project_that_was_saved() {
+        let root = std::env::temp_dir().join(format!("cutlass-home-again-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let start = std::time::SystemTime::now() - std::time::Duration::from_secs(3_600);
+        let name = |path: &std::path::Path, name: &str, saved: std::time::SystemTime| {
+            cutlass_store::rename_project(path, name).unwrap();
+            std::fs::File::options()
+                .append(true)
+                .open(path.join("draft_info.json"))
+                .and_then(|file| file.set_modified(saved))
+                .unwrap();
+        };
+        let (one, two) = (
+            Shell::create_project(&root).unwrap(),
+            Shell::create_project(&root).unwrap(),
+        );
+        name(&one, "Quiet", start);
+        name(&two, "Busy", start);
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        let mut view = ViewState::new();
+        view.projects_root = Some(root.clone());
+        let ctx = egui::Context::default();
+        let mut words = |shell: &mut Shell| {
+            view.listed_checked = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, &mut view, None),
+            );
+            output.textures_delta.clear();
+            painted_text(&output)
+        };
+        let shows = |painted: &str, name: &str| painted.lines().any(|line| line == name);
+        let painted = words(&mut shell);
+        assert!(shows(&painted, "Quiet") && shows(&painted, "Busy"));
+        // Its words change under the time it had: only a reading sees them.
+        name(&one, "Read", start);
+        name(&two, "Saved", start + std::time::Duration::from_secs(60));
+        let painted = words(&mut shell);
+        assert!(shows(&painted, "Saved"), "{painted}");
+        assert!(shows(&painted, "Quiet"), "{painted}");
+        shell.open_folder(&two).unwrap();
+        words(&mut shell);
+        shell.close_project().unwrap();
+        let painted = words(&mut shell);
+        assert!(shows(&painted, "Saved"), "{painted}");
+        assert!(shows(&painted, "Quiet"), "{painted}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -12598,6 +13552,7 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&temp);
     }
+
     #[test]
     fn a_denoised_clip_shows_its_level_under_reduce_image_noise() {
         use cutlass_model::{Algorithm, Draft, MaterialVideo, Segment, TimeRange, VideoAlgorithm};
@@ -14094,11 +15049,11 @@ mod tests {
         assert!(view.assistant.open);
         let output = frame(&mut shell, &mut view, Vec::new());
         let lines = galleys(&output);
-        for label in ["test-model on this machine", "Send", assistant::HINT] {
+        for label in ["test-model on this machine", "Send", assistant::hint()] {
             assert!(lines.iter().any(|line| line == label), "{label}: {lines:?}");
         }
         // Type in the box and send.
-        let hint = text_pos(&output, assistant::HINT).expect("the box") + Vec2::new(4.0, 4.0);
+        let hint = text_pos(&output, assistant::hint()).expect("the box") + Vec2::new(4.0, 4.0);
         let _ = click(&mut shell, &mut view, hint);
         let _ = frame(
             &mut shell,
@@ -14206,8 +15161,8 @@ mod tests {
         let _ = click(&mut shell, &mut view, toggle);
         let output = frame(&mut shell, &mut view, Vec::new());
         // No turn yet: nothing to take back.
-        assert!(text_pos(&output, assistant::UNDO_TURN).is_none());
-        let hint = text_pos(&output, assistant::HINT).expect("the box") + Vec2::new(4.0, 4.0);
+        assert!(text_pos(&output, assistant::undo_turn()).is_none());
+        let hint = text_pos(&output, assistant::hint()).expect("the box") + Vec2::new(4.0, 4.0);
         let _ = click(&mut shell, &mut view, hint);
         let _ = frame(
             &mut shell,
@@ -14226,7 +15181,7 @@ mod tests {
             let output = frame(&mut shell, &mut view, Vec::new());
             if view.assistant.busy() {
                 // Not offered while the turn runs.
-                assert!(text_pos(&output, assistant::UNDO_TURN).is_none());
+                assert!(text_pos(&output, assistant::undo_turn()).is_none());
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -14237,11 +15192,11 @@ mod tests {
         // puts the project back.
         let output = frame(&mut shell, &mut view, Vec::new());
         let undo =
-            text_pos(&output, assistant::UNDO_TURN).expect("the button") + Vec2::new(4.0, 4.0);
+            text_pos(&output, assistant::undo_turn()).expect("the button") + Vec2::new(4.0, 4.0);
         let _ = click(&mut shell, &mut view, undo);
         assert_eq!(clips(&shell), 1);
         let output = frame(&mut shell, &mut view, Vec::new());
-        assert!(text_pos(&output, assistant::UNDO_TURN).is_none());
+        assert!(text_pos(&output, assistant::undo_turn()).is_none());
         let lines = galleys(&output);
         assert!(
             lines
@@ -14331,7 +15286,7 @@ mod tests {
             let _ = frame(&mut shell, &mut view, events, &[]);
         }
         let output = frame(&mut shell, &mut view, Vec::new(), &[]);
-        let hint = text_pos(&output, assistant::HINT).expect("the box") + Vec2::new(4.0, 4.0);
+        let hint = text_pos(&output, assistant::hint()).expect("the box") + Vec2::new(4.0, 4.0);
         for events in [
             vec![egui::Event::PointerMoved(hint)],
             vec![press(hint, true)],
@@ -14557,6 +15512,97 @@ mod tests {
         }
         drop(shell);
         let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// The texts painted in the top `height` of a window, with where they are.
+    fn texts_on_the_bar(output: &egui::FullOutput, height: f32) -> Vec<(String, Rect)> {
+        fn add(shape: &egui::Shape, height: f32, found: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    let place = text.galley.rect.translate(text.pos.to_vec2());
+                    if place.center().y < height && !text.galley.text().is_empty() {
+                        let row = text.galley.rows[0].row.text();
+                        found.push((row, place));
+                    }
+                }
+                egui::Shape::Vec(shapes) => {
+                    shapes.iter().for_each(|shape| add(shape, height, found));
+                }
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for clipped in &output.shapes {
+            add(&clipped.shape, height, &mut found);
+        }
+        found
+    }
+
+    #[test]
+    fn a_projects_name_keeps_clear_of_the_menus_in_every_language() {
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        let size = Vec2::new(tokens::MIN_WINDOW_WIDTH, tokens::MIN_WINDOW_HEIGHT);
+        let long = "Summer holiday in Greece 2026, the second cut with new music, \
+                    all the titles in five languages and a longer end";
+        for (at, name) in ["Trip", "Summer holiday in Greece 2026", long]
+            .into_iter()
+            .enumerate()
+        {
+            let temp =
+                std::env::temp_dir().join(format!("cutlass-bar-{}-{at}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&temp);
+            let mut draft = cutlass_model::Draft::empty("draft");
+            draft.name = name.to_owned();
+            cutlass_store::Folder::new(draft).save(&temp).unwrap();
+            shell.open_folder(&temp).unwrap();
+            for language in cutlass_i18n::languages() {
+                let mut view = ViewState::new();
+                let ctx = egui::Context::default();
+                let input = || egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    ..Default::default()
+                };
+                let output = cutlass_i18n::within(*language, || {
+                    let mut first = ctx.run_ui(input(), |ui| show(&mut shell, ui, &mut view, None));
+                    first.textures_delta.clear();
+                    ctx.run_ui(input(), |ui| show(&mut shell, ui, &mut view, None))
+                });
+                let texts = texts_on_the_bar(&output, tokens::HEAD_HEIGHT);
+                let mut output = output;
+                output.textures_delta.clear();
+                let tag = language.tag();
+                for (index, (one, place)) in texts.iter().enumerate() {
+                    for (other, beside) in &texts[index + 1..] {
+                        assert!(
+                            !place.shrink(0.5).intersects(beside.shrink(0.5)),
+                            "{tag}: {one:?} {place:?} is on {other:?} {beside:?}"
+                        );
+                    }
+                }
+                let (shown, place) = texts
+                    .iter()
+                    .find(|(text, _)| text.starts_with(&name[..4]))
+                    .unwrap_or_else(|| panic!("{tag}: no name among {texts:?}"));
+                let cut = shown.ends_with('…');
+                match at {
+                    0 => assert!(!cut, "{tag}: {shown}"),
+                    // Whole in English; where the words beside it are at
+                    // their longest it may lose its end, but not more.
+                    1 => assert!(
+                        !cut || (tag != "en" && shown.chars().count() > 20),
+                        "{tag}: {shown}"
+                    ),
+                    _ => assert!(cut, "{tag}: {shown}"),
+                }
+                if name == "Trip" && tag == "en" {
+                    // With room for it, it is in the middle.
+                    let off = (place.center().x - size.x / 2.0).abs();
+                    assert!(off < 1.0, "{tag}: {place:?}");
+                }
+            }
+            let _ = std::fs::remove_dir_all(&temp);
+        }
     }
 
     #[test]
@@ -15264,7 +16310,10 @@ mod tests {
 
     #[test]
     fn a_notice_fades_in_holds_and_fades_out() {
-        let at = |ms| notice_alpha(std::time::Duration::from_millis(ms));
+        let at = |ms| {
+            let age = std::time::Duration::from_millis(ms);
+            notice_alpha(age, crate::shell::NOTICE_SHOWN)
+        };
         assert_eq!(at(0), 0.0);
         assert_eq!(at(100), 1.0);
         assert_eq!(at(1_900), 1.0);
@@ -15536,7 +16585,7 @@ mod tests {
         let _ = frame(&mut shell, &mut view, Vec::new());
         let output = frame(&mut shell, &mut view, Vec::new());
         assert!(text_pos(&output, "‹ Back").is_none());
-        let clip = text_pos(&output, COMPOUND_TITLE).expect("the compound clip on its row")
+        let clip = text_pos(&output, "Compound clip").expect("the compound clip on its row")
             + Vec2::new(4.0, 4.0);
         let _ = frame(
             &mut shell,
@@ -15831,6 +16880,88 @@ mod tests {
         propose_settings(&mut shell, &mut view, off);
         assert!(view.approval.is_none());
         assert!(!shell.settings().model.cloud);
+    }
+
+    /// A screen with large scaling leaves the window fewer points than the
+    /// layout is made for: its bar, its panels and its timeline are still
+    /// all in it, and none covers another.
+    #[test]
+    fn a_window_on_a_small_screen_still_holds_every_panel() {
+        use egui_kittest::kittest::Queryable as _;
+        for window in [
+            Vec2::new(1024.0, 576.0),
+            Vec2::new(1092.0, 550.0),
+            Vec2::new(1100.0, 656.0),
+        ] {
+            let (shell, temp) = open_span("small-screen", 1_000_000);
+            let laid = sizes(&shell, window);
+            assert!(
+                laid.preview >= tokens::PREVIEW_MIN_WIDTH - 0.5,
+                "{window:?}: {}",
+                laid.preview
+            );
+            assert!(laid.library >= tokens::LIBRARY_MIN - 0.5);
+            assert!(laid.inspector >= tokens::INSPECTOR_MIN - 0.5);
+            assert!(laid.row >= tokens::PREVIEW_MIN_HEIGHT - 0.5);
+            assert!(laid.timeline >= tokens::TIMELINE_MIN);
+            assert!(laid.head + laid.row + tokens::SPLIT + laid.timeline <= window.y + 0.5);
+            let builder = egui_kittest::Harness::builder().with_size(window);
+            let builder = if std::env::var_os("CUTLASS_RENDER_DIR").is_some() {
+                builder.wgpu()
+            } else {
+                builder
+            };
+            let mut harness = builder.build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, ViewState::new()),
+            );
+            harness.run_steps(4);
+            keep_picture(&mut harness, &format!("small-{}", window.x));
+            let export = harness.get_by_label("Export").rect();
+            assert!(export.right() <= window.x, "{window:?}: {export:?}");
+            let _ = std::fs::remove_dir_all(&temp);
+        }
+        // With room for all, the panels keep the widths they were given.
+        let (shell, temp) = open_span("small-screen", 1_000_000);
+        let laid = sizes(&shell, Vec2::new(1100.0, 700.0));
+        assert_eq!(laid.library, shell.library_width());
+        assert_eq!(laid.inspector, shell.inspector_width());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// A long name in a small window neither runs under the menus nor under
+    /// the buttons, and one with room stays in the middle.
+    #[test]
+    fn a_projects_name_stays_between_the_menus_and_the_buttons() {
+        let ctx = egui::Context::default();
+        let bar = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 38.0));
+        let long = "The long way round the lake in spring, second cut with music";
+        for (name, room, middle) in [
+            ("Lake", 400.0..=800.0, true),
+            ("Lake", 505.0..=800.0, false),
+            (long, 480.0..=800.0, false),
+            (long, 480.0..=500.0, false),
+        ] {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                project_title(ui, bar, room.clone(), name.to_owned());
+            });
+            output.textures_delta.clear();
+            let mut drawn = Vec::new();
+            for clipped in &output.shapes {
+                if let egui::Shape::Text(text) = &clipped.shape {
+                    drawn.push(Rect::from_min_size(text.pos, text.galley.size()));
+                }
+            }
+            let [title] = drawn[..] else {
+                panic!("one name: {drawn:?}");
+            };
+            assert!(title.left() >= *room.start(), "{name} {title:?}");
+            if room.end() - room.start() > 40.0 {
+                assert!(title.right() <= *room.end(), "{name} {title:?}");
+            }
+            let off = (title.center().x - bar.center().x).abs();
+            assert_eq!(off < 1.0, middle, "{name} {title:?}");
+        }
     }
 
     #[test]
@@ -18250,7 +19381,7 @@ mod tests {
         }
     }
 
-    fn text_pos(output: &egui::FullOutput, wanted: &str) -> Option<Pos2> {
+    pub(super) fn text_pos(output: &egui::FullOutput, wanted: &str) -> Option<Pos2> {
         for clipped in &output.shapes {
             if let Some(pos) = shape_pos(&clipped.shape, wanted) {
                 return Some(pos);
@@ -18369,6 +19500,226 @@ mod tests {
     }
 
     #[test]
+    fn a_key_pressed_and_let_go_in_one_frame_still_runs_its_shortcut() {
+        let (mut shell, temp) = open_span("one-frame-key", 1_000_000);
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let event = |pressed, repeat, modifiers| egui::Event::Key {
+            key: egui::Key::Space,
+            physical_key: None,
+            pressed,
+            repeat,
+            modifiers,
+        };
+        let none = egui::Modifiers::NONE;
+        let mut frame = |shell: &mut Shell, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, &mut view, None),
+            );
+            output.textures_delta.clear();
+        };
+        frame(&mut shell, Vec::new());
+        let tap = [event(true, false, none), event(false, false, none)];
+        frame(&mut shell, tap.to_vec());
+        assert!(shell.playing(), "a tap within one frame plays");
+        frame(&mut shell, [tap.clone(), tap.clone()].concat());
+        assert!(shell.playing(), "two taps pause and play again");
+        // Held through a slow frame, the key is still one press.
+        let held = event(true, true, none);
+        frame(
+            &mut shell,
+            vec![event(true, false, none), held.clone(), held],
+        );
+        assert!(!shell.playing());
+        frame(&mut shell, vec![event(false, false, none)]);
+        // The keys held as it was pressed count, not those held at the end.
+        let command = egui::Modifiers::COMMAND;
+        frame(
+            &mut shell,
+            vec![
+                event(true, false, command),
+                event(false, false, command),
+                egui::Event::ModifiersChanged(none),
+            ],
+        );
+        assert!(!shell.playing(), "Cmd or Ctrl with Space is not Space");
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn the_zoom_keys_zoom_the_timeline_and_leave_the_window_its_size() {
+        use egui::{Key, Modifiers};
+        let (mut shell, temp) = open_span("zoom-keys", 60_000_000);
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let mut press = |shell: &mut Shell, keys: &[(Key, Modifiers)]| {
+            let mut events = Vec::new();
+            for (code, modifiers) in keys {
+                for pressed in [true, false] {
+                    events.push(egui::Event::Key {
+                        key: *code,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: *modifiers,
+                    });
+                }
+            }
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, &mut view, None),
+            );
+            output.textures_delta.clear();
+            assert_eq!(ctx.zoom_factor(), 1.0, "the window keeps its size");
+            shell.pixel_size()
+        };
+        press(&mut shell, &[]);
+        let fitted = press(&mut shell, &[(Key::Num0, Modifiers::COMMAND)]);
+        let near = press(&mut shell, &[(Key::Equals, Modifiers::COMMAND)]);
+        assert!(near > fitted, "{near} {fitted}");
+        let shifted = Modifiers::COMMAND | Modifiers::SHIFT;
+        let nearer = press(&mut shell, &[(Key::Plus, shifted)]);
+        assert!(nearer > near, "{nearer} {near}");
+        let back = press(&mut shell, &[(Key::Minus, Modifiers::COMMAND)]);
+        assert!(back < nearer, "{back} {nearer}");
+        let whole = press(&mut shell, &[(Key::Num0, Modifiers::COMMAND)]);
+        assert_eq!(whole, fitted);
+        assert_eq!(press(&mut shell, &[]), fitted);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn keys_typed_into_a_field_are_not_shortcuts_in_the_frame_that_ends_the_typing() {
+        let (mut shell, temp) = open_span("typed-keys", 1_000_000);
+        shell.seek(Micros(500_000));
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+        };
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let clips = |shell: &Shell| {
+            shell
+                .draft()
+                .map_or(0, |draft| draft.tracks[0].segments.len())
+        };
+        let track = shell.lanes()[0].track_id.clone();
+        // A word and the key that ends the typing, all within one slow
+        // frame or from a tool that types in a burst: S splits, Q and W
+        // delete a side of the clip, and none of them is asked for here.
+        for end in [egui::Key::Enter, egui::Key::Escape] {
+            // A frame for the field before to be gone in.
+            frame(&mut shell, &mut view, Vec::new());
+            view.renaming = Some((track.clone(), "Shots".to_owned()));
+            frame(&mut shell, &mut view, Vec::new());
+            frame(&mut shell, &mut view, Vec::new());
+            assert!(ctx.text_edit_focused(), "the name is being typed");
+            let mut typed = Vec::new();
+            for letter in [egui::Key::S, egui::Key::W, egui::Key::Q] {
+                typed.push(key(letter, true));
+                typed.push(egui::Event::Text(letter.name().to_lowercase()));
+                typed.push(key(letter, false));
+            }
+            typed.extend([key(end, true), key(end, false)]);
+            frame(&mut shell, &mut view, typed);
+            assert!(view.renaming.is_none(), "{end:?} ended the typing");
+            assert!(!ctx.text_edit_focused());
+            assert_eq!(clips(&shell), 1, "{end:?}: the letters were typed");
+            let whole = shell
+                .draft()
+                .map(|draft| draft.tracks[0].segments[0].target.clone());
+            assert_eq!(
+                whole,
+                Some(cutlass_model::TimeRange::new(0, 1_000_000)),
+                "{end:?}"
+            );
+        }
+        // With no field, the same key in one frame is the shortcut.
+        frame(&mut shell, &mut view, Vec::new());
+        frame(
+            &mut shell,
+            &mut view,
+            vec![key(egui::Key::S, true), key(egui::Key::S, false)],
+        );
+        assert_eq!(clips(&shell), 2, "S splits at the playhead");
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn the_assistant_key_let_go_within_one_frame_still_opens_it() {
+        let (mut shell, temp) = open_span("one-frame-assistant", 1_000_000);
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+        };
+        let command = egui::Modifiers::COMMAND;
+        let j = |pressed, modifiers| egui::Event::Key {
+            key: egui::Key::J,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        frame(&mut shell, &mut view, Vec::new());
+        assert!(!view.assistant.open);
+        // Cmd or Ctrl down, J down and up, Cmd or Ctrl up: nothing is held
+        // when the frame is read.
+        let tap = vec![
+            egui::Event::ModifiersChanged(command),
+            j(true, command),
+            j(false, command),
+            egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+        ];
+        frame(&mut shell, &mut view, tap.clone());
+        assert!(view.assistant.open, "the tap opens the assistant");
+        frame(&mut shell, &mut view, tap);
+        assert!(!view.assistant.open, "and closes it");
+        // J alone is the shuttle, not the assistant.
+        frame(
+            &mut shell,
+            &mut view,
+            vec![
+                j(true, egui::Modifiers::NONE),
+                j(false, egui::Modifiers::NONE),
+            ],
+        );
+        assert!(!view.assistant.open);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
     fn every_s_chord_is_named_with_its_modifiers() {
         let chord = |modifiers: egui::Modifiers| {
             let ctx = egui::Context::default();
@@ -18387,7 +19738,7 @@ mod tests {
                     ],
                     ..Default::default()
                 },
-                |ui| chord = ui.input(pressed_chord),
+                |ui| chord = ui.input(pressed_chords).pop(),
             );
             output.textures_delta.clear();
             chord
@@ -18423,7 +19774,7 @@ mod tests {
                     ],
                     ..Default::default()
                 },
-                |ui| chord = ui.input(pressed_chord),
+                |ui| chord = ui.input(pressed_chords).pop(),
             );
             output.textures_delta.clear();
             chord
@@ -19114,7 +20465,7 @@ mod tests {
         };
         let mut view = ViewState::new();
         let text = painted(&mut view);
-        for title in ["File", "Edit", "Clip", "Playback", "Help"] {
+        for title in ["File", "Edit", "Clip", "Timeline", "Playback", "Help"] {
             assert!(
                 text.lines().any(|line| line == title),
                 "no {title} menu: {text}"
@@ -19122,7 +20473,7 @@ mod tests {
         }
         view.system_menus = true;
         let text = painted(&mut view);
-        for title in ["File", "Edit", "Clip", "Playback", "Help"] {
+        for title in ["File", "Edit", "Clip", "Timeline", "Playback", "Help"] {
             assert!(
                 !text.lines().any(|line| line == title),
                 "a {title} menu: {text}"
@@ -20092,6 +21443,49 @@ mod tests {
             shown_stage_boxes(&shell, &mut view);
         }
         assert_eq!(view.stage_seen.len(), STAGE_SEEN);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn a_long_selection_measures_only_the_clips_at_the_playhead() {
+        let (mut shell, temp) = blue_project("stage-many");
+        let mut draft = shell.draft().unwrap().clone();
+        let mut row = draft.tracks[0].clone();
+        row.id = TrackId::new("overlays");
+        row.segments.clear();
+        for at in 0..200_i64 {
+            let mut photo = cutlass_model::MaterialVideo::new(format!("p{at}"));
+            photo.kind = "photo".to_owned();
+            (photo.width, photo.height) = (64, 32);
+            draft.materials.videos.push(photo);
+            let mut clip = cutlass_model::Segment::new(
+                format!("s{at}"),
+                format!("p{at}"),
+                cutlass_model::TimeRange::new(at * 1_000_000, 1_000_000),
+            );
+            clip.source_range = Some(cutlass_model::TimeRange::new(0, 1_000_000));
+            row.segments.push(clip);
+        }
+        draft.tracks.push(row);
+        draft.duration = Micros(200_000_000);
+        shell.close_project().unwrap();
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        shell.open_folder(&temp).unwrap();
+        shell.select_all().unwrap();
+        assert_eq!(shell.selection().len(), 201);
+        shell.seek(Micros(50_500_000));
+        let mut ids: Vec<String> = shown_stage_boxes(&shell, &mut ViewState::new())
+            .iter()
+            .map(|stage| stage.segment_id.as_str().to_owned())
+            .filter(|id| Some(id.as_str()) != shell.selected().map(SegmentId::as_str))
+            .collect();
+        ids.sort();
+        assert_eq!(ids, ["s50"]);
+        // The clip selected last keeps its box wherever the playhead is.
+        shell.select(Some(SegmentId::new("s3")));
+        let boxes = shown_stage_boxes(&shell, &mut ViewState::new());
+        assert_eq!(boxes.len(), 1);
+        assert_eq!(boxes[0].segment_id.as_str(), "s3");
         let _ = std::fs::remove_dir_all(&temp);
     }
 
@@ -21387,22 +22781,22 @@ mod tests {
                         .layout(Layout::left_to_right(Align::Center)),
                 );
                 pinned.spacing_mut().item_spacing.x = TOOL_SPACING;
-                paint_tools(&mut shell, &mut pinned, &mut view, TOOLS_RIGHT);
+                paint_tools(&mut shell, &mut pinned, &mut view, &right_tools());
                 drawn = pinned.min_rect().width();
             },
         );
         output.textures_delta.clear();
         assert!(
-            (drawn - tools_width(TOOLS_RIGHT)).abs() < 0.5,
+            (drawn - tools_width(&right_tools())).abs() < 0.5,
             "drawn {drawn}, kept {}",
-            tools_width(TOOLS_RIGHT)
+            tools_width(&right_tools())
         );
         assert_eq!(
-            TOOLS_RIGHT.first().copied().flatten().map(|tool| tool.0),
+            right_tools().first().copied().flatten().map(|tool| tool.0),
             Some("snap")
         );
         assert_eq!(
-            TOOLS_RIGHT.last().copied().flatten().map(|tool| tool.0),
+            right_tools().last().copied().flatten().map(|tool| tool.0),
             Some("zoomIn")
         );
     }
@@ -22101,6 +23495,102 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp);
     }
 
+    #[test]
+    fn a_repaint_reads_the_markers_and_beats_once_and_draws_each_on_its_clip() {
+        let temp = std::env::temp_dir().join(format!("cutlass-notes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.canvas_config.width = 2;
+        draft.canvas_config.height = 1;
+        let span = |at: i64| cutlass_model::TimeRange::new(at * 1_000_000, 1_000_000);
+        let mut songs = cutlass_model::Track::main("songs");
+        songs.kind = cutlass_model::TrackType::Audio;
+        for at in 0..12 {
+            let mut clip =
+                cutlass_model::Segment::new(format!("clip{at}").as_str(), "color", span(at));
+            let mut song =
+                cutlass_model::Segment::new(format!("song{at}").as_str(), "song", span(at));
+            // A marker on the third clip, and two beats on the fifth song.
+            if at == 2 {
+                let mut raw = cutlass_model::RawMaterial {
+                    id: "mark".into(),
+                    ..cutlass_model::RawMaterial::default()
+                };
+                cutlass_model::set_time_mark_items(
+                    &mut raw,
+                    &[cutlass_model::TimeMarkItem {
+                        start: Micros(500_000),
+                        duration: Micros(0),
+                        color: "#123456".to_owned(),
+                        title: String::new(),
+                    }],
+                );
+                draft.materials.time_marks.push(raw);
+                clip.extra_material_refs.push("mark".into());
+            }
+            if at == 4 {
+                let mut raw = cutlass_model::RawMaterial {
+                    id: "beats".into(),
+                    ..cutlass_model::RawMaterial::default()
+                };
+                cutlass_model::set_user_beats(&mut raw, &[200_000, 700_000]);
+                draft.materials.beats.push(raw);
+                song.extra_material_refs.push("beats".into());
+            }
+            draft.tracks[0].segments.push(clip);
+            songs.segments.push(song);
+        }
+        draft.tracks.push(songs);
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let mut paint = |shell: &mut Shell| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, &mut view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let _ = paint(&mut shell);
+        shell.zoom_fit().unwrap();
+        let before = shell.notes_read.get();
+        let output = paint(&mut shell);
+        let reads = shell.notes_read.get() - before;
+        assert!(reads <= 3, "read {reads} times for 24 clips");
+        let at = |x: f32, micros: f64| {
+            let clip = text_pos(&output, "clip0").expect("the first clip").x;
+            // Its name is a few points in from its start.
+            let start = f64::from(clip);
+            let place = start + micros * shell.pixel_size();
+            assert!((f64::from(x) - place).abs() < 20.0, "{x} is not at {place}");
+        };
+        let mut flags = 0;
+        let mut dots = Vec::new();
+        for clipped in &output.shapes {
+            match &clipped.shape {
+                egui::Shape::Rect(rect) if rect.fill == Color32::from_rgb(0x12, 0x34, 0x56) => {
+                    at(rect.rect.center().x, 2_500_000.0);
+                    flags += 1;
+                }
+                egui::Shape::Circle(dot) if dot.fill == Color32::from_rgb(0xF4, 0xFB, 0xF8) => {
+                    dots.push(dot.center.x);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!((flags, dots.len()), (1, 2));
+        at(dots[0], 4_200_000.0);
+        at(dots[1], 4_700_000.0);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
     /// Draw frames until the chosen import has been copied and landed.
     fn land_import(shell: &mut Shell, view: &mut ViewState) {
         let ctx = egui::Context::default();
@@ -22271,6 +23761,233 @@ mod tests {
         // The box now shows the cover, under the word.
         let output = frame(&mut shell, &mut view, Vec::new());
         assert!(text_pos(&output, "Cover").is_some());
+    }
+
+    /// A failed export says why until it is closed, on the editor, over a
+    /// full-screen preview and on the projects page; a notice wraps inside
+    /// the window, and shows over a full-screen preview too.
+    #[test]
+    fn a_failed_export_stays_on_screen_and_its_notice_fits() {
+        const REASON: &str = "the movie file could not be written: No space left on device \
+            (os error 28), and the folder it was going to is on a disk with 12 MB free";
+        let (mut shell, temp) = blue_project("failed-export");
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0));
+        let pass = |shell: &mut Shell, view: &mut ViewState, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| show(shell, ui, view, None));
+            output.textures_delta.clear();
+            output
+        };
+        pass(&mut shell, &mut view, Vec::new());
+        shell
+            .start_app_job(crate::shell::EXPORT_JOB, |_| {
+                Box::new(|_: &mut Shell| Err(ShellError::Unavailable(REASON.to_owned())))
+            })
+            .unwrap();
+        while shell.poll_job() {
+            std::thread::yield_now();
+        }
+        // The notice is the higher of the two places the reason is in.
+        let toast = |output: &egui::FullOutput| {
+            output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text() == REASON => {
+                        Some(Rect::from_min_size(text.pos, text.galley.size()))
+                    }
+                    _ => None,
+                })
+                .min_by(|a, b| a.top().total_cmp(&b.top()))
+        };
+        for full in [false, true] {
+            view.preview_full = full;
+            pass(&mut shell, &mut view, Vec::new());
+            let output = pass(&mut shell, &mut view, Vec::new());
+            let at = toast(&output).expect("the notice is painted");
+            assert!(screen.contains_rect(at), "full screen {full}: {at:?}");
+            assert!(at.height() > 20.0, "on two lines: {at:?}");
+            assert!(painted_text(&output).contains("Export failed"));
+        }
+        // The notice goes; the strip stays, inside the window.
+        shell.set_notice("");
+        view.preview_full = false;
+        return_to_projects(&mut shell, &mut view);
+        pass(&mut shell, &mut view, Vec::new());
+        let output = pass(&mut shell, &mut view, Vec::new());
+        assert!(painted_text(&output).contains("Export failed"));
+        let reason = text_pos(&output, REASON).unwrap();
+        assert!(screen.contains(reason), "{reason:?}");
+        let close = text_pos(&output, "Close").unwrap() + Vec2::splat(4.0);
+        for pressed in [true, false] {
+            let press = egui::Event::PointerButton {
+                pos: close,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            pass(
+                &mut shell,
+                &mut view,
+                vec![egui::Event::PointerMoved(close), press],
+            );
+        }
+        let output = pass(&mut shell, &mut view, Vec::new());
+        assert!(!painted_text(&output).contains("Export failed"));
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn quitting_during_an_export_asks_first() {
+        let (mut shell, temp) = blue_project("quit-export");
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let pass = |shell: &mut Shell, view: &mut ViewState, close: bool, keys| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                events: keys,
+                ..Default::default()
+            };
+            if close {
+                input.viewports.insert(
+                    egui::ViewportId::ROOT,
+                    egui::ViewportInfo {
+                        events: vec![egui::ViewportEvent::Close],
+                        ..Default::default()
+                    },
+                );
+            }
+            let mut output = ctx.run_ui(input, |ui| {
+                close_to_projects(shell, view, ui.ctx());
+                show(shell, ui, view, None);
+            });
+            output.textures_delta.clear();
+            let commands = output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .clone();
+            (painted_text(&output), commands)
+        };
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        shell
+            .start_app_job(crate::shell::EXPORT_JOB, move |progress| {
+                progress.stage("Writing cut.mp4");
+                let _ = gate.recv();
+                Box::new(|_: &mut Shell| Ok(()))
+            })
+            .unwrap();
+        while shell.job().is_some_and(|job| job.stage.is_empty()) {
+            std::thread::yield_now();
+        }
+        // Leaving the project loses nothing: the export goes on, in view.
+        pass(&mut shell, &mut view, true, Vec::new());
+        assert!(shell.draft().is_none());
+        let _ = pass(&mut shell, &mut view, false, Vec::new());
+        let (painted, _) = pass(&mut shell, &mut view, false, Vec::new());
+        assert!(painted.contains("Export: Writing cut.mp4"), "{painted}");
+        // At the projects the button would quit, and asks.
+        let (_, commands) = pass(&mut shell, &mut view, true, Vec::new());
+        assert!(commands.contains(&egui::ViewportCommand::CancelClose));
+        let (painted, _) = pass(&mut shell, &mut view, false, Vec::new());
+        assert!(painted.contains("Stop and quit"), "{painted}");
+        // Escape goes on exporting.
+        let escape = vec![key(egui::Key::Escape, egui::Modifiers::NONE)];
+        pass(&mut shell, &mut view, false, escape);
+        let (painted, commands) = pass(&mut shell, &mut view, false, Vec::new());
+        assert!(!painted.contains("Stop and quit"), "{painted}");
+        assert!(!commands.contains(&egui::ViewportCommand::Close));
+        assert!(shell.exporting());
+        // Asked again and left open, the question goes with the export, and
+        // the button closes the app.
+        pass(&mut shell, &mut view, true, Vec::new());
+        go.send(()).unwrap();
+        while shell.poll_job() {
+            std::thread::yield_now();
+        }
+        let (painted, _) = pass(&mut shell, &mut view, false, Vec::new());
+        assert!(!painted.contains("Stop and quit"), "{painted}");
+        let (_, commands) = pass(&mut shell, &mut view, true, Vec::new());
+        assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn quitting_with_a_project_that_cannot_be_saved_asks_first() {
+        let (mut shell, temp) = blue_project("quit-unsaved");
+        shell
+            .apply(cutlass_session::Request::SetProjectName {
+                name: "Kept".to_owned(),
+            })
+            .unwrap();
+        // A folder in the way of the file a save writes first.
+        let block = temp.join(".draft_info.json.saving");
+        std::fs::create_dir(&block).unwrap();
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let pass = |shell: &mut Shell, view: &mut ViewState, asks: bool, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                if asks {
+                    quit(shell, view, ui.ctx());
+                }
+                show(shell, ui, view, None);
+            });
+            output.textures_delta.clear();
+            let closes = output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .contains(&egui::ViewportCommand::Close);
+            (output, closes)
+        };
+        let settle = |shell: &mut Shell, view: &mut ViewState| {
+            pass(shell, view, false, Vec::new());
+            pass(shell, view, false, Vec::new())
+        };
+        // It stays open and says so.
+        let (_, closes) = pass(&mut shell, &mut view, true, Vec::new());
+        assert!(!closes);
+        let (output, _) = settle(&mut shell, &mut view);
+        let painted = painted_text(&output);
+        assert!(painted.contains("Quitting now loses them"), "{painted}");
+        assert!(shell.unsaved());
+        // Escape goes back to the project.
+        let escape = vec![key(egui::Key::Escape, egui::Modifiers::NONE)];
+        pass(&mut shell, &mut view, false, escape);
+        let (output, closes) = settle(&mut shell, &mut view);
+        assert!(!painted_text(&output).contains("Quitting now loses them"));
+        assert!(!closes && !view.quitting);
+        // Asked again, leaving the edits behind is the user's to choose.
+        pass(&mut shell, &mut view, true, Vec::new());
+        let (output, _) = settle(&mut shell, &mut view);
+        let at = text_pos(&output, "Quit without saving").expect("the button") + Vec2::splat(3.0);
+        let mut closed = false;
+        for pressed in [true, false] {
+            let press = egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            let events = vec![egui::Event::PointerMoved(at), press];
+            closed |= pass(&mut shell, &mut view, false, events).1;
+        }
+        assert!(closed && view.quitting && view.quit_without_saving);
+        // Once a save gets through, a quit asks nothing.
+        std::fs::remove_dir(&block).unwrap();
+        let mut view = ViewState::new();
+        let (_, closes) = pass(&mut shell, &mut view, true, Vec::new());
+        assert!(closes && !shell.unsaved());
+        let kept = cutlass_store::Folder::read(&temp).unwrap();
+        assert_eq!(kept.draft.name, "Kept");
+        let _ = std::fs::remove_dir_all(&temp);
     }
 
     #[test]
@@ -22606,7 +24323,7 @@ mod tests {
         let (mut shell, temp) = open_span("mastering", 1_000_000);
         let mut view = ViewState::new();
         view.export_open = true;
-        view.export_path = temp.join("cut.mp4").display().to_string();
+        set_export_place(&shell, &mut view, &temp.join("cut.mp4"));
         assert_eq!(view.export.audio.ceiling, Some(-1.0));
         assert_eq!(view.export.audio.loudness, None);
         let ctx = egui::Context::default();
@@ -22660,6 +24377,558 @@ mod tests {
         assert_eq!(view.export.audio.loudness, None);
     }
 
+    /// A file in the way is asked about by name, the yes covers that file
+    /// only, and an export that starts forgets its place: the next export,
+    /// of this project or another, asks where to go and never writes over
+    /// the last one unasked.
+    #[test]
+    fn an_export_names_the_file_it_would_replace_and_forgets_its_place_once_started() {
+        let (mut shell, temp) = open_span("replace-ask", 200_000);
+        let destination = temp.join("cut.mp4");
+        std::fs::write(&destination, b"an earlier export").unwrap();
+        let mut view = ViewState::new();
+        view.export_open = true;
+        view.export.short_side = 480;
+        let picked = |path: &std::path::Path| Finished {
+            picker: Picker::SaveExport,
+            path: Some(path.to_path_buf()),
+        };
+        apply_dialog(&mut shell, &mut view, picked(&destination));
+        assert!(shell.job().is_none(), "the file was written over unasked");
+        assert_eq!(replace_asked(&view), Some(&[destination.clone()][..]));
+        assert!(view.export_open);
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 2400.0)));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: screen,
+                ..Default::default()
+            },
+            |ui| show(&mut shell, ui, &mut view, None),
+        );
+        output.textures_delta.clear();
+        let text = painted_text(&output);
+        assert!(
+            text.contains(&format!("Replace {}?", destination.display())),
+            "the question does not name the file: {text}"
+        );
+        // Another format is another file: the question, and any yes to
+        // it, does not carry over.
+        view.export_format = cutlass_export::MovieFormat::Mov;
+        assert_eq!(replace_asked(&view), None);
+        std::fs::write(temp.join("cut.mov"), b"another earlier export").unwrap();
+        start_export(&mut shell, &mut view);
+        assert!(shell.job().is_none(), "cut.mov was written over unasked");
+        assert_eq!(
+            replace_asked(&view),
+            Some(&[temp.join("cut.mov")][..]),
+            "{}",
+            shell.notice()
+        );
+        view.export_format = cutlass_export::MovieFormat::Mp4;
+        assert_eq!(replace_asked(&view), None);
+        start_export(&mut shell, &mut view);
+        assert_eq!(replace_asked(&view), Some(&[destination.clone()][..]));
+        // Export pressed again is the yes.
+        start_export(&mut shell, &mut view);
+        assert_eq!(
+            shell.job().map(|job| job.label),
+            Some("Export".to_owned()),
+            "{}",
+            shell.notice()
+        );
+        assert!(!view.export_open);
+        assert!(view.export_path.is_empty(), "the place outlives its export");
+        assert_eq!(view.replace_prompt, None, "the yes outlives its export");
+        shell.cancel_job();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(300);
+        while shell.poll_job() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // Leaving the project or closing the dialog gives the place up too.
+        apply_dialog(&mut shell, &mut view, picked(&temp.join("cut.mov")));
+        assert!(replace_asked(&view).is_some());
+        assert!(!view.export_path.is_empty());
+        return_to_projects(&mut shell, &mut view);
+        assert!(shell.draft().is_none(), "{}", shell.notice());
+        assert!(view.export_path.is_empty());
+        assert_eq!(view.replace_prompt, None);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn a_yes_to_replacing_covers_only_the_files_the_question_named() {
+        let (mut shell, temp) = open_span("replace-all", 200_000);
+        let movie = temp.join("cut.mp4");
+        let captions = temp.join("cut.srt");
+        let gif = temp.join("cut.gif");
+        std::fs::write(&movie, b"an earlier export").unwrap();
+        std::fs::write(&captions, b"captions corrected by hand").unwrap();
+        std::fs::write(&gif, b"an earlier animation").unwrap();
+        let mut view = ViewState::new();
+        view.export_open = true;
+        view.export.short_side = 480;
+        // The movie with its caption file: both are in the way, and both
+        // are named before either is written.
+        view.export.captions = Some(cutlass_export::SidecarKind::Srt);
+        apply_dialog(
+            &mut shell,
+            &mut view,
+            Finished {
+                picker: Picker::SaveExport,
+                path: Some(movie.clone()),
+            },
+        );
+        assert!(shell.job().is_none(), "{}", shell.notice());
+        assert_eq!(
+            replace_asked(&view),
+            Some(&[movie.clone(), captions.clone()][..])
+        );
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 2400.0)));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: screen,
+                ..Default::default()
+            },
+            |ui| show(&mut shell, ui, &mut view, None),
+        );
+        output.textures_delta.clear();
+        let text: String = painted_text(&output).split_whitespace().collect();
+        let asked: String = format!("Replace {} and cut.srt?", movie.display())
+            .split_whitespace()
+            .collect();
+        assert!(text.contains(&asked), "the question names both: {text}");
+        // The GIF ticked after the question: the yes was not for it. The
+        // next press asks again, with it, and writes nothing.
+        view.export.gif = Some(crate::shell::GifExport::default());
+        start_export(&mut shell, &mut view);
+        assert!(shell.job().is_none(), "cut.gif was written over unasked");
+        assert_eq!(
+            replace_asked(&view),
+            Some(&[movie.clone(), gif.clone(), captions.clone()][..])
+        );
+        assert_eq!(std::fs::read(&gif).unwrap(), b"an earlier animation");
+        assert_eq!(
+            std::fs::read(&captions).unwrap(),
+            b"captions corrected by hand"
+        );
+        assert_eq!(
+            replace_question(&[movie.clone(), gif.clone(), captions.clone()]),
+            format!("Replace {}, cut.gif and cut.srt?", movie.display())
+        );
+        // A file that comes to be in the way after the question is asked
+        // about too: without the caption file the question is for two.
+        view.export.captions = None;
+        std::fs::remove_file(&gif).unwrap();
+        start_export(&mut shell, &mut view);
+        assert_eq!(replace_asked(&view), Some(&[movie.clone()][..]));
+        std::fs::write(&gif, b"an earlier animation").unwrap();
+        start_export(&mut shell, &mut view);
+        assert!(shell.job().is_none(), "cut.gif was written over unasked");
+        assert_eq!(
+            replace_asked(&view),
+            Some(&[movie.clone(), gif.clone()][..])
+        );
+        // The same files as the question named: this press is the yes.
+        start_export(&mut shell, &mut view);
+        assert_eq!(
+            shell.job().map(|job| job.label),
+            Some("Export".to_owned()),
+            "{}",
+            shell.notice()
+        );
+        assert!(view.export_path.is_empty());
+        assert_eq!(view.replace_prompt, None);
+        shell.cancel_job();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(300);
+        while shell.poll_job() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn another_project_opened_under_the_dialog_does_not_take_the_last_ones_place() {
+        let (mut shell, temp) = open_span("replace-project", 200_000);
+        let (_, other) = open_span("replace-project-other", 200_000);
+        let movie = temp.join("cut.mp4");
+        std::fs::write(&movie, b"the first project's export").unwrap();
+        let mut view = ViewState::new();
+        view.export_open = true;
+        view.export.short_side = 480;
+        apply_dialog(
+            &mut shell,
+            &mut view,
+            Finished {
+                picker: Picker::SaveExport,
+                path: Some(movie.clone()),
+            },
+        );
+        assert_eq!(replace_asked(&view), Some(&[movie.clone()][..]));
+        // As a project dropped on the window opens: not by the projects.
+        shell.open_folder(&other).unwrap();
+        start_export(&mut shell, &mut view);
+        assert!(shell.job().is_none(), "the other project went to cut.mp4");
+        assert!(
+            view.export_path.is_empty(),
+            "the place outlives its project"
+        );
+        assert_eq!(view.replace_prompt, None, "the yes outlives its project");
+        assert_eq!(
+            std::fs::read(&movie).unwrap(),
+            b"the first project's export"
+        );
+        let _ = std::fs::remove_dir_all(&temp);
+        let _ = std::fs::remove_dir_all(&other);
+    }
+
+    /// The Export sheet in a window of each size, drawn until it settles.
+    fn export_harness<'a>(
+        name: &str,
+        window: Vec2,
+        set: impl FnOnce(&mut ViewState),
+    ) -> (
+        egui_kittest::Harness<'a, (Shell, ViewState)>,
+        std::path::PathBuf,
+    ) {
+        let (shell, temp) = open_span(name, 1_000_000);
+        let mut view = ViewState::new();
+        view.export_open = true;
+        set(&mut view);
+        let builder = egui_kittest::Harness::builder().with_size(window);
+        let builder = if std::env::var_os("CUTLASS_RENDER_DIR").is_some() {
+            builder.wgpu()
+        } else {
+            builder
+        };
+        let mut harness = builder.build_ui_state(
+            |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+            (shell, view),
+        );
+        harness.run_steps(4);
+        (harness, temp)
+    }
+
+    /// Keep a picture of the window where `CUTLASS_RENDER_DIR` says.
+    fn keep_picture(harness: &mut egui_kittest::Harness<'_, (Shell, ViewState)>, name: &str) {
+        let Some(dir) = std::env::var_os("CUTLASS_RENDER_DIR").map(std::path::PathBuf::from) else {
+            return;
+        };
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = window_image(harness);
+        image.save(dir.join(format!("{name}.png"))).unwrap();
+    }
+
+    /// A failure left unclosed does not hide what came after it: an export
+    /// that finished is still offered, and each failure has its own Close.
+    #[test]
+    fn an_old_failure_does_not_hide_a_finished_export() {
+        let (mut shell, temp) = blue_project("failed-then-exported");
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0));
+        let pass = |shell: &mut Shell, view: &mut ViewState, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| show(shell, ui, view, None));
+            output.textures_delta.clear();
+            output
+        };
+        let fail = |shell: &mut Shell, label: &str, reason: &'static str| {
+            shell
+                .start_job(label, move |_| {
+                    Box::new(move |_: &mut Shell| Err(ShellError::Unavailable(reason.to_owned())))
+                })
+                .unwrap();
+            while shell.poll_job() {
+                std::thread::yield_now();
+            }
+        };
+        fail(&mut shell, "Import", "this file is not a movie");
+        shell.set_exported(temp.join("cut.mp4"));
+        fail(&mut shell, "Still", "the picture could not be written");
+        shell.set_notice("");
+        pass(&mut shell, &mut view, Vec::new());
+        pass(&mut shell, &mut view, Vec::new());
+        let output = pass(&mut shell, &mut view, Vec::new());
+        let text = painted_text(&output);
+        for wanted in [
+            "Import failed",
+            "this file is not a movie",
+            "Still failed",
+            "the picture could not be written",
+            "Exported cut.mp4",
+            crate::shell::reveal_label(),
+        ] {
+            assert!(text.contains(wanted), "{wanted} is not shown in: {text}");
+        }
+        // All of it is inside the window, the oldest failure on top.
+        let import = text_pos(&output, "Import failed").unwrap();
+        let still = text_pos(&output, "Still failed").unwrap();
+        let exported = text_pos(&output, "Exported cut.mp4").unwrap();
+        assert!(screen.contains(import) && import.y < still.y && still.y < exported.y);
+        assert!(exported.y < screen.bottom() - 20.0);
+        // Close on the first strip closes that failure and no other.
+        let close = Pos2::new(text_pos(&output, "Close").unwrap().x + 4.0, import.y + 4.0);
+        for pressed in [true, false] {
+            let press = egui::Event::PointerButton {
+                pos: close,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            pass(
+                &mut shell,
+                &mut view,
+                vec![egui::Event::PointerMoved(close), press],
+            );
+        }
+        let failed: Vec<&str> = shell.failed_jobs().map(|(label, _)| label).collect();
+        assert_eq!(failed, ["Still"]);
+        assert!(shell.exported().is_some());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// Export's own button is in the window without a scroll, whatever the
+    /// window's size and however much the sheet holds.
+    #[test]
+    fn the_export_button_is_in_view_in_every_window() {
+        use egui_kittest::kittest::Queryable as _;
+        for window in [
+            Vec2::new(1100.0, 700.0),
+            Vec2::new(1280.0, 800.0),
+            Vec2::new(1440.0, 900.0),
+            Vec2::new(1920.0, 1080.0),
+        ] {
+            let (mut harness, temp) = export_harness("export-foot", window, |view| {
+                view.export.gif = Some(crate::shell::GifExport::default());
+                view.export.captions = Some(cutlass_export::SidecarKind::Srt);
+            });
+            keep_picture(&mut harness, &format!("export-{}", window.x));
+            // The one in the project bar comes first.
+            let button = harness
+                .query_all_by_label("Export")
+                .map(|node| node.rect())
+                .next_back()
+                .expect("an Export button");
+            assert!(
+                button.bottom() <= window.y - 16.0,
+                "{window:?}: the button is at {button:?}"
+            );
+            harness.hover_at(button.center());
+            harness.event(egui::Event::PointerButton {
+                pos: button.center(),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            {
+                let (shell, view) = harness.state_mut();
+                set_export_place(shell, view, &temp.join("cut.mp4"));
+            }
+            harness.event(egui::Event::PointerButton {
+                pos: button.center(),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.run_steps(2);
+            let (shell, view) = harness.state_mut();
+            assert!(!view.export_open, "{window:?}: {}", shell.notice());
+            shell.stop_job(std::time::Duration::from_secs(60));
+            let _ = std::fs::remove_dir_all(&temp);
+        }
+    }
+
+    /// The strips at the window's foot are drawn over everything, so the
+    /// sheet ends above them: with a finished export and a failed job still
+    /// up, or a job running, Cancel and Export are clear of every strip,
+    /// and a click on Cancel closes the sheet and nothing else.
+    #[test]
+    fn the_export_foot_is_clear_of_the_job_strips() {
+        use egui_kittest::kittest::Queryable as _;
+        const REASON: &str = "the movie file could not be written: No space left on device \
+            (os error 28), and the folder it was going to is on a disk with 12 MB free";
+        for (window, running) in [
+            (Vec2::new(1280.0, 800.0), false),
+            (Vec2::new(1100.0, 700.0), false),
+            (Vec2::new(1280.0, 800.0), true),
+        ] {
+            let (mut harness, temp) = export_harness("export-strips", window, |_| {});
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            {
+                let (shell, view) = harness.state_mut();
+                set_export_place(shell, view, &temp.join("cut.mp4"));
+                shell
+                    .start_app_job("Still", |_| {
+                        Box::new(|_: &mut Shell| Err(ShellError::Unavailable(REASON.to_owned())))
+                    })
+                    .unwrap();
+                while shell.poll_job() {
+                    std::thread::yield_now();
+                }
+                shell.set_notice("");
+                shell.set_exported(temp.join("first.mp4"));
+                if running {
+                    shell
+                        .start_app_job("Download", move |_| {
+                            let _ = wait.recv();
+                            Box::new(|_: &mut Shell| Ok(()))
+                        })
+                        .unwrap();
+                }
+            }
+            harness.run_steps(4);
+            keep_picture(
+                &mut harness,
+                &format!("export-strips-{}-{running}", window.x),
+            );
+            let rect_of = |harness: &egui_kittest::Harness<'_, (Shell, ViewState)>, label: &str| {
+                harness
+                    .query_all_by_label(label)
+                    .map(|node| node.rect())
+                    .next_back()
+                    .unwrap_or_else(|| panic!("{label} is not on screen"))
+            };
+            // The strips' own words and buttons, from the top one down.
+            let mut strips = vec![
+                rect_of(&harness, "Still failed"),
+                rect_of(&harness, "Exported first.mp4"),
+                rect_of(&harness, crate::shell::reveal_label()),
+            ];
+            if running {
+                strips.push(rect_of(&harness, "Download"));
+            }
+            let strips_top = strips
+                .iter()
+                .map(|rect| rect.top())
+                .fold(f32::INFINITY, f32::min);
+            let export = rect_of(&harness, "Export");
+            // The sheet's Cancel is the one level with Export; a running
+            // job has its own, in its strip.
+            let cancel = harness
+                .query_all_by_label("Cancel")
+                .map(|node| node.rect())
+                .min_by(|a, b| {
+                    let off = |rect: &Rect| (rect.center().y - export.center().y).abs();
+                    off(a).total_cmp(&off(b))
+                })
+                .expect("the sheet's Cancel");
+            for (name, button) in [("Export", export), ("Cancel", cancel)] {
+                assert!(
+                    button.bottom() <= strips_top,
+                    "{window:?} running {running}: {name} at {button:?} is under the strips \
+                     from y {strips_top}"
+                );
+                assert!(button.top() >= 16.0, "{name} at {button:?}");
+            }
+            assert!(strips_top < window.y - 60.0, "the strips are up");
+            for pressed in [true, false] {
+                harness.hover_at(cancel.center());
+                harness.event(egui::Event::PointerButton {
+                    pos: cancel.center(),
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                harness.run_steps(2);
+            }
+            let (shell, view) = harness.state_mut();
+            assert!(!view.export_open, "{window:?}: Cancel closed the sheet");
+            assert!(shell.exported().is_some(), "the finished export is kept");
+            assert_eq!(shell.failed_jobs().count(), 1);
+            assert_eq!(shell.job().is_some(), running, "no job was stopped");
+            drop(go);
+            shell.stop_job(std::time::Duration::from_secs(60));
+            let _ = std::fs::remove_dir_all(&temp);
+        }
+    }
+
+    /// The question about a file in the way is over the button that says
+    /// yes to it, and while a job runs the button takes no click.
+    #[test]
+    fn the_export_foot_asks_before_it_replaces_a_file() {
+        use egui_kittest::kittest::Queryable as _;
+        let window = Vec2::new(1100.0, 700.0);
+        let (mut harness, temp) = export_harness("export-ask", window, |_| {});
+        let taken = temp.join("a cut with a long name, so its question takes two lines.mp4");
+        std::fs::write(&taken, b"an earlier export").unwrap();
+        {
+            let (shell, view) = harness.state_mut();
+            set_export_place(shell, view, &taken);
+            start_export(shell, view);
+        }
+        harness.run_steps(4);
+        keep_picture(&mut harness, "export-replace");
+        let button = harness
+            .query_all_by_label("Export")
+            .map(|node| node.rect())
+            .next_back()
+            .expect("an Export button");
+        let question = harness
+            .output()
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text().starts_with("Replace ") => {
+                    Some(text.visual_bounding_rect())
+                }
+                _ => None,
+            })
+            .expect("the question");
+        assert!(question.bottom() <= button.top(), "{question:?} {button:?}");
+        assert!(button.bottom() <= window.y - 16.0, "{button:?}");
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// Every choice of every format is inside the sheet: one past its edge
+    /// is drawn over the dimmed window, and still takes a click there.
+    #[test]
+    fn the_export_choices_stay_inside_the_sheet_in_every_format() {
+        use egui_kittest::kittest::{NodeT as _, Queryable as _};
+        let window = Vec2::new(1280.0, 1400.0);
+        for format in cutlass_export::MovieFormat::ALL {
+            let (mut harness, temp) = export_harness("export-rows", window, |view| {
+                view.export_format = format;
+                view.export_mbps = Some("16".to_owned());
+                view.export.gif = Some(crate::shell::GifExport::default());
+                view.export.captions = Some(cutlass_export::SidecarKind::Srt);
+            });
+            keep_picture(&mut harness, &format!("export-{}", format.label()));
+            let left = (window.x - EXPORT_WIDTH) * 0.5 + 16.0;
+            let right = (window.x + EXPORT_WIDTH) * 0.5 - 16.0;
+            let choices = |harness: &egui_kittest::Harness<'_, (Shell, ViewState)>| {
+                harness
+                    .query_all_by_role(egui::accesskit::Role::RadioButton)
+                    .map(|node| {
+                        let name = node.accesskit_node().label().unwrap_or_default();
+                        (name, node.rect())
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let with_sheet = choices(&harness);
+            // The window under the sheet has choices of its own.
+            harness.state_mut().1.export_open = false;
+            harness.run_steps(2);
+            let under = choices(&harness);
+            let mut seen = 0;
+            for (name, rect) in with_sheet.iter().filter(|choice| !under.contains(choice)) {
+                seen += 1;
+                assert!(
+                    rect.left() >= left && rect.right() <= right,
+                    "{}: {name} at {rect:?} is not within {left}..{right}",
+                    format.label()
+                );
+            }
+            assert!(seen >= 25, "{}: only {seen} choices found", format.label());
+            let _ = std::fs::remove_dir_all(&temp);
+        }
+    }
+
     #[test]
     fn the_export_dialog_writes_a_movie_as_a_job_and_offers_its_folder() {
         let (mut shell, temp) = open_span("movie", 1_000_000);
@@ -22667,7 +24936,7 @@ mod tests {
         let mut view = ViewState::new();
         view.export_open = true;
         view.export.short_side = 480;
-        view.export_path = destination.display().to_string();
+        set_export_place(&shell, &mut view, &destination);
         let ctx = egui::Context::default();
         let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0)));
         let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
@@ -22712,25 +24981,6 @@ mod tests {
         ] {
             assert!(text.contains(label), "the dialog has no {label}");
         }
-        // On a window this short the dialog's foot, with its Export
-        // button, is scrolled into view.
-        let middle = Pos2::new(640.0, 500.0);
-        frame(
-            &mut shell,
-            &mut view,
-            vec![egui::Event::PointerMoved(middle)],
-        );
-        frame(
-            &mut shell,
-            &mut view,
-            vec![egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: Vec2::new(0.0, -2000.0),
-                modifiers: egui::Modifiers::default(),
-                phase: egui::TouchPhase::Move,
-                source: egui::MouseWheelSource::Wheel,
-            }],
-        );
         let output = frame(&mut shell, &mut view, Vec::new());
         let export = last_text_pos(&output, "Export").expect("an Export button");
         for events in click(export) {
@@ -22753,7 +25003,7 @@ mod tests {
         let output = frame(&mut shell, &mut view, Vec::new());
         let text = painted_text(&output);
         assert!(text.contains("Exported cut.mp4"), "{text}");
-        assert!(text.contains(crate::shell::REVEAL_LABEL));
+        assert!(text.contains(crate::shell::reveal_label()));
         let close = last_text_pos(&output, "Close").expect("a Close button");
         for events in click(close) {
             frame(&mut shell, &mut view, events);
@@ -23266,6 +25516,9 @@ mod tests {
             .unwrap();
         shell.offer_update(offer);
         let mut view = ViewState::new();
+        // No projects, not the ones of whoever runs the test.
+        view.projects_root =
+            Some(std::env::temp_dir().join(format!("cutlass-offer-{}", std::process::id())));
         let ctx = egui::Context::default();
         let run = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
             let mut output = ctx.run_ui(
@@ -23292,6 +25545,25 @@ mod tests {
         assert!(shell.job().is_none(), "nothing downloads");
 
         view.settings_open = true;
+        run(&mut shell, &mut view, Vec::new());
+        // The switch is at the end of the page, so the page is scrolled down.
+        run(
+            &mut shell,
+            &mut view,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(640.0, 400.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -1000.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::default(),
+                    source: egui::MouseWheelSource::Wheel,
+                },
+            ],
+        );
+        for _ in 0..30 {
+            run(&mut shell, &mut view, Vec::new());
+        }
         let painted = painted_text(&run(&mut shell, &mut view, Vec::new()));
         assert!(painted.contains("Check for updates"), "{painted}");
     }
@@ -24644,6 +26916,360 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp);
     }
 
+    /// What a dialog drew: its words and its filled boxes, each cut to the
+    /// part that is seen. The dialog is drawn last, from the title on its
+    /// head: a page of the library behind it can have the same name.
+    fn drawn_in_dialog(
+        harness: &egui_kittest::Harness<'_, (Shell, ViewState)>,
+        title: &str,
+    ) -> (Vec<(String, Rect)>, Vec<Rect>) {
+        fn collect(
+            shape: &egui::Shape,
+            clip: Rect,
+            words: &mut Vec<(String, Rect)>,
+            boxes: &mut Vec<Rect>,
+            title: &str,
+            (head, open): (&mut bool, &mut bool),
+        ) {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, clip, words, boxes, title, (&mut *head, &mut *open));
+                    }
+                }
+                egui::Shape::Text(text) if !*open && *head && text.galley.text() == title => {
+                    *open = true;
+                    words.clear();
+                    boxes.clear();
+                }
+                egui::Shape::Text(text) => {
+                    *head = false;
+                    let seen = text.visual_bounding_rect().intersect(clip);
+                    if seen.is_positive() && !text.galley.text().is_empty() {
+                        words.push((text.galley.text().to_owned(), seen));
+                    }
+                }
+                egui::Shape::Rect(rect) if rect.fill != Color32::TRANSPARENT => {
+                    *head = rect.fill == tokens::DIALOG_HEAD;
+                    let seen = rect.rect.intersect(clip);
+                    if seen.is_positive() {
+                        boxes.push(seen);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (mut words, mut boxes) = (Vec::new(), Vec::new());
+        let (mut head, mut open) = (false, false);
+        for clipped in &harness.output().shapes {
+            collect(
+                &clipped.shape,
+                clipped.clip_rect,
+                &mut words,
+                &mut boxes,
+                title,
+                (&mut head, &mut open),
+            );
+        }
+        assert!(open, "no dialog says {title}");
+        (words, boxes)
+    }
+
+    /// Every page of Settings in the stretched language, from its top to its
+    /// foot, with all it can hold and with its fields empty: each row ends
+    /// inside the dialog, no words lie on others, and nothing is left in
+    /// plain English but names, addresses, keys and what the user typed.
+    #[test]
+    fn the_settings_pages_hold_longer_words_and_no_plain_english() {
+        let stretched = cutlass_i18n::Language::from_tag("en-XA").unwrap();
+        cutlass_i18n::within(stretched, settings_fit_full_and_empty);
+    }
+
+    /// The same pages in the real words of every language, drawn in the
+    /// faces this computer has. A language it has no font for is skipped,
+    /// and the test says so.
+    #[test]
+    fn the_settings_pages_fit_in_every_language_this_computer_can_draw() {
+        let table = crate::face::installed();
+        let (drawn, lacking): (Vec<cutlass_i18n::Language>, Vec<_>) = cutlass_i18n::languages()
+            .iter()
+            .copied()
+            .partition(|language| crate::ui_fonts::draws(*language, &table));
+        for language in lacking {
+            eprintln!("skipped {}: no font here draws it", language.tag());
+        }
+        let fitted = drawn.len();
+        // Each page is drawn many times over, so a few go at once.
+        std::thread::scope(|scope| {
+            for some in drawn.chunks(fitted.div_ceil(4).max(1)) {
+                scope.spawn(move || {
+                    for language in some {
+                        cutlass_i18n::within(*language, settings_fit_full_and_empty);
+                    }
+                });
+            }
+        });
+        // The window's own faces draw these many on any computer.
+        assert!(fitted >= 8, "{fitted}");
+    }
+
+    fn settings_fit_full_and_empty() {
+        let mut full = full_settings();
+        // The model that hears more than one language has a row more.
+        full.speech.model = cutlass_speech::model::WHISPER.id.to_owned();
+        settings_fit(
+            full,
+            "Titles in sentence case.",
+            "sk-not-a-real-key",
+            vec!["qwen3.8:27b".to_owned(), "gemma4:latest".to_owned()],
+            "full",
+        );
+        let mut empty = Settings::default();
+        empty.model.local = true;
+        empty.model.cloud = true;
+        empty.memory = true;
+        empty.mcp_servers = vec![
+            cutlass_settings::McpServer {
+                kind: cutlass_settings::McpServer::STDIO.to_owned(),
+                ..cutlass_settings::McpServer::default()
+            },
+            cutlass_settings::McpServer {
+                kind: cutlass_settings::McpServer::REMOTE.to_owned(),
+                ..cutlass_settings::McpServer::default()
+            },
+        ];
+        settings_fit(empty, "", "", Vec::new(), "empty");
+    }
+
+    fn settings_fit(
+        mut settings: Settings,
+        notes: &str,
+        key: &str,
+        models: Vec<String>,
+        name: &str,
+    ) {
+        let tag = cutlass_i18n::current().tag();
+        settings.ensure_default_shortcuts();
+        // One command with no keys says so.
+        settings.bind("play", "");
+        // What stays as it is: names of models, services and licenses are in
+        // messages of their own or here, and the rest is the user's.
+        let mut plain: Vec<String> = [
+            "Claude",
+            "https://…",
+            "200",
+            cutlass_settings::DEFAULT_LOCAL_URL,
+            cutlass_settings::DEFAULT_LOCAL_NAME,
+            cutlass_settings::DEFAULT_CLOUD_NAME,
+            cutlass_settings::OPENAI_CHAT_URL,
+            "/usr/local/bin/imagent",
+            "--stdio --quiet",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        plain.extend([notes.to_owned(), settings.model.cloud_name.clone()]);
+        plain.push("•".repeat(key.len()));
+        plain.push(settings.step_cap.to_string());
+        plain.extend(models.iter().cloned());
+        plain.extend(
+            cutlass_speech::model::MODELS
+                .iter()
+                .map(|model| model.short.to_owned()),
+        );
+        plain.extend(cutlass_export::PROXY_SIDES.map(|side| format!("{side}p")));
+        for server in &settings.mcp_servers {
+            plain.extend([server.name.clone(), server.url.clone()]);
+        }
+        plain.extend(settings.skill_folders.iter().map(|one| one.path.clone()));
+        let is_key = |words: &str| {
+            ["Ctrl", "Alt", "Shift"].contains(&words)
+                || cutlass_settings::ACTIONS.iter().any(|(action, _)| {
+                    let keys = cutlass_settings::default_keys(action).unwrap_or("");
+                    crate::menu::shortcut_for(keys).trim_start_matches(['⌃', '⌥', '⇧', '⌘'])
+                        == words
+                })
+        };
+
+        let temp = std::env::temp_dir().join(format!(
+            "cutlass-settings-fit-{tag}-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp);
+        std::fs::create_dir_all(&temp).unwrap();
+        cutlass_store::Folder::new(cutlass_model::Draft::empty("draft"))
+            .save(&temp)
+            .unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, settings);
+        shell.open_folder(&temp).unwrap();
+        let mut view = ViewState::new();
+        view.settings_open = true;
+        view.notes = Some(notes.to_owned());
+        view.cloud_key = Some(key.to_owned());
+        view.local_models = Some(Ok(models));
+        // A command waiting for its keys, on the Shortcuts page.
+        view.recording = Some("frame_back");
+        let keep = std::env::var_os("CUTLASS_RENDER_DIR").map(std::path::PathBuf::from);
+        let window = Vec2::new(1280.0, 800.0);
+        let builder = egui_kittest::Harness::builder().with_size(window);
+        let builder = if keep.is_some() {
+            builder.wgpu()
+        } else {
+            builder
+        };
+        let mut fonts = crate::ui_fonts::WindowFonts::default();
+        let mut harness = builder.build_ui_state(
+            |ui, (shell, view): &mut (Shell, ViewState)| {
+                fonts.follow(shell.window_faces(), ui.ctx());
+                show(shell, ui, view, None);
+            },
+            (shell, view),
+        );
+        let left = (window.x - SETTINGS_WIDTH) * 0.5 + SETTINGS_PAD;
+        let right = (window.x + SETTINGS_WIDTH) * 0.5 - SETTINGS_PAD;
+        for (tab, page, last) in [
+            (
+                SettingsTab::General,
+                "general",
+                t!(
+                    "settings-updates-note",
+                    version = crate::shell::RUNNING_VERSION
+                ),
+            ),
+            (
+                SettingsTab::Assistant,
+                "assistant",
+                t!("settings-skill-add").to_owned(),
+            ),
+            (
+                SettingsTab::Shortcuts,
+                "shortcuts",
+                t!("action-settings").to_owned(),
+            ),
+        ] {
+            harness.state_mut().1.settings_tab = tab;
+            harness.run_steps(4);
+            let mut seen = Vec::new();
+            for part in 1..=9 {
+                let (words, boxes) = drawn_in_dialog(&harness, t!("settings-title"));
+                if let Some(dir) = &keep {
+                    let image = window_image(&mut harness);
+                    std::fs::create_dir_all(dir).unwrap();
+                    image
+                        .save(dir.join(format!("settings-{tag}-{name}-{page}-{part}.png")))
+                        .unwrap();
+                }
+                assert!(words.len() > 5, "{page} {part}: {words:?}");
+                for (text, rect) in &words {
+                    let bracketed = text.starts_with('[') && text.ends_with(']');
+                    assert!(
+                        tag != "en-XA" || bracketed || plain.contains(text) || is_key(text),
+                        "plain words on the {page} page: {text}"
+                    );
+                    // A letter's ink may stand a point outside its place.
+                    assert!(
+                        rect.left() >= left - 1.5 && rect.right() <= right + 1.5,
+                        "{tag}: {text} at {rect:?} is not within {left}..{right}"
+                    );
+                }
+                for (at, (text, rect)) in words.iter().enumerate() {
+                    for (other, beside) in &words[at + 1..] {
+                        let shared = rect.shrink(0.5).intersect(beside.shrink(0.5));
+                        assert!(
+                            !shared.is_positive(),
+                            "{tag}: {text} at {rect:?} lies on {other} at {beside:?}"
+                        );
+                    }
+                }
+                // The scroll bar is in the space at the right.
+                for rect in boxes.iter().filter(|rect| rect.width() > 14.0) {
+                    assert!(
+                        rect.left() >= left - 0.5 && rect.right() <= right + 0.5,
+                        "{tag}: a box at {rect:?} on the {page} page is not within {left}..{right}"
+                    );
+                }
+                let end = seen == words;
+                seen = words;
+                if end {
+                    break;
+                }
+                harness.hover_at(egui::pos2(left - 12.0, 400.0));
+                harness.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -420.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::default(),
+                    source: egui::MouseWheelSource::Wheel,
+                });
+                harness.run_steps(4);
+            }
+            assert!(
+                seen.iter().any(|(text, _)| *text == last),
+                "{tag}: the foot of the {page} page was not reached: {seen:?}"
+            );
+        }
+        // The words shown over a row are the page's too.
+        let over = harness.state().0.settings().keys_for("settings").to_owned();
+        assert!(!over.is_empty());
+        let (words, _) = drawn_in_dialog(&harness, t!("settings-title"));
+        let row = words
+            .iter()
+            .find(|(text, _)| text == t!("action-settings"))
+            .map(|(_, rect)| rect.center().y)
+            .unwrap();
+        // On the side of the button the row is on.
+        let beside = if cutlass_i18n::current().rtl() {
+            clear_button(&words, row).right() + 40.0
+        } else {
+            clear_button(&words, row).left() - 40.0
+        };
+        harness.hover_at(egui::pos2(beside, row));
+        harness.run_steps(8);
+        let (words, _) = drawn_in_dialog(&harness, t!("settings-title"));
+        assert!(
+            words
+                .iter()
+                .any(|(text, _)| text == t!("settings-shortcut-hint")),
+            "{words:?}"
+        );
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// Where the words of the Clear button on the row at `y` are.
+    fn clear_button(words: &[(String, Rect)], y: f32) -> Rect {
+        words
+            .iter()
+            .find(|(text, rect)| {
+                text == t!("settings-shortcut-clear") && (rect.center().y - y).abs() < 8.0
+            })
+            .map(|(_, rect)| *rect)
+            .unwrap()
+    }
+
+    /// The notice that a command took another's keys names both in the
+    /// language of the window, and one only a newer version knows by itself.
+    #[test]
+    fn the_notice_of_taken_keys_names_both_commands() {
+        let took = || {
+            t!(
+                "settings-shortcut-took",
+                action = action_name("split"),
+                keys = "Cmd+J",
+                other = action_name("shuttle_back")
+            )
+        };
+        assert_eq!(took(), "Split at the playhead took Cmd+J from Shuttle back");
+        assert_eq!(action_name("from_the_future"), "from_the_future");
+        let stretched = cutlass_i18n::Language::from_tag("en-XA").unwrap();
+        let said = cutlass_i18n::within(stretched, took);
+        assert!(said.contains("Cmd+J"), "{said}");
+        assert!(
+            !said.contains("Split") && !said.contains("Shuttle"),
+            "{said}"
+        );
+    }
+
     /// The inspector's tabs sit in a header band that stays put while the
     /// body under it scrolls, painted by the real renderer. With
     /// `CUTLASS_RENDER_DIR` set the pictures are kept there to look at.
@@ -24768,6 +27394,125 @@ mod tests {
         )]);
         shell.keep_presets_file(temp.join("Presets").join("text.json"));
         shell
+    }
+
+    /// A long talk's caption list draws the rows in view and not the
+    /// hundreds past them, and words typed in one that scrolled away are
+    /// still sent when another is clicked.
+    #[test]
+    fn a_long_caption_list_draws_the_rows_in_view_and_keeps_what_is_typed() {
+        use cutlass_model::{MaterialText, Segment, SegmentId, TimeRange, Track, TrackType};
+        const CAPTIONS: usize = 400;
+        let temp = std::env::temp_dir().join(format!("cutlass-long-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        let mut track = Track::main("captions");
+        track.kind = TrackType::Text;
+        track.flag = cutlass_model::TrackFlag::TextSubtitle;
+        for n in 0..CAPTIONS {
+            let id = format!("c{n}");
+            let mut text = MaterialText::new(id.as_str());
+            text.kind = "subtitle".to_owned();
+            text.content = format!("said {n}");
+            draft.materials.texts.push(text);
+            let at = TimeRange::new(n as i64 * 1_000_000, 900_000);
+            track
+                .segments
+                .push(Segment::new(id.as_str(), id.as_str(), at));
+        }
+        draft.tracks.push(track);
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        shell.select(Some(SegmentId::new("c0")));
+        let mut view = ViewState::new();
+        view.library_shelf = Shelf::Filters;
+        let ctx = egui::Context::default();
+        // The fields in the inspector, and where each is.
+        let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 900.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            let mut fields = std::collections::HashMap::new();
+            for clipped in &output.shapes {
+                if let egui::Shape::Text(text) = &clipped.shape
+                    && text.pos.x > 900.0
+                    && clipped.clip_rect.contains(text.pos)
+                    && clipped.clip_rect.max.y < 600.0
+                {
+                    fields.insert(text.galley.text().to_owned(), text.pos);
+                }
+            }
+            fields
+        };
+        let click = |at: Pos2| {
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            [
+                vec![egui::Event::PointerMoved(at), button(true)],
+                vec![button(false)],
+            ]
+        };
+        for _ in 0..3 {
+            frame(&mut shell, &mut view, Vec::new());
+        }
+        let fields = frame(&mut shell, &mut view, Vec::new());
+        let at = fields["said 2"] + Vec2::new(4.0, 6.0);
+        assert!(!fields.contains_key("said 200"));
+        let drawn = view.inspector.caption_words.len();
+        assert!((5..60).contains(&drawn), "{drawn} rows drawn");
+
+        for events in click(at) {
+            frame(&mut shell, &mut view, events);
+        }
+        frame(
+            &mut shell,
+            &mut view,
+            vec![egui::Event::Text("new ".to_owned())],
+        );
+        let typed = view.inspector.caption_words[&SegmentId::new("c2")].clone();
+        assert!(typed.contains("new "), "{typed}");
+        frame(
+            &mut shell,
+            &mut view,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -7200.0),
+                modifiers: egui::Modifiers::default(),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            }],
+        );
+        for _ in 0..60 {
+            frame(&mut shell, &mut view, Vec::new());
+        }
+        let fields = frame(&mut shell, &mut view, Vec::new());
+        assert!(!fields.contains_key(&typed), "it scrolled away");
+        let drawn = view.inspector.caption_words.len();
+        assert!((5..60).contains(&drawn), "{drawn} rows drawn");
+        let other = fields
+            .iter()
+            .filter(|(text, _)| text.starts_with("said "))
+            .map(|(_, at)| *at)
+            .next()
+            .unwrap();
+        for events in click(other + Vec2::new(4.0, 6.0)) {
+            frame(&mut shell, &mut view, events);
+        }
+        frame(&mut shell, &mut view, Vec::new());
+        assert_eq!(shell.caption_rows()[2].text, typed.trim());
+        let _ = std::fs::remove_dir_all(&temp);
     }
 
     /// Translate on the caption list opens its choice: the model it uses,
@@ -25407,6 +28152,149 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&temp);
         assert!(over.is_empty(), "{over:#?}");
+    }
+
+    /// Its first frame open would wait for the fonts of every script.
+    #[test]
+    fn the_list_of_languages_has_its_fonts_read_when_the_pointer_comes_to_it() {
+        let ctx = egui::Context::default();
+        let faces = std::sync::Arc::new(crate::face::FaceTable::default());
+        let mut setting = String::new();
+        let mut frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 200.0))),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| language_setting(ui, &mut setting, &faces));
+            output.textures_delta.clear();
+            crate::ui_fonts::are_read_ahead(&ctx)
+        };
+        assert!(!frame(Vec::new()));
+        assert!(!frame(vec![egui::Event::PointerMoved(Pos2::new(
+            490.0, 190.0
+        ))]));
+        let places = (0..40).map(|at| Pos2::new(at as f32 * 12.0, 24.0));
+        let mut over = places.map(|at| frame(vec![egui::Event::PointerMoved(at)]));
+        assert!(over.any(|read| read));
+    }
+
+    /// The rows of the menus that a saved colour, a saved title style and a
+    /// template open are in the window's language like every other menu.
+    #[test]
+    fn the_menus_of_saved_presets_and_templates_follow_the_language() {
+        /// What a right click where `place` says brings to the window.
+        fn opened(
+            shell: &mut Shell,
+            view: &mut ViewState,
+            place: impl Fn(&egui::FullOutput) -> Option<Pos2>,
+        ) -> Vec<String> {
+            let ctx = egui::Context::default();
+            let mut frame = |events: Vec<egui::Event>| {
+                let size = Vec2::new(1600.0, 2400.0);
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| show(shell, ui, view, None));
+                output.textures_delta.clear();
+                output
+            };
+            for _ in 0..3 {
+                let _ = frame(Vec::new());
+            }
+            let before = frame(Vec::new());
+            let pos = place(&before).expect("something to click");
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            let _ = frame(vec![egui::Event::PointerMoved(pos)]);
+            let _ = frame(vec![press(true)]);
+            let _ = frame(vec![press(false)]);
+            let _ = frame(Vec::new());
+            let mut after = galleys(&frame(Vec::new()));
+            let before = galleys(&before);
+            after.retain(|line| !before.contains(line));
+            after
+        }
+        /// The last tile of a title's styles, which is the saved one.
+        fn last_tile(output: &egui::FullOutput) -> Option<Pos2> {
+            let mut tiles = output.shapes.iter().filter_map(|clipped| {
+                let egui::Shape::Rect(tile) = &clipped.shape else {
+                    return None;
+                };
+                let is_tile = tile.rect.size() == Vec2::splat(36.0) && tile.fill == tokens::RAISED;
+                is_tile.then(|| tile.rect.center())
+            });
+            tiles.next_back()
+        }
+        let temp = std::env::temp_dir().join(format!("cutlass-menu-words-{}", std::process::id()));
+        let page = |tab, page| {
+            let mut view = ViewState::new();
+            view.inspector.focus(inspector::Focus {
+                tab,
+                page,
+                section: None,
+            });
+            view
+        };
+
+        let mut shell = text_inspector_shell(&temp);
+        shell.keep_presets_file(temp.join("looks.json"));
+        shell.select(Some(SegmentId::new("words")));
+        shell.save_text_preset().unwrap();
+        let mut view = page(0, 0);
+        let style = cutlass_i18n::within(cutlass_i18n::Language::from_tag("de").unwrap(), || {
+            opened(&mut shell, &mut view, last_tile)
+        });
+        assert!(
+            style.iter().any(|line| line == "Preset löschen"),
+            "{style:?}"
+        );
+
+        let mut draft = cutlass_model::Draft::empty("draft");
+        let movie = cutlass_model::MaterialVideo::new("movie");
+        draft.materials.videos.push(movie);
+        let time = cutlass_model::TimeRange::new(0, 2_000_000);
+        let mut clip = cutlass_model::Segment::new("a", "movie", time);
+        let takes = cutlass_model::SlotTakes::Either;
+        clip.template_mark = Some(cutlass_model::TemplateMark::slot(takes));
+        draft.tracks[0].segments.push(clip);
+        let project = temp.join("Projects").join("Trip");
+        cutlass_store::Folder::new(draft).save(&project).unwrap();
+        shell.open_folder(&project).unwrap();
+        shell.keep_grades_file(temp.join("colour.json"));
+        shell.select(Some(SegmentId::new("a")));
+        shell
+            .set_adjust(cutlass_effects::AdjustKey::Contrast, 0.5)
+            .unwrap();
+        shell.save_grade_preset().unwrap();
+        let mut view = page(4, 0);
+        let colour = cutlass_i18n::within(cutlass_i18n::Language::from_tag("de").unwrap(), || {
+            opened(&mut shell, &mut view, |output| {
+                Some(text_pos(output, "Preset 1")? + Vec2::new(4.0, 6.0))
+            })
+        });
+        assert!(colour.iter().any(|line| line == "Löschen"), "{colour:?}");
+
+        shell
+            .save_as_template(&temp.join("Templates"), "Beach", "")
+            .unwrap();
+        shell.close_project().unwrap();
+        let mut view = ViewState::new();
+        view.projects_root = Some(temp.join("Projects"));
+        view.template.tab = template::HomeTab::Templates;
+        let card = cutlass_i18n::within(cutlass_i18n::Language::from_tag("de").unwrap(), || {
+            opened(&mut shell, &mut view, |output| {
+                Some(text_pos(output, "Beach")? - Vec2::new(0.0, 30.0))
+            })
+        });
+        assert!(card.iter().any(|line| line == "Exportieren…"), "{card:?}");
+        let _ = std::fs::remove_dir_all(&temp);
     }
 
     /// The text and caption inspector painted by the real renderer: the

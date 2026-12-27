@@ -122,8 +122,12 @@ fn publish_set(server: &Files, id: &str, version: &str, files: &[(&str, &[u8])])
 }
 
 fn index_json(sets: &[String]) -> String {
+    index_published("2026-12-07", sets)
+}
+
+fn index_published(at: &str, sets: &[String]) -> String {
     format!(
-        r#"{{"format":1,"published":"2026-12-07","sticker_sets":[{}]}}"#,
+        r#"{{"format":1,"published":"{at}","sticker_sets":[{}]}}"#,
         sets.join(",")
     )
 }
@@ -201,6 +205,40 @@ fn a_fetched_index_is_kept_and_read_back_without_the_network() {
     server.put(INDEX_PATH, &Signer::new().signed(&index_json(&[])));
     assert!(library.refresh(&server).is_err());
     assert_eq!(library.cached(), Some(index));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_older_index_served_again_does_not_replace_the_kept_one() {
+    let signer = Signer::new();
+    let server = Files::default();
+    let old = publish_set(&server, "noto", "1", &[("a.png", b"withdrawn")]);
+    let new = publish_set(&server, "noto", "2", &[("a.png", b"pixels")]);
+    let serve = |at: &str, set: &String| {
+        let json = index_published(at, std::slice::from_ref(set));
+        server.put(INDEX_PATH, &signer.signed(&json));
+    };
+    let version = |index: Index| index.sticker_sets[0].version.clone();
+    let root = scratch("replay");
+    let library = Library::from(BASE, signer.key(), root.clone());
+
+    serve("2026-12-08T09:00:00.000Z", &new);
+    assert_eq!(version(library.refresh(&server).unwrap()), "2");
+    // An hour older, and signed by the publisher all the same.
+    serve("2026-12-08T08:00:00.000Z", &old);
+    assert_eq!(version(library.refresh(&server).unwrap()), "2");
+    assert_eq!(version(library.cached().unwrap()), "2");
+
+    // A later one is taken, though it offers an earlier version: the
+    // publisher may take a version back.
+    serve("2026-12-08T10:00:00.000Z", &old);
+    assert_eq!(version(library.refresh(&server).unwrap()), "1");
+    assert_eq!(version(library.cached().unwrap()), "1");
+
+    // A kept file that no longer checks holds nothing back.
+    fs::write(root.join(INDEX_PATH), b"damaged").unwrap();
+    serve("2026-12-08T08:00:00.000Z", &new);
+    assert_eq!(version(library.refresh(&server).unwrap()), "2");
     let _ = fs::remove_dir_all(&root);
 }
 

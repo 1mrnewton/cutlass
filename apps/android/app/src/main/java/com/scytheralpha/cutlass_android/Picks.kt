@@ -15,7 +15,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -94,7 +93,23 @@ class PicksState {
     var live by mutableStateOf(emptyList<Offset>())
     var at = 0L
     var selecting by mutableStateOf(false)
-    var selectAgain = false
+
+    /** The clip to select on again once the select under way ends, for the taps made meanwhile. */
+    internal var selectAgain: String? = null
+
+    /** The clip the taps cut to what they are on, until that is added or taken off again. */
+    internal var cut: String? = null
+
+    /**
+     * The clip whose marks an Apply under way has taken. Its cut comes off
+     * in the edit that adds them, so the panel closing sends none of its
+     * own: an edit while the clip is filled drew the clip as not yet
+     * filled, and that picture stayed once it was.
+     */
+    internal var handed: String? = null
+
+    /** Counts the visits to the picking tools: what a visit left waiting changes nothing in the next. */
+    internal var visit = 0
     var lastSelectMs by mutableStateOf<Long?>(null)
     var box by mutableStateOf<CanvasRect?>(null)
     var finding by mutableStateOf(false)
@@ -115,16 +130,14 @@ class PicksState {
         taps.clear()
         strokes.clear()
         live = emptyList()
-        selecting = false
-        selectAgain = false
+        // A select under way still ends, and takes off what it lands late.
+        selectAgain = null
+        cut = null
         box = null
         finding = false
+        visit += 1
     }
 }
-
-private val picksStates = mutableStateMapOf<EditorModel, PicksState>()
-
-val EditorModel.picks: PicksState get() = picksStates.getOrPut(this) { PicksState() }
 
 /** Picking jobs outlive the panel; they land on the main thread. */
 private val picksScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -179,8 +192,11 @@ private fun EditorModel.listener(stop: AtomicBoolean): JobProgress {
     }
 }
 
-/** Download the models asked about, then do what waited for them. */
-fun EditorModel.acceptPickModels() {
+/** Download the models asked about, then do what waited for them: after the export, when one has the editor by then. */
+fun EditorModel.acceptPickModels() = acceptPickModels(::downloadPickModels)
+
+/** [acceptPickModels] with the download given, for a test. */
+internal fun EditorModel.acceptPickModels(download: (String, PickFeature, JobProgress) -> Unit) {
     val ask = picks.ask ?: return
     picks.ask = null
     if (picks.work != null) return say("${picks.work?.tool} is still working")
@@ -192,11 +208,11 @@ fun EditorModel.acceptPickModels() {
     val root = Places.root
     picksScope.launch {
         val result = withContext(Dispatchers.Default) {
-            runCatching { downloadPickModels(root, ask.feature, progress) }
+            runCatching { download(root, ask.feature, progress) }
         }
         state.work = null
         state.stop = null
-        result.onSuccess { ask.then() }.onFailure {
+        result.onSuccess { onceFree(ask.then) }.onFailure {
             if (stop.get()) say("Download stopped. It goes on from here next time.") else show(it)
         }
     }
@@ -206,18 +222,29 @@ fun EditorModel.declinePickModels() {
     picks.ask = null
 }
 
-/** Stop the picking job or download under way; a stopped job changes nothing. */
+/**
+ * Stop the picking job or download under way. What Remove BG or AI remove
+ * was set to is an edit made before the slow part, so it stays, with the
+ * clip still to be cut or filled; a stopped track changes nothing.
+ */
 fun EditorModel.stopPicks() {
     picks.stop?.set(true)
 }
 
-/** Run a slow picking job on `clip` once `feature`'s models are in, with its share and a Stop. */
+/**
+ * Run a slow picking job on `clip` once `feature`'s models are in, with its
+ * share and a Stop. `done` runs once it is through, `stopped` when Stop
+ * ended it.
+ */
 fun EditorModel.runPicks(
     tool: String,
     clip: String,
     feature: PickFeature,
     done: () -> Unit = {},
+    stopped: () -> Unit = {},
     stage: String = "Working",
+    begun: () -> Unit = {},
+    failed: () -> Unit = {},
     work: (EditorInterface, JobProgress) -> Unit,
 ) {
     withPickModels(feature) {
@@ -228,13 +255,14 @@ fun EditorModel.runPicks(
         val stop = AtomicBoolean(false)
         state.work = PicksWork(tool, clip, stage, 0.0)
         state.stop = stop
+        begun()
         val progress = listener(stop)
         val started = System.nanoTime()
         picksScope.launch {
             val result = withContext(Dispatchers.Default) {
                 runCatching {
                     work(editor, progress)
-                    editor.save()
+                    saveJob(editor)
                 }
             }
             state.work = null
@@ -244,10 +272,17 @@ fun EditorModel.runPicks(
                 reload()
                 done()
             }.onFailure { error ->
+                // The edit a job starts from landed without it: save it and
+                // read it, or the panel shows Off over a clip that the
+                // export refuses as still to be cut.
+                edit {}
                 val cause = error.rustError
-                if (stop.get() || cause is EditorException.Failed && cause.message == "stopped") return@onFailure
-                reload()
-                show(error)
+                if (stop.get() || cause is EditorException.Failed && cause.message == "stopped") {
+                    stopped()
+                } else {
+                    failed()
+                    show(error)
+                }
             }
         }
     }
@@ -273,7 +308,7 @@ fun EditorModel.setRemoveBgEdge(clip: String, feather: Double, cleanUp: Double) 
 }
 
 fun EditorModel.clearRemoveBg(clip: String) {
-    picks.reset()
+    leavePicking()
     edit { it.clearRemoveBg(clip) }
 }
 
@@ -281,8 +316,12 @@ fun EditorModel.clearRemoveBg(clip: String) {
 
 fun EditorModel.startPicking(target: PickTarget) {
     val feature = if (target == PickTarget.KEEP) PickFeature.CUSTOM_REMOVAL else PickFeature.AI_REMOVE
+    val visit = picks.visit
     withPickModels(feature) {
+        // The panel closed while the models came in.
+        if (picks.visit != visit) return@withPickModels
         pause()
+        picks.cut?.let(::clearPickMarks)
         picks.taps.clear()
         picks.strokes.clear()
         picks.keep = true
@@ -309,8 +348,9 @@ fun EditorModel.pickTap(clip: String, point: Offset) {
 private fun EditorModel.select(clip: String) {
     val editor = offMain ?: return
     val state = picks
+    state.cut = clip
     if (state.selecting) {
-        state.selectAgain = true
+        state.selectAgain = clip
         return
     }
     val taps = state.taps.toList()
@@ -319,14 +359,19 @@ private fun EditorModel.select(clip: String) {
     picksScope.launch {
         val result = withContext(Dispatchers.Default) { runCatching { editor.selectByTaps(clip, at, taps) } }
         state.selecting = false
-        result.onSuccess {
-            state.lastSelectMs = it.toLong()
-            reload()
-        }.onFailure { show(it) }
-        if (state.selectAgain) {
-            state.selectAgain = false
-            if (state.taps.isNotEmpty()) select(clip)
+        val again = state.selectAgain
+        state.selectAgain = null
+        if (state.cut != clip) {
+            // Its marks went while the object was being found: what landed
+            // after them comes off too, and nothing is said of a miss.
+            if (result.isSuccess) onceFree { edit { it.clearPickSelection(clip) } }
+        } else {
+            result.onSuccess {
+                state.lastSelectMs = it.toLong()
+                reload()
+            }.onFailure { show(it) }
         }
+        if (again != null && state.taps.isNotEmpty()) select(again)
     }
 }
 
@@ -355,8 +400,23 @@ fun EditorModel.undoPickMark(clip: String) {
 fun EditorModel.clearPickMarks(clip: String) {
     picks.taps.clear()
     picks.strokes.clear()
+    picks.cut = null
     edit { it.clearPickSelection(clip) }
 }
+
+/**
+ * The picking tool closed, by its check, by Back or for another clip: the
+ * marks not added go, and with them the cut the taps put on their clip, so
+ * it does not stay cut to what was tapped and no other clip gets the marks.
+ */
+internal fun EditorModel.leavePicking() {
+    // Not for marks an Apply under way has: it takes their cut off itself.
+    // Undo or a delete may have taken the clip itself.
+    picks.cut?.takeIf { it != picks.handed && onTimeline(it) }?.let(::clearPickMarks)
+    picks.reset()
+}
+
+private fun EditorModel.onTimeline(clip: String) = lanes.any { lane -> lane.clips.any { it.id == clip } }
 
 /** Add the taps and strokes to Custom removal (`KEEP`) or AI remove (`REMOVE`), and follow them. */
 fun EditorModel.applyPicks(clip: String, target: PickTarget) {
@@ -366,14 +426,38 @@ fun EditorModel.applyPicks(clip: String, target: PickTarget) {
     val strokes = state.strokes.toList()
     val at = state.at
     val keep = target == PickTarget.KEEP
+    // Added to the clip, followed or not: Apply again would add them twice.
+    // Marks made since on another visit are not these.
+    val visit = state.visit
+    val added = {
+        state.handed = null
+        if (state.visit == visit) {
+            state.taps.clear()
+            state.strokes.clear()
+            state.cut = null
+            state.finger = null
+        }
+    }
+    // The panel closed while this ran and left the cut to it: when it did
+    // not add the marks, or was stopped, the cut is taken off here. It is
+    // no edit when the marks were added, which took the cut off.
+    val leftCut = {
+        if (state.visit != visit && onTimeline(clip)) onceFree { edit { it.clearPickSelection(clip) } }
+    }
     runPicks(
         if (keep) "Remove BG" else "AI remove",
         clip,
         if (keep) PickFeature.CUSTOM_REMOVAL else PickFeature.AI_REMOVE,
-        done = {
-            state.taps.clear()
-            state.strokes.clear()
-            state.finger = null
+        done = added,
+        stopped = {
+            added()
+            leftCut()
+        },
+        // Marks made on another visit while the models came in are not these.
+        begun = { if (state.visit == visit) state.handed = clip },
+        failed = {
+            state.handed = null
+            leftCut()
         },
     ) { editor, progress -> editor.addPick(clip, at, target, taps, strokes, progress) }
 }
@@ -401,7 +485,7 @@ fun EditorModel.setAiRemoveGrow(clip: String, grow: Double) {
 }
 
 fun EditorModel.clearAiRemove(clip: String) {
-    picks.reset()
+    leavePicking()
     edit { it.clearAiRemove(clip) }
 }
 
@@ -411,9 +495,12 @@ fun EditorModel.clearAiRemove(clip: String) {
 fun EditorModel.startTrackBox(item: String) {
     val at = playheadUs
     val state = picks
+    val visit = state.visit
     edit(save = false, then = { rect: CanvasRect? ->
-        state.box = rect
-        if (rect != null && state.finger == null) state.finger = PickFinger.BOX
+        if (state.visit == visit) {
+            state.box = rect
+            if (rect != null && state.finger == null) state.finger = PickFinger.BOX
+        }
     }) { editor ->
         runCatching { editor.trackStart(item, at) }.onFailure { picksScope.launch { show(it) } }.getOrNull()
     }
@@ -426,9 +513,12 @@ fun EditorModel.findTrackPart(item: String, part: BodyPart) {
         pause()
         val at = playheadUs
         val state = picks
+        val visit = state.visit
         state.finding = true
         picksScope.launch {
             val result = withContext(Dispatchers.Default) { runCatching { editor.findTrackPart(item, at, part) } }
+            // The panel closed while it was looked for: the next tool gets no box.
+            if (state.visit != visit) return@launch
             state.finding = false
             result.onSuccess { rect ->
                 if (rect == null) {
@@ -442,17 +532,28 @@ fun EditorModel.findTrackPart(item: String, part: BodyPart) {
     }
 }
 
+/** A tap on the preview boxes what to follow, once the tracking models are in. */
+fun EditorModel.startTrackTap() {
+    val visit = picks.visit
+    withPickModels(PickFeature.TRACKING) {
+        // The panel closed while the models came in.
+        if (picks.visit == visit) picks.finger = PickFinger.TAP_BOX
+    }
+}
+
 /** Box the object tapped at canvas `point` in the video under `item`. */
 fun EditorModel.tapTrackBox(item: String, point: Offset) {
     val editor = offMain ?: return
     val state = picks
     if (state.finding) return
     val at = playheadUs
+    val visit = state.visit
     state.finding = true
     picksScope.launch {
         val result = withContext(Dispatchers.Default) {
             runCatching { editor.tapTrackBox(item, at, point.x.toDouble(), point.y.toDouble()) }
         }
+        if (state.visit != visit) return@launch
         state.finding = false
         result.onSuccess {
             state.box = it
@@ -466,9 +567,13 @@ fun EditorModel.trackItem(item: String) {
     val state = picks
     val rect = state.box ?: return say("Draw a box around what to follow")
     val at = playheadUs
+    val visit = state.visit
     runPicks("Tracking", item, PickFeature.TRACKING, done = {
-        state.box = null
-        state.finger = null
+        // Ended with another clip being picked on: that one keeps its tool and marks.
+        if (state.visit == visit) {
+            state.box = null
+            state.finger = null
+        }
     }) { editor, progress -> editor.trackItem(item, at, rect, progress) }
 }
 

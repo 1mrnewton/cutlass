@@ -21,14 +21,24 @@
 use crate::bytes::{at, u16_be, u32_be};
 use crate::fail::{Fail, as_u64, hostile, truncated};
 use crate::frame::{Frame, Sequence, StillKind};
+use crate::limits::MAX_FILE_BYTES;
 
 /// The most boxes read at one level, and the most items, properties and
 /// associations: far more than a photo stores, and few enough that a
-/// hostile count is refused before it is walked.
+/// hostile count is refused before it is walked. It is also the most
+/// extents an `iloc` lists over all its items: an extent whose fields are
+/// zero bytes wide costs the file nothing.
 const MAX_ENTRIES: usize = 65_536;
+
+/// The most bytes read for a `grid` item's own header.
+const GRID_BYTES: usize = 12;
 
 /// The most tiles in a grid. A 48 megapixel photo is 192 tiles of 512.
 pub const MAX_TILES: usize = 4096;
+
+/// The most crops, turns and flips of one photo. A photo has at most one of
+/// each. Each one is a pass over the whole picture, for a byte of the file.
+const MAX_TRANSFORMS: usize = 8;
 
 /// The longest edge of a photo, before or after its transforms.
 pub const MAX_EDGE: u32 = 32_768;
@@ -388,7 +398,9 @@ impl Meta {
             .find(|atom| atom.kind == *kind)
     }
 
-    /// The ranges of `file` that hold item `id`.
+    /// The ranges of `file` that hold item `id`. Together they are no longer
+    /// than what they are cut from, so extents that repeat or overlap cannot
+    /// make an item larger than its file.
     fn ranges(&self, file: &[u8], id: u32) -> Result<Vec<(usize, usize)>, Fail> {
         let Some(location) = self.locations.iter().find(|location| location.id == id) else {
             return Err(Fail::Bad("heif item has no location"));
@@ -401,6 +413,7 @@ impl Meta {
             _ => return Err(Fail::Bad("heif item is built from other items")),
         };
         let mut ranges = Vec::with_capacity(location.extents.len());
+        let mut total = 0_u64;
         for &(offset, length) in &location.extents {
             let start = as_u64(origin)
                 .checked_add(location.base)
@@ -417,6 +430,10 @@ impl Meta {
             if end > as_u64(limit) || length == 0 {
                 return Err(truncated(end, as_u64(limit)));
             }
+            total = total.saturating_add(length);
+            if total > as_u64(limit - origin) {
+                return Err(hostile(total, as_u64(limit - origin)));
+            }
             let start = usize::try_from(start).map_err(|_| hostile(start, as_u64(limit)))?;
             let length = usize::try_from(length).map_err(|_| hostile(length, as_u64(limit)))?;
             ranges.push((start, length));
@@ -427,10 +444,15 @@ impl Meta {
         Ok(ranges)
     }
 
-    fn bytes(&self, file: &[u8], id: u32) -> Result<Vec<u8>, Fail> {
-        let mut bytes = Vec::new();
+    /// The first bytes of item `id`, at most `most`.
+    fn head(&self, file: &[u8], id: u32, most: usize) -> Result<Vec<u8>, Fail> {
+        let mut bytes = Vec::with_capacity(most);
         for (start, length) in self.ranges(file, id)? {
+            let length = length.min(most - bytes.len());
             bytes.extend_from_slice(at(file, start, length)?);
+            if bytes.len() == most {
+                break;
+            }
         }
         Ok(bytes)
     }
@@ -453,7 +475,7 @@ fn read_image(file: &[u8]) -> Result<HeifImage, Fail> {
         .ok_or(Fail::Bad("heif primary item has no type"))?;
     let (columns, rows, coded_width, coded_height, tile_ids) = match &kind {
         b"grid" => {
-            let grid = meta.bytes(file, primary)?;
+            let grid = meta.head(file, primary, GRID_BYTES)?;
             let (rows, columns, width, height) = read_grid(&grid)?;
             let Some((_, tiles)) = meta.derived.iter().find(|(item, _)| *item == primary) else {
                 return Err(Fail::Bad("heif grid has no tiles"));
@@ -484,12 +506,27 @@ fn read_image(file: &[u8]) -> Result<HeifImage, Fail> {
             u64::from(MAX_EDGE),
         ));
     }
+    // Tiles may name one item many times, so what they add up to is held to
+    // what a file of separate tiles could have.
     let mut tiles = Vec::with_capacity(tile_ids.len());
+    let mut range_count = 0_usize;
+    let mut byte_count = 0_u64;
     for &tile in &tile_ids {
         if meta.kind(tile) != Some(*b"hvc1") {
             return Err(Fail::Bad("heif tile is not a HEVC picture"));
         }
-        tiles.push(meta.ranges(file, tile)?);
+        let ranges = meta.ranges(file, tile)?;
+        range_count += ranges.len();
+        if range_count > MAX_ENTRIES {
+            return Err(hostile(as_u64(range_count), as_u64(MAX_ENTRIES)));
+        }
+        for &(_, length) in &ranges {
+            byte_count = byte_count.saturating_add(as_u64(length));
+        }
+        if byte_count > MAX_FILE_BYTES {
+            return Err(hostile(byte_count, MAX_FILE_BYTES));
+        }
+        tiles.push(ranges);
     }
     let first = tile_ids
         .first()
@@ -530,6 +567,8 @@ fn read_image(file: &[u8]) -> Result<HeifImage, Fail> {
 
 fn read_meta(file: &[u8], meta_box: Atom) -> Result<Meta, Fail> {
     let mut meta = Meta::default();
+    let mut linked = 0_usize;
+    let mut extents = 0_usize;
     for atom in full_children(file, meta_box)? {
         let payload = atom.payload(file)?;
         match &atom.kind {
@@ -539,14 +578,23 @@ fn read_meta(file: &[u8], meta_box: Atom) -> Result<Meta, Fail> {
                 meta.primary = Some(fields.id(version > 0)?);
             }
             b"iinf" => meta.types = read_iinf(file, atom)?,
-            b"iloc" => meta.locations = read_iloc(payload)?,
+            b"iloc" => meta.locations = read_iloc(payload, &mut extents)?,
             b"iref" => meta.derived = read_iref(file, atom)?,
             b"idat" => meta.idat = Some((atom.start, atom.end)),
             b"iprp" => {
                 for child in atoms(file, atom.start, atom.end)? {
                     match &child.kind {
                         b"ipco" => meta.properties = atoms(file, child.start, child.end)?,
-                        b"ipma" => meta.associations.extend(read_ipma(child.payload(file)?)?),
+                        b"ipma" => {
+                            let found = read_ipma(child.payload(file)?)?;
+                            // An item counts too: it may name no property.
+                            linked += found.len();
+                            linked += found.iter().map(|(_, links)| links.len()).sum::<usize>();
+                            if linked > MAX_ENTRIES {
+                                return Err(hostile(as_u64(linked), as_u64(MAX_ENTRIES)));
+                            }
+                            meta.associations.extend(found);
+                        }
                         _ => {}
                     }
                 }
@@ -580,7 +628,9 @@ fn read_iinf(file: &[u8], atom: Atom) -> Result<Vec<(u32, [u8; 4])>, Fail> {
     Ok(types)
 }
 
-fn read_iloc(payload: &[u8]) -> Result<Vec<Location>, Fail> {
+/// The items of an `iloc`. `total` counts the extents of every `iloc` in the
+/// file, as each box is read however many there are.
+fn read_iloc(payload: &[u8], total: &mut usize) -> Result<Vec<Location>, Fail> {
     let mut fields = Fields::new(payload);
     let (version, _) = fields.version()?;
     if version > 2 {
@@ -607,6 +657,10 @@ fn read_iloc(payload: &[u8]) -> Result<Vec<Location>, Fail> {
         let _reference = fields.u16()?;
         let base = fields.number(base_size)?;
         let extents = usize::from(fields.u16()?);
+        *total += extents;
+        if *total > MAX_ENTRIES {
+            return Err(hostile(as_u64(*total), as_u64(MAX_ENTRIES)));
+        }
         let mut ranges = Vec::with_capacity(extents);
         for _ in 0..extents {
             let _index = fields.number(index_size)?;
@@ -765,6 +819,9 @@ fn read_transforms(
                 });
             }
             _ => {}
+        }
+        if transforms.len() > MAX_TRANSFORMS {
+            return Err(hostile(as_u64(transforms.len()), as_u64(MAX_TRANSFORMS)));
         }
     }
     Ok((transforms, width, height))

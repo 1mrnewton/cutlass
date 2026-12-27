@@ -10,6 +10,7 @@ use cutlass_model::{Draft, MaterialId, MaterialRef, Micros, SegmentId};
 use cutlass_session::{Request, SavedHistory};
 
 use crate::host::Commands;
+use crate::leftover::without_unplayed;
 use crate::{FfiError, PhoneHost, clip};
 
 /// A level the host went into: the session it left, the compound clip it
@@ -171,6 +172,9 @@ impl PhoneHost {
         let start = self.visits.saturating_mul(VISIT_SPAN);
         let mut opened = Commands::open(inside.clone(), self.commands.linkage());
         opened.start_at(start);
+        // One more made inside counts the levels above it, and is refused
+        // where it is made and not on the way back out.
+        opened.under(self.commands.levels_above() + 1);
         let playhead = self.playhead();
         let outer = std::mem::replace(&mut self.commands, opened);
         self.outer.push(Outer {
@@ -185,26 +189,46 @@ impl PhoneHost {
     }
 
     /// Leave the open compound clip, storing what changed inside on it as
-    /// one undo step. Returns the compound clip, to select again.
+    /// one undo step. Returns the compound clip, to select again. When the
+    /// inside cannot be stored the host stays in it, with every edit of the
+    /// visit and its undo steps: they are nowhere else yet.
     pub fn close_compound(&mut self) -> Result<SegmentId, FfiError> {
-        let outer = self
+        let Outer {
+            commands,
+            segment_id,
+            material_id,
+            opened,
+            playhead,
+        } = self
             .outer
             .pop()
             .ok_or_else(|| refused("no compound clip is open"))?;
         self.pause();
-        let inner = std::mem::replace(&mut self.commands, outer.commands);
+        let inner_playhead = self.playhead();
+        let inner = std::mem::replace(&mut self.commands, commands);
         let inside = inner.draft().clone();
-        self.left_draft(outer.playhead);
-        if inside != outer.opened {
-            self.apply(
+        self.left_draft(playhead);
+        if inside != opened
+            && let Err(error) = self.apply(
                 self.revision(),
                 &[Request::SetInside {
-                    material_id: outer.material_id,
+                    material_id: material_id.clone(),
                     inside: Box::new(inside),
                 }],
-            )?;
+            )
+        {
+            let commands = std::mem::replace(&mut self.commands, inner);
+            self.outer.push(Outer {
+                commands,
+                segment_id,
+                material_id,
+                opened,
+                playhead,
+            });
+            self.left_draft(inner_playhead);
+            return Err(error);
         }
-        Ok(outer.segment_id)
+        Ok(segment_id)
     }
 
     /// Leave every open compound clip, as Back from each would.
@@ -220,8 +244,8 @@ impl PhoneHost {
     pub(crate) fn root_draft(&self) -> Result<Draft, FfiError> {
         let mut draft = self.commands.draft().clone();
         for outer in self.outer.iter().rev() {
-            draft = cutlass_editor::with_inside(outer.commands.draft(), &outer.material_id, draft)
-                .ok_or_else(|| refused("the compound clip is gone"))?;
+            draft =
+                cutlass_editor::try_with_inside(outer.commands.draft(), &outer.material_id, draft)?;
         }
         Ok(draft)
     }
@@ -242,11 +266,28 @@ impl PhoneHost {
     }
 
     /// Forget every undo and redo step, at every level of compound clips
-    /// open.
+    /// open, and with them the media only those steps played. What changed
+    /// inside an open compound clip is stored on it now, so Back from it is
+    /// no step to one of the forgotten drafts.
     pub(crate) fn clear_every_history(&mut self) -> Result<(), FfiError> {
-        self.commands.clear_history()?;
-        for outer in &mut self.outer {
-            outer.commands.clear_history()?;
+        let library = self.project.library();
+        let mut inside = without_unplayed(self.commands.draft(), library)?;
+        let mut levels = vec![inside.clone()];
+        for outer in self.outer.iter().rev() {
+            let around =
+                cutlass_editor::with_inside(outer.commands.draft(), &outer.material_id, inside)
+                    .ok_or_else(|| refused("the compound clip is gone"))?;
+            inside = without_unplayed(&around, library)?;
+            levels.push(inside.clone());
+        }
+        let mut levels = levels.into_iter();
+        if let Some(draft) = levels.next() {
+            self.commands.start_over(draft)?;
+        }
+        let mut opened = self.commands.draft().clone();
+        for (outer, draft) in self.outer.iter_mut().rev().zip(levels) {
+            outer.opened = std::mem::replace(&mut opened, draft.clone());
+            outer.commands.start_over(draft)?;
         }
         Ok(())
     }
@@ -316,6 +357,123 @@ mod tests {
         assert_eq!(host.draft().tracks[0].segments.len(), 2);
         assert!(host.ungroup(&SegmentId::new("nope")).is_err());
         assert!(host.close_compound().is_err());
+    }
+
+    /// Each compound is made inside the last one, open for editing. The
+    /// project opens after a save there, and nothing made is lost on Back.
+    #[test]
+    fn compounds_made_inside_open_ones_go_as_deep_as_the_project_can() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let id = host
+            .import_probed(&fixture("pattern.png"), still(2_000_000))
+            .unwrap();
+        let clip = host.append(&id).unwrap();
+        for level in 0..cutlass_session::MAX_NESTED {
+            let compound = host.create_compound(std::slice::from_ref(&clip)).unwrap();
+            host.open_compound(&compound).unwrap();
+            assert_eq!(host.compound_depth(), level + 1);
+        }
+        assert!(host.create_compound(std::slice::from_ref(&clip)).is_err());
+        host.save().unwrap();
+        cutlass_store::open(host.root()).unwrap();
+        host.close_all_compounds().unwrap();
+        assert_eq!(host.compound_depth(), 0);
+        host.save().unwrap();
+        cutlass_store::open(host.root()).unwrap();
+    }
+
+    /// Sixteen deep with the outermost open, one more inside was let
+    /// through. Saving then said the compound clip was gone, and Back was
+    /// refused after it had already left: the visit's edits were dropped.
+    #[test]
+    fn a_compound_made_inside_an_open_one_counts_the_levels_above() {
+        fn depth(draft: &cutlass_model::Draft) -> usize {
+            let insides = draft.materials.drafts.iter();
+            insides
+                .map(|material| 1 + material.draft.as_deref().map_or(0, depth))
+                .max()
+                .unwrap_or(0)
+        }
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let id = host
+            .import_probed(&fixture("pattern.png"), still(2_000_000))
+            .unwrap();
+        let mut outermost = host.append(&id).unwrap();
+        for _ in 0..16 {
+            outermost = host.create_compound(&[outermost]).unwrap();
+        }
+        assert_eq!(depth(host.draft()), 16);
+        host.save().unwrap();
+        host.open_compound(&outermost).unwrap();
+        let inner = host.draft().tracks[0].segments[0].id.clone();
+        host.set_opacity(&inner, 0.25).unwrap();
+        // Refused where it is made, by name, and nothing changes.
+        let inside = host.draft().clone();
+        let refused = host
+            .create_compound(std::slice::from_ref(&inner))
+            .unwrap_err();
+        assert!(refused.to_string().contains("16 deep"), "{refused}");
+        assert_eq!(host.draft(), &inside);
+        // So the visit saves, goes back, and its edit is in the project.
+        host.save().unwrap();
+        assert_eq!(host.close_compound().unwrap(), outermost);
+        assert_eq!(host.compound_depth(), 0);
+        host.save().unwrap();
+        let saved = cutlass_store::open(host.root()).unwrap().folder.draft;
+        assert_eq!(depth(&saved), 16);
+        let stored = saved
+            .materials
+            .drafts
+            .iter()
+            .filter_map(|material| material.draft.as_deref())
+            .find(|inside| depth(inside) == 15)
+            .unwrap();
+        assert!((stored.tracks[0].segments[0].clip.alpha - 0.25).abs() < 1e-6);
+    }
+
+    /// Back left the compound clip before it stored the inside, and a
+    /// refusal there dropped the inside's session: every edit of the visit
+    /// and its undo steps.
+    #[test]
+    fn a_way_back_that_cannot_store_the_inside_keeps_the_visit() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let id = host
+            .import_probed(&fixture("pattern.png"), still(2_000_000))
+            .unwrap();
+        let a = host.append(&id).unwrap();
+        let b = host.append(&id).unwrap();
+        let compound = host.create_compound(&[a, b]).unwrap();
+        host.open_compound(&compound).unwrap();
+        let first = host.draft().tracks[0].segments[0].id.clone();
+        host.remove(&first).unwrap();
+        let edited = host.draft().clone();
+        let revision = host.revision();
+        // The project no longer has the material the inside belongs to.
+        let material = std::mem::replace(&mut host.outer[0].material_id, "gone".into());
+        let refused = host.close_compound().unwrap_err();
+        assert_eq!(host.compound_depth(), 1, "still inside");
+        assert_eq!(host.draft(), &edited, "with the visit's edit");
+        assert_eq!(host.revision(), revision);
+        assert!(host.can_undo_redo().0, "and its undo step");
+        // A save says the same as Back, not that the clip is gone.
+        assert_eq!(host.save().unwrap_err().to_string(), refused.to_string());
+        // With the material back, Back stores the edit.
+        host.outer[0].material_id = material;
+        assert_eq!(host.close_compound().unwrap(), compound);
+        let Some(MaterialRef::Draft(stored)) = host
+            .draft()
+            .materials
+            .get(host.draft().tracks[0].segments[0].material_id.as_str())
+        else {
+            panic!("not a compound");
+        };
+        assert_eq!(stored.draft.as_ref().unwrap().tracks[0].segments.len(), 1);
     }
 
     #[test]

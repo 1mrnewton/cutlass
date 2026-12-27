@@ -59,6 +59,22 @@ impl DepthCard {
         }
     }
 
+    /// A body of its own, such as a 3D model, around `middle`: it has no
+    /// plane, so a card goes behind or before it by the card's plane alone,
+    /// and two bodies by how far their middles are.
+    #[must_use]
+    pub fn body(middle: [f64; 3]) -> Self {
+        Self {
+            far: -middle[2],
+            middle,
+            normal: [0.0; 3],
+        }
+    }
+
+    fn is_body(&self) -> bool {
+        self.normal == [0.0; 3]
+    }
+
     /// Which side of this card's plane `point` is: 1 the camera's side, -1
     /// the far side, 0 on it, within [`PLANE_SLACK`] canvas pixels. 0 for
     /// a card seen edge on, whose plane passes the camera.
@@ -100,6 +116,9 @@ pub const PLANE_SLACK: f64 = 1e-3;
 /// nothing.
 fn plane_order(lower: &DepthCard, upper: &DepthCard) -> Option<bool> {
     let (upper_side, lower_side) = (lower.side(upper.middle), upper.side(lower.middle));
+    if lower.is_body() && upper.is_body() && lower.far != upper.far {
+        return None;
+    }
     match (upper_side, lower_side) {
         (0, 0) => Some(true),
         (1.., ..=0) | (0, -1) => Some(true),
@@ -303,7 +322,7 @@ fn back_to_front(run: &[(usize, DepthCard)]) -> Vec<usize> {
 
 fn covers(segment: &Segment, time: Micros) -> bool {
     let start = segment.target.start.0;
-    time.0 >= start && time.0 - start < segment.target.duration.0
+    time.0 >= start && time.0.saturating_sub(start) < segment.target.duration.0
 }
 
 #[cfg(test)]
@@ -320,6 +339,14 @@ mod tests {
     #[test]
     fn clips_on_one_row_keep_their_order_on_it() {
         assert!(paint_order(0, 3, 1) > paint_order(0, 3, 0));
+    }
+
+    #[test]
+    fn a_clip_starting_at_the_least_time_there_is_covers_nothing_now() {
+        // A file may hold any start; the time since this one is no number.
+        let segment = Segment::new("s", "m", TimeRange::new(i64::MIN, 1_000));
+        assert!(!super::covers(&segment, Micros(0)));
+        assert!(super::covers(&segment, Micros(i64::MIN + 999)));
     }
 
     /// Rows, top first, each with one clip named as the row's kind and
@@ -559,6 +586,48 @@ mod tests {
             carded(&draft, &[("overlay", left), ("picture", right)]),
             ["picture", "overlay"]
         );
+    }
+
+    #[test]
+    fn a_body_stands_on_the_side_of_a_card_its_middle_is_on() {
+        // A floor tipped back, its middle 1000 ahead, and a body standing
+        // on its far half: farther than the floor's middle, but over it.
+        let (sin, cos) = 10_f64.to_radians().sin_cos();
+        let floor = DepthCard {
+            far: 1000.0,
+            middle: [0.0, 0.0, -1000.0],
+            normal: [0.0, cos, sin],
+        };
+        let over = DepthCard::body([0.0, 200.0, -1100.0]);
+        let under = DepthCard::body([0.0, -400.0, -1000.0]);
+        for order in [["body", "floor"], ["floor", "body"]] {
+            let draft = rows(
+                false,
+                &[
+                    (order[0], TrackType::Video, 0),
+                    (order[1], TrackType::Video, 0),
+                ],
+            );
+            assert_eq!(
+                carded(&draft, &[("body", over), ("floor", floor)]),
+                ["floor", "body"]
+            );
+            assert_eq!(
+                carded(&draft, &[("body", under), ("floor", floor)]),
+                ["body", "floor"]
+            );
+            // Two bodies go by how far their middles are, and as far as
+            // each other by their rows.
+            let near = DepthCard::body([300.0, 0.0, -900.0]);
+            assert_eq!(
+                carded(&draft, &[("body", near), ("floor", over)]),
+                ["floor", "body"]
+            );
+            assert_eq!(
+                carded(&draft, &[("body", near), ("floor", near)]),
+                [order[1], order[0]]
+            );
+        }
     }
 
     #[test]

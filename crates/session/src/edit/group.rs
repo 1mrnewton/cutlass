@@ -68,6 +68,11 @@ pub fn paste_attributes(
     {
         return Err(EditError::Volume);
     }
+    let uniform = attributes.uniform_scale.as_ref();
+    super::place::finite_look(
+        attributes.clip.as_ref().unwrap_or(&Clip::default()),
+        uniform.map_or(1.0, |uniform| uniform.value),
+    )?;
     let mut places = Vec::with_capacity(segment_ids.len());
     let mut taken = false;
     for segment_id in segment_ids {
@@ -83,7 +88,7 @@ pub fn paste_attributes(
         return Err(EditError::TrackKind);
     }
     for (track_index, segment_index, picture, sound) in places {
-        let segment = &mut draft.tracks[track_index].segments[segment_index];
+        let mut segment = draft.tracks[track_index].segments[segment_index].clone();
         if picture {
             if let Some(clip) = &attributes.clip {
                 segment.clip = clip.clone();
@@ -98,6 +103,9 @@ pub fn paste_attributes(
                 segment.last_nonzero_volume = volume;
             }
         }
+        // A model stays in 3D whatever the pasted placement says.
+        super::model3d::stand(draft, &mut segment);
+        draft.tracks[track_index].segments[segment_index] = segment;
     }
     Ok(())
 }

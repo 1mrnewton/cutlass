@@ -7,6 +7,7 @@ license.workspace = true
 description = "Encode a range and mux it."
 
 [dependencies]
+cutlass-files = { path = "../files", version = "0.10.0" }
 cutlass-audio = { path = "../audio", version = "0.10.0" }
 cutlass-eval = { path = "../eval", version = "0.10.0" }
 cutlass-encode = { path = "../encode", version = "0.10.0" }
@@ -28,8 +29,8 @@ cutlass-matroska = { path = "../containers/matroska", version = "0.10.0" }
 cutlass-still = { path = "../containers/still", version = "0.10.0" }
 cutlass-renderer-software = { path = "../renderer-software", version = "0.10.0" }
 cutlass-engine = { path = "../engine", version = "0.10.0" }
-cutlass-files = { path = "../files", version = "0.10.0" }
 cutlass-logger = { path = "../logger", version = "0.10.0" }
+rayon = "1.12.0"
 serde_json = "1.0.154"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 
@@ -37,9 +38,12 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 cutlass-aac = { path = "../codecs/aac", version = "0.10.0" }
 cutlass-ac3 = { path = "../codecs/ac3", version = "0.10.0" }
 cutlass-alac = { path = "../codecs/alac", version = "0.10.0" }
+cutlass-color = { path = "../color", version = "0.10.0" }
 cutlass-flac = { path = "../codecs/flac", version = "0.10.0" }
+cutlass-glb = { path = "../glb", version = "0.10.0", features = ["test-support"] }
 cutlass-gif = { path = "../codecs/gif", version = "0.10.0" }
 cutlass-h264 = { path = "../codecs/h264", version = "0.10.0" }
+cutlass-png = { path = "../codecs/png", version = "0.10.0" }
 cutlass-picture = { path = "../picture", version = "0.10.0" }
 cutlass-mp3 = { path = "../codecs/mp3", version = "0.10.0" }
 cutlass-mpeg4 = { path = "../codecs/mpeg4", version = "0.10.0" }

@@ -75,6 +75,98 @@ pub fn remove_mattes_but(project: &Path, keep: &[PathBuf]) -> Result<usize, Stor
     remove_made_but(project, MATTE_DIR, keep)
 }
 
+/// Copy the finished matte videos of the project or template at `from`
+/// into the project at `to`, leaving any already there, and return the
+/// copies. A matte is named for its file's path inside the project, its
+/// size and its last change, so it cuts that file again in `to` when the
+/// file went there under the same path with its time kept
+/// ([`keep_time`]). One that fits no file there is never read, and goes
+/// with the next [`remove_mattes_but`]. A link is not followed.
+pub(crate) fn carry_mattes(from: &Path, to: &Path) -> Result<Vec<PathBuf>, StoreError> {
+    carry_made(from, to, MATTE_DIR)
+}
+
+/// [`carry_mattes`] for the videos in `made`, a folder of the resources
+/// whose files are named as mattes are.
+///
+/// A video is found by its name alone, so one must never stand under its
+/// name half copied: each is copied under a `.part` name, which nothing
+/// reads and the next sweep removes, and renamed when it is whole. When
+/// one cannot be copied, the copies made so far are removed with it.
+pub(crate) fn carry_made(from: &Path, to: &Path, made: &str) -> Result<Vec<PathBuf>, StoreError> {
+    carry_made_as(from, to, made, "mp4")
+}
+
+/// [`carry_made`] for the files of `made` with the extension `extension`:
+/// what else is kept for a clip's file under a name made as a matte's is.
+pub(crate) fn carry_made_as(
+    from: &Path,
+    to: &Path,
+    made: &str,
+    extension: &str,
+) -> Result<Vec<PathBuf>, StoreError> {
+    let source = from.join(RESOURCES_DIR).join(made);
+    let entries = match std::fs::read_dir(&source) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(io_error(&source, error)),
+    };
+    let to = to.canonicalize().map_err(|error| io_error(to, error))?;
+    let folder = to.join(RESOURCES_DIR).join(made);
+    let mut copied = Vec::new();
+    for entry in entries.take(MAX_CARRIED).flatten() {
+        let path = entry.path();
+        let finished = path.extension().and_then(|ext| ext.to_str()) == Some(extension);
+        if !finished || !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let copy = folder.join(entry.file_name());
+        if copy.exists() {
+            continue;
+        }
+        if let Err(error) = copy_whole(&to, &folder, &path, &copy) {
+            for copy in copied {
+                let _ = std::fs::remove_file(copy);
+            }
+            return Err(error);
+        }
+        copied.push(copy);
+    }
+    Ok(copied)
+}
+
+/// Copy `from` to `copy` in `folder` of the project at `project`, so that
+/// `copy` is there whole or not at all.
+fn copy_whole(project: &Path, folder: &Path, from: &Path, copy: &Path) -> Result<(), StoreError> {
+    std::fs::create_dir_all(folder).map_err(|error| io_error(folder, error))?;
+    stay_inside(project, folder)?;
+    let mut name = copy.as_os_str().to_owned();
+    name.push(".part");
+    let part = PathBuf::from(name);
+    let whole = std::fs::copy(from, &part)
+        .map_err(|error| io_error(&part, error))
+        .and_then(|_| std::fs::rename(&part, copy).map_err(|error| io_error(copy, error)));
+    if whole.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    whole
+}
+
+/// The most videos of one folder a template brings into a project.
+const MAX_CARRIED: usize = 4096;
+
+/// Give the copy at `to` the last change time of `from`, where the system
+/// lets it. Files made from a source (mattes, cleaned sounds) are named
+/// for its size and that time, so a copy that keeps both keeps them.
+pub(crate) fn keep_time(from: &Path, to: &Path) {
+    let Ok(changed) = std::fs::metadata(from).and_then(|meta| meta.modified()) else {
+        return;
+    };
+    if let Ok(file) = std::fs::OpenOptions::new().write(true).open(to) {
+        let _ = file.set_modified(changed);
+    }
+}
+
 /// Remove every video in `folder` of the project's resources but those in
 /// `keep`, and any a job left half written; how many went.
 pub(crate) fn remove_made_but(

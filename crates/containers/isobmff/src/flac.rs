@@ -28,25 +28,30 @@ struct Block<'a> {
     body: &'a [u8],
 }
 
-/// The metadata blocks in `config`, STREAMINFO first. `None` when `config`
-/// is none of the three forms: not 34 bytes and starting with neither the
-/// marker nor version 0, a first block other than a 34-byte STREAMINFO, a
-/// second STREAMINFO, the forbidden type, or a block that runs past the
-/// end. Bytes after a block flagged last are not configuration and are
-/// ignored; blocks that end with the data need no flag.
-fn blocks(config: &[u8]) -> Option<Vec<Block<'_>>> {
+/// Gives `each` the metadata blocks in `config`, STREAMINFO first, and
+/// returns the STREAMINFO body. `None` when `config` is none of the three
+/// forms: not 34 bytes and starting with neither the marker nor version 0, a
+/// first block other than a 34-byte STREAMINFO, a second STREAMINFO, the
+/// forbidden type, or a block that runs past the end. Bytes after a block
+/// flagged last are not configuration and are ignored; blocks that end with
+/// the data need no flag.
+///
+/// A block may be four bytes, so a list of them would be many times the size
+/// of the box.
+fn walk<'a>(config: &'a [u8], mut each: impl FnMut(Block<'a>)) -> Option<&'a [u8]> {
     if config.len() == STREAMINFO_LEN {
-        return Some(vec![Block {
+        each(Block {
             kind: STREAMINFO,
             body: config,
-        }]);
+        });
+        return Some(config);
     }
     // The marker and the FullBox version and flags are both four bytes.
     let mut rest = match config {
         [b'f', b'L', b'a', b'C', rest @ ..] | [0, _, _, _, rest @ ..] => rest,
         _ => return None,
     };
-    let mut blocks = Vec::new();
+    let mut info = None;
     loop {
         let [head, l0, l1, l2, tail @ ..] = rest else {
             return None;
@@ -54,14 +59,15 @@ fn blocks(config: &[u8]) -> Option<Vec<Block<'_>>> {
         let kind = head & !LAST;
         let len = (usize::from(*l0) << 16) | (usize::from(*l1) << 8) | usize::from(*l2);
         let body = tail.get(..len)?;
-        let first = blocks.is_empty();
+        let first = info.is_none();
         if kind == FORBIDDEN || (kind == STREAMINFO) != first || (first && len != STREAMINFO_LEN) {
             return None;
         }
-        blocks.push(Block { kind, body });
+        each(Block { kind, body });
+        info = info.or(Some(body));
         rest = &tail[len..];
         if head & LAST != 0 || rest.is_empty() {
-            return Some(blocks);
+            return info;
         }
     }
 }
@@ -69,16 +75,21 @@ fn blocks(config: &[u8]) -> Option<Vec<Block<'_>>> {
 /// The `dfLa` body for FLAC configuration in any of the three forms;
 /// `None` when `config` is not FLAC configuration.
 pub(crate) fn dfla(config: &[u8]) -> Option<Vec<u8>> {
-    let kept: Vec<Block<'_>> = blocks(config)?
-        .into_iter()
-        .filter(|block| !matches!(block.kind, PADDING | SEEKTABLE))
-        .collect();
     let mut out = vec![0, 0, 0, 0];
-    for (index, block) in kept.iter().enumerate() {
-        let len = u32::try_from(block.body.len()).ok()?.to_be_bytes();
-        let last = if index + 1 == kept.len() { LAST } else { 0 };
-        out.extend_from_slice(&[last | block.kind, len[1], len[2], len[3]]);
+    // Where the last block kept starts. It is flagged once it is known.
+    let mut last = None;
+    walk(config, |block| {
+        if matches!(block.kind, PADDING | SEEKTABLE) {
+            return;
+        }
+        last = Some(out.len());
+        // The length was read from three bytes, so it fits in them.
+        let len = u32::try_from(block.body.len()).unwrap_or(0).to_be_bytes();
+        out.extend_from_slice(&[block.kind, len[1], len[2], len[3]]);
         out.extend_from_slice(block.body);
+    })?;
+    if let Some(head) = last.and_then(|at| out.get_mut(at)) {
+        *head |= LAST;
     }
     Some(out)
 }
@@ -95,8 +106,7 @@ pub(crate) struct Facts {
 /// three forms. `None` when it is not FLAC configuration or states a rate
 /// of zero.
 pub(crate) fn facts(config: &[u8]) -> Option<Facts> {
-    let blocks = blocks(config)?;
-    let body = blocks.first()?.body;
+    let body = walk(config, |_| {})?;
     let packed = u64::from_be_bytes(body.get(10..18)?.try_into().ok()?);
     let rate = u32::try_from(packed >> 44).ok()?;
     (rate != 0).then_some(Facts {
@@ -120,7 +130,7 @@ pub(crate) fn entry_rate(rate: u32) -> u16 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Facts, dfla, entry_rate, facts};
+    use super::{Facts, LAST, STREAMINFO, dfla, entry_rate, facts, walk};
 
     /// The `dfLa` body FFmpeg 9.0.2 writes for
     /// `-f lavfi -i sine=duration=1 -c:a flac sine.mp4`: version 0, flags 0,
@@ -221,5 +231,25 @@ mod tests {
         assert_eq!(entry_rate(176_400), 44_100);
         assert_eq!(entry_rate(65_537), 65_535);
         assert_eq!(entry_rate(655_350), 65_535);
+    }
+
+    #[test]
+    fn blocks_are_read_one_at_a_time() {
+        // The ones before a block that runs past the end are given first,
+        // and the configuration as a whole is still refused.
+        let mut config = FFMPEG_DFLA.to_vec();
+        config[4] &= !LAST;
+        config.extend([4, 0, 0, 0].repeat(3));
+        let mut kinds = Vec::new();
+        assert!(walk(&config, |block| kinds.push(block.kind)).is_some());
+        assert_eq!(kinds, [STREAMINFO, 4, 4, 4]);
+        let written = dfla(&config).unwrap();
+        assert_eq!(written.len(), config.len());
+        assert_eq!(written[written.len() - 4..], [LAST | 4, 0, 0, 0]);
+        config.extend([4, 0, 0, 9]);
+        kinds.clear();
+        assert!(walk(&config, |block| kinds.push(block.kind)).is_none());
+        assert_eq!(kinds, [STREAMINFO, 4, 4, 4]);
+        assert_eq!((facts(&config), dfla(&config)), (None, None));
     }
 }

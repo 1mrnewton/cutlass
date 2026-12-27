@@ -229,13 +229,46 @@ extension EditorModel {
     }
 
     /// Bring in a library video by writing it straight into the project,
-    /// where Rust imports it without a copy, and place it.
+    /// where Rust imports it without a copy, and place it. One the project
+    /// already has is not written again.
     func placeLibraryVideo(_ asset: PHAsset, _ placement: Placement, part: ClipPart?) async throws {
+        if try await placeAgain(asset, placement, part: part) { return }
         let resource = try LibraryFile.resource(of: asset)
         let id = asset.localIdentifier
         let name = resource.originalFilename
         let path = try await answer { try $0.libraryDestination(name: name) }
         try await LibraryFile.write(resource, to: URL(filePath: path))
+        try placeWritten(path, libraryId: id, placement, part: part)
+    }
+
+    /// Import the library video written at `path`, inside the project, and
+    /// place it. When the project was closed or given to an export while
+    /// the video was written, the file goes and the reason is thrown: no
+    /// clip would ever play it.
+    func placeWritten(_ path: String, libraryId id: String, _ placement: Placement, part: ClipPart?) throws {
+        guard takesEdits else {
+            try? FileManager.default.removeItem(atPath: path)
+            throw ImportFailure("The project is busy")
+        }
+        place(path, libraryId: id, placement, part: part)
+    }
+
+    /// Place a library item from the file the project has of it, when it
+    /// has one and the item was not changed in the library since. Ask this
+    /// before writing any library item: Rust keeps the item's date from here.
+    func placeAgain(_ asset: PHAsset, _ placement: Placement, part: ClipPart?) async throws -> Bool {
+        let id = asset.localIdentifier
+        // The picked one may have been read before a change in Photos.
+        let now = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject
+        let modified = Int64((now?.modificationDate?.timeIntervalSince1970 ?? 0) * 1000)
+        guard let path = try await answer({ try $0.libraryFile(libraryId: id, modifiedMs: modified) })
+        else { return false }
+        place(path, libraryId: id, placement, part: part)
+        return true
+    }
+
+    /// Import the file at `path`, inside the project, and place it.
+    private func place(_ path: String, libraryId id: String, _ placement: Placement, part: ClipPart?) {
         let at = playheadUs
         edit {
             let material = try $0.importInPlace(path: path, libraryId: id)
@@ -256,13 +289,16 @@ extension EditorModel {
 enum LibraryFile {
     static func load(_ asset: PHAsset) async throws -> URL {
         let resource = try resource(of: asset)
-        let file = try scratchFolder().appending(path: resource.originalFilename)
-        try await write(resource, to: file)
-        if asset.mediaType == .video { return file }
+        return try await inScratch { folder in
+            let file = folder.appending(path: resource.originalFilename)
+            try await write(resource, to: file)
+            if asset.mediaType == .video { return file }
 
-        let type = UTType(resource.uniformTypeIdentifier)
-        if type?.conforms(to: .jpeg) == true || type?.conforms(to: .png) == true { return file }
-        return try jpeg(from: file)
+            let type = UTType(resource.uniformTypeIdentifier)
+            if type?.conforms(to: .jpeg) == true || type?.conforms(to: .png) == true { return file }
+            // Decoding and coding a photo takes a tenth of a second or more.
+            return try await Task.detached(priority: .userInitiated) { try jpeg(from: file) }.value
+        }
     }
 
     /// The file that stands for `asset` as it looks now: the edited version
@@ -276,9 +312,13 @@ enum LibraryFile {
         return resource
     }
 
-    /// Write `resource` to `file`, which must not exist yet. An item kept
+    /// Write `resource` to `file`, which must not exist yet: one that is
+    /// there is another item's, and is refused and left alone. An item kept
     /// only in iCloud downloads first. A failed write leaves no file.
     static func write(_ resource: PHAssetResource, to file: URL) async throws {
+        guard !FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) else {
+            throw ImportFailure("A file with that name is already there")
+        }
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = true
         do {
@@ -291,7 +331,7 @@ enum LibraryFile {
 
     /// Write `file` again as JPEG beside it, keeping its orientation, and
     /// drop the original.
-    private static func jpeg(from file: URL) throws -> URL {
+    nonisolated private static func jpeg(from file: URL) throws -> URL {
         let out = file.deletingPathExtension().appendingPathExtension("jpg")
         guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
               let sink = CGImageDestinationCreateWithURL(out as CFURL, UTType.jpeg.identifier as CFString, 1, nil)

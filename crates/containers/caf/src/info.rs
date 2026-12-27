@@ -1,8 +1,8 @@
 //! The `info` chunk: a count, then that many pairs of null-terminated UTF-8
 //! strings (`CAFInfoStrings`).
 //!
-//! The chunk is parsed only up to [`MAX_INFO_BYTES`](crate::limits::MAX_INFO_BYTES);
-//! a larger one is skipped. Text that is not UTF-8 is kept with replacement
+//! Chunks are parsed up to [`MAX_INFO_BYTES`](crate::limits::MAX_INFO_BYTES)
+//! in one file; the rest are skipped. Text that is not UTF-8 is kept with replacement
 //! characters. A count that claims more pairs than the bytes hold stops at
 //! the last whole pair.
 

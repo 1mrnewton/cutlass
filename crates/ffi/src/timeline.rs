@@ -3,11 +3,13 @@
 //! Rows follow the editor's lanes: file order, an empty ordinary track left
 //! out, and main kept when it is empty. A split keeps a frame on each side.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use cutlass_editor::{
-    GestureError, MoveGesture, MovePlan, Pointer, RowGroup, TimelineScale, TrimGesture, TrimPlan,
-    lanes, plan_move, plan_move_between, row_group, row_off, snap_span, trim_gesture,
+    GestureError, Lane, MoveGesture, MovePlan, Pointer, RowGroup, SnapTable, Snapping,
+    TimelineScale, TrimGesture, lanes, plan_move, plan_move_between, plan_move_between_with,
+    plan_move_with, row_group, row_off, trim_gesture, trim_gesture_with,
 };
 use cutlass_model::{MaterialRef, Segment, TrackAttribute, TrackType};
 use cutlass_session::{Draft, Micros, Request, SegmentId, TrackId, TrimEdge};
@@ -52,7 +54,11 @@ pub struct PhoneLane {
 /// The rows of `draft`, top first.
 #[must_use]
 pub fn phone_lanes(draft: &Draft) -> Vec<PhoneLane> {
-    let beats = cutlass_model::visible_beats(draft);
+    let mut beats: HashMap<SegmentId, Vec<Micros>> = HashMap::new();
+    for beat in cutlass_model::visible_beats(draft) {
+        beats.entry(beat.segment_id).or_default().push(beat.time);
+    }
+    let materials = draft.materials.by_id();
     lanes(draft)
         .into_iter()
         .filter_map(|lane| {
@@ -71,16 +77,16 @@ pub fn phone_lanes(draft: &Draft) -> Vec<PhoneLane> {
                     .iter()
                     .map(|segment| PhoneClip {
                         id: segment.id.clone(),
-                        name: clip_name(draft, segment),
+                        name: name_with(
+                            draft,
+                            segment,
+                            materials.get(segment.material_id.as_str()).copied(),
+                        ),
                         start: segment.target.start,
                         duration: segment.target.duration,
                         volume: segment.volume,
                         speed: segment.speed,
-                        beats: beats
-                            .iter()
-                            .filter(|beat| beat.segment_id == segment.id)
-                            .map(|beat| beat.time)
-                            .collect(),
+                        beats: beats.get(&segment.id).cloned().unwrap_or_default(),
                     })
                     .collect(),
             })
@@ -89,13 +95,19 @@ pub fn phone_lanes(draft: &Draft) -> Vec<PhoneLane> {
 }
 
 pub(crate) fn clip_name(draft: &Draft, segment: &Segment) -> String {
+    let material = draft.materials.get(segment.material_id.as_str());
+    name_with(draft, segment, material)
+}
+
+/// The name of `segment`, which shows `material`.
+fn name_with(draft: &Draft, segment: &Segment, material: Option<MaterialRef<'_>>) -> String {
     let file = |path: &str| {
         Path::new(path).file_name().map_or_else(
             || path.to_owned(),
             |name| name.to_string_lossy().into_owned(),
         )
     };
-    match draft.materials.get(segment.material_id.as_str()) {
+    match material {
         // A sticker from the shelf shows its own name, not its file's.
         Some(MaterialRef::Video(video)) if !video.path.is_empty() => {
             if let Some(name) = cutlass_stickers::own_name_of_stored(&video.path) {
@@ -216,15 +228,21 @@ pub(crate) fn move_requests(
 
 /// Where `segment_id` would land if let go at `drag`, without writing the
 /// draft. `None` when the drop would miss the rows.
+#[cfg(test)]
 pub(crate) fn landing(
     draft: &Draft,
     segment_id: &SegmentId,
     drag: Drag,
     spot: Spot,
 ) -> Result<Option<Landing>, FfiError> {
-    let rows = lanes(draft);
+    let plan = plan(draft, segment_id, drag, spot)?;
+    Ok(landing_of(&lanes(draft), plan))
+}
+
+/// The one of `rows` a planned drop lands on, as the phone counts them.
+fn landing_of(rows: &[Lane], plan: MovePlan) -> Option<Landing> {
     let row_of = |index: usize| u32::try_from(index).unwrap_or(u32::MAX);
-    Ok(match plan(draft, segment_id, drag, spot)? {
+    match plan {
         MovePlan::Miss => None,
         MovePlan::Moves(moves) => moves
             .first()
@@ -241,7 +259,7 @@ pub(crate) fn landing(
             ),
             opens: true,
         }),
-    })
+    }
 }
 
 fn plan(
@@ -250,7 +268,16 @@ fn plan(
     drag: Drag,
     spot: Spot,
 ) -> Result<MovePlan, FfiError> {
-    let gesture = MoveGesture {
+    let gesture = move_drag(segment_id, drag);
+    match spot {
+        Spot::On => plan_move(draft, &gesture, &[]),
+        Spot::Between => plan_move_between(draft, &gesture, drag.row as usize, &[]),
+    }
+    .map_err(gesture_refused)
+}
+
+fn move_drag(segment_id: &SegmentId, drag: Drag) -> MoveGesture {
+    MoveGesture {
         segment_id: segment_id.clone(),
         pointer: Pointer {
             x: drag.time.0.max(0) as f64,
@@ -259,54 +286,40 @@ fn plan(
         scale: UNIT,
         playhead: drag.playhead,
         snap_threshold: drag.snap,
-    };
-    match spot {
-        Spot::On => plan_move(draft, &gesture, &[]),
-        Spot::Between => plan_move_between(draft, &gesture, drag.row as usize, &[]),
     }
-    .map_err(gesture_refused)
 }
 
 /// The trim request for the `start` or end edge of `segment_id` dragged to
 /// `drag.time`, and where the edge lands.
 ///
 /// The edge may snap, stays inside the clip's media, and stops at its
-/// neighbor on the row. Each clip keeps at least one microsecond.
+/// neighbor on the row. A trim leaves the clip at least one frame.
 pub(crate) fn trim_request(
     draft: &Draft,
     segment_id: &SegmentId,
     start: bool,
     drag: Drag,
 ) -> Result<(Request, Micros), FfiError> {
-    let plan = trim_plan(draft, segment_id, start, drag)?;
+    let plan = trim_gesture(draft, &trim_drag(segment_id, start, drag)).map_err(gesture_refused)?;
     Ok((plan.request(), plan.time))
 }
 
-fn trim_plan(
-    draft: &Draft,
-    segment_id: &SegmentId,
-    start: bool,
-    drag: Drag,
-) -> Result<TrimPlan, FfiError> {
-    trim_gesture(
-        draft,
-        &TrimGesture {
-            segment_id: segment_id.clone(),
-            edge: if start {
-                TrimEdge::Start
-            } else {
-                TrimEdge::End
-            },
-            pointer: Pointer {
-                x: drag.time.0 as f64,
-                y: 0.0,
-            },
-            scale: UNIT,
-            playhead: drag.playhead,
-            snap_threshold: drag.snap,
+fn trim_drag(segment_id: &SegmentId, start: bool, drag: Drag) -> TrimGesture {
+    TrimGesture {
+        segment_id: segment_id.clone(),
+        edge: if start {
+            TrimEdge::Start
+        } else {
+            TrimEdge::End
         },
-    )
-    .map_err(gesture_refused)
+        pointer: Pointer {
+            x: drag.time.0 as f64,
+            y: 0.0,
+        },
+        scale: UNIT,
+        playhead: drag.playhead,
+        snap_threshold: drag.snap,
+    }
 }
 
 /// Where a dragged clip or edge sits under the finger, and the time of the
@@ -321,11 +334,14 @@ pub struct SnapLook {
 
 /// A drag's snapping, worked out on a copy of the draft taken when the drag
 /// began, so the phone asks it on every finger move without waiting on the
-/// editor. It runs the same snap the drop runs, so the clip sits where it
-/// will land.
+/// editor. It gives the snap and the landing the drop gives, so the clip
+/// sits where it will land. The snap targets and the rows are worked out
+/// once: they do not change while the clip is held.
 #[derive(Clone, Debug)]
 pub struct DragSnap {
     draft: Draft,
+    rows: Vec<Lane>,
+    targets: SnapTable,
     segment_id: SegmentId,
     /// `None` moves the whole clip; `Some(true)` trims its start edge.
     edge: Option<bool>,
@@ -351,6 +367,8 @@ impl DragSnap {
             .ok_or_else(|| refused("the clip is not on the timeline"))?;
         Ok(Self {
             draft: draft.clone(),
+            rows: lanes(draft),
+            targets: SnapTable::new(draft, Some(segment_id)),
             segment_id: segment_id.clone(),
             edge,
             duration,
@@ -365,18 +383,12 @@ impl DragSnap {
         match self.edge {
             None => {
                 let time = Micros(time.0.max(0));
-                snap_span(
-                    &self.draft,
-                    time,
-                    self.duration,
-                    playhead,
-                    self.snap,
-                    Some(&self.segment_id),
-                )
-                .map_or(SnapLook { time, line: None }, |(start, line)| SnapLook {
-                    time: start,
-                    line: Some(line),
-                })
+                self.targets
+                    .span(time, self.duration, playhead, self.snap)
+                    .map_or(SnapLook { time, line: None }, |(start, line)| SnapLook {
+                        time: start,
+                        line: Some(line),
+                    })
             }
             Some(start) => {
                 let drag = Drag {
@@ -385,7 +397,8 @@ impl DragSnap {
                     snap: self.snap,
                     playhead,
                 };
-                match trim_plan(&self.draft, &self.segment_id, start, drag) {
+                let gesture = trim_drag(&self.segment_id, start, drag);
+                match trim_gesture_with(&self.draft, &gesture, &self.targets) {
                     Ok(plan) => SnapLook {
                         time: plan.time,
                         line: plan.snapped.then_some(plan.time),
@@ -394,6 +407,26 @@ impl DragSnap {
                 }
             }
         }
+    }
+
+    /// Where the clip would land if let go at `drag`, on the draft the drag
+    /// began on: a row, or a new row opened in a gap. `None` when it would
+    /// miss the rows.
+    pub fn landing(&self, drag: Drag, spot: Spot) -> Result<Option<Landing>, FfiError> {
+        let gesture = move_drag(&self.segment_id, drag);
+        let plan = match spot {
+            Spot::On => plan_move_with(&self.draft, &self.rows, &gesture, &[], &self.targets),
+            Spot::Between => plan_move_between_with(
+                &self.draft,
+                &self.rows,
+                &gesture,
+                drag.row as usize,
+                &[],
+                &self.targets,
+            ),
+        }
+        .map_err(gesture_refused)?;
+        Ok(landing_of(&self.rows, plan))
     }
 }
 

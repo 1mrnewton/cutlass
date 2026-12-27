@@ -137,20 +137,26 @@ extension EditorModel {
         voiceListener = listener
         let root = Places.root
         let memory = Self.phoneMemory
-        UIApplication.shared.isIdleTimerDisabled = true
+        LongDownload.begin(self.job("voices"), "Downloading the voice model") { listener.stop() }
         Task.detached(priority: .userInitiated) {
             let result = Result {
-                try downloadVoiceModel(root: root, memory: memory, progress: listener)
+                try LongDownload.fetch { try downloadVoiceModel(root: root, memory: memory, progress: listener) }
             }
+            await LongDownload.end(self.job("voices"), done: result.isSuccess)
+            await LongDownload.onScreen()
             await MainActor.run {
-                UIApplication.shared.isIdleTimerDisabled = StayAwake.always
                 self.voiceWork = nil
                 self.voiceListener = nil
                 switch result {
-                case .success: self.run(ask.job)
+                case .success:
+                    self.onceFree {
+                        // The panel closed meanwhile: nobody waits to hear a sample.
+                        if ask.job == .sample, self.voicePanels == 0 { return }
+                        self.run(ask.job)
+                    }
                 case let .failure(error):
                     if listener.wasStopped {
-                        self.say("Download stopped. It goes on from here next time.")
+                        self.say(LongDownload.stopped)
                     } else {
                         self.show(error)
                     }
@@ -165,15 +171,42 @@ extension EditorModel {
         voiceListener?.stop()
     }
 
-    /// The panel closed: stop a sample that plays and give the model's
-    /// memory back. A job under way keeps the model until it is done.
-    func closeVoice() {
-        voicePlayer?.stop()
-        voicePlayer = nil
-        if voiceWork == nil { releaseVoice() }
+    /// The panel came on screen. While one is there the model stays loaded
+    /// between samples.
+    func openVoice() {
+        voicePanels += 1
     }
 
-    private func run(_ job: VoiceJob) {
+    /// The panel left the screen, whichever way: its button, the selection
+    /// cleared, or Home. Stop a sample that plays or is being made, and give
+    /// back the model's memory, over a gigabyte. Speech for the timeline
+    /// goes on, and Rust lets the model go after it.
+    func closeVoice() {
+        voicePanels -= 1
+        guard voicePanels == 0 else { return }
+        voicePlayer?.stop()
+        voicePlayer = nil
+        if voiceWork == nil {
+            Self.letVoiceGo()
+        } else if voiceWork?.sample == true, voiceWork?.stage != .downloading {
+            stopVoice()
+        }
+    }
+
+    /// The system wants memory back: let the voice model go, panel open or
+    /// not. Rust keeps one that is speaking.
+    func releaseVoiceModel() {
+        if voiceWork == nil { Self.letVoiceGo() }
+    }
+
+    private static func letVoiceGo() {
+        #if DEBUG
+        VoiceBench.loaded = false
+        #endif
+        releaseVoice()
+    }
+
+    func run(_ job: VoiceJob) {
         guard let editor else { return }
         voiceWork = VoiceWork(stage: .loading, sample: job == .sample)
         let listener = makeVoiceListener()
@@ -182,7 +215,7 @@ extension EditorModel {
         let voice = voicePicked
         let speed = Float(voiceSpeed)
         let memory = Self.phoneMemory
-        UIApplication.shared.isIdleTimerDisabled = true
+        StayAwake.keep(self.job("speech"), true)
         Task.detached(priority: .userInitiated) {
             let result = Result<VoiceMade, Error> {
                 switch job {
@@ -193,15 +226,22 @@ extension EditorModel {
                     try editor.save()
                     return .placed(lines)
                 case .sample:
+                    #if DEBUG
+                    if VoiceBench.on { return .sample(try VoiceBench.sample(listener)) }
+                    #endif
                     return .sample(try voiceSample(
                         root: root, memory: memory, voice: voice, speed: speed,
                         progress: listener))
                 }
             }
             await MainActor.run {
-                UIApplication.shared.isIdleTimerDisabled = StayAwake.always
+                StayAwake.keep(self.job("speech"), false)
                 self.voiceWork = nil
                 self.voiceListener = nil
+                // A sample leaves the model loaded for the next one, but the
+                // panel that would ask is gone.
+                let left = job == .sample && self.voicePanels == 0
+                if left { Self.letVoiceGo() }
                 switch result {
                 case let .success(.placed(lines)):
                     self.reload()
@@ -209,7 +249,7 @@ extension EditorModel {
                         ? "The speech is on the timeline"
                         : "\(lines) lines of speech are on the timeline")
                 case let .success(.sample(file)):
-                    self.play(sample: file)
+                    if !left { self.play(sample: file) }
                 case let .failure(error):
                     if case let EditorError.Failed(message) = error, message == "stopped" { return }
                     self.show(error)
@@ -238,7 +278,10 @@ extension EditorModel {
                     now.lines = lines
                     if stage != .speaking { now.fraction = 0 }
                 }
-                if let fraction { now.fraction = fraction }
+                if let fraction {
+                    now.fraction = fraction
+                    LongDownload.progress(self.job("voices"), fraction)
+                }
                 self.voiceWork = now
             }
         }
@@ -290,7 +333,7 @@ struct TextToSpeechPanel: View {
     var body: some View {
         let _ = model.edits
         let lines = model.speechLineCount(clip)
-        PanelFrame(title: "Text to speech", close: { model.closeVoice(); close() }) {
+        PanelFrame(title: "Text to speech", close: close) {
             VStack(alignment: .leading, spacing: 12) {
                 if !refusal.isEmpty {
                     Text(refusal)
@@ -317,7 +360,9 @@ struct TextToSpeechPanel: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .onDisappear { model.closeVoice() }
         .onAppear {
+            model.openVoice()
             voiceList = voices()
             refusal = model.voiceRefusal()
             if model.voiceWork == nil { model.loadVoiceChoice() }
@@ -326,10 +371,10 @@ struct TextToSpeechPanel: View {
             get: { model.voiceAsk != nil },
             set: { if !$0 { model.declineVoiceModel() } }
         )) {
-            Button("Download") { model.acceptVoiceModel() }
+            Button(Connection.now.download) { model.acceptVoiceModel() }
             Button("Not now", role: .cancel) { model.declineVoiceModel() }
         } message: {
-            Text(model.voiceAsk?.question ?? "")
+            Text(Connection.now.asking(model.voiceAsk?.question ?? ""))
         }
     }
 
@@ -382,7 +427,7 @@ struct TextToSpeechPanel: View {
             .accessibilityValue(String(format: "%.1fx", model.voiceSpeed))
             Text(String(format: "%.1fx", model.voiceSpeed))
                 .font(.footnote.monospacedDigit())
-                .frame(width: 40, alignment: .trailing)
+                .frame(minWidth: 40, alignment: .trailing)
         }
     }
 

@@ -7,6 +7,7 @@ license.workspace = true
 description = "On-device image and sound models on cutlass-ml, on the CPU or the GPU: click-to-select, Enhance quality, Reduce image noise, Optical flow, depth for Relight and Auto reframe, Remove BG, tracking detectors and Auto beats."
 
 [dependencies]
+cutlass-files = { path = "../files", version = "0.10.0" }
 cutlass-effects = { path = "../effects", version = "0.10.0" }
 cutlass-logger = { path = "../logger", version = "0.10.0" }
 cutlass-encode = { path = "../encode", version = "0.10.0" }
@@ -14,7 +15,6 @@ cutlass-eval = { path = "../eval", version = "0.10.0" }
 cutlass-ml = { path = "../ml", version = "0.10.0" }
 cutlass-ml-gpu = { path = "../ml-gpu", version = "0.10.0" }
 cutlass-export = { path = "../export", version = "0.10.0" }
-cutlass-files = { path = "../files", version = "0.10.0" }
 cutlass-motion = { path = "../motion", version = "0.10.0" }
 cutlass-store = { path = "../store", version = "0.10.0" }
 cutlass-model = { path = "../model", version = "0.10.0" }

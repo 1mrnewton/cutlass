@@ -3,8 +3,6 @@
 //! The header layout is ISO/IEC 11172-3 and ISO/IEC 13818-3. This module
 //! does not decode samples. Free format (bitrate index 0) is refused.
 
-use crate::limits::MAX_MPEG_RESYNC;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FrameHead {
     pub len: u64,
@@ -36,21 +34,15 @@ pub(crate) fn parse_header(header: &[u8; 4]) -> Option<FrameHead> {
     Some(FrameHead { len, samples })
 }
 
-/// Finds the next header at `offset` or within [`MAX_MPEG_RESYNC`] bytes after it.
-pub(crate) fn find_frame(data: &[u8], offset: usize) -> Option<(usize, FrameHead)> {
-    let end = offset.saturating_add(usize::try_from(MAX_MPEG_RESYNC).unwrap_or(usize::MAX));
-    let last = end.min(data.len());
-    let mut at = offset;
-    while at + 4 <= last && at + 4 <= data.len() {
-        let mut header = [0; 4];
-        header.copy_from_slice(data.get(at..at + 4)?);
-        if let Some(frame) = parse_header(&header) {
-            let len = usize::try_from(frame.len).ok()?;
-            if len >= 4 && at + len <= data.len() {
-                return Some((at, frame));
-            }
+/// Finds the first header in `data` whose frame ends within `window` bytes
+/// of its start, which may be past what `data` holds.
+pub(crate) fn find_frame(data: &[u8], window: u64) -> Option<(u64, FrameHead)> {
+    for (at, header) in (0u64..).zip(data.windows(4)) {
+        if let Some(frame) = header.first_chunk().and_then(parse_header)
+            && at.saturating_add(frame.len) <= window
+        {
+            return Some((at, frame));
         }
-        at += 1;
     }
     None
 }

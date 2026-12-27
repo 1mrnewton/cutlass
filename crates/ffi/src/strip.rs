@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use cutlass_editor::{Zoom, ZoomBounds, ruler_ticks};
 use cutlass_eval::ReaderFactory;
 use cutlass_model::{Draft, FrameRate, TrackType};
-use cutlass_playback::{ThumbKey, Thumbnails, Waveforms, clip_wave, film_cells};
+use cutlass_playback::{ThumbKey, Thumbnails, Waveforms, clip_wave_from, film_cells};
 use cutlass_session::{Micros, SegmentId};
 
 use crate::preview::Picture;
@@ -27,7 +27,9 @@ pub struct PhoneTick {
 }
 
 /// One filmstrip tile, in points from the clip's left edge. `key` names the
-/// picture for [`Strip::thumb`].
+/// picture for [`Strip::thumb`]. `ready` is false while the picture is on
+/// its way, so the phone asks again; a tile there is no room to keep a
+/// picture for, or whose file did not read, is ready with none.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PhoneTile {
     pub left: f64,
@@ -46,7 +48,9 @@ pub struct PhoneFilm {
 /// One clip's sound over the columns asked for: a level, 0 to 1, per
 /// point from `first`, points from the clip's left edge, at the clip's
 /// volume. `ready` is false while the file is still being read, so the
-/// phone asks again.
+/// phone asks again; until some of it is, and for a file there is no room
+/// to keep the sound of or that did not read, `levels` is empty and, for
+/// those two, `ready` true.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PhoneWave {
     pub id: SegmentId,
@@ -62,11 +66,18 @@ pub struct PhoneWave {
 /// picks its step for a wide window; a phone strip is about a quarter as wide.
 pub const LABEL_DENSITY: f64 = 4.0;
 
-/// The ticks from `from` through `to` at `pixel_size`, at the draft's rate,
-/// with labels [`LABEL_DENSITY`] times closer than the desktop's.
+/// The rate a draft's ruler counts frames at.
 #[must_use]
-pub fn ruler(draft: &Draft, pixel_size: f64, from: Micros, to: Micros) -> Vec<PhoneTick> {
-    let rate = draft.frame_rate().unwrap_or(FrameRate::FPS_30);
+pub fn ruler_rate(draft: &Draft) -> FrameRate {
+    draft.frame_rate().unwrap_or(FrameRate::FPS_30)
+}
+
+/// The ticks from `from` through `to` at `pixel_size`, at a draft's
+/// [`ruler_rate`], with labels [`LABEL_DENSITY`] times closer than the
+/// desktop's. It needs nothing else of the draft, so a phone's strip can ask
+/// while the editor is busy.
+#[must_use]
+pub fn ruler(rate: FrameRate, pixel_size: f64, from: Micros, to: Micros) -> Vec<PhoneTick> {
     ruler_ticks(rate, false, pixel_size * LABEL_DENSITY, from, to)
         .into_iter()
         .map(|tick| PhoneTick {
@@ -115,8 +126,8 @@ impl Strip {
     }
 
     /// The tiles of every picture clip that meets `from` to `to`, each tile
-    /// `height` points tall. Pictures not stored yet are asked for, the
-    /// nearest first.
+    /// `height` points tall. Pictures not stored yet are asked for, those
+    /// nearest the middle of the window first.
     #[allow(clippy::too_many_arguments)]
     pub fn film(
         &mut self,
@@ -183,8 +194,10 @@ impl Strip {
             });
             Thumbnails::start_with(readers.clone(), cache, || {})
         });
-        let mut asks = Vec::new();
-        let mut films = Vec::new();
+        let middle = from.0.midpoint(to.0);
+        // Every tile's picture, each with how far it is from the middle.
+        let mut asks: Vec<(i64, ThumbKey)> = Vec::new();
+        let mut films: Vec<PhoneFilm> = Vec::new();
         for track in draft
             .tracks
             .iter()
@@ -220,9 +233,11 @@ impl Strip {
                         // A nearby picture stands in on the desktop, but the
                         // phone keeps each picture by name, so a tile is
                         // ready only once its own is stored.
-                        if cell.waiting {
-                            asks.push(cell.key.clone());
-                        }
+                        let time = start.saturating_add(cell.tile.offset.0);
+                        asks.push((
+                            time.saturating_sub(middle).saturating_abs(),
+                            cell.key.clone(),
+                        ));
                         self.keys.insert(name.clone(), cell.key);
                         PhoneTile {
                             left: cell.tile.left,
@@ -238,7 +253,15 @@ impl Strip {
                 });
             }
         }
-        thumbnails.want(asks);
+        asks.sort_by_key(|(away, _)| *away);
+        thumbnails.want(asks.into_iter().map(|(_, key)| key));
+        for tile in films.iter_mut().flat_map(|film| &mut film.tiles) {
+            tile.ready = tile.ready
+                || self
+                    .keys
+                    .get(&tile.key)
+                    .is_some_and(|key| thumbnails.left_out(key) || thumbnails.failed(key));
+        }
         films
     }
 
@@ -282,8 +305,12 @@ impl Strip {
         let waveforms = self
             .waveforms
             .get_or_insert_with(|| Waveforms::start(readers.clone(), || {}));
-        let mut asks = Vec::new();
+        let middle = from.0.midpoint(to.0);
+        // Every clip's file, each with how far it is from the middle.
+        let mut asks: Vec<(i64, PathBuf)> = Vec::new();
         let mut waves = Vec::new();
+        // The clips drawn before their file was read whole, and that file.
+        let mut waiting = Vec::new();
         for segment in draft.tracks.iter().flat_map(|track| &track.segments) {
             let start = segment.target.start.0;
             let end = start.saturating_add(segment.target.duration.0);
@@ -291,8 +318,8 @@ impl Strip {
                 continue;
             }
             let points = |time: i64| (time - start) as f64 * pixel_size;
-            let asked = asks.len();
-            let Some(wave) = clip_wave(
+            let mut file = None;
+            let wave = clip_wave_from(
                 draft,
                 Some(project),
                 waveforms,
@@ -300,21 +327,58 @@ impl Strip {
                 pixel_size,
                 points(end),
                 points(from.0)..points(to.0),
-                &mut asks,
-            ) else {
-                continue;
-            };
-            waves.push(PhoneWave {
-                id: segment.id.clone(),
-                first: wave.first,
-                levels: wave.levels,
-                under_picture: wave.under_picture,
-                muted: wave.muted,
-                ready: asks.len() == asked,
-            });
+                &mut file,
+            );
+            let whole = file.as_ref().is_none_or(|file| file.whole);
+            if let Some(file) = file {
+                if !whole {
+                    waiting.push((waves.len(), file.path.clone()));
+                }
+                let away = start
+                    .saturating_sub(middle)
+                    .max(middle.saturating_sub(end))
+                    .max(0);
+                asks.push((away, file.path));
+            }
+            match wave {
+                Some(wave) => waves.push(PhoneWave {
+                    id: segment.id.clone(),
+                    first: wave.first,
+                    levels: wave.levels,
+                    under_picture: wave.under_picture,
+                    muted: wave.muted,
+                    ready: whole,
+                }),
+                // A sound nothing is read of yet: said, so the phone asks
+                // again.
+                None if !whole => waves.push(PhoneWave {
+                    id: segment.id.clone(),
+                    first: 0,
+                    levels: Vec::new(),
+                    under_picture: false,
+                    muted: false,
+                    ready: false,
+                }),
+                None => {}
+            }
         }
-        waveforms.want(asks);
+        asks.sort_by_key(|(away, _)| *away);
+        waveforms.want(asks.into_iter().map(|(_, path)| path));
+        for (at, path) in waiting {
+            if let Some(wave) = waves.get_mut(at) {
+                // No room for it, or it did not read: neither is coming,
+                // so the phone is not to ask again for it.
+                wave.ready = waveforms.left_out(&path) || waveforms.failed(&path);
+            }
+        }
         waves
+    }
+
+    /// Drop the pictures held and the worker with its open file. The next
+    /// [`Self::film`] starts it again, and it reads back from the folder of
+    /// kept thumbnails what was decoded before.
+    pub fn release_memory(&mut self) {
+        self.thumbnails = None;
     }
 
     /// Stop decoding tiles and sound while playing, or carry on.

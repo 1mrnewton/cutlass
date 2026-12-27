@@ -49,14 +49,14 @@ extension EditorModel {
             }
         }
         steadyListener = listener
-        UIApplication.shared.isIdleTimerDisabled = true
+        StayAwake.keep(self.job("stabilize"), true)
         Task.detached(priority: .userInitiated) {
             let result = Result {
                 try editor.stabilize(clipId: clip, level: level, progress: listener)
                 try editor.save()
             }
             await MainActor.run {
-                UIApplication.shared.isIdleTimerDisabled = StayAwake.always
+                StayAwake.keep(self.job("stabilize"), false)
                 self.steadying = nil
                 self.steadyListener = nil
                 switch result {

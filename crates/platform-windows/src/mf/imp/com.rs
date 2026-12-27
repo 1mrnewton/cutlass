@@ -5,9 +5,14 @@
 //! headers: `IUnknown` is 0 to 2, `IMFAttributes` 3 to 32, `IMFSample` and
 //! `IMFMediaType` continue from 33, `IMFMediaBuffer` and `IMFTransform` start
 //! at 3. [`Com`] owns one reference and releases it on drop.
+//!
+//! The same holds for the few Direct3D 11 calls that read a decoded picture
+//! back, whose slots follow `d3d11.h`: `ID3D11DeviceChild` is 3 to 6,
+//! `ID3D11Resource` 7 to 9, and `ID3D11Device` and `ID3D11DeviceContext`
+//! are counted from their first method.
 
-use std::ffi::c_void;
-use std::mem::transmute;
+use std::ffi::{CStr, c_char, c_void};
+use std::mem::{transmute, transmute_copy};
 use std::ptr;
 use std::sync::OnceLock;
 
@@ -24,6 +29,7 @@ const MF_VERSION: u32 = 0x0002_0070;
 const MFSTARTUP_FULL: u32 = 0;
 
 pub const MF_E_NOTACCEPTING: Hresult = 0xC00D_36B5_u32 as i32;
+pub const MF_E_INVALIDMEDIATYPE: Hresult = 0xC00D_36B4_u32 as i32;
 pub const MF_E_NO_MORE_TYPES: Hresult = 0xC00D_36B9_u32 as i32;
 pub const MF_E_NO_EVENTS_AVAILABLE: Hresult = 0xC00D_3E80_u32 as i32;
 pub const MF_E_TRANSFORM_STREAM_CHANGE: Hresult = 0xC00D_6D61_u32 as i32;
@@ -37,7 +43,11 @@ pub const ENUM_HARDWARE: u32 = 0x4 | 0x40;
 pub const EVENT_NEED_INPUT: u32 = 601;
 pub const EVENT_HAVE_OUTPUT: u32 = 602;
 pub const EVENT_DRAIN_COMPLETE: u32 = 603;
+/// `MEError`, which any component may send at any time.
+const EVENT_ERROR: u32 = 1;
 const MF_EVENT_FLAG_NO_WAIT: u32 = 1;
+/// `E_FAIL`, for an error event that names no failure.
+const E_FAIL: Hresult = 0x8000_4005_u32 as i32;
 
 pub const MFT_MESSAGE_COMMAND_FLUSH: u32 = 0;
 pub const MFT_MESSAGE_COMMAND_DRAIN: u32 = 1;
@@ -244,6 +254,45 @@ const IID_ID3D10_MULTITHREAD: Guid = guid(
     0x4106,
     [0xA1, 0x9F, 0x4F, 0x27, 0x04, 0xF6, 0x89, 0xF0],
 );
+const IID_ID3D11_VIDEO_DEVICE: Guid = guid(
+    0x10EC_4D5B,
+    0x975A,
+    0x4689,
+    [0xB9, 0xE4, 0xD0, 0xAA, 0xC3, 0x0F, 0xE3, 0x33],
+);
+/// The Direct3D 11 decoder profile of 8-bit 4:2:0 H.264.
+pub const D3D11_DECODER_PROFILE_H264_VLD_NOFGT: Guid = guid(
+    0x1B81_BE68,
+    0xA0C7,
+    0x11D3,
+    [0xB9, 0x84, 0x00, 0xC0, 0x4F, 0x2E, 0x73, 0xC5],
+);
+/// The Direct3D 11 decoder profile of 8-bit 4:2:0 HEVC.
+pub const D3D11_DECODER_PROFILE_HEVC_VLD_MAIN: Guid = guid(
+    0x5B11_D51B,
+    0x2F4C,
+    0x4452,
+    [0xBC, 0xC3, 0x09, 0xF2, 0xA1, 0x16, 0x0C, 0xC0],
+);
+
+const IID_IUNKNOWN: Guid = guid(
+    0x0000_0000,
+    0x0000,
+    0x0000,
+    [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+);
+const IID_IMF_DXGI_BUFFER: Guid = guid(
+    0xE717_4CFA,
+    0x1C9E,
+    0x48B1,
+    [0x88, 0x66, 0x62, 0x62, 0x26, 0xBF, 0xC2, 0x58],
+);
+const IID_ID3D11_TEXTURE_2D: Guid = guid(
+    0x6F15_AAF2,
+    0xD208,
+    0x4E89,
+    [0x9A, 0xB4, 0x48, 0x95, 0x35, 0xD3, 0x4F, 0x9C],
+);
 
 pub const MF_MEDIA_TYPE_VIDEO: Guid = fourcc(b"vids");
 pub const MF_MEDIA_TYPE_AUDIO: Guid = fourcc(b"auds");
@@ -283,21 +332,93 @@ unsafe extern "system" {
     fn CoTaskMemFree(memory: *mut c_void);
 }
 
-#[link(name = "mfplat")]
+#[link(name = "kernel32")]
 unsafe extern "system" {
-    fn MFStartup(version: u32, flags: u32) -> Hresult;
-    fn MFCreateMediaType(out: *mut *mut c_void) -> Hresult;
-    fn MFCreateSample(out: *mut *mut c_void) -> Hresult;
-    fn MFCreateMemoryBuffer(max: u32, out: *mut *mut c_void) -> Hresult;
-    fn MFTEnumEx(
-        category: Guid,
-        flags: u32,
-        input: *const TypeInfo,
-        output: *const TypeInfo,
-        activates: *mut *mut *mut c_void,
-        count: *mut u32,
-    ) -> Hresult;
-    fn MFCreateDXGIDeviceManager(token: *mut u32, manager: *mut *mut c_void) -> Hresult;
+    fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
+    fn GetProcAddress(library: *mut c_void, name: *const c_char) -> Option<Slot>;
+}
+
+const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x800;
+
+/// `HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND)`.
+const NO_LIBRARY: Hresult = 0x8007_007E_u32 as i32;
+
+type Create = unsafe extern "system" fn(*mut *mut c_void) -> Hresult;
+type Startup = unsafe extern "system" fn(u32, u32) -> Hresult;
+type CreateBuffer = unsafe extern "system" fn(u32, *mut *mut c_void) -> Hresult;
+type CreateManager = unsafe extern "system" fn(*mut u32, *mut *mut c_void) -> Hresult;
+type EnumTransforms = unsafe extern "system" fn(
+    Guid,
+    u32,
+    *const TypeInfo,
+    *const TypeInfo,
+    *mut *mut *mut c_void,
+    *mut u32,
+) -> Hresult;
+
+/// The calls made into `mfplat.dll`. A Windows N edition without the media
+/// feature pack does not have the file, and a program that links it does
+/// not start there, so it is loaded on first use.
+struct Platform {
+    startup: Startup,
+    create_media_type: Create,
+    create_sample: Create,
+    create_memory_buffer: CreateBuffer,
+    enum_transforms: EnumTransforms,
+    create_device_manager: CreateManager,
+}
+
+impl Platform {
+    fn get() -> Result<&'static Self, Hresult> {
+        static LOADED: OnceLock<Option<Platform>> = OnceLock::new();
+        LOADED.get_or_init(Self::load).as_ref().ok_or(NO_LIBRARY)
+    }
+
+    fn load() -> Option<Self> {
+        let library = system_library("mfplat")?;
+        // SAFETY: `library` is mfplat.dll, which is never unloaded, and each
+        // type is the signature of that function in mfapi.h.
+        unsafe {
+            Some(Self {
+                startup: symbol::<Startup>(library, c"MFStartup")?,
+                create_media_type: symbol::<Create>(library, c"MFCreateMediaType")?,
+                create_sample: symbol::<Create>(library, c"MFCreateSample")?,
+                create_memory_buffer: symbol::<CreateBuffer>(library, c"MFCreateMemoryBuffer")?,
+                enum_transforms: symbol::<EnumTransforms>(library, c"MFTEnumEx")?,
+                create_device_manager: symbol::<CreateManager>(
+                    library,
+                    c"MFCreateDXGIDeviceManager",
+                )?,
+            })
+        }
+    }
+}
+
+/// Load the library `name`, given without its `.dll`, from the system
+/// folder and nowhere else, or `None` when this Windows does not have it.
+/// It stays loaded.
+pub(super) fn system_library(name: &str) -> Option<*mut c_void> {
+    let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    // SAFETY: `wide` ends in a zero and outlives the call, and the reserved
+    // file handle is null, as it must be.
+    let library =
+        unsafe { LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    (!library.is_null()).then_some(library)
+}
+
+/// Look `name` up in `library` as a function of type `F`.
+///
+/// # Safety
+///
+/// `library` must be a loaded library that is never unloaded, and `F` the
+/// function pointer type of the symbol.
+unsafe fn symbol<F: Copy>(library: *mut c_void, name: &CStr) -> Option<F> {
+    const { assert!(size_of::<F>() == size_of::<Slot>()) };
+    // SAFETY: the caller passes a loaded library, and `name` is a C string.
+    let found = unsafe { GetProcAddress(library, name.as_ptr()) }?;
+    // SAFETY: `F` is a function pointer, as the caller promises, and is the
+    // size of one.
+    Some(unsafe { transmute_copy::<Slot, F>(&found) })
 }
 
 #[link(name = "d3d11")]
@@ -323,7 +444,7 @@ struct TypeInfo {
     subtype: Guid,
 }
 
-type Slot = unsafe extern "system" fn();
+pub(super) type Slot = unsafe extern "system" fn();
 
 macro_rules! com {
     ($object:expr, $index:expr, fn($($arg:ty),*), $($value:expr),* $(,)?) => {{
@@ -342,6 +463,22 @@ macro_rules! com {
 }
 
 pub(super) use com;
+
+/// As [`com!`], for a method that returns nothing.
+macro_rules! com_void {
+    ($object:expr, $index:expr, fn($($arg:ty),*), $($value:expr),* $(,)?) => {{
+        type Method = unsafe extern "system" fn(*mut c_void, $($arg),*);
+        let object: *mut c_void = $object;
+        // SAFETY: as in `com!`. The caller passes the raw pointer of a live
+        // `Com`, and picks `$index` and the argument types as that
+        // interface's slot and signature in the Windows SDK header, where
+        // the method returns `void`.
+        unsafe {
+            let method: Method = transmute(vslot(object, $index));
+            method(object, $($value),*)
+        }
+    }};
+}
 
 pub(super) unsafe fn vslot(object: *mut c_void, index: usize) -> Slot {
     // SAFETY: the caller passes a live COM interface pointer, whose first
@@ -374,8 +511,11 @@ struct OutputDataBuffer {
 pub struct Com(*mut c_void);
 
 // SAFETY: the Microsoft codec transforms and the Media Foundation sample,
-// buffer, and type objects are free-threaded. Each `Com` is reached through
-// `&mut` of the codec that owns it, so one thread calls it at a time.
+// buffer, and type objects are free-threaded, and so are a Direct3D 11
+// device and its textures. The device's context is not, so
+// `DeviceManager::create` sets the device multithread protected before
+// anything is done with it. Each `Com` is reached through `&mut` of the
+// codec that owns it, so one thread calls it at a time.
 unsafe impl Send for Com {}
 
 impl Com {
@@ -385,6 +525,12 @@ impl Com {
 
     pub(super) fn raw(&self) -> *mut c_void {
         self.0
+    }
+
+    /// Another reference to the same object.
+    pub(super) fn share(&self) -> Com {
+        let _ = com!(self.0, 1, fn(),);
+        Com(self.0)
     }
 
     /// Another interface on the same object.
@@ -416,9 +562,12 @@ pub fn enter() -> Result<(), CodecError> {
         return Err(CodecError::Unsupported { what: "com" });
     }
     static STARTED: OnceLock<Hresult> = OnceLock::new();
-    // SAFETY: MFStartup takes two plain values. The OnceLock calls it once
-    // for the process, and MFShutdown is never called.
-    let started = *STARTED.get_or_init(|| unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) });
+    let started = *STARTED.get_or_init(|| match Platform::get() {
+        // SAFETY: MFStartup takes two plain values. The OnceLock calls it
+        // once for the process, and MFShutdown is never called.
+        Ok(platform) => unsafe { (platform.startup)(MF_VERSION, MFSTARTUP_FULL) },
+        Err(code) => code,
+    });
     if started < 0 {
         return Err(CodecError::Unsupported {
             what: "media foundation",
@@ -457,10 +606,11 @@ fn owned(code: Hresult, raw: *mut c_void) -> Result<Com, Hresult> {
 }
 
 pub fn media_type() -> Result<Com, Hresult> {
+    let platform = Platform::get()?;
     let mut out = ptr::null_mut();
     // SAFETY: `out` is a local that receives one new reference, which
     // `owned` takes.
-    let code = unsafe { MFCreateMediaType(&mut out) };
+    let code = unsafe { (platform.create_media_type)(&mut out) };
     owned(code, out)
 }
 
@@ -586,17 +736,28 @@ pub fn set_blob(attributes: &Com, key: &Guid, value: &[u8]) -> Result<(), Hresul
 
 /// A sample holding one buffer with a copy of `bytes`.
 pub fn sample_from(bytes: &[u8], time: i64, duration: i64) -> Result<Com, Hresult> {
-    let sample = empty_sample(bytes.len())?;
+    sample_of(bytes.len(), time, duration, |out| {
+        out.copy_from_slice(bytes);
+    })
+}
+
+/// A sample holding one buffer of `len` bytes that `fill` writes, so a
+/// picture is made in the memory the transform reads and is not copied
+/// there. `fill` is to write every byte: the memory is new, and what it
+/// holds is not known.
+pub fn sample_of(
+    len: usize,
+    time: i64,
+    duration: i64,
+    fill: impl FnOnce(&mut [u8]),
+) -> Result<Com, Hresult> {
+    let sample = empty_sample(len)?;
     let buffer = contiguous(&sample)?;
     {
         let mut lock = Locked::new(&buffer)?;
-        let out = lock.bytes_mut();
-        if out.len() < bytes.len() {
-            return Err(MF_E_NOTACCEPTING);
-        }
-        out[..bytes.len()].copy_from_slice(bytes);
+        fill(lock.bytes_mut().get_mut(..len).ok_or(MF_E_NOTACCEPTING)?);
     }
-    let len = u32::try_from(bytes.len()).map_err(|_| MF_E_NOTACCEPTING)?;
+    let len = u32::try_from(len).map_err(|_| MF_E_NOTACCEPTING)?;
     check(com!(buffer.raw(), 6, fn(u32), len))?;
     check(com!(sample.raw(), 36, fn(i64), time))?;
     check(com!(sample.raw(), 38, fn(i64), duration.max(0)))?;
@@ -606,14 +767,18 @@ pub fn sample_from(bytes: &[u8], time: i64, duration: i64) -> Result<Com, Hresul
 /// A sample with one empty buffer of `size` bytes.
 pub fn empty_sample(size: usize) -> Result<Com, Hresult> {
     let size = u32::try_from(size.max(1)).map_err(|_| MF_E_NOTACCEPTING)?;
+    let platform = Platform::get()?;
     let mut raw = ptr::null_mut();
     // SAFETY: `raw` is a local that receives one new sample reference,
     // which `owned` takes.
-    let sample = owned(unsafe { MFCreateSample(&mut raw) }, raw)?;
+    let sample = owned(unsafe { (platform.create_sample)(&mut raw) }, raw)?;
     let mut raw = ptr::null_mut();
     // SAFETY: `raw` is a local that receives one new buffer reference of at
     // least `size` bytes, which `owned` takes.
-    let buffer = owned(unsafe { MFCreateMemoryBuffer(size, &mut raw) }, raw)?;
+    let buffer = owned(
+        unsafe { (platform.create_memory_buffer)(size, &mut raw) },
+        raw,
+    )?;
     check(com!(sample.raw(), 42, fn(*mut c_void), buffer.raw()))?;
     Ok(sample)
 }
@@ -770,6 +935,9 @@ pub fn message_with(transform: &Com, message: u32, param: usize) -> Result<(), H
 /// The registered transforms that turn `input` into `output`, best first.
 /// Each is an `IMFActivate`; [`activate`] makes the transform.
 pub fn enumerate(category: &Guid, flags: u32, input: &TypePair, output: &TypePair) -> Vec<Com> {
+    let Ok(platform) = Platform::get() else {
+        return Vec::new();
+    };
     let input = TypeInfo {
         major: input.0,
         subtype: input.1,
@@ -783,7 +951,9 @@ pub fn enumerate(category: &Guid, flags: u32, input: &TypePair, output: &TypePai
     // SAFETY: `input` and `output` are locals laid out as
     // `MFT_REGISTER_TYPE_INFO`, and `array` and `count` are locals that
     // receive a CoTaskMem array of `count` activate pointers.
-    let code = unsafe { MFTEnumEx(*category, flags, &input, &output, &mut array, &mut count) };
+    let code = unsafe {
+        (platform.enum_transforms)(*category, flags, &input, &output, &mut array, &mut count)
+    };
     if code < 0 || array.is_null() {
         return Vec::new();
     }
@@ -805,8 +975,21 @@ pub fn enumerate(category: &Guid, flags: u32, input: &TypePair, output: &TypePai
 /// A major type and a subtype, as `MFT_REGISTER_TYPE_INFO` holds them.
 pub type TypePair = (Guid, Guid);
 
-/// Make the transform an `IMFActivate` names.
-pub fn activate(activate: &Com) -> Result<Com, Hresult> {
+/// Shuts down the transform an `IMFActivate` made when it is dropped.
+/// Microsoft's page on `IMFActivate::ShutdownObject` gives that to whoever
+/// called `ActivateObject`. The transform must not be used afterwards, only
+/// released.
+pub struct Activated(Com);
+
+impl Drop for Activated {
+    fn drop(&mut self) {
+        // A transform with nothing to shut down may say so.
+        let _ = com!(self.0.raw(), 34, fn(),);
+    }
+}
+
+/// Make the transform an `IMFActivate` names, with what shuts it down.
+pub fn activate(activate: &Com) -> Result<(Com, Activated), Hresult> {
     let mut out = ptr::null_mut();
     let code = com!(
         activate.raw(),
@@ -815,7 +998,8 @@ pub fn activate(activate: &Com) -> Result<Com, Hresult> {
         &IID_IMF_TRANSFORM,
         &mut out
     );
-    owned(code, out)
+    let transform = owned(code, out)?;
+    Ok((transform, Activated(activate.share())))
 }
 
 /// The transform's own attribute store.
@@ -867,6 +1051,8 @@ pub fn event_generator(transform: &Com) -> Result<Com, Hresult> {
 }
 
 /// The next event's type. `wait` false returns `None` when none is queued.
+/// An `MEError` is the failure its status names:
+/// <https://learn.microsoft.com/en-us/windows/win32/medfound/meerror>.
 pub fn next_event(generator: &Com, wait: bool) -> Result<Option<u32>, Hresult> {
     let mut raw = ptr::null_mut();
     let flags = if wait { 0 } else { MF_EVENT_FLAG_NO_WAIT };
@@ -883,6 +1069,11 @@ pub fn next_event(generator: &Com, wait: bool) -> Result<Option<u32>, Hresult> {
     let event = owned(code, raw)?;
     let mut kind = 0_u32;
     check(com!(event.raw(), 33, fn(*mut u32), &mut kind))?;
+    if kind == EVENT_ERROR {
+        let mut status: Hresult = 0;
+        check(com!(event.raw(), 35, fn(*mut Hresult), &mut status))?;
+        return Err(if status < 0 { status } else { E_FAIL });
+    }
     Ok(Some(kind))
 }
 
@@ -944,7 +1135,16 @@ pub fn set_codec_u32(transform: &Com, key: &Guid, value: u32) -> Result<(), Hres
 /// for a decoder to write its pictures on the GPU.
 pub struct DeviceManager {
     manager: Com,
-    _device: Com,
+    device: Com,
+}
+
+/// `D3D11_VIDEO_DECODER_DESC`: the pictures a device is asked about.
+#[repr(C)]
+struct VideoDecoderDesc {
+    profile: Guid,
+    width: u32,
+    height: u32,
+    format: u32,
 }
 
 impl DeviceManager {
@@ -952,6 +1152,7 @@ impl DeviceManager {
         const HARDWARE: u32 = 1;
         const VIDEO_SUPPORT: u32 = 0x800;
         const SDK_VERSION: u32 = 7;
+        let platform = Platform::get()?;
         let mut device = ptr::null_mut();
         // SAFETY: a null adapter, software module, and feature-level list
         // with a count of 0 ask for the default hardware device. `device` is
@@ -979,7 +1180,7 @@ impl DeviceManager {
         let mut manager = ptr::null_mut();
         // SAFETY: `token` and `manager` are locals the call writes; `owned`
         // takes the manager reference.
-        let code = unsafe { MFCreateDXGIDeviceManager(&mut token, &mut manager) };
+        let code = unsafe { (platform.create_device_manager)(&mut token, &mut manager) };
         let manager = owned(code, manager)?;
         check(com!(
             manager.raw(),
@@ -988,10 +1189,39 @@ impl DeviceManager {
             device.raw(),
             token
         ))?;
-        Ok(Self {
-            manager,
-            _device: device,
-        })
+        Ok(Self { manager, device })
+    }
+
+    /// Whether the device's driver decodes `profile` pictures of this coded
+    /// size to NV12: whether it lists a configuration for them
+    /// (<https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11videodevice-getvideodecoderconfigcount>).
+    /// A driver lists none for a picture too small or too large for its
+    /// decoder: NVIDIA's has none for H.264 under 64 rows or HEVC under 144.
+    pub fn decodes(&self, profile: &Guid, width: u32, height: u32) -> bool {
+        const DXGI_FORMAT_NV12: u32 = 103;
+        let Ok(video) = self.device.query(&IID_ID3D11_VIDEO_DEVICE) else {
+            return false;
+        };
+        let desc = VideoDecoderDesc {
+            profile: *profile,
+            width,
+            height,
+            format: DXGI_FORMAT_NV12,
+        };
+        let mut count = 0_u32;
+        let code = com!(
+            video.raw(),
+            14,
+            fn(*const VideoDecoderDesc, *mut u32),
+            &desc,
+            &mut count
+        );
+        code >= 0 && count > 0
+    }
+
+    /// The device itself, whose textures a decoder's pictures are on.
+    pub fn device(&self) -> &Com {
+        &self.device
     }
 
     /// Hand the device to a transform with `MFT_MESSAGE_SET_D3D_MANAGER`.
@@ -1001,6 +1231,288 @@ impl DeviceManager {
             MFT_MESSAGE_SET_D3D_MANAGER,
             self.manager.raw() as usize,
         )
+    }
+}
+
+/// `DXGI_FORMAT_NV12`.
+const NV12_TEXTURE: u32 = 103;
+/// `D3D11_USAGE_STAGING`.
+const USAGE_STAGING: u32 = 3;
+/// `D3D11_CPU_ACCESS_READ`.
+const CPU_ACCESS_READ: u32 = 0x2_0000;
+/// `D3D11_MAP_READ`.
+const MAP_READ: u32 = 1;
+
+/// `D3D11_TEXTURE2D_DESC`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(super) struct TextureDesc {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) mips: u32,
+    pub(super) slices: u32,
+    pub(super) format: u32,
+    pub(super) samples: u32,
+    pub(super) quality: u32,
+    pub(super) usage: u32,
+    pub(super) bind: u32,
+    pub(super) cpu_access: u32,
+    pub(super) misc: u32,
+}
+
+/// `D3D11_MAPPED_SUBRESOURCE`.
+#[repr(C)]
+pub(super) struct MappedRows {
+    pub(super) data: *mut u8,
+    pub(super) row_pitch: u32,
+    pub(super) depth_pitch: u32,
+}
+
+/// Where an NV12 picture sits in the bytes [`TextureReader::read`] lends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextureRows {
+    /// Bytes from one row to the next, in both planes.
+    pub stride: usize,
+    /// Rows of the Y plane. The chroma plane starts right after them.
+    pub rows: usize,
+}
+
+/// Reads a hardware decoder's pictures straight from its textures.
+///
+/// A decoder with a Direct3D device gives each picture as a buffer on one
+/// slice of a texture. Locking that buffer has Media Foundation bring the
+/// picture to memory, and where it was measured (an NVIDIA card, 1080p and
+/// 4K H.264) the lock took 8 to 10 ms a picture, whichever kind of lock was
+/// asked for. Copying the slice to a staging texture kept here and mapping
+/// that took under 1 ms at 1080p and 2.3 ms at 4K on the same machine.
+///
+/// Anything this cannot read it leaves alone, and the caller locks the
+/// buffer as before: a software decoder's memory buffer, a texture that is
+/// not NV12, a texture on a device other than the one the decoder was
+/// handed. A texture that fails to read once is not tried again.
+#[derive(Default)]
+pub struct TextureReader {
+    staging: Option<Staging>,
+    refused: bool,
+}
+
+/// The texture each picture is copied to, kept from picture to picture.
+struct Staging {
+    texture: Com,
+    context: Com,
+    width: u32,
+    height: u32,
+}
+
+impl Staging {
+    fn new(device: &Com, width: u32, height: u32) -> Result<Self, Hresult> {
+        let desc = TextureDesc {
+            width,
+            height,
+            mips: 1,
+            slices: 1,
+            format: NV12_TEXTURE,
+            samples: 1,
+            quality: 0,
+            usage: USAGE_STAGING,
+            bind: 0,
+            cpu_access: CPU_ACCESS_READ,
+            misc: 0,
+        };
+        let mut raw = ptr::null_mut();
+        // `ID3D11Device::CreateTexture2D`, with no first contents.
+        let code = com!(
+            device.raw(),
+            5,
+            fn(*const TextureDesc, *const c_void, *mut *mut c_void),
+            &desc,
+            ptr::null(),
+            &mut raw
+        );
+        let texture = owned(code, raw)?;
+        let mut raw = ptr::null_mut();
+        // `ID3D11Device::GetImmediateContext`.
+        com_void!(device.raw(), 40, fn(*mut *mut c_void), &mut raw);
+        let context = Com::from_raw(raw).ok_or(E_FAIL)?;
+        Ok(Self {
+            texture,
+            context,
+            width,
+            height,
+        })
+    }
+}
+
+/// Unmaps the staging texture when the borrowed rows go.
+struct Unmap<'a>(&'a Staging);
+
+impl Drop for Unmap<'_> {
+    fn drop(&mut self) {
+        // `ID3D11DeviceContext::Unmap`.
+        com_void!(
+            self.0.context.raw(),
+            15,
+            fn(*mut c_void, u32),
+            self.0.texture.raw(),
+            0
+        );
+    }
+}
+
+impl TextureReader {
+    /// Lend the NV12 picture `sample` holds on one of `device`'s textures to
+    /// `read`, as rows mapped from a copy of it. `None` when there is no
+    /// such texture or it could not be read: the caller then reads the
+    /// sample's bytes through its buffer's lock.
+    pub fn read<T>(
+        &mut self,
+        device: &Com,
+        sample: &Com,
+        read: impl FnOnce(&[u8], TextureRows) -> T,
+    ) -> Option<T> {
+        if self.refused {
+            return None;
+        }
+        let (texture, slice, desc) = picture_texture(sample, device)?;
+        let lent = self.lend(device, &texture, slice, desc, read);
+        // What stopped this picture stops the next one too.
+        if lent.is_none() {
+            self.refuse();
+        }
+        lent
+    }
+
+    /// Read every later picture through its buffer's lock.
+    pub fn refuse(&mut self) {
+        self.refused = true;
+        self.staging = None;
+    }
+
+    fn lend<T>(
+        &mut self,
+        device: &Com,
+        texture: &Com,
+        slice: u32,
+        desc: TextureDesc,
+        read: impl FnOnce(&[u8], TextureRows) -> T,
+    ) -> Option<T> {
+        let fits = |staging: &Staging| staging.width == desc.width && staging.height == desc.height;
+        if !self.staging.as_ref().is_some_and(fits) {
+            // The old one is let go before the new one is made.
+            self.staging = None;
+            self.staging = Some(Staging::new(device, desc.width, desc.height).ok()?);
+        }
+        let staging = self.staging.as_ref()?;
+        // `ID3D11DeviceContext::CopySubresourceRegion`, the whole slice.
+        com_void!(
+            staging.context.raw(),
+            46,
+            fn(*mut c_void, u32, u32, u32, u32, *mut c_void, u32, *const c_void),
+            staging.texture.raw(),
+            0,
+            0,
+            0,
+            0,
+            texture.raw(),
+            slice,
+            ptr::null()
+        );
+        let mut mapped = MappedRows {
+            data: ptr::null_mut(),
+            row_pitch: 0,
+            depth_pitch: 0,
+        };
+        // `ID3D11DeviceContext::Map`, which waits for the copy.
+        check(com!(
+            staging.context.raw(),
+            14,
+            fn(*mut c_void, u32, u32, u32, *mut MappedRows),
+            staging.texture.raw(),
+            0,
+            MAP_READ,
+            0,
+            &mut mapped
+        ))
+        .ok()?;
+        let _unmap = Unmap(staging);
+        let stride = mapped.row_pitch as usize;
+        let rows = desc.height as usize;
+        if mapped.data.is_null() || stride < desc.width as usize {
+            return None;
+        }
+        let len = stride.checked_mul(rows + rows / 2)?;
+        // SAFETY: Map gave `data`, which stays readable until Unmap in the
+        // drop of `_unmap`, after `read` returns. A Direct3D 11 staging
+        // texture of this format holds the row pitch times its height and a
+        // half in bytes, the Y plane and then the chroma plane; Microsoft's
+        // `DXGI_FORMAT` page says so under `DXGI_FORMAT_NV12`. The height is
+        // even, as `picture_texture` checked.
+        let bytes = unsafe { std::slice::from_raw_parts(mapped.data, len) };
+        #[cfg(test)]
+        TEXTURE_READS.with(|reads| reads.set(reads.get() + 1));
+        Some(read(bytes, TextureRows { stride, rows }))
+    }
+}
+
+// Pictures read from a texture on this thread, for a test to count.
+#[cfg(test)]
+thread_local! {
+    pub(super) static TEXTURE_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The texture and slice that `sample`'s one buffer is on, when it is an
+/// NV12 texture of `device`.
+fn picture_texture(sample: &Com, device: &Com) -> Option<(Com, u32, TextureDesc)> {
+    let mut count = 0_u32;
+    // `IMFSample::GetBufferCount` and `GetBufferByIndex`.
+    check(com!(sample.raw(), 39, fn(*mut u32), &mut count)).ok()?;
+    if count != 1 {
+        return None;
+    }
+    let mut raw = ptr::null_mut();
+    let code = com!(sample.raw(), 40, fn(u32, *mut *mut c_void), 0, &mut raw);
+    let buffer = owned(code, raw).ok()?;
+    let surface = buffer.query(&IID_IMF_DXGI_BUFFER).ok()?;
+    let mut raw = ptr::null_mut();
+    // `IMFDXGIBuffer::GetResource` and `GetSubresourceIndex`.
+    let code = com!(
+        surface.raw(),
+        3,
+        fn(*const Guid, *mut *mut c_void),
+        &IID_ID3D11_TEXTURE_2D,
+        &mut raw
+    );
+    let texture = owned(code, raw).ok()?;
+    let mut slice = 0_u32;
+    check(com!(surface.raw(), 4, fn(*mut u32), &mut slice)).ok()?;
+    let mut desc = TextureDesc::default();
+    // `ID3D11Texture2D::GetDesc`.
+    com_void!(texture.raw(), 10, fn(*mut TextureDesc), &mut desc);
+    let even = |size: u32| size >= 2 && size.is_multiple_of(2);
+    let readable = desc.format == NV12_TEXTURE
+        && desc.samples == 1
+        && even(desc.width)
+        && even(desc.height)
+        && desc
+            .mips
+            .checked_mul(desc.slices)
+            .is_some_and(|subresources| slice < subresources);
+    if !readable {
+        return None;
+    }
+    let mut raw = ptr::null_mut();
+    // `ID3D11DeviceChild::GetDevice`.
+    com_void!(texture.raw(), 3, fn(*mut *mut c_void), &mut raw);
+    let owner = Com::from_raw(raw)?;
+    same_object(&owner, device).then_some((texture, slice, desc))
+}
+
+/// Whether two interface pointers are on one object, which COM answers by
+/// their `IUnknown`.
+fn same_object(one: &Com, other: &Com) -> bool {
+    match (one.query(&IID_IUNKNOWN), other.query(&IID_IUNKNOWN)) {
+        (Ok(one), Ok(other)) => one.raw() == other.raw(),
+        _ => false,
     }
 }
 

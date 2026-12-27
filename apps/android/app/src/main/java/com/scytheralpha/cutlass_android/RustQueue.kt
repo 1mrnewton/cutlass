@@ -6,6 +6,7 @@ import android.os.Process
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 import uniffi.cutlass_ffi_bindings.EditorInterface
 
 /**
@@ -55,6 +56,16 @@ class RustQueue(val editor: EditorInterface) {
     /** Stop taking calls; those already sent still run. */
     fun close() {
         worker.shutdown()
+    }
+
+    /**
+     * Wait for the calls already sent to run, their saves with them, for at
+     * most `seconds`. Never on the main thread. False when some are still
+     * running.
+     */
+    fun drained(seconds: Long): Boolean {
+        worker.shutdown()
+        return runCatching { worker.awaitTermination(seconds, TimeUnit.SECONDS) }.getOrDefault(false)
     }
 
     private fun run(work: () -> Unit) {

@@ -32,13 +32,17 @@ mod grade;
 mod home;
 mod host;
 mod keys;
+mod language;
 mod layer;
+mod leftover;
 mod library_pick;
+mod library_reuse;
 mod link;
 mod look;
 mod mask;
 mod mastering;
 mod media;
+mod missing;
 mod move_blur;
 mod picks;
 mod place;
@@ -46,6 +50,7 @@ mod player;
 mod preview;
 mod preview_bench;
 mod project;
+mod project_list;
 mod retouch;
 mod screen;
 mod shape;
@@ -55,6 +60,7 @@ mod speed;
 mod stable;
 mod stage;
 mod strip;
+mod strip_touch;
 mod template;
 mod template_make;
 mod template_pick;
@@ -104,6 +110,7 @@ pub use cutlass_audio::{VOICE_CHARACTERS, VOICE_FILTERS, VoicePreset};
 pub use cutlass_content::{Library as ContentLibrary, OfferedSet};
 pub use cutlass_download::Http;
 pub use cutlass_editor::ClipSound;
+pub use cutlass_editor::RowGroup;
 pub use cutlass_editor::SpeechLine;
 pub use cutlass_editor::{
     Bar, CAPTION_PRESETS, CaptionRow, EVEN_CURVE, LetterCase, PRESET_CATEGORIES, Tool, ToolId,
@@ -111,17 +118,13 @@ pub use cutlass_editor::{
     drag_curve_point, fling_start, fling_step, remove_curve_point, speed_at, speed_position, tools,
     volume_at, volume_position,
 };
-pub use cutlass_editor::{
-    GroupedRow, KindLine, RowGroup, StackClip, focus_after_select, grouped_rows, kind_lines,
-    merge_spans, stack_clips,
-};
 pub use cutlass_effects::MattingMode;
 pub use cutlass_effects::{bundled_look, look_poster};
 pub use cutlass_export::{LIMITER_CEILINGS, LOUDNESS_TARGETS, video_bitrate};
 pub use cutlass_logger::InitError as LogError;
-pub use cutlass_model::Reframe;
 pub use cutlass_model::{CleanVoice, FillChannel, Normalize, VoiceChange};
 pub use cutlass_model::{EffectTarget, TrackType};
+pub use cutlass_model::{FrameRate, Reframe};
 pub use cutlass_model::{PatternChange, SlotTakes, TemplateRules};
 pub use cutlass_picks::bench::{Bench as PickBench, profile_auto, time_pick_model};
 pub use cutlass_picks::select::SelectModel;
@@ -132,8 +135,8 @@ pub use cutlass_session::{Arrange, Micros, SegmentId, TrackId};
 pub use cutlass_speech::model::Speech;
 pub use cutlass_storage::Home;
 pub use cutlass_store::{
-    ListedProject, ListedTemplate, TemplateSave, create_project, delete_project, delete_template,
-    duplicate_project, list_projects, list_templates, listed_template, rename_project,
+    ListedProject, ListedTemplate, TemplateSave, clear_stopped_copies, create_project,
+    delete_template, duplicate_project, list_templates, listed_template, rename_project,
     save_as_template, use_template,
 };
 pub use cutlass_vision::{Compute, Part};
@@ -153,6 +156,7 @@ pub use grade::{
 pub use home::{Glow, edited_label, project_glow};
 pub use host::Commands;
 pub use keys::{PhoneGraph, PhoneKeys, graphs};
+pub use language::{PhoneLanguage, TextArg, TextValue, languages, set_language, text, texts};
 pub use layer::{
     PhoneOwnSticker, PhoneShape, PhoneSticker, import_own_sticker, own_sticker_poster,
     phone_own_stickers, phone_shapes, phone_stickers, phone_stickers_in, remove_own_sticker,
@@ -166,16 +170,17 @@ pub use mask::{PhoneBrush, PhoneMask, PhoneMaskHandles, PhoneMaskShape, mask_sha
 pub use mastering::PhoneMastering;
 pub use move_blur::MAX_MOVE_BLUR;
 pub use picks::{
-    FOLLOW_LIMIT_MS, PhoneMatting, PhonePickFeature, PhonePickFor, PhonePickJob, PhonePickRow,
-    PhoneRemoval, PhoneSelecting, PhoneStroke, PhoneTap, UNCUT, check_follow, custom_on_video,
-    download_pick_models, follow_ms, load_select_model, pick_models_question, pick_models_ready,
-    set_bench_auto_side,
+    FOLLOW_LIMIT_MS, PhoneMattesDue, PhoneMatting, PhonePickFeature, PhonePickFor, PhonePickJob,
+    PhonePickRow, PhoneRemoval, PhoneSelecting, PhoneStroke, PhoneTap, UNCUT, UNFILLED,
+    UNFILLED_VIDEO, check_follow, custom_on_video, download_pick_models, follow_ms,
+    load_select_model, pick_models_question, pick_models_ready, set_bench_auto_side,
 };
 pub use place::{LARGEST_SCALE, PhoneLayerCard, PhonePlace, PlaceChange, SMALLEST_SCALE};
 pub use player::PhonePlayer;
 pub use preview::{Picture, Preview};
 pub use preview_bench::bench_live_previews;
-pub use project::Project;
+pub use project::{Project, delete_project};
+pub use project_list::list_projects;
 pub use retouch::{NO_FACE, PhoneFaces, PhoneFacesJob, PhoneRetouch, face_detector_ready};
 #[cfg(target_vendor = "apple")]
 pub use screen::LayerScreen;
@@ -194,7 +199,11 @@ pub use speech::{
 pub use speed::{PhoneSpeed, PhoneSpeedPreset, speed_presets};
 pub use stable::PhoneSteadying;
 pub use stage::PhoneStage;
-pub use strip::{PhoneFilm, PhoneTick, PhoneTile, PhoneWave, Strip};
+pub use strip::{PhoneFilm, PhoneTick, PhoneTile, PhoneWave, Strip, ruler};
+pub use strip_touch::{
+    DropSpot, Dropped, Grab, HeldLook, HeldPlace, HeldStart, StripAdd, StripLine, StripRow,
+    StripRows, StripTouch, Tick,
+};
 pub use template::PhoneTemplateMark;
 pub use template_make::{MakeClip, MakeSound, MakeText, PhoneTemplateMaking};
 pub use template_pick::{PickItem, PickPlace, PlaceTap, TemplatePick, place_length};
@@ -221,7 +230,10 @@ pub use voice::{
     download_voice_model, make_speech, set_voice_choice, voice_choice, voice_model, voice_sample,
     voices,
 };
+pub use writer::Settling;
 pub use writer::settle_all as settle_saves;
+#[cfg(feature = "test-support")]
+pub use writer::{HeldSaves, hold_saves};
 
 use std::path::{Path, PathBuf};
 
@@ -307,6 +319,19 @@ pub struct PhoneHost {
     /// The cleaned sounds whose sweep failed or was stopped, which the
     /// next sweep leaves until an export asks again.
     voices_held: std::collections::HashSet<String>,
+    /// Paths in `Resources` the phone was given to write to, by
+    /// [`Self::library_destination`], and has not brought in yet. Clear undo
+    /// history leaves them, and a file there is the phone's own new one,
+    /// brought in with no copy.
+    awaited: std::collections::HashSet<PathBuf>,
+    /// Paths of media and of cover pictures whose files Clear undo history
+    /// removed while this project was open. The strip keeps a file's pictures and
+    /// waveform by its path until the project closes, so no new media is
+    /// given one of these names before then.
+    retired: std::collections::HashSet<PathBuf>,
+    /// When each photo library item asked about was last changed there, by
+    /// its library id: see [`Self::library_file`].
+    library_dates: std::collections::HashMap<String, i64>,
 }
 
 impl PhoneHost {
@@ -377,6 +402,9 @@ impl PhoneHost {
             visits: 0,
             play_gain: cutlass_export::PlayGain::default(),
             voices_held: std::collections::HashSet::new(),
+            awaited: std::collections::HashSet::new(),
+            retired: std::collections::HashSet::new(),
+            library_dates: std::collections::HashMap::new(),
         })
     }
 
@@ -427,6 +455,13 @@ impl PhoneHost {
     /// Wait until every save is on the disk.
     pub fn settle(&self) -> Result<(), FfiError> {
         self.project.settle()
+    }
+
+    /// The wait [`Self::settle`] does, for a caller that must not hold the
+    /// host while the disk is slow.
+    #[must_use]
+    pub fn settling(&self) -> Settling {
+        self.project.settling()
     }
 
     /// A path inside the project folder. A path that leaves it is refused.
@@ -532,13 +567,20 @@ impl PhoneHost {
     }
 
     /// Move a playing playhead by `elapsed` microseconds with the heard
-    /// sound, and return it. Play stops at the end of the cut. An edit made
-    /// while playing is heard from the playhead on.
+    /// sound, and return it. Play stops at the end of the cut, and the
+    /// strip's pictures and waveforms are read again, as after
+    /// [`Self::pause`]. An edit made while playing is heard from the
+    /// playhead on.
     pub fn tick(&mut self, elapsed: i64) -> Micros {
+        let was = self.player.is_playing();
         let end = self.draft().duration;
         let gain_db = self.play_gain_db();
         let program = program(&self.commands, &self.project, &self.preview, gain_db);
-        self.player.tick(program, elapsed, end)
+        let playhead = self.player.tick(program, elapsed, end);
+        if was && !self.player.is_playing() {
+            self.strip.set_paused(false);
+        }
+        playhead
     }
 
     /// The playhead, in microseconds.
@@ -558,9 +600,7 @@ impl PhoneHost {
     /// Returns the new material id. A refused probe or a failed request
     /// leaves the draft unchanged and removes the copy.
     pub fn import(&mut self, source: &Path) -> Result<String, FfiError> {
-        let probed = cutlass_probe::probe(source).map_err(|error| FfiError::Refused {
-            reason: error.to_string(),
-        })?;
+        let probed = media::probe(source)?;
         self.import_probed(source, probed)
     }
 
@@ -572,17 +612,36 @@ impl PhoneHost {
         source: &Path,
         library_id: &str,
     ) -> Result<String, FfiError> {
-        let probed = cutlass_probe::probe(source).map_err(|error| FfiError::Refused {
-            reason: error.to_string(),
-        })?;
+        let probed = media::probe(source)?;
         self.import_probed_from(source, probed, library_id)
     }
 
     /// Where the phone may write a library item called `name` straight
     /// into the project, for [`Self::import_in_place`]: a free path in the
-    /// project's `Resources` folder. Nothing is written.
-    pub fn library_destination(&self, name: &str) -> Result<PathBuf, FfiError> {
-        media::reserve_in(self.root(), name).map(|(_, path)| path)
+    /// project's `Resources` folder. Nothing is written, and nothing else
+    /// is given the same path meanwhile: two videos picked one after the
+    /// other often share a name. A file the phone puts there can also be
+    /// handed to [`Self::replace_file`], [`Self::import_sound_of`] and the
+    /// template fills, which then use it where it lies. When one of those
+    /// refuses it, the phone removes it.
+    pub fn library_destination(&mut self, name: &str) -> Result<PathBuf, FfiError> {
+        let (_, path) = media::reserve_in(self.root(), name, &self.taken_names())?;
+        self.awaited.insert(path.clone());
+        Ok(path)
+    }
+
+    /// Bring the file at `source` into the project's `Resources` folder: by
+    /// copy, or as it lies when the phone put it at a path from
+    /// [`Self::library_destination`]. Every call to the phone's editor waits
+    /// behind this one, so a large video must not be copied here. Returns
+    /// the stored relative path and the file.
+    pub(crate) fn bring_in(&mut self, source: &Path) -> Result<(String, PathBuf), FfiError> {
+        if self.awaited.remove(source)
+            && let Some(stored) = media::stored_in(self.root(), source)
+        {
+            return Ok((stored, source.to_owned()));
+        }
+        media::copy_in(self.root(), source, &self.taken_names())
     }
 
     /// Import a library item the phone wrote at `file`, a path from
@@ -590,16 +649,26 @@ impl PhoneHost {
     /// then written once, not twice. The material keeps `library_id`. A
     /// file anywhere but directly in the project's `Resources` folder is
     /// refused and left alone; a refused file in that folder is removed, as
-    /// an import leaves no copy behind.
+    /// an import leaves no copy behind, unless the project already has it:
+    /// a path from [`Self::library_file`] is brought in again this way.
     pub fn import_in_place(&mut self, file: &Path, library_id: &str) -> Result<String, FfiError> {
         let stored = media::stored_in(self.root(), file).ok_or_else(|| FfiError::Refused {
             reason: "the file is not in the project's Resources folder".to_owned(),
         })?;
+        let kept = self.names_file(&stored);
         let result = self.import_placed(file, stored, library_id);
-        if result.is_err() {
+        self.awaited.remove(file);
+        if result.is_err() && !kept {
             let _ = std::fs::remove_file(file);
         }
         result
+    }
+
+    /// The paths in `Resources` no new file may take though none is
+    /// there: those the phone is still writing to, and those of files
+    /// removed while the project is open.
+    pub(crate) fn taken_names(&self) -> std::collections::HashSet<PathBuf> {
+        self.awaited.union(&self.retired).cloned().collect()
     }
 
     fn import_placed(
@@ -608,13 +677,11 @@ impl PhoneHost {
         stored: String,
         library_id: &str,
     ) -> Result<String, FfiError> {
-        let probed = cutlass_probe::probe(file).map_err(|error| FfiError::Refused {
-            reason: error.to_string(),
-        })?;
+        let probed = media::probe(file)?;
         media::check(&probed)?;
         let id = media::fresh(&media::ids(self.draft()), "mat");
         let request = Request::Import {
-            medium: media::from_library(media::imported(&id, stored, probed), library_id),
+            medium: self.library_medium(media::imported(&id, stored, probed), library_id),
         };
         self.apply(self.revision(), &[request])?;
         Ok(id)
@@ -632,9 +699,9 @@ impl PhoneHost {
     ) -> Result<String, FfiError> {
         media::check(&probed)?;
         let id = media::fresh(&media::ids(self.draft()), "mat");
-        let (stored, copy) = media::copy_in(self.root(), source)?;
+        let (stored, copy) = self.bring_in(source)?;
         let request = Request::Import {
-            medium: media::from_library(media::imported(&id, stored, probed), library_id),
+            medium: self.library_medium(media::imported(&id, stored, probed), library_id),
         };
         if let Err(error) = self.apply(self.revision(), &[request]) {
             let _ = std::fs::remove_file(copy);
@@ -666,9 +733,7 @@ impl PhoneHost {
                 reason: "only a photo, video or sound clip can be replaced".to_owned(),
             });
         }
-        let probed = cutlass_probe::probe(source).map_err(|error| FfiError::Refused {
-            reason: error.to_string(),
-        })?;
+        let probed = media::probe(source)?;
         media::check(&probed)?;
         if matches!(probed, Probed::Video { .. }) != wants_picture {
             return Err(FfiError::Refused {
@@ -680,16 +745,27 @@ impl PhoneHost {
             });
         }
         let id = media::fresh(&media::ids(self.draft()), "mat");
-        let (stored, copy) = media::copy_in(self.root(), source)?;
-        let requests = [
+        let (stored, copy) = self.bring_in(source)?;
+        let mut requests = vec![
             Request::Import {
-                medium: media::from_library(media::imported(&id, stored, probed), library_id),
+                medium: self.library_medium(media::imported(&id, stored, probed), library_id),
             },
             Request::ReplaceMedia {
                 segment_id: segment_id.clone(),
                 material_id: cutlass_model::MaterialId::new(id),
+                // A phone measures a camera path, a subject or an enhanced
+                // copy only when the user turns one on, so those settings
+                // do not pass to a file they were never worked out for.
+                keep: cutlass_session::ReplaceKeep::Framing,
             },
         ];
+        // AI remove's picks were made on the old picture: left on, they
+        // would take the same spot out of the new one, and a video put in
+        // a photo's place could never be exported from a phone.
+        requests.extend(cutlass_editor::replaced_media_requests(
+            self.draft(),
+            segment_id,
+        ));
         if let Err(error) = self.apply(self.revision(), &requests) {
             let _ = std::fs::remove_file(copy);
             return Err(error);
@@ -701,9 +777,7 @@ impl PhoneHost {
     /// library, without its picture. Returns the new material id, for
     /// [`Self::append`]. A photo or a video with no sound is refused.
     pub fn import_sound_of(&mut self, source: &Path) -> Result<String, FfiError> {
-        let probed = cutlass_probe::probe(source).map_err(|error| FfiError::Refused {
-            reason: error.to_string(),
-        })?;
+        let probed = media::probe(source)?;
         let duration = match probed {
             Probed::Video { meta, duration, .. } if meta != cutlass_model::MetaType::Photo => {
                 duration
@@ -725,7 +799,7 @@ impl PhoneHost {
             });
         }
         let id = media::fresh(&media::ids(self.draft()), "mat");
-        let (stored, copy) = media::copy_in(self.root(), source)?;
+        let (stored, copy) = self.bring_in(source)?;
         let mut medium = media::imported(&id, stored, Probed::Audio { duration });
         if let cutlass_session::ImportedMedium::Audio(audio) = &mut medium {
             cutlass_model::MetaType::ExtractMusic
@@ -752,8 +826,18 @@ impl PhoneHost {
         material_id: &str,
         part: Option<ClipPart>,
     ) -> Result<SegmentId, FfiError> {
-        let (requests, segment_id) = media::append_requests(self.draft(), material_id, part)?;
-        self.apply(self.revision(), &requests)?;
+        let (requests, segment_id) = media::append_requests(self.draft(), material_id, part, true)?;
+        let Err(error) = self.apply(self.revision(), &requests) else {
+            return Ok(segment_id);
+        };
+        // The others' background is copied as the file holds it, and a file
+        // from elsewhere can hold one no request takes (seven colors, say).
+        // The clip then comes in without it rather than not at all.
+        let (plain, segment_id) = media::append_requests(self.draft(), material_id, part, false)?;
+        if plain.len() == requests.len() {
+            return Err(error);
+        }
+        self.apply(self.revision(), &plain)?;
         Ok(segment_id)
     }
 
@@ -1080,6 +1164,18 @@ impl PhoneHost {
         self.preview.show_at(width, height);
     }
 
+    /// Give back the memory the project does without while the app is out
+    /// of sight: the preview's open clips and pictures, and the filmstrips'.
+    /// Nothing else changes, and what is asked for next is read again. While
+    /// playing it does nothing.
+    pub fn release_memory(&mut self) {
+        if self.is_playing() {
+            return;
+        }
+        self.preview.release_memory();
+        self.strip.release_memory();
+    }
+
     /// Whether the last picture showed a clip at an earlier time than asked
     /// for, because play did not wait for it.
     #[must_use]
@@ -1101,7 +1197,9 @@ impl PhoneHost {
     }
 
     /// Write the whole cut to `destination` as `options` asks: its size,
-    /// frame rate and quality. Otherwise as [`Self::export`].
+    /// frame rate and quality. Otherwise as [`Self::export`]. Refused while
+    /// a clip's file is missing, or something the clip plays from is still
+    /// to be made.
     pub fn export_with(
         &mut self,
         destination: &Path,
@@ -1111,8 +1209,14 @@ impl PhoneHost {
         self.pause();
         // The whole project is the movie, not an inside open for editing.
         self.close_all_compounds()?;
+        self.refuse_missing()?;
         self.refuse_uncleaned()?;
         self.refuse_uncut()?;
+        self.refuse_unfilled()?;
+        // The export opens every clip again at full size, and no picture is
+        // drawn until it is done, so the preview's own copies only add to
+        // the most memory it takes.
+        self.preview.close_clips();
         let draft = self.commands.draft();
         let readers = self.preview.readers().clone();
         let root = self.project.root().to_path_buf();
@@ -1558,6 +1662,24 @@ impl PhoneHost {
         Ok(())
     }
 
+    /// [`Self::import_subtitles`] with the picked file at `path`, read
+    /// here in whichever of the usual ways its letters are stored. One over
+    /// 8 MB is refused unread.
+    pub fn import_subtitle_file(&mut self, path: &Path) -> Result<(), FfiError> {
+        const LARGEST: u64 = 8 * 1024 * 1024;
+        let refused = |reason: String| FfiError::Refused { reason };
+        let unread = |error: std::io::Error| refused(format!("the file did not read: {error}"));
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if std::fs::metadata(path).map_err(unread)?.len() > LARGEST {
+            return Err(refused(format!("{name} is larger than 8 MB")));
+        }
+        let bytes = std::fs::read(path).map_err(unread)?;
+        self.import_subtitles(&name, &cutlass_editor::subtitle_text(&bytes))
+    }
+
     /// Change what `segment_id` says, as one undo step. Blank words are
     /// refused; delete the clip instead.
     pub fn set_text(&mut self, segment_id: &SegmentId, content: &str) -> Result<(), FfiError> {
@@ -1689,8 +1811,9 @@ impl PhoneHost {
 
     /// Where `segment_id` would land if let go at `drag`: a row, or a new
     /// row opened in a gap. `None` when it would miss the rows. Nothing is
-    /// written.
-    pub fn move_landing(
+    /// written. What a held clip's own answers are checked against.
+    #[cfg(test)]
+    pub(crate) fn move_landing(
         &self,
         segment_id: &SegmentId,
         drag: Drag,
@@ -1777,7 +1900,13 @@ impl PhoneHost {
     /// microsecond.
     #[must_use]
     pub fn ruler(&self, pixel_size: f64, from: Micros, to: Micros) -> Vec<PhoneTick> {
-        strip::ruler(self.draft(), pixel_size, from, to)
+        ruler(self.ruler_rate(), pixel_size, from, to)
+    }
+
+    /// The rate [`Self::ruler`] counts frames at, for [`ruler`].
+    #[must_use]
+    pub fn ruler_rate(&self) -> FrameRate {
+        strip::ruler_rate(self.draft())
     }
 
     /// `pixel_size` times `factor`, held inside what the cut and a row
@@ -2060,16 +2189,12 @@ impl PhoneHost {
     /// already gone is passed over; a locked one refuses them all.
     pub fn remove_clips(&mut self, segment_ids: &[SegmentId]) -> Result<(), FfiError> {
         let draft = self.draft();
-        let mut requests = Vec::new();
         for id in segment_ids {
-            if clip::locate(draft, id).is_none() {
-                continue;
+            if clip::locate(draft, id).is_some() {
+                clip::unlocked(draft, id)?;
             }
-            clip::unlocked(draft, id)?;
-            requests.push(Request::Remove {
-                segment_id: id.clone(),
-            });
         }
+        let requests = cutlass_editor::delete_clips(draft, segment_ids);
         if requests.is_empty() {
             return Err(FfiError::Refused {
                 reason: "nothing is picked".to_owned(),
@@ -2108,7 +2233,8 @@ impl PhoneHost {
 
     /// Hold the frame of the video under `at` as a still for three seconds
     /// there, splitting the clip around it, as one undo step. The still is
-    /// saved as a picture in the project and its clip returned.
+    /// saved as a picture in the project and its clip returned. A 3D
+    /// model's still is the model held at that moment, with no picture.
     pub fn freeze(&mut self, segment_id: &SegmentId, at: Micros) -> Result<SegmentId, FfiError> {
         let refused = |reason: &str| FfiError::Refused {
             reason: reason.to_owned(),
@@ -2123,21 +2249,20 @@ impl PhoneHost {
                 cutlass_eval::FreezeMiss::AlreadyHeld => "the clip is already a still",
             })
         })?;
-        let source = self.media_file(&point.freeze.source_material_path)?;
-        let image = cutlass_eval::freeze_image(
-            self.preview.readers(),
-            &encoders(),
-            &source,
-            point.freeze.timestamp,
-        )
-        .ok_or_else(|| refused("the clip's frame could not be read"))?;
-        let name = format!(
-            "freeze-{}-{}.png",
-            segment_id.as_str(),
-            point.freeze.timestamp.0 / 1000
-        );
-        let (stored, written) = media::write_in(self.root(), &name, &image.png)?;
-        let size = |side: u32| i32::try_from(side).unwrap_or(i32::MAX);
+        let model = clip::locate(self.draft(), segment_id)
+            .is_some_and(|(segment, _)| cutlass_eval::shows_model(self.draft(), segment));
+        let (stored, written) = if model {
+            (None, None)
+        } else {
+            let (stored, written) = self.freeze_picture(segment_id, &point.freeze)?;
+            (Some(stored), Some(written))
+        };
+        let copy = stored.as_ref().map(|image| image.path.clone());
+        let remove = || {
+            if let Some(written) = &written {
+                let _ = std::fs::remove_file(written);
+            }
+        };
         let mut ids = cutlass_editor::FreshIds::new(self.draft(), 0);
         let mut fresh = |prefix: &str| ids.make(prefix);
         let requests = cutlass_editor::freeze_requests(
@@ -2145,27 +2270,56 @@ impl PhoneHost {
             segment_id,
             point.at,
             point.freeze,
-            cutlass_editor::FreezeImage {
-                path: stored,
-                width: size(image.width),
-                height: size(image.height),
-            },
+            stored,
             cutlass_eval::FREEZE_DURATION,
             &mut fresh,
         );
-        let Some(requests) = requests else {
-            let _ = std::fs::remove_file(&written);
+        let Some(mut requests) = requests else {
+            remove();
             return Err(refused("the clip is not on the timeline"));
         };
+        media::mark_copies(&mut requests, copy.as_deref().as_slice());
         let still = requests.iter().rev().find_map(|request| match request {
             Request::Place { segment, .. } => Some(segment.id.clone()),
             _ => None,
         });
         if let Err(error) = self.apply(self.revision(), &requests) {
-            let _ = std::fs::remove_file(&written);
+            remove();
             return Err(error);
         }
         still.ok_or_else(|| refused("the still was not placed"))
+    }
+
+    /// Save the frame `freeze` holds of clip `segment_id` in the project:
+    /// the picture as the draft stores it, and the file written.
+    fn freeze_picture(
+        &self,
+        segment_id: &SegmentId,
+        freeze: &cutlass_model::FreezeInfo,
+    ) -> Result<(cutlass_editor::FreezeImage, PathBuf), FfiError> {
+        let source = self.media_file(&freeze.source_material_path)?;
+        let image = cutlass_eval::freeze_image(
+            self.preview.readers(),
+            &encoders(),
+            &source,
+            freeze.timestamp,
+        )
+        .ok_or_else(|| FfiError::Refused {
+            reason: "the clip's frame could not be read".to_owned(),
+        })?;
+        let name = format!(
+            "freeze-{}-{}.png",
+            segment_id.as_str(),
+            freeze.timestamp.0 / 1000
+        );
+        let (path, written) = media::write_in(self.root(), &name, &image.png, &self.taken_names())?;
+        let size = |side: u32| i32::try_from(side).unwrap_or(i32::MAX);
+        let image = cutlass_editor::FreezeImage {
+            path,
+            width: size(image.width),
+            height: size(image.height),
+        };
+        Ok((image, written))
     }
 
     /// The file a stored media path names: inside the project when it is
@@ -2464,6 +2618,34 @@ mod tests {
         }
     }
 
+    /// A clip takes what is linked to it along, so one picked before its
+    /// title was gone with it when the title's own turn came.
+    #[test]
+    fn a_clip_picked_before_what_is_linked_to_it_goes_with_it() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        fs::create_dir_all(roots.project()).unwrap();
+        let path = crate::create_project(roots.project()).unwrap();
+        let mut host = PhoneHost::open(&path, &roots.bundle, &roots.cache, 0).unwrap();
+        assert!(host.linkage_enabled());
+        let photo = host.import(&fixture("pattern.png")).unwrap();
+        host.append(&photo).unwrap();
+        host.append(&photo).unwrap();
+        let over = host.add_overlay(&photo, Micros(0)).unwrap();
+        host.trim(&over, false, drag(0, 1_000_000)).unwrap();
+        let main = host.draft().main_track().unwrap().segments[0].id.clone();
+        let before = host.draft().clone();
+        for picked in [[main.clone(), over.clone()], [over, main]] {
+            host.remove_clips(&picked).unwrap();
+            let left = |draft: &cutlass_session::Draft| -> usize {
+                draft.tracks.iter().map(|track| track.segments.len()).sum()
+            };
+            assert_eq!(left(host.draft()), 1);
+            host.undo().unwrap();
+            assert_eq!(host.draft(), &before);
+        }
+    }
+
     #[test]
     fn picked_titles_go_together_and_copy_together_each_one_step() {
         use crate::clip;
@@ -2662,6 +2844,57 @@ mod tests {
             host.set_rows_off(&[main.track_id], true),
             Err(FfiError::Refused { .. })
         ));
+    }
+
+    #[test]
+    fn what_is_added_after_its_row_is_turned_off_is_on_a_row_that_is_on() {
+        type Add = fn(&mut PhoneHost, Micros) -> cutlass_session::SegmentId;
+        let adds: [(&str, Add); 5] = [
+            ("text", |host, at| host.add_text("Hi", "", at).unwrap()),
+            ("effect", |host, at| {
+                let id = crate::phone_effects().remove(0).id;
+                host.add_effect(&id, at).unwrap()
+            }),
+            ("sticker", |host, at| {
+                let id = crate::phone_stickers().remove(0).id;
+                host.add_sticker(&id, at).unwrap()
+            }),
+            ("filter", |host, at| {
+                let id = crate::phone_filters().remove(0).id;
+                host.add_filter(&id, at).unwrap()
+            }),
+            ("adjustment", |host, at| host.add_adjustment(at).unwrap()),
+        ];
+        for (what, add) in adds {
+            let temp = Temp::new();
+            let roots = Roots::new(&temp);
+            let mut host = roots.create();
+            let row = |host: &PhoneHost, clip: &cutlass_session::SegmentId| {
+                host.lanes()
+                    .into_iter()
+                    .find(|lane| lane.clips.iter().any(|own| own.id == *clip))
+                    .map(|lane| (lane.track_id, lane.off))
+                    .unwrap()
+            };
+            let first = add(&mut host, Micros(0));
+            let (off, _) = row(&host, &first);
+            host.set_rows_off(std::slice::from_ref(&off), true).unwrap();
+            // Its time is free on the row that is off.
+            let second = add(&mut host, Micros(60_000_000));
+            let (on, is_off) = row(&host, &second);
+            assert!(on != off && !is_off, "{what}");
+            assert_eq!(row(&host, &first), (off.clone(), true), "{what}");
+            // The next one shares the new row, and one undo takes one away.
+            let third = add(&mut host, Micros(120_000_000));
+            assert_eq!(row(&host, &third), (on, false), "{what}");
+            host.undo().unwrap();
+            host.undo().unwrap();
+            assert!(!host.lanes().iter().any(|lane| {
+                lane.clips
+                    .iter()
+                    .any(|own| own.id == second || own.id == third)
+            }));
+        }
     }
 
     #[test]
@@ -3127,6 +3360,156 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_added_later_has_the_background_the_others_have() {
+        use crate::{PhoneBackground, background_designs};
+
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let id = host
+            .import_probed(&fixture("pattern.png"), still(1_000_000))
+            .unwrap();
+        let first = host.append(&id).unwrap();
+        let design = PhoneBackground::Pattern(background_designs()[0].name.clone());
+        for background in [design.clone(), PhoneBackground::Blur(0.05)] {
+            host.set_background(&background).unwrap();
+            let before = host.draft().clone();
+            let added = host.append(&id).unwrap();
+            assert_eq!(host.background(), background);
+            // Behind the new clip as behind the first, each its own.
+            let canvas = |clip: &cutlass_session::SegmentId| {
+                let main = host.draft().main_track().unwrap();
+                let segment = main.segments.iter().find(|own| own.id == *clip).unwrap();
+                let mut canvases = host.draft().materials.canvases.iter();
+                canvases
+                    .find(|canvas| segment.extra_material_refs.contains(&canvas.id))
+                    .unwrap()
+                    .clone()
+            };
+            let (one, two) = (canvas(&first), canvas(&added));
+            assert_ne!(one.id, two.id);
+            assert_eq!((&one.kind, one.blur), (&two.kind, two.blur));
+            assert_eq!(one.pattern, two.pattern);
+            // One step, the clip and what is behind it.
+            host.undo().unwrap();
+            assert_eq!(host.draft(), &before);
+        }
+
+        // An overlay and a sound have nothing behind them, and a color is
+        // the project's, not the clip's.
+        host.add_overlay(&id, Micros(0)).unwrap();
+        assert_eq!(host.draft().materials.canvases.len(), 1);
+        host.undo().unwrap();
+        host.set_background(&PhoneBackground::Color("#E5484D".to_owned()))
+            .unwrap();
+        host.append(&id).unwrap();
+        assert!(host.draft().materials.canvases.is_empty());
+
+        // Clips that differ are left as they are: there is none to follow.
+        host.set_background(&design).unwrap();
+        let revision = host.revision();
+        host.apply(
+            revision,
+            &[Request::SetLetterboxBlur {
+                segment_id: first.clone(),
+                blur: None,
+                canvas_id: cutlass_model::MaterialId::new(""),
+            }],
+        )
+        .unwrap();
+        host.append(&id).unwrap();
+        assert_eq!(host.draft().materials.canvases.len(), 1);
+    }
+
+    /// A project made elsewhere can hold a background no request takes: a
+    /// blur out of range, a design of seven colors. Copying it behind an
+    /// added clip must not keep the clip out.
+    #[test]
+    fn a_picture_is_added_though_the_others_background_is_one_no_request_takes() {
+        use crate::{PhoneBackground, background_designs};
+
+        fn canvases(value: &mut serde_json::Value, change: &dyn Fn(&mut serde_json::Value)) {
+            match value {
+                serde_json::Value::Object(map) => {
+                    let kind = map.get("type").and_then(|kind| kind.as_str());
+                    if matches!(kind, Some("canvas_blur" | "canvas_pattern")) {
+                        change(value);
+                    } else {
+                        map.values_mut().for_each(|inner| canvases(inner, change));
+                    }
+                }
+                serde_json::Value::Array(list) => {
+                    list.iter_mut().for_each(|inner| canvases(inner, change));
+                }
+                _ => {}
+            }
+        }
+        let design = PhoneBackground::Pattern(background_designs()[0].name.clone());
+        let blur = PhoneBackground::Blur(0.05);
+        type Change = fn(&mut serde_json::Value);
+        // What the file is given, and the blur behind the added clip, if any.
+        let cases: [(&PhoneBackground, Change, Option<f64>); 4] = [
+            (&blur, |canvas| canvas["blur"] = 1.5.into(), Some(1.0)),
+            (&blur, |canvas| canvas["blur"] = (-0.5).into(), None),
+            (
+                &design,
+                |canvas| canvas["pattern"]["colors"] = vec!["#102030"; 7].into(),
+                None,
+            ),
+            (
+                &design,
+                |canvas| canvas["pattern"]["colors"] = vec!["#FFF"].into(),
+                None,
+            ),
+        ];
+        for (index, (background, change, behind)) in cases.into_iter().enumerate() {
+            let temp = Temp::new();
+            let roots = Roots::new(&temp);
+            let mut host = roots.create();
+            let id = host
+                .import_probed(&fixture("pattern.png"), still(1_000_000))
+                .unwrap();
+            host.append(&id).unwrap();
+            host.append(&id).unwrap();
+            host.set_background(background).unwrap();
+            host.save().unwrap();
+            let written = host.draft().materials.canvases.clone();
+            drop(host);
+            let file = roots.project.join("draft_info.json");
+            let mut draft: serde_json::Value =
+                serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            canvases(&mut draft, &change);
+            fs::write(&file, serde_json::to_vec(&draft).unwrap()).unwrap();
+
+            let mut host = roots.open();
+            // The file's own value is read as it is, and still chosen.
+            assert_ne!(host.background(), PhoneBackground::None, "case {index}");
+            assert_ne!(host.draft().materials.canvases, written, "case {index}");
+            let before = host.draft().clone();
+            let added = host
+                .append(&id)
+                .unwrap_or_else(|error| panic!("case {index}: the clip was kept out: {error}"));
+            let main = host.draft().main_track().unwrap();
+            assert_eq!(main.segments.len(), 3, "case {index}");
+            let segment = main.segments.iter().find(|own| own.id == added).unwrap();
+            let canvas = host
+                .draft()
+                .materials
+                .canvases
+                .iter()
+                .find(|canvas| segment.extra_material_refs.contains(&canvas.id));
+            assert_eq!(
+                canvas.map(|canvas| (canvas.kind.as_str(), canvas.blur)),
+                behind.map(|blur| ("canvas_blur", blur)),
+                "case {index}"
+            );
+            // Still one step, and the clips that were there are untouched.
+            host.undo().unwrap();
+            assert_eq!(host.draft(), &before, "case {index}");
+        }
+    }
+
+    #[test]
     fn a_blur_goes_behind_every_main_picture_and_a_color_takes_its_place() {
         use crate::PhoneBackground;
 
@@ -3322,6 +3705,60 @@ mod tests {
         // The magnet packs the next clip against the shorter one.
         assert_eq!(clips[1].id, second);
         assert_eq!(clips[1].start.0, 1_000_000);
+    }
+
+    /// `count` photos on main and three rows of `count` overlays of 2.5 s,
+    /// one every 4 s, made by hand in a new project of a phone. Drops the
+    /// first photo near the start, in the middle, near the end and last.
+    fn drop_the_first_of(count: i64) {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        fs::create_dir_all(roots.project()).unwrap();
+        let path = crate::create_project(roots.project()).unwrap();
+        let mut host = PhoneHost::open(&path, &roots.bundle, &roots.cache, 0).unwrap();
+        assert!(host.linkage_enabled());
+        let photo = host.import(&fixture("pattern.png")).unwrap();
+        for _ in 0..count {
+            host.append(&photo).unwrap();
+        }
+        for n in 0..count * 3 {
+            let at = (n % count) * 4_000_000 + (n / count) * 300_000;
+            let id = host.add_overlay(&photo, Micros(at)).unwrap();
+            host.trim(&id, false, drag(0, at + 2_500_000)).unwrap();
+        }
+        let before = host.draft().clone();
+        let row = before.main_track().unwrap();
+        let first = row.segments[0].id.clone();
+        let last = u32::try_from(count).unwrap() - 1;
+        for place in [1, last / 2, last - 1, last] {
+            let began = std::time::Instant::now();
+            host.reorder(&first, place)
+                .unwrap_or_else(|error| panic!("to {place}: {error}"));
+            println!(
+                "to {place}: {:?}, {} rows",
+                began.elapsed(),
+                host.draft().tracks.len()
+            );
+            let main = host.draft().main_track().unwrap();
+            assert_eq!(cutlass_editor::place_of(main, &first), Some(place as usize));
+            let clips = |draft: &cutlass_session::Draft| -> usize {
+                draft.tracks.iter().map(|track| track.segments.len()).sum()
+            };
+            assert_eq!(clips(host.draft()), clips(&before));
+            host.undo().unwrap();
+            assert_eq!(host.draft(), &before);
+        }
+    }
+
+    #[test]
+    fn the_first_main_clip_drops_anywhere_under_many_overlays() {
+        drop_the_first_of(20);
+    }
+
+    #[test]
+    #[ignore = "makes a thousand clips one by one; for a release build"]
+    fn the_first_main_clip_drops_anywhere_in_a_project_of_a_thousand_clips() {
+        drop_the_first_of(250);
     }
 
     #[test]
@@ -3605,6 +4042,56 @@ mod tests {
         host.undo().unwrap();
         host.undo().unwrap();
         assert_eq!(host.text(&title), None);
+    }
+
+    #[test]
+    fn a_picked_subtitle_file_is_read_however_its_letters_are_stored() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let before = host.draft().clone();
+        let srt = "1\n00:00:00,000 --> 00:00:01,000\nCafé déjà vu\n";
+        let latin: Vec<u8> = srt.chars().map(|c| u8::try_from(c).unwrap()).collect();
+        let wide: Vec<u8> = std::iter::once(0xfeff)
+            .chain(srt.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        for (name, bytes) in [
+            ("a.srt", srt.as_bytes()),
+            ("b.srt", &latin),
+            ("c.SRT", &wide),
+        ] {
+            let file = temp.path.join(name);
+            fs::write(&file, bytes).unwrap();
+            host.import_subtitle_file(&file).unwrap();
+            let words: Vec<_> = host
+                .draft()
+                .tracks
+                .iter()
+                .flat_map(|track| &track.segments)
+                .filter_map(|caption| host.text(&caption.id))
+                .map(|text| text.content)
+                .collect();
+            assert_eq!(words, ["Café déjà vu"], "{name}");
+            host.undo().unwrap();
+            assert_eq!(host.draft(), &before);
+        }
+
+        let large = temp.path.join("large.srt");
+        let file = fs::File::create(&large).unwrap();
+        file.set_len(8 * 1024 * 1024 + 1).unwrap();
+        for (file, why) in [
+            (large, "8 MB"),
+            (temp.path.join("gone.srt"), "did not read"),
+            (temp.path.clone(), "did not read"),
+        ] {
+            let error = host.import_subtitle_file(&file).unwrap_err();
+            let FfiError::Refused { reason } = error else {
+                panic!("not refused");
+            };
+            assert!(reason.contains(why), "{reason}");
+        }
+        assert_eq!(host.draft(), &before);
     }
 
     #[test]
@@ -4134,6 +4621,150 @@ mod tests {
         assert!(host.waves(Micros(0), Micros(1), f64::NAN).is_empty());
     }
 
+    /// The phone asks again only while a clip says it is not ready, so a
+    /// sound has to say so before any of it is read, and a cut of more
+    /// files than were once kept at a time has to come to rest.
+    #[test]
+    fn many_sounds_say_they_are_on_their_way_and_all_come() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let file = temp.path.join("tone.wav");
+        tone(&file, 1);
+        let count = 80;
+        for _ in 0..count {
+            let material = host.import(&file).unwrap();
+            host.append(&material).unwrap();
+        }
+        let end = Micros(count * 1_000_000);
+        let size = 4.0 / 1e6;
+        let mut waves = host.waves(Micros(0), end, size);
+        assert_eq!(waves.len(), 80);
+        assert!(
+            waves
+                .iter()
+                .all(|wave| !wave.ready && wave.levels.is_empty())
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while waves.iter().any(|wave| !wave.ready) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            waves = host.waves(Micros(0), end, size);
+        }
+        assert!(
+            waves
+                .iter()
+                .all(|wave| wave.ready && wave.levels.len() == 4)
+        );
+        assert_eq!(waves.len(), 80);
+    }
+
+    /// Two seconds of IMA ADPCM sound in an AIFF-C file: it has a length,
+    /// and nothing here decodes it.
+    fn undecodable_sound(path: &Path) {
+        let blocks = 250_u32;
+        let mut comm = Vec::new();
+        comm.extend_from_slice(&1_u16.to_be_bytes());
+        // Sample frames, 64 to a block.
+        comm.extend_from_slice(&(blocks * 64).to_be_bytes());
+        comm.extend_from_slice(&16_u16.to_be_bytes());
+        // 8000 Hz as an 80-bit float.
+        comm.extend_from_slice(&[0x40, 0x0B, 0xFA, 0, 0, 0, 0, 0, 0, 0]);
+        comm.extend_from_slice(b"ima4\0\0");
+        let mut body = b"AIFCFVER".to_vec();
+        body.extend_from_slice(&4_u32.to_be_bytes());
+        body.extend_from_slice(&0xA280_5140_u32.to_be_bytes());
+        body.extend_from_slice(b"COMM");
+        body.extend_from_slice(&(comm.len() as u32).to_be_bytes());
+        body.extend_from_slice(&comm);
+        body.extend_from_slice(b"SSND");
+        body.extend_from_slice(&(8 + blocks * 34).to_be_bytes());
+        body.extend_from_slice(&[0; 8]);
+        body.extend(std::iter::repeat_n(0_u8, blocks as usize * 34));
+        let mut bytes = b"FORM".to_vec();
+        bytes.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(&body);
+        fs::write(path, bytes).unwrap();
+    }
+
+    /// A sound or picture that came in and then does not read is not on its
+    /// way: its clip has to say it is settled, or the phone reads the strip
+    /// four times a second for as long as it is in view.
+    #[test]
+    fn media_that_does_not_read_is_settled_with_no_waveform_or_tile() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        // A sound with a length that no decoder here takes.
+        let file = temp.path.join("adpcm.aifc");
+        undecodable_sound(&file);
+        let material = host.import(&file).unwrap();
+        let unknown = host.append(&material).unwrap();
+        // A sound and a picture spoiled after they came in.
+        let file = temp.path.join("tone.wav");
+        tone(&file, 1);
+        let material = host.import(&file).unwrap();
+        let spoiled = host.append(&material).unwrap();
+        let (picture, _) = two_stills(&mut host);
+        let mut spoiled_files = 0;
+        for entry in fs::read_dir(host.root().join("Resources")).unwrap() {
+            let path = entry.unwrap().path();
+            if path
+                .extension()
+                .is_some_and(|kind| kind == "wav" || kind == "png")
+            {
+                fs::write(&path, b"not media any more").unwrap();
+                spoiled_files += 1;
+            }
+        }
+        assert!(spoiled_files >= 2, "{spoiled_files} files were spoiled");
+        // A good sound beside them still draws.
+        let file = temp.path.join("good.wav");
+        tone(&file, 1);
+        let material = host.import(&file).unwrap();
+        let good = host.append(&material).unwrap();
+
+        let end = Micros(10_000_000);
+        let size = 100.0 / 1e6;
+        let mut waves = host.waves(Micros(0), end, size);
+        let mut film = host.film(Micros(0), end, size, 52.0);
+        assert!(film.iter().any(|film| film.id == picture));
+        let resting = |waves: &[crate::PhoneWave], film: &[crate::PhoneFilm]| {
+            waves.iter().all(|wave| wave.ready)
+                && film
+                    .iter()
+                    .flat_map(|film| &film.tiles)
+                    .all(|tile| tile.ready)
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !resting(&waves, &film) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            waves = host.waves(Micros(0), end, size);
+            film = host.film(Micros(0), end, size, 52.0);
+        }
+        let unsettled: Vec<_> = waves.iter().filter(|wave| !wave.ready).collect();
+        assert!(unsettled.is_empty(), "still asked for: {unsettled:?}");
+        assert!(
+            film.iter()
+                .flat_map(|film| &film.tiles)
+                .all(|tile| tile.ready),
+            "a tile is still asked for"
+        );
+        for id in [&unknown, &spoiled] {
+            let wave = waves.iter().find(|wave| &wave.id == id).expect("a wave");
+            assert!(wave.levels.is_empty());
+        }
+        let wave = waves.iter().find(|wave| wave.id == good).expect("a wave");
+        assert_eq!(wave.levels.len(), 100);
+        // The spoiled picture's tiles have no picture to hand over.
+        let keys: Vec<String> = film
+            .iter()
+            .filter(|film| film.id == picture)
+            .flat_map(|film| &film.tiles)
+            .map(|tile| tile.key.clone())
+            .collect();
+        assert!(!keys.is_empty() && host.thumbs(&keys).is_empty());
+    }
+
     /// A 16-bit 5.1 wave file (WAVEFORMATEXTENSIBLE, mask 0x3F): `seconds`
     /// of a loud tone on the center channel and silence on the other five.
     fn surround_tone(path: &Path, seconds: u32) {
@@ -4235,7 +4866,7 @@ mod tests {
         let mut host = roots.create();
         let (_, _) = two_stills(&mut host);
         let file = temp.path.join("tone.wav");
-        tone(&file, 1);
+        tone(&file, 3);
         let material = host.import(&file).unwrap();
         host.append(&material).unwrap();
         let out = temp.path.join("cut.mp4");
@@ -4270,6 +4901,16 @@ mod tests {
             )
         );
         assert!((2_900_000..=3_100_000).contains(&duration), "{duration}");
+        // The tone sounds to the movie's end: an encoder that kept its last
+        // frames cut 30 ms off it.
+        let mut media = crate::readers().open(&out).unwrap();
+        let heard = media.audio_from(Micros(2_990_000), 480).unwrap();
+        let last = heard.as_f32().unwrap();
+        assert_eq!(last.len(), 960, "the sound ends before the picture");
+        for part in last.chunks(last.len() / 4) {
+            let peak = part.iter().fold(0.0_f32, |peak, at| peak.max(at.abs()));
+            assert!(peak > 0.2, "{peak} in the last 10 ms");
+        }
         let imported = host.import(&out).unwrap();
         assert!(
             host.draft()
@@ -4278,6 +4919,25 @@ mod tests {
                 .iter()
                 .any(|video| video.id.as_str() == imported)
         );
+    }
+
+    /// The preview's open photos stayed under an export that opens them all
+    /// again: 384 MB more at the peak for twenty photos of 12 MP.
+    #[test]
+    fn an_export_starts_with_the_previews_clips_closed() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        two_stills(&mut host);
+        let before = host.frame(Micros(500_000)).unwrap();
+        assert!(host.preview.open_clips() > 0, "the preview opened a photo");
+        let out = temp.path.join("cut.mp4");
+        host.export(&out, 720, &mut |_, _| true).unwrap();
+        assert_eq!(host.preview.open_clips(), 0, "held under the export");
+        // The preview opens what it needs again and draws the same picture.
+        host.frame(Micros(1_800_000)).unwrap();
+        assert!(host.preview.open_clips() > 0);
+        assert_eq!(host.frame(Micros(500_000)).unwrap(), before);
     }
 
     #[test]
@@ -4330,6 +4990,96 @@ mod tests {
                 .is_empty()
         );
         assert!(host.film(Micros(0), Micros(1), 0.0, 40.0).is_empty());
+    }
+
+    #[test]
+    fn play_that_reaches_the_end_lets_the_strip_read_again() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        for (name, picture) in [("one.wav", "pattern.png"), ("two.wav", "pattern.jpg")] {
+            let sound = temp.path.join(name);
+            tone(&sound, 1);
+            for id in [
+                host.import_probed(&fixture(picture), still(1_000_000)),
+                host.import(&sound),
+            ] {
+                host.append(&id.unwrap()).unwrap();
+            }
+        }
+        // The tiles and the waveforms of the clips that meet `from` to `to`.
+        let missing = |host: &mut PhoneHost, from: i64, to: i64| {
+            let (from, to, size) = (Micros(from), Micros(to), 0.000_05);
+            let tiles = host.film(from, to, size, 40.0);
+            let waves = host.waves(from, to, size);
+            assert!(!tiles.is_empty() && !waves.is_empty());
+            tiles
+                .iter()
+                .flat_map(|film| &film.tiles)
+                .filter(|tile| !tile.ready)
+                .count()
+                + waves.iter().filter(|wave| !wave.ready).count()
+        };
+        let settled = |host: &mut PhoneHost, from: i64, to: i64, wait: u64| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(wait);
+            while missing(host, from, to) > 0 {
+                if std::time::Instant::now() > deadline {
+                    return false;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            true
+        };
+        assert!(settled(&mut host, 0, 900_000, 10_000));
+
+        // Playing, what comes into sight waits.
+        host.play().unwrap();
+        host.tick(40_000);
+        assert!(!settled(&mut host, 0, 2_000_000, 300));
+        // The end, with no pause.
+        while host.is_playing() {
+            host.tick(500_000);
+        }
+        assert!(settled(&mut host, 0, 2_000_000, 10_000));
+    }
+
+    #[test]
+    fn a_project_out_of_sight_gives_its_clips_and_pictures_back() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        two_stills(&mut host);
+        let before = host.frame(Micros(500_000)).unwrap();
+        assert!(host.preview.open_clips() > 0);
+        let stored = |host: &mut PhoneHost| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                let films = host.film(Micros(0), Micros(3_000_000), 0.000_05, 40.0);
+                let tile = films[0].tiles[0].clone();
+                if tile.ready || std::time::Instant::now() > deadline {
+                    let picture = host.thumb(&tile.key).expect("stored");
+                    return (tile.key, picture);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        let (key, tile) = stored(&mut host);
+
+        // Playing, the clips are in use.
+        host.play().unwrap();
+        host.release_memory();
+        assert!(host.preview.open_clips() > 0);
+        host.pause();
+
+        host.release_memory();
+        assert_eq!(host.preview.open_clips(), 0);
+        assert!(host.thumb(&key).is_none());
+        // Back in sight, the same picture, and the tile from the kept
+        // thumbnails, as when the project is opened again.
+        assert_eq!(host.frame(Micros(500_000)).unwrap(), before);
+        let (again, picture) = stored(&mut host);
+        assert_eq!(again, key);
+        assert_eq!((picture.width, picture.height), (tile.width, tile.height));
     }
 
     fn span(host: &PhoneHost, id: &cutlass_session::SegmentId) -> (i64, i64) {
@@ -4690,6 +5440,48 @@ mod tests {
     }
 
     #[test]
+    fn a_held_clip_lands_where_the_editor_says_it_would() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        text_over_two_overlays(&mut host);
+        host.add_text("Yo", "", Micros(3_000_000)).unwrap();
+        let clips: Vec<_> = rows(&host).into_iter().flatten().collect();
+        assert_eq!(clips.len(), 5);
+        let (mut opened, mut on_row, mut missed) = (0, 0, 0);
+        for clip in &clips {
+            let held = host.drag_snap(clip, None, Micros(100_000)).unwrap();
+            // The last rows are under them all, and just off them.
+            for row in 0..7 {
+                for time in [-1_000_000, 0, 950_000, 1_000_000, 3_000_000, 9_000_000] {
+                    for (snap, playhead) in [(100_000, 1_040_000), (0, 0), (-1, 0)] {
+                        for spot in [crate::Spot::On, crate::Spot::Between] {
+                            let drag = crate::timeline::Drag {
+                                row,
+                                time: Micros(time),
+                                snap: Micros(snap),
+                                playhead: Micros(playhead),
+                            };
+                            let landing = held.landing(drag, spot).unwrap();
+                            assert_eq!(
+                                landing,
+                                host.move_landing(clip, drag, spot).unwrap(),
+                                "{clip:?} {drag:?} {spot:?}"
+                            );
+                            match landing {
+                                None => missed += 1,
+                                Some(landing) if landing.opens => opened += 1,
+                                Some(_) => on_row += 1,
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(opened > 0 && on_row > 0 && missed > 0);
+    }
+
+    #[test]
     fn a_picked_file_is_probed_here_and_a_file_that_is_not_media_is_refused() {
         let temp = Temp::new();
         let roots = Roots::new(&temp);
@@ -4845,6 +5637,33 @@ mod tests {
     }
 
     #[test]
+    fn looking_through_a_project_closes_the_clips_left_behind() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let id = host
+            .import_probed(&fixture("pattern.png"), still(1_000_000))
+            .unwrap();
+        for _ in 0..12 {
+            host.append(&id).unwrap();
+        }
+        let middle = |clip: i64| Micros(clip * 1_000_000 + 500_000);
+        let there: Vec<_> = (0..12)
+            .map(|clip| {
+                let picture = host.frame(middle(clip)).unwrap();
+                let open = host.preview.open_clips();
+                assert!((1..=4).contains(&open), "{open} open at clip {clip}");
+                picture
+            })
+            .collect();
+        // Back again, the clips closed on the way show the same pictures.
+        for clip in (0..12).rev() {
+            assert_eq!(host.frame(middle(clip)).unwrap(), there[clip as usize]);
+            assert!(host.preview.open_clips() <= 4);
+        }
+    }
+
+    #[test]
     fn the_view_shows_the_picture_the_frame_reads_back_without_reading_it_back() {
         use crate::screen::kept::Kept;
         let temp = Temp::new();
@@ -4915,6 +5734,97 @@ mod tests {
         assert!(host.present(Micros(500_000)).is_err());
         assert_eq!(shown.lock().unwrap().len(), 3);
         assert_eq!(host.preview.reads(), 1);
+    }
+
+    /// Play steps sixty times a second, and each step was drawn and shown,
+    /// though a 30 fps movie changes on every other one and a photo never.
+    #[test]
+    fn steps_that_come_to_the_same_picture_are_drawn_once_and_the_rest_as_before() {
+        use crate::screen::kept::Kept;
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut maker = roots.create();
+        let (_, mirrored) = two_stills(&mut maker);
+        maker.toggle_mirror(&mirrored).unwrap();
+        let movie = temp.path.join("made.mp4");
+        maker.export(&movie, 720, &mut |_, _| true).unwrap();
+
+        let mut host = roots.create();
+        let id = host.import(&movie).unwrap();
+        let clip = host.append(&id).unwrap();
+        let (screen, shown) = Kept::new(64, 64);
+        let missed = std::sync::Arc::clone(&screen.missed);
+        host.attach_screen(Some(Box::new(screen)));
+        let count = || shown.lock().unwrap().len();
+        let step = |index: i64| Micros(index * 1_000_000 / 60);
+
+        // A second across the cut to the mirrored half, two steps a frame.
+        let mut seen = Vec::new();
+        for index in 90..150 {
+            host.present(step(index)).unwrap();
+            assert!(!host.frame_pending());
+            seen.push(shown.lock().unwrap().last().cloned().unwrap());
+        }
+        let drawn = count();
+        assert!((2..=31).contains(&drawn), "{drawn} of 60 steps were drawn");
+        assert_ne!(seen.first(), seen.last(), "the mirrored half came");
+        // The view showed at every step what drawing that step shows.
+        for (index, seen) in (90..150).zip(&seen) {
+            host.preview.forget_the_view();
+            host.present(step(index)).unwrap();
+            assert_eq!(shown.lock().unwrap().last(), Some(seen), "step {index}");
+        }
+        assert_eq!(count(), drawn + 60);
+
+        // A picture the view lost is drawn on it again, once.
+        host.present(step(150)).unwrap();
+        let before = count();
+        missed.store(true, Ordering::SeqCst);
+        host.present(step(150)).unwrap();
+        host.present(step(150)).unwrap();
+        assert_eq!(count(), before + 1);
+
+        // What moves between the project's frames still moves on each step.
+        let presets = animation_presets();
+        let zoom = presets
+            .iter()
+            .find(|preset| preset.enter && preset.name == "Zoom In")
+            .unwrap();
+        let zoom = zoom.resource_id.clone();
+        host.set_animation(&clip, true, Some(zoom), Micros(1_000_000))
+            .unwrap();
+        let before = count();
+        for index in 10..20 {
+            host.present(step(index)).unwrap();
+        }
+        assert_eq!(count(), before + 10);
+    }
+
+    #[test]
+    fn a_photo_that_plays_is_drawn_once_and_a_detached_view_is_drawn_on_again() {
+        use crate::screen::kept::Kept;
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        two_stills(&mut host);
+        let (screen, shown) = Kept::new(16, 16);
+        host.attach_screen(Some(Box::new(screen)));
+        host.present(Micros(0)).unwrap();
+        host.play().unwrap();
+        for index in 1..60 {
+            host.present(Micros(index * 16_667)).unwrap();
+        }
+        assert!(host.is_playing());
+        assert_eq!(shown.lock().unwrap().len(), 1);
+        // Another view has nothing on it yet, and neither has one laid out
+        // anew.
+        let (screen, other) = Kept::new(16, 16);
+        host.attach_screen(Some(Box::new(screen)));
+        host.present(Micros(1_100_000)).unwrap();
+        assert_eq!(other.lock().unwrap().len(), 1);
+        host.resize_screen(32, 32);
+        host.present(Micros(1_100_000)).unwrap();
+        assert_eq!(other.lock().unwrap().len(), 2);
     }
 
     #[test]
@@ -5561,6 +6471,29 @@ mod tests {
 
         let (picture, _) = two_stills(&mut host);
         assert!(host.toggle_beat(&picture, Micros(0)).is_err());
+    }
+
+    #[test]
+    fn a_synced_model_freezes_as_a_model_held_at_that_moment() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        // What the file holds is not read by a freeze.
+        let source = temp.path.join("car.glb");
+        fs::write(&source, b"glTF").unwrap();
+        let id = host.import_probed(&source, movie(4_000_000)).unwrap();
+        let clip = host.append(&id).unwrap();
+        assert!(host.draft().tracks[0].segments[0].clip.space.on);
+        let still = host.freeze(&clip, Micros(1_000_000)).unwrap();
+        let draft = host.draft();
+        assert_eq!(draft.tracks[0].segments[1].id, still);
+        let material = &draft.tracks[0].segments[1].material_id;
+        let held = draft.materials.videos.iter().find(|v| v.id == *material);
+        let held = held.unwrap();
+        assert!(held.is_model());
+        assert_eq!(held.freeze.as_ref().unwrap().timestamp, Micros(1_000_000));
+        let state = host.clip_state(&still, Micros(1_000_000)).unwrap();
+        assert!(!state.can_freeze);
     }
 
     #[test]

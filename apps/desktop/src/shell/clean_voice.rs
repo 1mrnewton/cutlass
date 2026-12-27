@@ -77,7 +77,7 @@ impl Shell {
             .ok_or_else(|| ShellError::Unavailable("the clip is not on the timeline".to_owned()))?;
         let sound = match draft.materials.get(segment.material_id.as_str()) {
             Some(MaterialRef::Audio(_)) => true,
-            Some(MaterialRef::Video(video)) => !video.is_still() && !video.has_sound_separated,
+            Some(MaterialRef::Video(video)) => !video.is_endless() && !video.has_sound_separated,
             _ => false,
         };
         if !sound {
@@ -365,7 +365,7 @@ impl Shell {
             return Ok(());
         }
         let models = Shell::home().models();
-        self.start_job(VOICE_MODEL_JOB, move |progress| {
+        self.start_app_job(VOICE_MODEL_JOB, move |progress| {
             progress.stage("Downloading the model");
             let download = AiModel::Voice.download();
             let result = fetch_model(&download, &models, progress).and_then(|archive| {

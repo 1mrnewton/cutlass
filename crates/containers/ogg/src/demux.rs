@@ -8,7 +8,7 @@
 //! on its last page. Reads then return one Opus or Vorbis packet per call
 //! in file order. Seek bisects on page granule positions.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::io::{Read, Seek};
 
 use cutlass_codec::{
@@ -21,7 +21,7 @@ use cutlass_container::{
 
 use crate::error::{Fault, OggError};
 use crate::limits::{
-    MAX_LINK_PROBES, MAX_OPUS_PACKET_PER_STREAM, MAX_SEEK_PROBES, MAX_START_SCAN_BYTES,
+    MAX_GAPS, MAX_LINK_PROBES, MAX_OPUS_PACKET_PER_STREAM, MAX_SEEK_PROBES, MAX_START_SCAN_BYTES,
     MAX_TAIL_SCAN_BYTES, OPUS_PREROLL, OPUS_RATE,
 };
 use crate::logical::{Counters, Logical, Ready, State, Timing};
@@ -165,7 +165,7 @@ pub struct OggDemux<R> {
     streams: Vec<Stream>,
     kinds: Vec<Kind>,
     infos: Vec<Option<Info>>,
-    gaps: Vec<Gap>,
+    gaps: Gaps,
     ready: VecDeque<Ready>,
     replay: VecDeque<Page>,
     audio_start: u64,
@@ -182,6 +182,37 @@ pub struct OggDemux<R> {
     seek_read: u64,
     last_seek: SeekCost,
 }
+
+/// Timeline jumps in the order they were met, each once however often a seek
+/// goes back over it. Past [`MAX_GAPS`] a new one is not kept.
+#[derive(Default)]
+struct Gaps {
+    list: Vec<Gap>,
+    seen: HashSet<(u32, i64, i64)>,
+}
+
+impl Gaps {
+    const fn key(gap: Gap) -> (u32, i64, i64) {
+        (gap.track().get(), gap.start(), gap.duration())
+    }
+
+    fn push(&mut self, gap: Gap) {
+        if self.list.len() < MAX_GAPS && self.seen.insert(Self::key(gap)) {
+            self.list.push(gap);
+        }
+    }
+
+    fn truncate(&mut self, keep: usize) {
+        while self.list.len() > keep {
+            if let Some(gap) = self.list.pop() {
+                self.seen.remove(&Self::key(gap));
+            }
+        }
+    }
+}
+
+/// A stream's final granule position and the samples its last page trims.
+type Tail = (Option<i64>, Option<i64>);
 
 /// Reading state a failed seek puts back.
 struct Snapshot {
@@ -363,7 +394,7 @@ impl<R: Read + Seek> OggDemux<R> {
             streams: Vec::new(),
             kinds,
             infos: Vec::new(),
-            gaps: Vec::new(),
+            gaps: Gaps::default(),
             ready: VecDeque::new(),
             replay,
             audio_start,
@@ -385,7 +416,7 @@ impl<R: Read + Seek> OggDemux<R> {
             let (link_end, chained) = demux.find_link_end()?;
             demux.link_end = Some(link_end);
             demux.chained = chained;
-            tails = demux.scan_tails();
+            tails = demux.scan_tails()?;
         }
 
         let mut infos = Vec::with_capacity(demux.kinds.len());
@@ -461,7 +492,7 @@ impl<R: Read + Seek> OggDemux<R> {
             }
         }
         self.ready.clear();
-        self.gaps.clear();
+        self.gaps = Gaps::default();
         self.counters = Counters::default();
         self.ignored_pages = 0;
         self.finished = false;
@@ -538,13 +569,8 @@ impl<R: Read + Seek> OggDemux<R> {
         self.source.seek(from)?;
         let mut pages = Vec::new();
         loop {
-            match self.source.read_page() {
-                Ok(PageRead::Page(page)) => {
-                    if page.offset >= to {
-                        break;
-                    }
-                    pages.push(page);
-                }
+            match self.source.read_page_before(to) {
+                Ok(PageRead::Page(page)) => pages.push(page),
                 Ok(PageRead::End | PageRead::Truncated { .. })
                 | Err(Fault::Ogg(_) | Fault::Seek(_)) => break,
                 Err(Fault::Source(error)) => return Err(error.into()),
@@ -615,10 +641,10 @@ impl<R: Read + Seek> OggDemux<R> {
 
     /// Each Opus stream's final granule and trailing trim, read from the
     /// end of the first link.
-    fn scan_tails(&mut self) -> Vec<(Option<i64>, Option<i64>)> {
+    fn scan_tails(&mut self) -> Result<Vec<Tail>, Fault> {
         let mut tails = vec![(None, None); self.kinds.len()];
         let Some(link_end) = self.link_end else {
-            return tails;
+            return Ok(tails);
         };
         // The last two pages with a granule position, per stream.
         let mut marks: Vec<Vec<(u64, i64)>> = vec![Vec::new(); self.kinds.len()];
@@ -632,14 +658,12 @@ impl<R: Read + Seek> OggDemux<R> {
             };
             let mut found: Vec<Vec<(u64, i64)>> = vec![Vec::new(); self.kinds.len()];
             for page in pages {
-                if page.granule == -1 {
-                    continue;
-                }
                 if let Some(index) = self.index_of(page.serial)
                     && let Kind::Logical(opus) = &self.kinds[index]
                     && page.sequence >= opus.first_audio_sequence
+                    && let Some(granule) = opus.granule(&page)?
                 {
-                    found[index].push((page.offset, page.granule));
+                    found[index].push((page.offset, granule));
                 }
             }
             for (index, mut chunk) in found.into_iter().enumerate() {
@@ -671,7 +695,7 @@ impl<R: Read + Seek> OggDemux<R> {
             let trailing = self.trailing(index, previous, last_offset);
             tails[index] = (Some(last_granule), trailing);
         }
-        tails
+        Ok(tails)
     }
 
     /// Samples the last page of stream `index` trims, decoded from the page
@@ -727,7 +751,7 @@ impl<R: Read + Seek> OggDemux<R> {
                 .collect(),
             ready: self.ready.clone(),
             finished: self.finished,
-            gaps: self.gaps.len(),
+            gaps: self.gaps.list.len(),
             counters: self.counters,
             ignored_pages: self.ignored_pages,
             crc_failures: self.crc_failures,
@@ -796,7 +820,8 @@ impl<R: Read + Seek> OggDemux<R> {
             let mid = match hi_granule {
                 Some(hi_g) if same_side < 3 && hi_g > lo_granule => {
                     let span = i128::from(hi - lo);
-                    let along = i128::from(aim - lo_granule) * span / i128::from(hi_g - lo_granule);
+                    let low = i128::from(lo_granule);
+                    let along = (i128::from(aim) - low) * span / (i128::from(hi_g) - low);
                     let guess = lo.saturating_add(u64::try_from(along).unwrap_or(0));
                     let step = (BISECT_WINDOW / 4) << same_side.saturating_sub(1);
                     let biased = if last_low == Some(true) {
@@ -1130,9 +1155,7 @@ impl<R: Read> OggDemux<R> {
             let mut gaps = Vec::new();
             let result = opus.take_page(&page, &mut out, &mut gaps, &mut self.counters);
             for gap in gaps {
-                if !self.gaps.contains(&gap) {
-                    self.gaps.push(gap);
-                }
+                self.gaps.push(gap);
             }
             result?;
             self.ready.extend(out);
@@ -1534,8 +1557,9 @@ impl<R: Read + Seek + Send> Demux for OggDemux<R> {
 
     /// Timeline jumps found so far: a page whose granule position starts
     /// later than the previous page ended, after a lost page or a muxer gap.
+    /// A bounded number are kept; packet times stay right past that.
     fn gaps(&self) -> &[Gap] {
-        &self.gaps
+        &self.gaps.list
     }
 
     fn read_packet(&mut self) -> Result<Option<Packet>, ReadError> {
@@ -1598,5 +1622,34 @@ impl<R: Read + Seek + Send> Demux for OggDemux<R> {
     /// [`OggDemux::last_seek`] and [`OggDemux::total_read`] instead.
     fn consumed(&self) -> u64 {
         self.source.consumed().saturating_sub(self.seek_read)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cutlass_container::{Gap, TrackId};
+
+    use super::Gaps;
+    use crate::limits::MAX_GAPS;
+
+    fn gap(start: i64) -> Gap {
+        Gap::try_new(TrackId::new(0), start, 5).expect("gap")
+    }
+
+    #[test]
+    fn a_gap_is_kept_once_in_the_order_met_and_the_list_is_bounded() {
+        let mut gaps = Gaps::default();
+        for start in [30, 10, 30, 20, 10] {
+            gaps.push(gap(start));
+        }
+        assert_eq!(gaps.list, [gap(30), gap(10), gap(20)]);
+        // A gap a failed seek takes back can be met again.
+        gaps.truncate(1);
+        gaps.push(gap(10));
+        assert_eq!(gaps.list, [gap(30), gap(10)]);
+        for start in 0..500_000 {
+            gaps.push(gap(1_000 + start));
+        }
+        assert_eq!(gaps.list.len(), MAX_GAPS);
     }
 }

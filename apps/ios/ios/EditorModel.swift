@@ -25,19 +25,28 @@ final class EditorModel {
     private(set) var lanes: [Lane] = []
     /// The group of rows the timeline shows: nil shows main and one row for
     /// each kind; a group shows main and that kind's own rows. It follows
-    /// the selection (see `focusAfterSelect`).
+    /// the selection (see `StripTouch.focusAfter`).
     var rowFocus: RowGroup? {
-        didSet { if rowFocus != oldValue { regroup() } }
+        didSet { if rowFocus != oldValue { lay(strip.setFocus(focus: rowFocus)) } }
     }
+    /// The strip's rules, kept in Rust: its rows, how far they scroll and
+    /// what a held clip is over. It answers at once, on the main thread.
+    let strip = StripTouch()
     /// The rows the timeline draws, top first, as Rust groups `lanes`.
     private(set) var rows: [ShownRow] = []
     /// The kinds not open while one is, each a thin line by main.
     private(set) var lines: [TimelineLine] = []
-    /// While a clip is held to move, the rows stay as they are, so the
-    /// finger keeps its place; the focus catches up when it lets go.
-    var holdingRows = false {
-        didSet { if !holdingRows && oldValue { followSelection() } }
-    }
+    /// The "+ Add audio" and "+ Add text" rows, while they show.
+    private(set) var addAudioRow: StripAdd?
+    private(set) var addTextRow: StripAdd?
+    /// The rows' whole height, "+ Add" rows included.
+    private(set) var allRowsHeight: CGFloat = 0
+    /// How far the rows after main are scrolled up: 0 or less.
+    private(set) var scrollY: CGFloat = 0
+    /// The clip or edge held on the strip (see `StripHold.swift`), and how
+    /// near a target it is pulled to it.
+    var held: HeldClip?
+    @ObservationIgnored var holdSnapUs: Int64 = 0
     /// The cuts between touching main clips, with their transitions.
     private(set) var cuts: [Cut] = []
     /// The cut whose transition the panel edits, by the clip before it.
@@ -46,6 +55,8 @@ final class EditorModel {
     private(set) var playheadUs: Int64 = 0 {
         didSet {
             guard playheadUs != oldValue else { return }
+            // Time sliding under a held clip or edge moves it too.
+            lookHeld()
             refreshStrip(halfWidth: lastHalfWidth)
             if selectedClip != nil { refreshAtPlayhead() }
         }
@@ -63,7 +74,14 @@ final class EditorModel {
     private(set) var background: Background = .none
     private(set) var isPlaying = false
     private(set) var isOpening = true
-    private(set) var isImporting = false
+    /// Whether picked clips are still coming in. Picks overlap: Replace or
+    /// Add overlay can be used while an earlier pick still downloads, and
+    /// the quick one ends first.
+    var isImporting: Bool { importsOut > 0 }
+    private var importsOut = 0
+    /// Why the project did not open. This model never will: `of` makes
+    /// another for the next try.
+    private(set) var failedOpen: String?
     private(set) var notice: Notice?
     var selectedClip: String? {
         didSet {
@@ -143,6 +161,9 @@ final class EditorModel {
     var voicePicked = ""
     /// The speed picked last; 1 is the voice's own pace.
     var voiceSpeed: Double = 1
+    /// The Text to speech panels on screen: one, or two for a moment while
+    /// one takes the place of another.
+    var voicePanels = 0
     /// Plays a voice's sample.
     var voicePlayer: AVAudioPlayer?
     /// A clip being measured for Stabilize: its id and how far it is.
@@ -207,15 +228,33 @@ final class EditorModel {
     /// so nothing more is sent until it gives it back.
     private var rust: RustQueue? { exporting ? nil : opened }
     private var opened: RustQueue?
+    /// The template's folder, until `openTemplate` opens it.
+    @ObservationIgnored private var template: String?
+    /// Whether an edit made now reaches the project: not once it is closed
+    /// or while an export has it.
+    var takesEdits: Bool { rust != nil }
     /// Values the panels show, by what was read, and when each was read.
     private(set) var readings: [String: Any] = [:]
     @ObservationIgnored private var readStamps: [String: ReadStamp] = [:]
+    /// When each value was last asked for, by the count of asks.
+    @ObservationIgnored private var readAsks: [String: Int] = [:]
+    @ObservationIgnored private var asks = 0
+    /// How many values are held before the unasked ones are let go.
+    @ObservationIgnored private var readingsMost = EditorModel.readingsUsual
+    private static let readingsUsual = 400
+    /// The count of asks when the values passed `readingsMost`; what is not
+    /// asked for after it is let go.
+    @ObservationIgnored private var readingsMarked: Int?
     @ObservationIgnored private var readsOut: Set<String> = []
     @ObservationIgnored private var readsAgain: Set<String> = []
     /// A read of the selection is on the queue, and another is due.
     private var readingStage = false
     private var stageAgain: (now: Bool, draw: Bool)?
     private(set) var exporting = false
+    /// Counts the asks of `keepTyped`; a field sends its words when it changes.
+    private(set) var typedAsks = 0
+    /// What waits for the export under way to give the project back.
+    @ObservationIgnored private var afterExport: [() -> Void] = []
     private var drawing = false
     private var waiting: Int64?
     /// When the draw running was sent, and whether its stall was logged.
@@ -242,21 +281,25 @@ final class EditorModel {
     /// The layer Rust shows on now, and the size it was told.
     private var toldView: PreviewView?
     /// In the background Rust shows on no layer: iOS refuses GPU work then.
-    private var inBackground = false
+    private(set) var isInBackground = false
     /// Sheets showing the still; while any is open each picture is also
     /// read back.
     private var stillHolds = 0
     private var playback: Task<Void, Never>?
+    /// Hears the sound being taken away while the project plays.
+    private var soundWatch: SoundWatch?
     /// The strip sliding on after a swipe.
     private var coasting: Task<Void, Never>?
-    /// Time sliding under a clip or edge held near a side of the strip, and
-    /// how fast, in points a second.
+    /// Time sliding under a clip or edge held near a side of the strip, or
+    /// main's squares under the one held there.
     private var edgeSliding: Task<Void, Never>?
-    private var edgeSpeed: Double = 0
     /// The window the ticks and tiles cover, and the edit they were read for.
     private var stripWindow: (from: Int64, to: Int64, pixelSize: Double, edit: Int)?
-    /// The tiles of the window last read, and the zoom and cut `films` and
-    /// `ticks` were laid out at.
+    /// The times whose clips the strip draws: the window last read, which
+    /// reaches a screen at least past each side of the one in sight.
+    private(set) var clipWindow: ClosedRange<Int64>?
+    /// The tiles of the window last read, and the zoom and cut `films` were
+    /// laid out at.
     private var readFilm: [String: [Tile]] = [:]
     private var layoutOf: (size: Double, edit: Int)?
     /// Counts the project's changes, so a panel showing a clip rereads it.
@@ -264,13 +307,75 @@ final class EditorModel {
     private var stripRetry: Task<Void, Never>?
     private var fetching: Set<String> = []
 
+    /// The models still alive, by project folder.
+    private static var alive: [String: Alive] = [:]
+
+    private struct Alive {
+        weak var model: EditorModel?
+    }
+
+    /// The model of the project folder at `project`: the one still alive
+    /// for it, or a new one.
+    ///
+    /// Captions, an AI tool, Stabilize and a voice hold their model until
+    /// they end, after Home has closed its screen. Opening the project
+    /// again meanwhile shows that same model, with the job still running
+    /// and its result landing in what is on screen. A second model would
+    /// hold a second copy of the project, and whichever saved last would
+    /// undo the other's work. A model whose project did not open is not
+    /// used again.
+    static func of(project: String) -> EditorModel {
+        if let model = held(project: project) { return model }
+        let model = EditorModel(project: project)
+        alive = alive.filter { $0.value.model != nil }
+        alive[project] = Alive(model: model)
+        return model
+    }
+
+    /// The model still alive for the project folder at `project`, as a
+    /// long job keeps one after its screen has closed. While there is one,
+    /// Home changes nothing in that folder behind its back: the model
+    /// would go on showing, and saving, what it read before.
+    static func held(project: String) -> EditorModel? {
+        guard let model = alive[project]?.model, model.isOpening || model.opened != nil else { return nil }
+        return model
+    }
+
+    /// The project folder at `project` was deleted. A model a job still
+    /// holds for it is never shown again, as the next new project is given
+    /// the same folder, and its jobs are told to stop. Rust refuses what
+    /// such a job saves.
+    static func deleted(project: String) {
+        guard let model = alive.removeValue(forKey: project)?.model else { return }
+        model.speechListener?.stop()
+        model.voiceListener?.stop()
+        model.steadyListener?.stop()
+        model.aiListener?.stop()
+    }
+
     /// Open the project folder at `project`. Rust reads it off the main
     /// thread; the screen shows a spinner until it is open.
     /// With `asTemplate`, `project` is a template's folder, opened only to
-    /// play it: Rust writes nothing there and refuses a save.
+    /// play it: Rust writes nothing there and refuses a save. That waits
+    /// for `openTemplate`: SwiftUI makes a page, and this model with it,
+    /// several times for one showing, and each would read the project.
     init(project: String, asTemplate: Bool = false) {
+        hearMemoryWarnings()
+        if asTemplate { template = project } else { open(project, asTemplate: false) }
+    }
+
+    /// Open the template this model was made for, the first time its page
+    /// is on screen.
+    func openTemplate() {
+        guard let project = template else { return }
+        template = nil
+        open(project, asTemplate: true)
+    }
+
+    private func open(_ project: String, asTemplate: Bool) {
         let root = Places.root
         let bundle = Places.bundle
+        if asTemplate { Built.template() }
         Task.detached(priority: .userInitiated) { [weak self] in
             let opened = Result {
                 let editor = asTemplate
@@ -283,13 +388,16 @@ final class EditorModel {
                 guard let self else { return }
                 switch opened {
                 case let .success((editor, fonts)):
-                    self.opened = RustQueue(editor)
+                    self.opened = RustQueue(editor, project: project)
                     self.tellView()
                     self.fonts = fonts
                     self.reload()
                     self.findMissingFaces()
                 case let .failure(error):
-                    self.show(error)
+                    // Files are named from the project's own folder.
+                    let reason = Self.words(error).replacing(project + "/", with: "")
+                    self.say(reason)
+                    self.failedOpen = reason
                 }
                 self.isOpening = false
             }
@@ -364,12 +472,11 @@ final class EditorModel {
         }
     }
 
-    /// While a dragged clip or edge is held near a side of the strip, slide
-    /// time under it at `speed` points a second, later in time when
-    /// positive. 0 stops. A new speed takes over the running slide.
-    func edgeSlide(_ speed: Double) {
-        edgeSpeed = speed
-        guard speed != 0 else {
+    /// While a held clip or edge is near a side of the strip, slide time
+    /// under it, or the squares of a reorder, as fast as Rust says at each
+    /// frame.
+    func slideEdge(_ on: Bool) {
+        guard on else {
             edgeSliding?.cancel()
             edgeSliding = nil
             return
@@ -388,7 +495,13 @@ final class EditorModel {
                 let elapsed = (now - last).components
                 last = now
                 let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
-                seek(playheadUs + Int64(edgeSpeed * seconds / pixelSize))
+                let tick = strip.tick(seconds: seconds, playheadUs: playheadUs)
+                // A seek shows the clip again itself.
+                if let time = tick.seekUs { seek(time) } else { lookHeld() }
+                guard tick.going else {
+                    edgeSliding = nil
+                    return
+                }
             }
         }
     }
@@ -405,7 +518,7 @@ final class EditorModel {
 
     /// The timeline starts sliding under a finger: until `stopMoving`, the
     /// preview shows a clip's last decoded picture instead of waiting for a
-    /// far jump to decode, so the strip's ruler and filmstrips, read on the
+    /// far jump to decode, so the strip's filmstrips and waves, read on the
     /// same Rust thread, keep up with a fast swipe.
     func startMoving() {
         guard !moving else { return }
@@ -431,19 +544,26 @@ final class EditorModel {
     ///
     /// The audio session is made active again first, off the main thread:
     /// iOS lets it go when another app or a video preview takes the sound,
-    /// and Rust starts its stopped output again on play.
-    func play() {
+    /// and Rust starts its stopped output again on play. Play pauses when
+    /// the sound is taken away: see `SoundWatch`.
+    ///
+    /// The screen stays on meanwhile. iOS does that for its own video
+    /// player only, and a project watched with no touch would dim and lock.
+    /// Not with `awake` off: play that starts over by itself has no end, and
+    /// would keep a phone that was put down lit until its battery is empty.
+    func play(awake: Bool = true) {
         guard let editor, durationUs > 0 else { return }
         stopCoast()
         isPlaying = true
+        if awake { StayAwake.keep(job("play"), true) }
+        soundWatch = SoundWatch { [weak self] in self?.pause() }
         playback = Task.detached(priority: .userInitiated) { [weak self] in
             try? AVAudioSession.sharedInstance().setActive(true)
-            // Paused while the session woke.
-            if Task.isCancelled { return }
             do {
-                try editor.play()
+                guard try await self?.startSound() == true else { return }
             } catch {
                 await MainActor.run {
+                    guard !Task.isCancelled else { return }
                     self?.show(error)
                     self?.stopped()
                 }
@@ -458,6 +578,7 @@ final class EditorModel {
             while !Task.isCancelled {
                 next = max(next + beat, ContinuousClock.now)
                 try? await Task.sleep(until: next, clock: .continuous)
+                if Task.isCancelled { return }
                 let now = ContinuousClock.now
                 let elapsed = (now - last).components
                 last = now
@@ -465,12 +586,14 @@ final class EditorModel {
                 let resize = await MainActor.run { self?.boxToTell() } ?? nil
                 if let resize { try? editor.showPreviewAt(width: resize.width, height: resize.height) }
                 guard let step = try? editor.presentStep(elapsedUs: micros) else {
-                    await MainActor.run { self?.stopped() }
+                    await MainActor.run { if !Task.isCancelled { self?.stopped() } }
                     return
                 }
                 let aspect = step.shown.map { CGFloat($0.width) / CGFloat(max($0.height, 1)) }
                 let going = await MainActor.run { () -> Bool in
-                    guard let self, self.isPlaying else { return false }
+                    // Paused while this step was made. Play may have been
+                    // tapped again since, and is another task's by now.
+                    guard let self, !Task.isCancelled else { return false }
                     self.playheadUs = step.timeUs
                     if let aspect, !self.drawing {
                         if self.canvasAspect != aspect { self.canvasAspect = aspect }
@@ -489,6 +612,15 @@ final class EditorModel {
         }
     }
 
+    /// Start Rust playing, unless paused meanwhile. It waits its turn after
+    /// the calls sent before, so a pause just tapped does not land on the
+    /// play tapped after it, nor a play on the pause.
+    private func startSound() async throws -> Bool {
+        guard !Task.isCancelled else { return false }
+        try await answer { try $0.play() }
+        return !Task.isCancelled
+    }
+
     /// The preview box not yet told to Rust, marked told.
     private func boxToTell() -> (width: UInt32, height: UInt32)? {
         let shown = fullBox ?? inlineBox
@@ -500,15 +632,25 @@ final class EditorModel {
     func pause() {
         rust?.post { try? $0.editor.pause() }
         stopped()
-        // Play does not wait for a late picture; paused, the frame does.
-        draw()
+        // Play does not wait for a late picture; paused, the frame does. In
+        // the background it waits for the way back: iOS refuses GPU work.
+        if !isInBackground { draw() }
     }
 
     private func stopped() {
         playback?.cancel()
         playback = nil
+        soundWatch?.end()
+        soundWatch = nil
         isPlaying = false
+        StayAwake.keep(job("play"), false)
     }
+
+    /// The name of a job of `kind` in `StayAwake` and `LongDownload`, of this
+    /// project's own. A template's page can play over an editor that stops,
+    /// and a job goes on after Home closed its project, so the same kind can
+    /// run in two at once.
+    func job(_ kind: String) -> String { "\(kind) \(ObjectIdentifier(self))" }
 
     // MARK: Export
 
@@ -519,15 +661,45 @@ final class EditorModel {
             say("Add a photo or video first")
             return nil
         }
+        // The movie would lack them, and the project too: an edit that
+        // lands while the export has it is not made.
+        guard !isImporting else {
+            say("Clips are still coming in")
+            return nil
+        }
         stopCoast()
         pause()
         exporting = true
         return editor
     }
 
+    /// Wait for every call sent before the export took the project, so an
+    /// edit sent just before, as words a field gave up when Export was
+    /// tapped, is in the movie.
+    func sentBeforeExport() async {
+        guard let opened else { return }
+        await withCheckedContinuation { done in
+            opened.send({ _ in }, then: { _ in done.resume() })
+        }
+    }
+
+    /// Have every field send the words typed in it that the project does
+    /// not have yet: Export is tapped, and the movie is made from the
+    /// project, not from the fields.
+    func keepTyped() { typedAsks += 1 }
+
     func endExport() {
         exporting = false
         reload()
+        let due = afterExport
+        afterExport = []
+        due.forEach { $0() }
+    }
+
+    /// Run `job`, which needs the project: now, or once the export that has
+    /// it ends. A model can finish downloading during one.
+    func onceFree(_ job: @escaping () -> Void) {
+        if exporting { afterExport.append(job) } else { job() }
     }
 
     // MARK: Edits
@@ -557,8 +729,26 @@ final class EditorModel {
         Set(reading("libraryIdsInUse", or: []) { try $0.libraryIdsInUse() })
     }
 
-    func beginImport() { isImporting = true }
-    func endImport() { isImporting = false }
+    /// One more pick is coming in. Each is ended once, by `endImport`.
+    func beginImport() { importsOut += 1 }
+    func endImport() { importsOut = max(0, importsOut - 1) }
+
+    /// Write a picked item to a file and hand it to `use`, as an import of
+    /// its own: an iCloud item downloads first, and Export waits for it.
+    /// The copy is dropped once Rust has read it.
+    func bring(_ item: PickedMedia, use: @escaping (URL) -> Void) {
+        beginImport()
+        Task {
+            do {
+                let file = try await item.load()
+                use(file)
+                afterSent { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+            } catch {
+                show(error)
+            }
+            afterSent { self.endImport() }
+        }
+    }
 
     /// Select the main clip under the playhead, for its tools.
     func editUnderPlayhead() {
@@ -795,29 +985,15 @@ final class EditorModel {
     /// there. It may snap within `snapUs` and packs in on a magnetic row.
     /// `landed` hears when the rows are read back after it, refused or not.
     func moveClip(
-        _ clip: String, row: Int, between: Bool, startUs: Int64, snapUs: Int64,
+        _ clip: String, to spot: DropSpot, startUs: Int64, snapUs: Int64,
         landed: @escaping () -> Void = {}
     ) {
         let at = playheadUs
         edit {
             _ = try $0.moveClip(
-                clipId: clip, row: UInt32(max(row, 0)), between: between,
+                clipId: clip, row: spot.row, between: spot.between,
                 startUs: max(startUs, 0), snapUs: snapUs, playheadUs: at)
         } then: { _ in } read: { landed() }
-    }
-
-    /// Where `clip` would land if let go there, as `moveClip` reads it:
-    /// `nil` when it would miss the rows or Rust refused.
-    func moveLanding(
-        _ clip: String, row: Int, between: Bool, startUs: Int64, snapUs: Int64,
-        then: @escaping @MainActor (MoveLanding?) -> Void
-    ) {
-        let at = playheadUs
-        ask({
-            try $0.moveLanding(
-                clipId: clip, row: UInt32(max(row, 0)), between: between,
-                startUs: max(startUs, 0), snapUs: snapUs, playheadUs: at)
-        }, then: { then((try? $0.get()) ?? nil) })
     }
 
     /// Snapping for a timeline drag starting now: of the whole clip when
@@ -965,14 +1141,15 @@ final class EditorModel {
 
     /// Bring in a sound file from Files at the end of the sound row.
     func importSound(at url: URL) {
-        let scoped = url.startAccessingSecurityScopedResource()
+        let access = FileAccess(url)
         let path = url.path(percentEncoded: false)
         // The file stays open to the app until Rust has copied it.
         edit {
             try $0.append(materialId: try $0.import(path: path))
         } then: {
-            if scoped { url.stopAccessingSecurityScopedResource() }
             self.selectedClip = $0
+        } read: {
+            access.end()
         }
     }
 
@@ -984,10 +1161,9 @@ final class EditorModel {
         } then: { self.selectedClip = $0 }
     }
 
-    /// Play the picked file in the selected clip in place of its media.
-    func replaceSelected(with url: URL, libraryId: String? = nil) {
-        guard let clip = selectedClip else { return }
-        let scoped = url.startAccessingSecurityScopedResource()
+    /// Play the picked file in `clip` in place of its media.
+    func replace(_ clip: String, with url: URL, libraryId: String? = nil) {
+        let access = FileAccess(url)
         let path = url.path(percentEncoded: false)
         // The file stays open to the app until Rust has read it.
         edit {
@@ -996,21 +1172,20 @@ final class EditorModel {
             } else {
                 try $0.replaceFile(clipId: clip, path: path)
             }
-        } then: {
-            if scoped { url.stopAccessingSecurityScopedResource() }
+        } read: {
+            access.end()
         }
     }
 
     /// Bring in an SRT or LRC file from Files as captions.
     func importCaptions(at url: URL) {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        do {
-            let text = try String(contentsOf: url, encoding: .utf8)
-            let name = url.lastPathComponent
-            edit { try $0.importSubtitles(fileName: name, text: text) }
-        } catch {
-            show(error)
+        let access = FileAccess(url)
+        let path = url.path(percentEncoded: false)
+        // The file stays open to the app until Rust has read it.
+        edit {
+            try $0.importSubtitleFile(path: path)
+        } read: {
+            access.end()
         }
     }
 
@@ -1033,15 +1208,11 @@ final class EditorModel {
     /// Keep the picked files as your own stickers; one that does not read
     /// says why. `then` hears your stickers once they are kept.
     func importOwnStickers(_ urls: [URL], then: @escaping ([OwnStickerChoice]) -> Void) {
-        let files = urls.map { url in
-            (url: url, scoped: url.startAccessingSecurityScopedResource(),
-             path: url.path(percentEncoded: false))
-        }
-        let paths = files.map(\.path)
+        let accesses = urls.map(FileAccess.init)
+        let paths = urls.map { $0.path(percentEncoded: false) }
         ask({ editor in
             paths.map { path in Result { _ = try editor.importOwnSticker(path: path) } }
         }) { [weak self] kept in
-            for file in files where file.scoped { file.url.stopAccessingSecurityScopedResource() }
             guard let self else { return }
             var added = 0
             for result in (try? kept.get()) ?? [] {
@@ -1053,6 +1224,8 @@ final class EditorModel {
             if added > 0 { say(added == 1 ? "Added 1 sticker to Yours" : "Added \(added) stickers to Yours") }
             ownStickers(then: then)
         }
+        // With no project to ask, the answer above never comes.
+        afterSent { for access in accesses { access.end() } }
     }
 
     /// Forget one of your own stickers; `then` hears the ones left.
@@ -1079,12 +1252,18 @@ final class EditorModel {
                 return editor.ownStickerPoster(fileName: sticker.fileName, side: 128)?.image
             }
             let url = URL(fileURLWithPath: sticker.path) as CFURL
-            return CGImageSourceCreateWithURL(url, nil).flatMap {
-                CGImageSourceCreateThumbnailAtIndex($0, 0, [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 128,
-                ] as CFDictionary)
-            }
+            // The whole picture is decoded for its tile. Rust refuses one
+            // too large to draw, but an earlier version may have kept one.
+            guard let source = CGImageSourceCreateWithURL(url, nil),
+                  let known = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let width = known[kCGImagePropertyPixelWidth] as? Double,
+                  let height = known[kCGImagePropertyPixelHeight] as? Double,
+                  width * height <= 8192 * 8192
+            else { return nil }
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: 128,
+            ] as CFDictionary)
         }, then: { image in
             if let image { self.posters[key] = image }
         })
@@ -1612,7 +1791,8 @@ final class EditorModel {
         edit { try $0.setAnimationOn(clipId: clip, side: side, id: id, durationUs: durationUs) }
     }
 
-    /// Put a main clip at `place` in the main row's order.
+    /// Put a main clip at `place` in the main row's order. `read` runs as the
+    /// rows are read back, refused or not.
     func reorder(_ clip: String, place: Int, read: @escaping () -> Void = {}) {
         edit({ try $0.reorder(clipId: clip, place: UInt32(max(place, 0))) }, read: read)
     }
@@ -1625,27 +1805,32 @@ final class EditorModel {
     func say(_ text: String) {
         Self.log.notice("\(text, privacy: .public)")
         notice = Notice(text: text)
+        Spoken.say(text)
     }
 
     func show(_ error: Error) {
-        if case let EditorError.Failed(message) = error {
-            say(message)
-        } else {
-            say(error.localizedDescription)
-        }
+        say(Self.words(error))
+    }
+
+    private static func words(_ error: Error) -> String {
+        if case let EditorError.Failed(message) = error { message } else { error.localizedDescription }
     }
 
     /// Run one edit, save the project, and redraw, off the main thread. A
     /// refusal shows its reason and leaves the project as it was. `then`
     /// gets what the edit answered once the project is read again; `read`
-    /// hears that the project was read again, refused or not.
+    /// hears that the project was read again, refused or not. With no
+    /// project to change, a notice says why, and only `read` is told.
     func edit<T>(
         save: Bool = true,
         _ change: @escaping @Sendable (Editor) throws -> T,
         then: @escaping (T) -> Void = { _ in },
         read: @escaping () -> Void = {}
     ) {
-        guard let rust else { return }
+        guard let rust else {
+            say(exporting ? "The project is being exported" : failedOpen ?? "The project is still opening")
+            return read()
+        }
         rust.send({ rust in
             let editor = rust.editor
             let done = Result { () throws -> T in
@@ -1707,6 +1892,8 @@ final class EditorModel {
         _ read: @escaping @Sendable (Editor) throws -> T
     ) -> T {
         let stamp = ReadStamp(edits: edits, playhead: atPlayhead ? playheadUs : nil, also: also)
+        asks += 1
+        readAsks[key] = asks
         let value = readings[key].flatMap { $0 as? T } ?? fallback
         if readStamps[key] != stamp { fetch(key, stamp, fallback, read) }
         return value
@@ -1725,12 +1912,13 @@ final class EditorModel {
         rust.send({ try read($0.editor) }, then: { [weak self] result in
             guard let self else { return }
             readsOut.remove(key)
+            dropUnaskedReadings()
             readStamps[key] = stamp
             let value = (try? result.get()) ?? fallback
             if readings[key].flatMap({ $0 as? T }) != value || readings[key] == nil {
-                // Old reads of clips long gone are let go now and then.
-                if readings.count > 400 { readings.removeAll() }
                 readings[key] = value
+                // Set only here: this change redraws all that shows a value.
+                if readingsMarked == nil, readings.count > readingsMost { readingsMarked = asks }
             }
             if readsAgain.remove(key) != nil {
                 let now = ReadStamp(
@@ -1738,6 +1926,55 @@ final class EditorModel {
                 if now != stamp { fetch(key, now, fallback, read) }
             }
         })
+    }
+
+    /// Read `key` again after every call sent before, whatever is held for
+    /// it. `then` hears once `reading` gives that answer, so what a field
+    /// holds meanwhile can give way to the project's own value with nothing
+    /// older shown between. During an export that is once it ends.
+    func readAgain<T: Equatable>(
+        _ key: String, or fallback: T,
+        _ read: @escaping @Sendable (Editor) throws -> T, then: @escaping () -> Void
+    ) {
+        guard let rust else {
+            guard exporting else { return then() }
+            afterExport.append { [weak self] in self?.readAgain(key, or: fallback, read, then: then) }
+            return
+        }
+        let stamp = ReadStamp(edits: edits, playhead: nil, also: nil)
+        rust.send({ try read($0.editor) }, then: { [weak self] result in
+            guard let self else { return }
+            readStamps[key] = stamp
+            let value = (try? result.get()) ?? fallback
+            if readings[key].flatMap({ $0 as? T }) != value || readings[key] == nil { readings[key] = value }
+            then()
+        })
+    }
+
+    /// Let go of the values no redraw asks for any more, those of clips and
+    /// panels long gone, with their stamps, so one shown again is read again.
+    ///
+    /// Never one that is on screen, however many the screen holds: when the
+    /// values pass `readingsMost` the count of asks is marked, and that same
+    /// change of `readings` makes everything that shows one ask again in the
+    /// next redraw. Only a later answer, with an ask after the mark, lets go
+    /// of what was last asked for before it. What stays may be more than
+    /// `readingsMost`; the next look is then 200 further on.
+    private func dropUnaskedReadings() {
+        guard let marked = readingsMarked, asks > marked else { return }
+        readingsMarked = nil
+        let unasked = readings.keys.filter { readAsks[$0, default: 0] <= marked }
+        if !unasked.isEmpty {
+            var kept = readings
+            for key in unasked {
+                kept[key] = nil
+                readStamps[key] = nil
+            }
+            readings = kept
+        }
+        // Asks whose value never came, as while an export had the project.
+        readAsks = readAsks.filter { $0.value > marked || readsOut.contains($0.key) }
+        readingsMost = max(Self.readingsUsual, readings.count + Self.readingsUsual / 2)
     }
 
     /// Read the project again off the main thread, and redraw.
@@ -1752,7 +1989,8 @@ final class EditorModel {
         case let .success(read):
             if lanes != read.lanes {
                 lanes = read.lanes
-                regroup()
+                lay(strip.setLanes(lanes: lanes, focus: rowFocus))
+                heldLanesChanged()
             }
             if cuts != read.cuts { cuts = read.cuts }
             durationUs = read.durationUs
@@ -1817,6 +2055,12 @@ final class EditorModel {
         // Read off the main thread; the tiles of clips an edit kept show
         // until the new ones land.
         stripWindow = (wide.from, wide.to, pixelSize, edits)
+        // The ruler does not wait for them: it is worked out here, from the
+        // zoom alone, so a fast scroll never runs past its last label.
+        if let ruler = try? editor.ruler(pixelSize: pixelSize, fromUs: wide.from, toUs: wide.to), ticks != ruler {
+            ticks = ruler
+        }
+        if clipWindow != wide.from...wide.to { clipWindow = wide.from...wide.to }
         readStrip(editor, wide: wide)
     }
 
@@ -1828,8 +2072,7 @@ final class EditorModel {
         let height = Self.filmHeight
         OffPool.run(on: OffPool.reads, {
             Result {
-                (ticks: try editor.ruler(pixelSize: size, fromUs: wide.from, toUs: wide.to),
-                 films: try editor.film(fromUs: wide.from, toUs: wide.to, pixelSize: size, height: height),
+                (films: try editor.film(fromUs: wide.from, toUs: wide.to, pixelSize: size, height: height),
                  waves: try editor.waves(fromUs: wide.from, toUs: wide.to, pixelSize: size))
             }
         }, then: { read in
@@ -1840,7 +2083,7 @@ final class EditorModel {
             case let .success(read):
                 let films = Dictionary(read.films.map { ($0.clipId, $0.tiles) }, uniquingKeysWith: { a, _ in a })
                 let waves = Dictionary(read.waves.map { ($0.clipId, $0) }, uniquingKeysWith: { a, _ in a })
-                self.keepLayout(size: size, edit: edit, ruler: read.ticks, film: films)
+                self.keepLayout(size: size, edit: edit, film: films)
                 if self.waves != waves { self.waves = waves }
                 self.fetchThumbs()
             case let .failure(error):
@@ -1849,25 +2092,19 @@ final class EditorModel {
         })
     }
 
-    /// Lay the window just read over the ticks and tiles already laid out
+    /// Lay the window just read over the tiles already laid out
     /// at the same zoom and cut, so a part of the cut seen before draws at
     /// once when the strip comes back to it: the next window read waits its
     /// turn on the editor thread, behind a picture being decoded, for up to
     /// a second where it takes 5 to 15 ms.
-    private func keepLayout(size: Double, edit: Int, ruler: [Tick], film: [String: [Tile]]) {
+    private func keepLayout(size: Double, edit: Int, film: [String: [Tile]]) {
         readFilm = film
-        let laidOut = films.values.reduce(0) { $0 + $1.count } + ticks.count
+        let laidOut = films.values.reduce(0) { $0 + $1.count }
         let same = layoutOf.map { $0.size == size && $0.edit == edit } == true && laidOut < Self.maxLaidOut
         layoutOf = (size, edit)
         guard same else {
-            if ticks != ruler { ticks = ruler }
             if films != film { films = film }
             return
-        }
-        if let first = ruler.first, let last = ruler.last {
-            let kept = ticks.filter { $0.timeUs < first.timeUs || $0.timeUs > last.timeUs }
-            let merged = (kept + ruler).sorted { $0.timeUs < $1.timeUs }
-            if ticks != merged { ticks = merged }
         }
         var laid = films
         for (id, tiles) in film {
@@ -1883,7 +2120,7 @@ final class EditorModel {
         if films != laid { films = laid }
     }
 
-    /// Ticks and tiles kept laid out past the window read, before starting
+    /// Tiles kept laid out past the window read, before starting
     /// over from the window.
     private static let maxLaidOut = 6000
 
@@ -1977,10 +2214,15 @@ final class EditorModel {
             stripRetry = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled, let self else { return }
-                self.stripWindow = nil
-                self.refreshStrip(halfWidth: self.lastHalfWidth)
+                self.readStripAgain()
             }
         }
+    }
+
+    /// Read the strip's window again, though nothing about it changed.
+    func readStripAgain() {
+        stripWindow = nil
+        refreshStrip(halfWidth: lastHalfWidth)
     }
 
     /// The half width the strip last drew at, for a retry.
@@ -2052,10 +2294,15 @@ final class EditorModel {
         tellView()
     }
 
-    /// The app went to the background, or came back.
+    /// The app went to the background, or came back. Leaving pauses play,
+    /// so nothing goes on unseen or starts by itself on the way back, and
+    /// gives back the memory the project does without meanwhile.
     func inBackground(_ background: Bool) {
-        inBackground = background
+        let was = isInBackground
+        isInBackground = background
+        if background, isPlaying { pause() }
         tellView()
+        if background { giveMemoryBack() } else if was { readStripAgain() }
     }
 
     /// A sheet showing the still opened; it is read back from now on.
@@ -2073,7 +2320,7 @@ final class EditorModel {
     /// and show the picture there. Neither call waits for the editor.
     private func tellView() {
         guard let editor = opened?.editor else { return }
-        let want = inBackground ? nil : fullView ?? inlineView
+        let want = isInBackground ? nil : fullView ?? inlineView
         guard want != toldView else { return }
         let before = toldView
         toldView = want
@@ -2111,7 +2358,8 @@ final class EditorModel {
         let shown = fullBox ?? inlineBox
         let resize = shown != toldBox ? shown : nil
         toldBox = shown
-        let onView = toldView != nil
+        let view = toldView
+        let onView = view != nil
         let still = stillHolds > 0
         OffPool.run(on: OffPool.preview, {
             let began = ContinuousClock.now
@@ -2126,8 +2374,9 @@ final class EditorModel {
             case let .success(size):
                 canvasAspect = CGFloat(size.width) / CGFloat(max(size.height, 1))
             case let .failure(error):
-                // A layer let go meanwhile has nothing to show on.
-                if toldView != nil { show(error) }
+                // A layer let go meanwhile has nothing to show on, and the
+                // one that took its place is drawn on next.
+                if view == toldView { show(error) }
             case nil: break
             }
             switch read {
@@ -2240,7 +2489,7 @@ struct ReadStamp: Equatable {
 /// A row the timeline draws: one lane, or every lane of a kind on one line.
 struct ShownRow: Equatable {
     /// What it draws: the lane itself, or one holding every clip of its
-    /// lanes, earliest first.
+    /// lanes in the order to draw them.
     let lane: Lane
     /// The lanes it draws, by their index in `EditorModel.lanes`.
     let lanes: [Int]
@@ -2249,105 +2498,50 @@ struct ShownRow: Equatable {
     let summary: Bool
     /// Clips drawn over another of the same start and end, which show the
     /// edge of a card behind them.
-    var stacked: Set<String> = []
+    let stacked: Set<String>
+    /// Its top before any scroll, down from the top of main.
+    let top: CGFloat
+    let height: CGFloat
 }
 
 extension EditorModel {
-    /// The focus the selection leaves, as Rust decides it.
-    fileprivate func followSelection() {
-        guard !holdingRows else { return }
-        let next = focusAfterSelect(lanes: lanes, previous: rowFocus, clipId: selectedClip)
+    /// The focus the selection leaves, as Rust decides it. While a clip is
+    /// held to move it stays as it is, so the finger keeps its place.
+    func followSelection() {
+        let next = strip.focusAfter(clipId: selectedClip)
         if next != rowFocus { rowFocus = next }
     }
 
-    /// Group `lanes` into the rows to draw for the focus.
-    fileprivate func regroup() {
-        let lanes = lanes
-        let grouped = timelineRows(lanes: lanes, focus: rowFocus).compactMap { row -> ShownRow? in
-            let indices = row.lanes.map { Int($0) }.filter { lanes.indices.contains($0) }
-            guard let first = indices.first else { return nil }
-            let lane: Lane
-            if row.summary {
-                let members = indices.map { lanes[$0] }
-                // Rust's order, bottom first, so a later clip draws over.
-                let byId = Dictionary(
-                    members.flatMap(\.clips).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }
-                )
-                lane = Lane(
-                    id: lanes[first].id, kind: lanes[first].kind, main: false, group: row.group,
-                    locked: members.allSatisfy(\.locked), muted: members.allSatisfy(\.muted),
-                    off: members.allSatisfy(\.off),
-                    clips: row.order.compactMap { byId[$0] }
-                )
-            } else {
-                lane = lanes[first]
-            }
+    /// Show the rows as Rust laid them out for `lanes` and the focus.
+    fileprivate func lay(_ laid: StripRows) {
+        let shown = laid.rows.compactMap { row -> ShownRow? in
+            let indices = row.lanes.map { Int($0) }
+            guard let first = indices.first, lanes.indices.contains(first) else { return nil }
             return ShownRow(
-                lane: lane, lanes: indices, group: row.group, summary: row.summary,
-                stacked: Set(row.stacked)
+                lane: row.merged ?? lanes[first], lanes: indices, group: row.group, summary: row.summary,
+                stacked: Set(row.stacked), top: row.top, height: row.height
             )
         }
-        if grouped != rows { rows = grouped }
-        let lined = timelineLines(lanes: lanes, focus: rowFocus)
-        if lined != lines { lines = lined }
+        if shown != rows { rows = shown }
+        if laid.lines != lines { lines = laid.lines }
+        if laid.addAudio != addAudioRow { addAudioRow = laid.addAudio }
+        if laid.addText != addTextRow { addTextRow = laid.addText }
+        if laid.height != allRowsHeight { allRowsHeight = laid.height }
+        if laid.scroll != scrollY { scrollY = laid.scroll }
     }
 
-    /// The lane a clip dropped on drawn row `shown` goes to: a row's own
-    /// lane, the clip's own lane when it was taken from a row of several,
-    /// or one past the last lane below the rows.
-    func laneRow(dropped shown: Int, from start: Int, clip: String) -> Int {
-        let own = lanes.firstIndex { $0.clips.contains { $0.id == clip } } ?? lanes.count
-        if rows.indices.contains(start), rows[start].summary { return own }
-        guard rows.indices.contains(shown), let lane = rows[shown].lanes.first else {
-            return lanes.count
-        }
-        // Main is pinned: a clip let go over it stays on its own row.
-        if lanes.indices.contains(lane), lanes[lane].main, !(lanes.indices.contains(own) && lanes[own].main) {
-            return own
-        }
-        return lane
+    /// Tell Rust the strip's width and the height its rows show in, at the
+    /// zoom now; the scroll is kept in the limits they set.
+    func measureStrip(width: CGFloat, shown: CGFloat) {
+        let kept = strip.setView(width: width, shown: shown, pixelSize: pixelSize)
+        if kept != scrollY { scrollY = kept }
+        lookHeld()
     }
 
-    /// What Rust is told for a clip dropped on drawn `spot`: a lane as
-    /// `laneRow` reads it, or, for the gap above drawn row `spot.row`, a gap
-    /// between lanes (the lanes above it).
-    ///
-    /// Rows are drawn main first and then by kind, while lanes keep the
-    /// desktop's order, so a gap is read by the held clip's kind: under a
-    /// row of its kind it is after that row's last lane, else above a row of
-    /// its kind it is before that row's first lane. A gap by no row of its
-    /// kind is a drop on the row above it. A clip taken from a row of
-    /// several moves in time only.
-    func laneSpot(dropped spot: (row: Int, between: Bool), from start: Int, clip: String) -> (row: Int, between: Bool) {
-        guard spot.between else { return (laneRow(dropped: spot.row, from: start, clip: clip), false) }
-        if rows.indices.contains(start), rows[start].summary {
-            return (laneRow(dropped: start, from: start, clip: clip), false)
-        }
-        guard let own = lanes.firstIndex(where: { $0.clips.contains { $0.id == clip } }) else {
-            return (laneRow(dropped: spot.row, from: start, clip: clip), false)
-        }
-        let kind = lanes[own].group
-        let ofKind = { (drawn: Int) -> Bool in
-            self.rows.indices.contains(drawn) && !self.rows[drawn].lane.main && self.rows[drawn].group == kind
-        }
-        if ofKind(spot.row - 1), let last = rows[spot.row - 1].lanes.max() {
-            return (last + 1, true)
-        }
-        if ofKind(spot.row), let first = rows[spot.row].lanes.min() {
-            return (first, true)
-        }
-        return (laneRow(dropped: max(spot.row - 1, 0), from: start, clip: clip), false)
-    }
-
-    /// The drawn gap, as `laneSpot` reads gaps, where a new lane at `lane`
-    /// (the lanes above it) for a clip of `kind` shows: under the drawn row
-    /// of that kind whose last lane is just above it, else above the drawn
-    /// row that holds it, else under the rows.
-    func drawnGap(lane: Int, kind: RowGroup?) -> Int {
-        if let above = rows.firstIndex(where: { !$0.lane.main && $0.group == kind && $0.lanes.max() == lane - 1 }) {
-            return above + 1
-        }
-        return rows.firstIndex { $0.lanes.contains(lane) } ?? rows.count
+    /// Scroll the rows after main to `y`, as far as they go.
+    func scrollRows(to y: CGFloat) {
+        let kept = strip.scrollTo(y: y)
+        if kept != scrollY { scrollY = kept }
     }
 
     /// Turn drawn row `shown` off from its icon, or on again when it is off:

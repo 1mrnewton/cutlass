@@ -50,7 +50,7 @@ use crate::codec::{FrameFix, map_track};
 use crate::ebml::{self, Children, Size};
 use crate::error::{Error, Result};
 use crate::ids;
-use crate::limits::{MAX_CUES_BYTES, MAX_EBML_HEADER, MAX_TOP_LEVEL};
+use crate::limits::{MAX_BLOCK_ADDITIONS, MAX_CUES_BYTES, MAX_EBML_HEADER, MAX_TOP_LEVEL};
 use crate::meta::{self, Cue, EbmlHeader, Info, SeekEntry, TrackEntry};
 use crate::source::{Header, Source};
 
@@ -372,7 +372,7 @@ impl<R: Read + Seek> MatroskaDemux<R> {
         duration_ticks(&self.info, self.clock)
     }
 
-    fn track_index(&self, number: u64) -> Option<usize> {
+    pub(crate) fn track_index(&self, number: u64) -> Option<usize> {
         self.tracks.iter().position(|track| track.number == number)
     }
 
@@ -736,7 +736,8 @@ impl<R: Read + Seek> MatroskaDemux<R> {
 }
 
 /// The BlockMore elements of a BlockAdditions, each its BlockAddID (1 when
-/// absent, as the schema's default) and its BlockAdditional. A BlockMore
+/// absent, as the schema's default) and its BlockAdditional, at most
+/// [`MAX_BLOCK_ADDITIONS`]: an empty one takes four bytes. A BlockMore
 /// without a BlockAdditional is passed over; a BlockAddID of 0 is
 /// malformed (the schema's range excludes it).
 fn block_additions(data: &[u8], out: &mut Vec<BlockAddition>) -> Result<()> {
@@ -759,6 +760,13 @@ fn block_additions(data: &[u8], out: &mut Vec<BlockAddition>) -> Result<()> {
             return Err(Error::malformed("BlockAddID is 0"));
         }
         if let Some(data) = additional {
+            if out.len() >= MAX_BLOCK_ADDITIONS {
+                return Err(Error::Limit {
+                    what: "block additions",
+                    value: MAX_BLOCK_ADDITIONS as u64 + 1,
+                    limit: MAX_BLOCK_ADDITIONS as u64,
+                });
+            }
             out.push(BlockAddition {
                 id,
                 data: data.to_vec(),

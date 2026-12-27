@@ -67,16 +67,16 @@ impl Nal {
         rbsp + self.epb.partition_point(|&at| at <= rbsp)
     }
 
-    /// RBSP byte position of coded payload byte `raw`.
-    pub fn rbsp_of(&self, raw: usize) -> usize {
+    /// RBSP byte position of coded payload byte `raw`. `before` holds the
+    /// emulation bytes before the last position asked for, 0 at first:
+    /// positions asked for in rising order walk the list once, however
+    /// many there are.
+    pub fn rbsp_of(&self, raw: usize, before: &mut usize) -> usize {
         // Emulation byte i sits at coded position epb[i] + i.
-        let before = self
-            .epb
-            .iter()
-            .enumerate()
-            .take_while(|(i, at)| *at + *i < raw)
-            .count();
-        raw - before
+        while self.epb.get(*before).is_some_and(|at| at + *before < raw) {
+            *before += 1;
+        }
+        raw - *before
     }
 }
 
@@ -326,8 +326,29 @@ mod tests {
         assert_eq!(nal.epb, vec![2, 5]);
         assert_eq!(nal.raw_of(2), 3);
         assert_eq!(nal.raw_of(5), 7);
-        assert_eq!(nal.rbsp_of(3), 2);
-        assert_eq!(nal.rbsp_of(7), 5);
+        assert_eq!(nal.rbsp_of(3, &mut 0), 2);
+        assert_eq!(nal.rbsp_of(7, &mut 0), 5);
+    }
+
+    #[test]
+    fn rising_positions_walk_the_emulation_bytes_once() {
+        // As many emulation bytes and positions as one packet may ask for:
+        // a walk from the start for each would take minutes.
+        let epb: Vec<usize> = (1..=200_000).map(|i| 2 * i).collect();
+        let nal = super::Nal {
+            kind: 19,
+            layer: 0,
+            temporal_id: 0,
+            rbsp: vec![0; 400_000],
+            epb,
+        };
+        let mut before = 0;
+        for raw in (0..600_000).step_by(4) {
+            let at = nal.rbsp_of(raw, &mut before);
+            // Every third coded byte is an emulation byte.
+            assert_eq!(at, raw - raw / 3);
+        }
+        assert_eq!(before, 199_998);
     }
 
     #[test]

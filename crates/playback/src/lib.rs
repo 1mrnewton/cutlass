@@ -15,31 +15,38 @@
 
 #![forbid(unsafe_code)]
 
+mod angle_frames;
 mod apple;
 mod faces;
 mod film;
 mod film_cache;
 mod master;
+mod media_paths;
 mod meter;
 mod mixer;
 mod own_fonts;
 mod playhead;
 mod present;
 mod preview;
+mod same_sound;
 mod transport;
 mod wave;
 
+pub use angle_frames::{
+    AngleFrames, WALL_READ_AHEAD, WallAsk, WallPace, WallPicture, WallScene, inside_at,
+};
 pub use apple::{
     AudioGap, AudioHost, AudioOutput, AudioSink, CopyOutcome, RATE as PREVIEW_RATE, StreamClock,
 };
 pub use cutlass_engine::{Thumb, ThumbKey, Thumbnails, Waveforms};
 pub use faces::{
-    AxisError, FaceTable, FontAxis, MAX_FACE_BYTES, MAX_FACES, PREFERRED_FACES, face_label,
-    matching_faces,
+    AxisError, FaceTable, FontAxis, Han, MAX_FACE_BYTES, MAX_FACES, PREFERRED_FACES, SharedFace,
+    face_label, matching_faces,
 };
 pub use film::{FilmCell, film_cells, media_file};
 pub use film_cache::{FILM_CACHE_BYTES, FilmCache};
 pub use master::PlayMastering;
+pub use media_paths::{FindMedia, KnownMedia, MediaPaths};
 pub use meter::{
     ChannelReading, FALL_DB_PER_SECOND, HOLD as METER_HOLD, LevelMeter, METER_FLOOR_DB, level_db,
     meter_fraction, window_peak,
@@ -50,7 +57,7 @@ pub use playhead::{Player, PlayheadError, Readback, Tick};
 pub use present::{FrameCache, PresentError, Presentation};
 pub use preview::{PLAY_FRAMES, PreviewMix, preview_frames, queue_mix};
 pub use transport::{Program, Ticked, Transport};
-pub use wave::{ClipWave, clip_wave};
+pub use wave::{ClipWave, WaveFile, clip_wave, clip_wave_from};
 
 /// The longest edge, in pixels, preview makes a photo's picture at.
 ///
@@ -88,4 +95,15 @@ pub(crate) fn color_session(duration_us: i64, segment_us: i64) -> cutlass_sessio
         TimeRange::new(0, segment_us),
     ));
     cutlass_session::Session::open(draft)
+}
+
+/// `name` at the top of the disk: a full path on this system, which `/name`
+/// is not on Windows.
+#[cfg(test)]
+pub(crate) fn rooted(name: &str) -> String {
+    if cfg!(windows) {
+        format!("C:\\{name}")
+    } else {
+        format!("/{name}")
+    }
 }

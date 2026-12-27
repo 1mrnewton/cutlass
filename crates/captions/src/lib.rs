@@ -36,7 +36,9 @@ pub use style::{
     CAPTION_STYLES, CaptionStyle, Enter, PLAIN_LIMITS, WordLook, WordShake, WordWave,
     caption_limits, caption_style,
 };
-pub use subtitles::{Cue, LAST_LYRIC_MS, MAX_CUES, SubtitleError, parse_lrc, parse_srt};
+pub use subtitles::{
+    Cue, LAST_LYRIC_MS, MAX_CUES, MAX_LYRIC_BYTES, SubtitleError, parse_lrc, parse_srt,
+};
 
 /// Why a caption sample could not be produced.
 #[derive(Clone, Debug, PartialEq, Eq)]

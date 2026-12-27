@@ -28,6 +28,12 @@ use crate::tables::{DEFAULT_INTRA, DEFAULT_NON_INTRA, FRAME_RATES};
 /// Largest coded picture the engine opens by default, in luma samples.
 pub const DEFAULT_MAX_PIXELS: u64 = 8192 * 8192;
 
+/// The most luma samples the frames of one packet may hold together. The
+/// first frame is always allowed, so this is one picture of the default cap,
+/// or 32 of 1080p. MPEG-1 lets a picture leave macroblocks out, so without a
+/// budget every 17 bytes of a packet could make another whole frame.
+const MAX_PACKET_SAMPLES: u64 = DEFAULT_MAX_PIXELS;
+
 /// What a decoded frame reports, fixed when its first picture was decoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FrameInfo {
@@ -202,6 +208,8 @@ struct Clock {
     timescale: u32,
     /// Frames already started in this packet.
     started: i64,
+    /// Coded luma samples of those frames.
+    samples: u64,
 }
 
 impl Mpeg2Decoder {
@@ -227,6 +235,7 @@ impl Mpeg2Decoder {
             duration: 0,
             timescale: 0,
             started: 0,
+            samples: 0,
         };
         self.units(&mut state, extra, clock, &mut out)?;
         if !out.is_empty() || state.sequence.is_none() {
@@ -273,6 +282,7 @@ impl Mpeg2Decoder {
             duration: packet.duration,
             timescale: packet.timescale,
             started: 0,
+            samples: 0,
         };
         let out = self
             .units(&mut state, &packet.data, clock, &mut done)
@@ -685,6 +695,14 @@ impl Mpeg2Decoder {
         let (mut frame, info) = match pair {
             Some(open) => (open.frame, open.info),
             None => {
+                // Counted before the frame exists.
+                let samples = (seq.geo.mb_width as u64 * 16) * (seq.geo.mb_height as u64 * 16);
+                clock.samples = clock.samples.saturating_add(samples);
+                if clock.started > 0 && clock.samples > MAX_PACKET_SAMPLES {
+                    return Err(CodecError::Limit {
+                        what: "MPEG-2 frames in one packet",
+                    });
+                }
                 clock.started += 1;
                 let frame = decodable.then(|| Arc::new(Frame::new(&seq.geo, 0)));
                 (frame, info)

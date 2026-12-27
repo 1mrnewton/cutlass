@@ -1,7 +1,7 @@
-use cutlass_model::{Draft, LinkageSettings};
+use cutlass_model::{Draft, LinkageSettings, MaterialVideo};
 use serde_json::Value;
 
-use crate::edit::{EditError, apply_all};
+use crate::edit::{EditError, apply_all_under};
 use crate::history::{History, SavedHistory};
 use crate::request::Request;
 
@@ -10,8 +10,10 @@ use crate::request::Request;
 pub struct Session {
     draft: Draft,
     revision: u64,
-    history: History,
+    pub(crate) history: History,
     linkage: LinkageSettings,
+    /// How many compound clips this draft is inside of: 0 for a project.
+    above: usize,
 }
 
 impl Session {
@@ -25,6 +27,7 @@ impl Session {
             revision: 0,
             history: History::default(),
             linkage: LinkageSettings::default(),
+            above: 0,
         }
     }
 
@@ -54,6 +57,25 @@ impl Session {
         self
     }
 
+    /// Say that this draft is the inside of a compound clip `levels` down
+    /// from the project: 1 for a compound clip on the project's own
+    /// timeline, and one more than [`Self::levels_above`] of the session
+    /// that clip is in. An edit here is stored up through each of those
+    /// levels, so they count toward how deep compound clips may nest: an
+    /// edit that fits this draft alone but not the project is refused here,
+    /// where it can be said, and not when the project is saved.
+    #[must_use]
+    pub fn under(mut self, levels: usize) -> Self {
+        self.above = levels;
+        self
+    }
+
+    /// How many compound clips this draft is inside of: 0 for a project.
+    #[must_use]
+    pub fn levels_above(&self) -> usize {
+        self.above
+    }
+
     /// Follow and cut switches. A new draft starts with all of them on.
     #[must_use]
     pub fn linkage(&self) -> LinkageSettings {
@@ -63,6 +85,26 @@ impl Session {
     /// Replace the switches. The open draft and its pairs stay as they are.
     pub fn set_linkage(&mut self, linkage: LinkageSettings) {
         self.linkage = linkage;
+    }
+
+    /// Keep that the movies `silent` picks have no sound track, inside
+    /// compound clips too, as a host read from their files. A project that
+    /// took its media in before that was kept says nothing of it. It is what
+    /// the files are, not an edit: the revision stays and there is nothing
+    /// to undo.
+    pub fn note_silent(&mut self, silent: impl Fn(&MaterialVideo) -> bool) {
+        // A saved last step starts from the draft as it is now.
+        self.history.hold_top(&self.draft);
+        let mut drafts = vec![&mut self.draft];
+        while let Some(draft) = drafts.pop() {
+            for video in &mut draft.materials.videos {
+                if !video.no_sound && silent(video) {
+                    video.note_sound(false);
+                }
+            }
+            let inside = draft.materials.drafts.iter_mut();
+            drafts.extend(inside.filter_map(|material| material.draft.as_deref_mut()));
+        }
     }
 
     #[must_use]
@@ -90,7 +132,7 @@ impl Session {
             return Ok(self.revision);
         }
         let mut next = self.draft.clone();
-        apply_all(&mut next, requests, &self.linkage)?;
+        apply_all_under(&mut next, requests, &self.linkage, self.above)?;
         self.history
             .push_undo(std::mem::replace(&mut self.draft, next));
         self.history.clear_redo();
@@ -103,7 +145,7 @@ impl Session {
     /// outcome from it while the finger is down.
     pub fn preview(&self, requests: &[Request]) -> Result<Draft, EditError> {
         let mut next = self.draft.clone();
-        apply_all(&mut next, requests, &self.linkage)?;
+        apply_all_under(&mut next, requests, &self.linkage, self.above)?;
         Ok(next)
     }
 
@@ -142,7 +184,7 @@ impl Session {
             return Ok(self.revision);
         }
         let mut next = self.draft.clone();
-        apply_all(&mut next, requests, &self.linkage)?;
+        apply_all_under(&mut next, requests, &self.linkage, self.above)?;
         self.draft = next;
         self.history.clear_redo();
         self.revision = self.revision.saturating_add(1);
@@ -1546,9 +1588,9 @@ mod tests {
     }
 
     #[test]
-    fn the_undo_stack_drops_its_oldest_steps_past_its_byte_budget() {
+    fn the_undo_stack_stays_in_its_byte_budget_and_drops_the_oldest_steps_last() {
         let (mut stack, track) = session();
-        let step = crate::history::json_bytes(stack.draft());
+        let step = crate::history::draft_bytes(stack.draft());
         // Room for about three steps of this size.
         stack.history.set_byte_budget(step * 3 + step / 2);
         for index in 0..6_u64 {
@@ -1561,14 +1603,15 @@ mod tests {
                 .unwrap();
         }
         assert!(
-            stack.history.undo_bytes() <= step * 4,
+            stack.history.undo_bytes() <= step * 3 + step / 2,
             "the stack kept too much"
         );
         let mut undone = 0;
         while stack.undo().is_ok() {
             undone += 1;
         }
-        assert!((1..6).contains(&undone), "{undone} steps were kept");
+        // The oldest are held as patches, and none is lost.
+        assert_eq!(undone, 6);
         assert_eq!(stack.history.undo_bytes(), 0);
 
         // A single step larger than the budget still stays.

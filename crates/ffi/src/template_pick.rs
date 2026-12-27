@@ -147,6 +147,30 @@ impl TemplatePick {
         PlaceTap::Filled(filled)
     }
 
+    /// [`Self::tap`] for an item picked where the places are not shown, as
+    /// in the system's picker: it goes in the first empty place that takes
+    /// it, and is refused when none does.
+    pub fn put_where_it_fits(&mut self, item: &PickItem) -> PlaceTap {
+        let place = self
+            .places
+            .iter()
+            .position(|place| place.item.is_none() && fits(place, item).is_ok());
+        if place.is_some() {
+            self.current = place;
+        }
+        self.tap(item)
+    }
+
+    /// How many items fill every place, linked places sharing one.
+    #[must_use]
+    pub fn separate(&self) -> usize {
+        let mut links: Vec<usize> = self.places.iter().filter_map(|place| place.link).collect();
+        links.sort_unstable();
+        links.dedup();
+        let alone = self.places.iter().filter(|place| place.link.is_none());
+        links.len() + alone.count()
+    }
+
     /// Give the places linked to the last one filled its item too, after
     /// [`PlaceTap::AskLinked`]. Returns how many took it.
     pub fn replace_linked(&mut self) -> usize {
@@ -466,6 +490,46 @@ mod tests {
         assert_eq!(only.tap(&video("b", 9)), PlaceTap::Filled(1));
         assert_eq!(held(&only), ["b"]);
         assert_eq!(TemplatePick::new(&[]).current(), None);
+    }
+
+    #[test]
+    fn items_picked_out_of_sight_go_where_they_fit_and_as_many_as_fit_are_asked_for() {
+        assert_eq!(pick().separate(), 3);
+        assert_eq!(TemplatePick::new(&[]).separate(), 0);
+        let mut all = pick();
+        for id in ["a", "b", "c"] {
+            assert!(matches!(
+                all.put_where_it_fits(&video(id, 60)),
+                PlaceTap::Filled(_)
+            ));
+        }
+        assert_eq!(held(&all), ["a", "a", "b", "a", "c"]);
+        assert_eq!(all.put_where_it_fits(&video("d", 60)), PlaceTap::Full);
+
+        let only = |id: &str, takes| TemplateSlot {
+            takes,
+            ..place(id, 1_000_000, 0)
+        };
+        let slots = [
+            only("1", SlotTakes::Video),
+            only("2", SlotTakes::Photo),
+            only("3", SlotTakes::Video),
+        ];
+        let photo = |id: &str| PickItem {
+            id: id.to_owned(),
+            video: false,
+            length: None,
+        };
+        let mut mixed = TemplatePick::new(&slots);
+        assert_eq!(mixed.put_where_it_fits(&photo("p")), PlaceTap::Filled(1));
+        assert_eq!(held(&mixed), ["", "p", ""]);
+        let wrong = PlaceTap::Refused("This clip takes a video".to_owned());
+        assert_eq!(mixed.put_where_it_fits(&photo("q")), wrong);
+        assert_eq!(held(&mixed), ["", "p", ""]);
+        // The others go in order.
+        assert_eq!(mixed.put_where_it_fits(&video("a", 9)), PlaceTap::Filled(1));
+        assert_eq!(mixed.put_where_it_fits(&video("b", 9)), PlaceTap::Filled(1));
+        assert_eq!(held(&mixed), ["a", "p", "b"]);
     }
 
     #[test]

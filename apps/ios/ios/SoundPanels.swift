@@ -197,20 +197,17 @@ struct VoiceChangerPanel: View {
                 row("Filters", [VoiceEffect(id: "", name: "None")] + Self.filters, sound)
                 row("Characters", Self.characters, sound)
                 if let voice = sound.voice {
-                    HStack(spacing: 12) {
-                        Text("Amount")
-                            .font(.footnote)
-                            .foregroundStyle(.white.opacity(0.7))
-                            .frame(width: 64, alignment: .leading)
+                    SliderRow("Amount", width: 64, color: .white.opacity(0.7)) {
                         Slider(value: $amount, in: 0.05...1) { editing in
                             if !editing { model.setVoice(clip, voice, amount: amount) }
                         }
                         .tint(Palette.accent)
                         .accessibilityLabel("Amount")
                         .accessibilityValue("\(Int((amount * 100).rounded())) percent")
+                    } end: {
                         Text("\(Int((amount * 100).rounded()))%")
                             .font(.footnote.monospacedDigit())
-                            .frame(width: 40, alignment: .trailing)
+                            .frame(minWidth: 40, alignment: .trailing)
                     }
                 }
             } else if sound != nil {
@@ -334,11 +331,7 @@ struct EnhanceVoicePanel: View {
                     enhance: on ? intensity : nil)
             }
             if tools.enhance != nil {
-                HStack(spacing: 12) {
-                    Text("Intensity")
-                        .font(.footnote)
-                        .foregroundStyle(.white.opacity(0.7))
-                        .frame(width: 64, alignment: .leading)
+                SliderRow("Intensity", width: 64, color: .white.opacity(0.7)) {
                     Slider(value: $intensity, in: 0...100, step: 1) { editing in
                         if !editing {
                             model.cleanVoice(
@@ -348,9 +341,10 @@ struct EnhanceVoicePanel: View {
                     }
                     .tint(Palette.accent)
                     .accessibilityLabel("Intensity")
+                } end: {
                     Text("\(Int(intensity.rounded()))")
                         .font(.footnote.monospacedDigit())
-                        .frame(width: 40, alignment: .trailing)
+                        .frame(minWidth: 40, alignment: .trailing)
                 }
                 .onAppear { intensity = tools.enhance ?? intensity }
                 .onChange(of: tools.enhance) { _, stored in

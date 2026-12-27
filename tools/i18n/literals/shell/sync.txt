@@ -1,0 +1,32 @@
+" and muted the video's own sound"
+" by timecode"
+, {by_timecode} by timecode
+; muted the video's own sound
+; the recorders' clocks differ, by {} ms at the clip's ends
+; the video keeps its sound, as no recording matched it
+; the video was already muted
+Listening to the clips
+Matching the sound
+Sync
+Synced 1 clip to the video
+Synced {moved} clips to the video
+The clips were already in sync
+all of it was recorded before the timeline starts
+it has no file of its own to match
+left out {}
+recordings over 12 hours long cannot be matched
+the clip has no sound
+the clips changed while their sound was read; sync them again
+the clips' sound could not be read
+the clips' sound does not match the video's
+the clips' sound repeats, so it fits the video's in more than one place
+the first {seconds:.1} s of {}
+the video has no sound to match, and no timecode the others share
+the video's sound could not be read
+there is no sound to match
+there is too little sound to match
+trimmed {}, recorded before the timeline starts
+{names} stayed
+{names} stayed: {}
+{} and {last}
+{} more

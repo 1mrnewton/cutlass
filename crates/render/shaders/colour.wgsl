@@ -21,25 +21,33 @@ fn here(in: Out) -> vec2<i32> {
     return vec2<i32>(in.position.xy);
 }
 
+// The colour at the bytes the CPU rounds it to, for a pass that writes
+// bytes. Left to the card, a value near the middle of two bytes becomes
+// either: Direct3D lets the card be 0.6 of a step off, and NVIDIA takes the
+// lower byte more often than rounding does.
+fn bytes(c: vec4<f32>) -> vec4<f32> {
+    return floor(clamp(c, vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0 + vec4<f32>(0.5)) / 255.0;
+}
+
 @fragment
 fn fs_chroma(in: Out) -> @location(0) vec4<f32> {
-    return chroma_key(textureLoad(source, here(in), 0));
+    return bytes(chroma_key(textureLoad(source, here(in), 0)));
 }
 
 @fragment
 fn fs_grade(in: Out) -> @location(0) vec4<f32> {
-    return grade_pixel(textureLoad(source, here(in), 0));
+    return bytes(grade_pixel(textureLoad(source, here(in), 0)));
 }
 
 @fragment
 fn fs_lut(in: Out) -> @location(0) vec4<f32> {
-    return lut_pixel(textureLoad(source, here(in), 0));
+    return bytes(lut_pixel(textureLoad(source, here(in), 0)));
 }
 
 @fragment
 fn fs_adjust(in: Out) -> @location(0) vec4<f32> {
     let toned = adjust_toned(textureLoad(source, here(in), 0));
-    return adjust_finish(toned.rgb, toned.a, vec2<u32>(in.position.xy));
+    return bytes(adjust_finish(toned.rgb, toned.a, vec2<u32>(in.position.xy)));
 }
 
 @fragment
@@ -88,5 +96,5 @@ fn fs_sharpen(in: Out) -> @location(0) vec4<f32> {
 @fragment
 fn fs_finish(in: Out) -> @location(0) vec4<f32> {
     let toned = textureLoad(source, here(in), 0);
-    return adjust_finish(toned.rgb, toned.a, vec2<u32>(in.position.xy));
+    return bytes(adjust_finish(toned.rgb, toned.a, vec2<u32>(in.position.xy)));
 }

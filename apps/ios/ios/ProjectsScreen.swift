@@ -1,3 +1,4 @@
+import OSLog
 import SwiftUI
 
 /// The two paths the app hands to Rust. Rust lays out everything under the
@@ -10,6 +11,27 @@ enum Places {
     static let bundle = Bundle.main.resourceURL?.path(percentEncoded: false) ?? root
     /// Where the system keeps the faces text can be set in.
     nonisolated static let fontFolders = ["/System/Library/Fonts"]
+
+    /// Keep what can be downloaded or made again out of the person's
+    /// iCloud and computer backups: the models are gigabytes, and the
+    /// free iCloud tier holds five. Projects, templates, presets,
+    /// stickers and settings stay in. Rust names the folders. Done at
+    /// each launch, off the main thread, as the mark sits on the folder
+    /// and a folder made later has none yet.
+    nonisolated static func keepRemadeOutOfBackups(root: String) {
+        for path in foldersMadeAgain(root: root) {
+            guard FileManager.default.fileExists(atPath: path) else { continue }
+            var folder = URL(filePath: path, directoryHint: .isDirectory)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            do {
+                try folder.setResourceValues(values)
+            } catch {
+                Logger(subsystem: "cutlass", category: "app")
+                    .error("backup mark on \(folder.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
 }
 
 /// The whole app: the home screen, with one open project in the editor as a
@@ -31,6 +53,8 @@ struct AppScreen: View {
     /// Changes when an editor closes, for the lists under it to read the
     /// projects again.
     @State private var closed = 0
+    /// Whether an editor is over home, until it has slid away.
+    @State private var covered = false
 
     var body: some View {
         HomeScreen(picks: picks, closed: closed) { project, items, tool in
@@ -40,7 +64,10 @@ struct AppScreen: View {
         }
         // Read once more after the editor is gone: letting go of the
         // project can still write to it.
-        .fullScreenCover(item: $open, onDismiss: { closed += 1 }) { opened in
+        .fullScreenCover(item: $open, onDismiss: {
+            closed += 1
+            covered = false
+        }) { opened in
             EditorScreen(
                 project: opened.project, bringing: opened.bringing, tool: opened.tool,
                 places: opened.places
@@ -49,13 +76,26 @@ struct AppScreen: View {
                 open = nil
             }
             .preferredColorScheme(.dark)
+            .onAppear { covered = true }
         }
-        .onAppear { if open == nil { open = PicksBench.summary().map { Opened(project: $0) } } }
+        .tellsLostSave(covered: covered)
         #if DEBUG
+        .onAppear { if open == nil { open = PicksBench.summary().map { Opened(project: $0) } } }
         .onAppear { if open == nil { open = Bench.summary().map { Opened(project: $0) } } }
+        .onAppear { if open == nil { open = ExportBench.summary().map { Opened(project: $0) } } }
+        .onAppear { if open == nil { open = EditBench.summary().map { Opened(project: $0) } } }
+        .onAppear { if open == nil { open = DownloadBench.summary().map { Opened(project: $0) } } }
+        .onAppear { if open == nil { open = VoiceBench.summary().map { Opened(project: $0) } } }
+        .onAppear { if open == nil { open = SoundBench.summary().map { Opened(project: $0) } } }
+        .onAppear { if open == nil { open = LeaveBench.summary().map { Opened(project: $0) } } }
+        .onAppear { if open == nil { open = ScreenBench.summary().map { Opened(project: $0) } } }
         .task { await GapsBenchB.run() }
         .task { await CoreMLBench.run() }
+        .task { await FrontBench.run() }
         .task { await PreviewBench.run() }
+        .task { await PhotoBench.run() }
+        .task { await LastSaveBench.run() }
+        .task { await ListBench.run { closed += 1 } }
         #endif
     }
 }
@@ -68,7 +108,10 @@ struct ProjectsScreen: View {
     let onOpen: (ProjectSummary) -> Void
     /// A project was saved as a template, which shows on another tab.
     let onTemplate: () -> Void
-    @State private var projects: [ProjectSummary] = []
+    /// Nil until they were read once.
+    @State private var projects: [ProjectSummary]?
+    /// The last read of them, which one asked for later replaces.
+    @State private var reading: Task<Void, Never>?
     @State private var failure: String?
     @State private var showsRatios = false
     /// The project being renamed, and the name typed so far.
@@ -94,13 +137,13 @@ struct ProjectsScreen: View {
                         .font(.footnote)
                         .foregroundStyle(.red)
                 }
-                if projects.isEmpty {
+                if projects?.isEmpty == true {
                     Text("No projects yet.")
                         .font(.subheadline)
                         .foregroundStyle(Palette.muted)
                 }
                 LazyVGrid(columns: columns, spacing: 12) {
-                    ForEach(projects, id: \.path) { project in
+                    ForEach(projects ?? [], id: \.path) { project in
                         // The more button sits beside the name and date, off
                         // the picture.
                         ZStack(alignment: .bottomTrailing) {
@@ -133,7 +176,7 @@ struct ProjectsScreen: View {
             }
         }
         .newProjectRatio(isPresented: $showsRatios, start: newProject)
-        .onAppear(perform: reload)
+        .onAppear { reload() }
         .onChange(of: closed) { reload() }
         // The dialogs hand their project to the buttons: the binding is
         // cleared before a button's action runs.
@@ -203,7 +246,7 @@ struct ProjectsScreen: View {
 
     private func rename(_ project: ProjectSummary) {
         let name = newName
-        change { try renameProject(root: Places.root, project: project.path, name: name) }
+        change { try HeldProject.rename(project, to: name) }
     }
 
     private func duplicate(_ project: ProjectSummary) {
@@ -211,26 +254,55 @@ struct ProjectsScreen: View {
     }
 
     private func delete(_ project: ProjectSummary) {
-        change { try deleteProject(root: Places.root, project: project.path) }
+        change { try HeldProject.delete(project) }
     }
 
-    private func reload() {
-        projects = listProjects(root: Places.root)
+    /// Read the projects again; the ones shown stay until that is done.
+    /// `then` runs with the new list, unless a later read replaced this one.
+    private func reload(then: @escaping ([ProjectSummary]) -> Void = { _ in }) {
+        reading?.cancel()
+        reading = Task {
+            let read = await ProjectList.read(root: Places.root)
+            guard !Task.isCancelled else { return }
+            projects = read
+            then(read)
+        }
     }
 
     private func newProject(ratio: String) {
         do {
             let path = try createProjectIn(root: Places.root, ratio: ratio)
             failure = nil
-            reload()
-            if let made = projects.first(where: { $0.path == path }) {
-                onOpen(made)
+            reload { read in
+                if let made = read.first(where: { $0.path == path }) { onOpen(made) }
             }
         } catch let EditorError.Failed(message) {
             failure = message
         } catch {
             failure = error.localizedDescription
         }
+    }
+}
+
+/// Home's changes to a project that a long job may still be working in,
+/// after its editor closed.
+enum HeldProject {
+    /// Rename `project`. One that a job still works in is not renamed
+    /// behind it: the job would save the old name back, and opening the
+    /// project again shows the job's copy of it.
+    static func rename(_ project: ProjectSummary, to name: String) throws {
+        guard EditorModel.held(project: project.path) == nil else {
+            throw EditorError.Failed(
+                message: "\(project.name) is still working. Rename it when that is done.")
+        }
+        try renameProject(root: Places.root, project: project.path, name: name)
+    }
+
+    /// Delete `project`, and never show the copy a job still holds of it:
+    /// the next new project is given the same folder.
+    static func delete(_ project: ProjectSummary) throws {
+        try deleteProject(root: Places.root, project: project.path)
+        EditorModel.deleted(project: project.path)
     }
 }
 

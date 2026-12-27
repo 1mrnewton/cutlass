@@ -582,6 +582,35 @@ mod macos {
         fs::remove_dir_all(&work).unwrap();
     }
 
+    #[test]
+    fn an_app_opened_from_its_disk_image_is_told_to_move_first() {
+        let work = scratch("macos-image");
+        let app = fake_app(&work.join("app"), "0.1.0", "com.scytheralpha.cutlassapp");
+        let dmg = work.join("Cutlass.dmg");
+        dmg_of(&app, &dmg);
+        let point = work.join("mounted");
+        fs::create_dir_all(&point).unwrap();
+        let mounted = point.to_str().unwrap();
+        run(
+            "/usr/bin/hdiutil",
+            &[
+                "attach",
+                "-nobrowse",
+                "-readonly",
+                "-noautoopen",
+                "-quiet",
+                "-mountpoint",
+                mounted,
+                dmg.to_str().unwrap(),
+            ],
+        );
+        let place = Installed::Bundle(point.join("Cutlass.app")).check_place();
+        run("/usr/bin/hdiutil", &["detach", "-quiet", mounted]);
+        let said = place.unwrap_err().to_string();
+        assert!(said.contains("Move it to Applications"), "{said}");
+        fs::remove_dir_all(&work).unwrap();
+    }
+
     /// An Apple app has a sound signature too, and is not from the team.
     #[test]
     fn the_release_signer_is_a_requirement_codesign_reads() {

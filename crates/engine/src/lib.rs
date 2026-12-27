@@ -11,6 +11,7 @@ mod ahead;
 mod cache;
 mod clock;
 mod error;
+mod kept;
 mod map;
 mod mix;
 mod reader;
@@ -19,7 +20,7 @@ mod source;
 mod thumbs;
 mod waves;
 
-pub use ahead::BEHIND;
+pub use ahead::{BEHIND, size_behind_for};
 pub use cache::{FrameWindow, MAX_WINDOW};
 pub use clock::{ClockKind, MediaClock};
 pub use cutlass_container::DisplayQuarter;
@@ -34,7 +35,8 @@ pub use mix::{
     clip_volume, mix_inputs, render, track_is_muted, volume_at,
 };
 pub use reader::{
-    DecodedFrame, HeldFrame, Media, MediaInfo, PcmReady, ReaderFactory, Steer, StreamReport,
+    DecodedFrame, HeldFrame, Media, MediaInfo, PcmReady, ReaderFactory, Recorded, RecordedTimecode,
+    Steer, StreamReport,
 };
 pub use scene::{SCENE_CELLS, SCENE_SCORE, SceneError, cut_times, scene_cuts};
 pub use source::{
@@ -43,7 +45,7 @@ pub use source::{
 };
 pub use thumbs::{
     MAX_FRAME_ROWS, MAX_FRAMES, MAX_THUMB_BYTES, MAX_THUMBS, THUMB_HEIGHT, Thumb, ThumbCache,
-    ThumbKey, Thumbnails, frames_of,
+    ThumbDrawer, ThumbKey, Thumbnails, frames_of,
 };
 pub use waves::{BUCKETS_PER_SECOND, Peaks, Waveforms};
 

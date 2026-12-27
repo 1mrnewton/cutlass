@@ -92,6 +92,25 @@ pub struct MediaInfo {
     pub streams: Vec<StreamReport>,
 }
 
+/// The clocks a recorder stamped a file with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Recorded {
+    /// The time of day on its timecode at the file's time zero.
+    pub timecode: Option<RecordedTimecode>,
+    /// When the file says it was made, in seconds from the start of 1970.
+    /// Only a guess at when the recording began: see
+    /// [`cutlass_container::FileClock`].
+    pub created: Option<i64>,
+}
+
+/// A time of day in microseconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecordedTimecode {
+    pub start: Micros,
+    /// How long the counter's day is, after which it starts over.
+    pub day: Micros,
+}
+
 /// A decoded picture before color conversion.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DecodedFrame {
@@ -606,6 +625,28 @@ impl ReaderFactory {
         })
     }
 
+    /// When the file at `path` says it was recorded. This reads its header
+    /// and at most one small sample, and does not decode. A proxy is not
+    /// read in its place: it was made later.
+    ///
+    /// A clock the file does not have, or states badly, is absent.
+    pub fn recorded(&self, path: &Path) -> Result<Recorded, EngineError> {
+        let stamp = file_stamp(path)?;
+        let mut demux = self.open_demux(path, stamp.len)?;
+        let clock = demux.clock().map_err(from_read)?;
+        let timecode = clock.timecode.and_then(|timecode| {
+            let scale = timecode.timescale;
+            Some(RecordedTimecode {
+                start: ticks_to_micros(timecode.ticks, scale).ok()?,
+                day: ticks_to_micros(timecode.day, scale).ok()?,
+            })
+        });
+        Ok(Recorded {
+            timecode,
+            created: clock.created,
+        })
+    }
+
     fn open_demux(&self, path: &Path, len: u64) -> Result<Box<dyn Demux>, EngineError> {
         let header = header_of(path, len)?;
         let family = choose(&self.families, &header, len)?;
@@ -745,8 +786,9 @@ impl Media {
     /// [`Self::decode_at`], asking `steer` after each picture decoded on the
     /// way. It can move the target to a later time, which the decode then
     /// stops at, or stop the decode. A later time more than
-    /// [`FORWARD_REACH`] past the picture just decoded seeks to the keyframe
-    /// before it instead of decoding every picture on the way. A stopped
+    /// [`FORWARD_REACH`] past the picture just decoded, and past the time last
+    /// sought, seeks to the keyframe before it instead of decoding every
+    /// picture on the way. A stopped
     /// decode is
     /// [`EngineError::Interrupted`], and the stream stays where it got to, so
     /// a later time continues from there without a seek.
@@ -773,6 +815,11 @@ impl Media {
                 (None, None)
             }
         };
+        // Where the last seek of this decode was asked to go. A target that
+        // moves on from there a little is reached by going on: a seek for it
+        // lands on the same keyframe, and with a target that moves during
+        // every picture there would be no end to seeking.
+        let mut sought = previous.is_none().then_some(source);
         let mut skipped = 0_u32;
         for _ in 0..MAX_SCAN_PICTURES {
             let next = match ahead.take() {
@@ -794,8 +841,14 @@ impl Media {
             };
             match steer(&held) {
                 Steer::Go => {}
-                Steer::Retarget(later) if later.0.saturating_sub(held.end.0) > FORWARD_REACH => {
+                Steer::Retarget(later)
+                    if later.0.saturating_sub(held.end.0) > FORWARD_REACH
+                        && sought.is_none_or(|sought| {
+                            later.0.saturating_sub(sought.0) > FORWARD_REACH
+                        }) =>
+                {
                     source = later;
+                    sought = Some(later);
                     self.restart_picture(source)?;
                     previous = None;
                     continue;

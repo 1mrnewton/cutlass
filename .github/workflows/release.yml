@@ -85,6 +85,14 @@ jobs:
               exit 1
               ;;
           esac
+      # What each language still lacks, to read before the draft is
+      # published. The app shows those words in English, so nothing here
+      # stops a release.
+      - uses: dtolnay/rust-toolchain@stable
+        continue-on-error: true
+      - name: List the missing translations
+        continue-on-error: true
+        run: cargo run -q -p i18n -- status --release >> "$GITHUB_STEP_SUMMARY"
 
   macos:
     # One app per processor, each built with its own profiles, signed,
@@ -274,7 +282,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: GTK and ALSA headers
-        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libasound2-dev
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libasound2-dev libxkbcommon-x11-0
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools
@@ -383,7 +391,28 @@ jobs:
               echo "the APK has no lib/$abi/libcutlass_ffi_bindings.so" >&2
               exit 1
             fi
+            # Gradle only warns when it cannot strip the library, and every
+            # phone then downloads names it has no use for. They belong in
+            # the bundle, where Play reads crash reports with them.
+            unzip -p dist/Cutlass.apk "lib/$abi/libcutlass_ffi_bindings.so" > "$RUNNER_TEMP/packed.so"
+            sections=$("$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-readelf -S "$RUNNER_TEMP/packed.so")
+            if grep -q '[.]symtab' <<< "$sections"; then
+              echo "lib/$abi/libcutlass_ffi_bindings.so still has its symbols" >&2
+              exit 1
+            fi
+            if ! unzip -l "$RUNNER_TEMP/Cutlass.aab" | grep -q "debugsymbols/$abi/libcutlass_ffi_bindings.so"; then
+              echo "the AAB has no symbols for lib/$abi/libcutlass_ffi_bindings.so" >&2
+              exit 1
+            fi
           done
+          # R8 shortens the names in the app's own code. The mapping turns a
+          # crash report back into them: Play takes it from the AAB, and for
+          # the APK it goes with the release. Of use only to its own build.
+          if ! unzip -l "$RUNNER_TEMP/Cutlass.aab" | grep -q "obfuscation/proguard.map"; then
+            echo "the AAB has no R8 mapping" >&2
+            exit 1
+          fi
+          gzip -9c apps/android/app/build/outputs/mapping/release/mapping.txt > dist/Cutlass-android-mapping.txt.gz
       - name: Say how Android is published
         run: |
           if [ "${{ steps.signing.outputs.sign }}" = yes ]; then
@@ -395,7 +424,9 @@ jobs:
         if: steps.signing.outputs.sign == 'yes'
         with:
           name: release-android
-          path: dist/Cutlass.apk
+          path: |
+            dist/Cutlass.apk
+            dist/Cutlass-android-mapping.txt.gz
           if-no-files-found: error
       # Not a release file: Play takes the AAB from its own upload.
       - uses: actions/upload-artifact@v4

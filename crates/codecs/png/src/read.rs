@@ -9,7 +9,9 @@ use cutlass_decode::{
 };
 
 use crate::crc::{crc32, crc32_update};
-use crate::limits::{MAX_CHUNK, MAX_IDAT, MAX_INFLATED_META, MAX_INFLATED_META_TOTAL, edge_ok};
+use crate::limits::{
+    MAX_CHUNK, MAX_IDAT, MAX_INFLATED_META, MAX_INFLATED_META_TOTAL, MAX_TEXTS, edge_ok,
+};
 use crate::raster::{
     Pass, adam_pass, bytes_per_pixel, filtered_len, full_pass, pixel_bits, pixel_offset, row_bytes,
     sample_count, unfilter, unpack,
@@ -209,6 +211,9 @@ fn on_chunk(
     }
     if kind == *b"IDAT" && flags.idat_closed {
         return Err(malformed(at, "idat order"));
+    }
+    if matches!(&kind, b"tEXt" | b"zTXt" | b"iTXt") && parsed.texts.len() >= MAX_TEXTS {
+        return Err(CodecError::Limit { what: "png texts" });
     }
     match &kind {
         b"IHDR" => *header = Some(read_ihdr(at, data, header.is_some())?),

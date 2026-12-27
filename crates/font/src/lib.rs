@@ -47,6 +47,7 @@ mod kern;
 mod layout;
 #[cfg(test)]
 mod layout_tests;
+mod line;
 pub mod morx;
 mod otf;
 #[cfg(test)]
@@ -75,6 +76,7 @@ pub use layout::{
     ClassDef, Coverage, Gdef, GlyphClass, Language, LayoutTable, Lookup, LookupFlags, ReverseChain,
     SequenceContext, SequenceRule, Tag, U16s,
 };
+pub use line::LineMetrics;
 pub use passes::{
     AttachStep, KERN_CLASS_DELETED, KERN_CLASS_END, KERN_CLASS_OTHER, KernAttach, KernMachine,
     KernPairs, KernPass, KernStep,
@@ -196,6 +198,7 @@ pub enum FontKind {
 pub struct Font<'a> {
     kind: FontKind,
     units_per_em: u16,
+    line: LineMetrics,
     num_glyphs: u16,
     hmtx: Hmtx<'a>,
     cmap: Cmap<'a>,
@@ -294,6 +297,12 @@ impl<'a> Font<'a> {
     #[must_use]
     pub fn units_per_em(&self) -> u16 {
         self.units_per_em
+    }
+
+    /// How far the face's lines reach from their baseline.
+    #[must_use]
+    pub fn line_metrics(&self) -> LineMetrics {
+        self.line
     }
 
     #[must_use]
@@ -700,6 +709,7 @@ impl<'a> Font<'a> {
         let mut font = Font {
             kind: directory.kind,
             units_per_em: head.units_per_em,
+            line: LineMetrics::read(&directory)?,
             num_glyphs,
             hmtx,
             cmap,

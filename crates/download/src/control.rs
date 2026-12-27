@@ -12,7 +12,7 @@ use crate::{Job, JobId};
 /// unless the state is discarded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Progress {
-    /// Bytes are still arriving.
+    /// Bytes are still arriving, or the file waits its turn to start.
     Partial { bytes_written: u64 },
     /// The sockets are stopped. The partial is kept.
     Paused { bytes_written: u64 },
@@ -27,6 +27,8 @@ pub enum Progress {
 pub enum DownloadError {
     /// The transfer could not continue.
     Failed { message: String },
+    /// The disk has no room for the rest.
+    Full,
     /// No transfer has this id.
     UnknownJob { id: JobId },
 }
@@ -35,6 +37,7 @@ impl fmt::Display for DownloadError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Failed { message } => formatter.write_str(message),
+            Self::Full => formatter.write_str("there is not enough free space"),
             Self::UnknownJob { id } => write!(formatter, "no transfer has id {id}"),
         }
     }

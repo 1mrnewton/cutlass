@@ -1,0 +1,8 @@
+Reaching the model
+Translate captions
+Translated {count} {captions} into {language} on a new lane
+Translating into {language}
+choose a language to translate into
+select a caption to translate its lane
+select the captions to translate
+the captions changed while they were translated, so nothing was added; translate again

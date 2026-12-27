@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <!-- uniffi's generated bindings look java.lang.ref.Cleaner (API 33) up
+         by name and use JNA's cleaner where it is missing; lint does not see
+         that. Our own code is checked, and no other issue is let off. -->
+    <issue id="NewApi">
+        <ignore path="src/main/java/uniffi/cutlass_ffi_bindings/cutlass_ffi_bindings.kt" />
+    </issue>
+</lint>

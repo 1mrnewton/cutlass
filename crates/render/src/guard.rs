@@ -12,7 +12,7 @@
 //! instead of the whole app failing to start.
 //!
 //! With no folder given ([`guard_pipelines`] not called) nothing is
-//! guarded: the desktop and tests build every group as before.
+//! guarded: the desktop, the iPhone and tests build every group as before.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};

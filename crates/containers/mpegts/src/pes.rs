@@ -281,6 +281,11 @@ impl Assembler {
             && self
                 .expected
                 .is_some_and(|expected| pes.payload.len() < expected);
+        if pes.short {
+            // Room was made for the declared length, up to 64 KiB. A caller
+            // may hold thousands of these.
+            pes.payload.shrink_to_fit();
+        }
         self.hint = pes.payload.len();
         self.header_len = None;
         self.expected = None;
@@ -359,6 +364,19 @@ mod tests {
         assert!(!assembler.open());
         // A continuation of a finished packet is ignored.
         assert!(collect(&mut assembler, &[5; 10], false).is_empty());
+    }
+
+    #[test]
+    fn a_packet_shorter_than_it_declares_keeps_no_room_for_the_rest() {
+        let mut bytes = header(0xE0, u16::MAX, Some(5), None);
+        bytes.push(7);
+        let mut assembler = Assembler::default();
+        assert!(collect(&mut assembler, &bytes, true).is_empty());
+        let done = collect(&mut assembler, &bytes, true);
+        let pes = done[0].as_ref().unwrap();
+        assert!(pes.short);
+        assert_eq!(pes.payload, vec![7]);
+        assert!(pes.payload.capacity() < 1024);
     }
 
     #[test]

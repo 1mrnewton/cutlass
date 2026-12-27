@@ -126,23 +126,25 @@ impl Shell {
         };
         self.refuse_busy()?;
         let draft = self.session_draft()?;
-        let Some(segment) = super::placed(draft, &picking.segment_id).map(|(segment, _)| segment)
-        else {
+        let canvas = (
+            u32::try_from(draft.canvas_config.width.max(1)).unwrap_or(1),
+            u32::try_from(draft.canvas_config.height.max(1)).unwrap_or(1),
+        );
+        let clicked = self.as_drawn(&picking.segment_id, picking.time, |draft, segment| {
+            let clip = cutlass_eval::clip_point(draft, segment, picking.time, canvas, x, y)
+                .filter(|(u, v)| (-1.0..=1.0).contains(u) && (-1.0..=1.0).contains(v))?;
+            // The model reads the media's whole frame, which a fill, a crop
+            // or Auto reframe shows only part of.
+            Some(cutlass_eval::whole_frame_point(draft, segment, clip))
+        });
+        let Some(clicked) = clicked else {
             self.picking = None;
             return Err(ShellError::Unavailable(
                 "the clip is not on the timeline".to_owned(),
             ));
         };
-        let canvas = (
-            u32::try_from(draft.canvas_config.width.max(1)).unwrap_or(1),
-            u32::try_from(draft.canvas_config.height.max(1)).unwrap_or(1),
-        );
-        let clip = cutlass_eval::clip_point(draft, segment, picking.time, canvas, x, y)
-            .filter(|(u, v)| (-1.0..=1.0).contains(u) && (-1.0..=1.0).contains(v))
-            .ok_or_else(|| ShellError::Unavailable("click on the clip".to_owned()))?;
-        // The model reads the media's whole frame, which a fill or a crop
-        // shows only part of.
-        let clip = cutlass_eval::whole_frame_point(draft, segment, clip);
+        let clip =
+            clicked.ok_or_else(|| ShellError::Unavailable("click on the clip".to_owned()))?;
         let mut next = picking;
         next.clicks.push(PickClick {
             canvas: (x, y),
@@ -184,7 +186,7 @@ impl Shell {
         };
         if !matches!(
             draft.materials.get(segment.material_id.as_str()),
-            Some(MaterialRef::Video(_))
+            Some(MaterialRef::Video(video)) if !video.is_model()
         ) {
             return Err(ShellError::Unavailable(
                 "a selection belongs on a video clip".to_owned(),
@@ -277,6 +279,9 @@ impl Shell {
         else {
             return Err(refused("faces are looked for in a video or a photo"));
         };
+        if video.is_model() {
+            return Err(refused("faces are looked for in a video or a photo"));
+        }
         let size = |(width, height): (i64, i64)| {
             Some((
                 f64::from(u32::try_from(width).ok()?),
@@ -362,23 +367,28 @@ impl Shell {
         let segment = super::placed(draft, segment_id)
             .map(|(segment, _)| segment)
             .ok_or_else(|| ShellError::Unavailable("the clip is not on the timeline".to_owned()))?;
-        let start = segment.target.start;
+        let time = time.unwrap_or(segment.target.start);
         // Taps and the box come in the clip's own picture, over what shows
         // of it; the model reads the media's whole frame.
-        let whole = |point| cutlass_eval::whole_frame_point(draft, segment, point);
-        let clicks: Vec<ClipClick> = clicks
-            .iter()
-            .map(|click| ClipClick {
-                clip: whole(click.clip),
-                keep: click.keep,
+        let (clicks, area, cropped) = self
+            .as_drawn(segment_id, time, |draft, segment| {
+                let whole = |point| cutlass_eval::whole_frame_point(draft, segment, point);
+                let clicks: Vec<ClipClick> = clicks
+                    .iter()
+                    .map(|click| ClipClick {
+                        clip: whole(click.clip),
+                        keep: click.keep,
+                    })
+                    .collect();
+                let area = area.map(|(low, high)| boxed(whole(low), whole(high)));
+                let cropped = [(-1.0, 1.0), (1.0, -1.0)].into_iter().any(|(x, y)| {
+                    let (u, v) = whole((x, y));
+                    (u - x).abs().max((v - y).abs()) > 1e-6
+                });
+                (clicks, area, cropped)
             })
-            .collect();
-        let area = area.map(|(low, high)| boxed(whole(low), whole(high)));
-        let cropped = [(-1.0, 1.0), (1.0, -1.0)].into_iter().any(|(x, y)| {
-            let (u, v) = whole((x, y));
-            (u - x).abs().max((v - y).abs()) > 1e-6
-        });
-        let picking = self.picking_of(segment_id.clone(), time.unwrap_or(start))?;
+            .ok_or_else(|| ShellError::Unavailable("the clip is not on the timeline".to_owned()))?;
+        let picking = self.picking_of(segment_id.clone(), time)?;
         let mut model = match self.vision.take() {
             Some(model) => model,
             None => load_vision()?,
@@ -386,16 +396,16 @@ impl Shell {
         let found = model.select_in(&self.readers, &frame_key(&picking), &clicks, area, snap);
         self.vision = Some(model);
         let selection = found.map_err(|refused| ShellError::Unavailable(refused.0))?;
-        let draft = self.session_draft()?;
         let found = selection
             .alpha()
             .and_then(|alpha| {
                 cutlass_picks::select::alpha_bounds(selection.width, selection.height, &alpha)
             })
-            .zip(super::placed(draft, segment_id))
-            .and_then(|((low, high), (segment, _))| {
-                let own = |point| cutlass_eval::own_picture_point(draft, segment, point);
-                Some(boxed(own(low)?, own(high)?))
+            .and_then(|(low, high)| {
+                self.as_drawn(segment_id, time, |draft, segment| {
+                    let own = |point| cutlass_eval::own_picture_point(draft, segment, point);
+                    Some(boxed(own(low)?, own(high)?))
+                })?
             });
         Ok(cutlass_agent::Selected {
             selection,

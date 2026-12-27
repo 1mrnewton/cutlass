@@ -392,7 +392,7 @@ pub fn missing_copies(
 ) -> Vec<Missing<EnhanceAsk>> {
     missing(drawn_clips(draft, range), |draft, segment| {
         match draft.materials.get(segment.material_id.as_str()) {
-            Some(MaterialRef::Video(video)) if video.kind != "photo" => {}
+            Some(MaterialRef::Video(video)) if video.has_frames() => {}
             _ => return None,
         }
         let ask = own_copy_ask(draft, root, segment)?;

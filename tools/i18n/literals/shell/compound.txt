@@ -1,0 +1,8 @@
+a compound clip has no file of its own; open it, right-click a clip in it and choose Replace clip
+a multi-camera clip has no file of its own; open it, right-click a camera's clip and choose Replace clip
+a template clip has no file of its own to replace
+no compound clip is open
+nothing is selected
+pick a compound clip
+pick a compound clip
+pick a compound clip

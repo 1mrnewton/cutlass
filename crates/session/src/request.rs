@@ -13,6 +13,26 @@ fn default_ceiling() -> Option<f32> {
     Some(cutlass_model::Mastering::DEFAULT_CEILING)
 }
 
+/// What a clip keeps, at [`Request::ReplaceMedia`], of how its old media
+/// was worked on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplaceKeep {
+    /// Its crop and freeze, and its steadying, reframing and enhancing.
+    /// Those three are kept as settings: what they need from the new file,
+    /// its camera path, its subject and its enhanced copy, the host works
+    /// out again, as the desktop does after every edit.
+    #[default]
+    All,
+    /// Its crop and freeze only, for a host that works those three out
+    /// only when the user turns one on: kept there, the clip would say it
+    /// is steadied and be drawn as it was shot.
+    Framing,
+    /// Nothing: the media as it was imported, as a template's place takes
+    /// it, which is framed for its new media.
+    Nothing,
+}
+
 /// Which clips [`Request::ReplaceMediaEverywhere`] reaches.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -856,7 +876,7 @@ pub enum Request {
         height: f64,
     },
     /// Fill the shape with `color` at `opacity` from 0 to 1. An empty color
-    /// takes the fill off.
+    /// takes the fill off, and the keys on its color with it.
     SetShapeFill {
         segment_id: SegmentId,
         color: String,
@@ -1059,6 +1079,29 @@ pub enum Request {
         z: f64,
         rotation_x: f64,
         rotation_y: f64,
+    },
+    /// Light and play a 3D model clip. Every field but `segment_id` may be
+    /// left out and then keeps its value: `light` is `studio`, `soft`,
+    /// `hard` or `flat`, turned `light_angle` degrees round the model (-180
+    /// to 180) and raised `light_height` (-90 to 90) from the light's own
+    /// place; `animation` is the number of one of the file's animations,
+    /// from 0, or `"none"` to stand still; `loop` starts it over when it
+    /// ends, and off holds its last pose; `shadow` draws one on the ground
+    /// under the model.
+    SetModel {
+        segment_id: SegmentId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        light: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        light_angle: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        light_height: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        animation: Option<serde_json::Value>,
+        #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
+        repeats: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shadow: Option<bool>,
     },
     /// Put the point a clip in 3D tilts and turns about `depth` toward the
     /// viewer from the card, in half canvas widths: 0 is the card's own
@@ -1517,6 +1560,14 @@ pub enum Request {
     },
     /// Add a material to the library. This does not place a segment.
     Import { medium: ImportedMedium },
+    /// Put back `materials` that went with the last clip that used them,
+    /// ahead of the paste of that clip. One whose id is in use is refused.
+    /// Not read from or written to JSON: it takes materials as they are,
+    /// and only this program's own clipboard makes one.
+    #[serde(skip)]
+    RestoreMaterials {
+        materials: Box<cutlass_model::Materials>,
+    },
     /// Make the clips `segment_ids` one compound clip `segment_id` playing
     /// a draft of their own, stored as the material `material_id`.
     CreateCompound {
@@ -1533,11 +1584,105 @@ pub enum Request {
         material_id: MaterialId,
         inside: Box<cutlass_model::Draft>,
     },
+    /// Make one multi-camera clip `segment_id` of clips shot at the same
+    /// time, playing a draft of their own stored as `material_id`: a row for
+    /// each of `angles`, their clips where a clock they share says. It shows
+    /// `angle`, the longest one when it is `None`, and sounds `sound` all
+    /// through, or with `follow` the angle each cut shows.
+    CreateMulticam {
+        segment_id: SegmentId,
+        material_id: MaterialId,
+        angles: Vec<crate::edit::NewAngle>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sound: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        follow: bool,
+    },
+    /// Show `angle` in the multi-camera clip `segment_id`.
+    SetAngle {
+        segment_id: SegmentId,
+        angle: String,
+    },
+    /// Cut the multi-camera clip `segment_id` at `at` and show `angle` from
+    /// there to its end, in the new clip `right_id`; an empty one is made
+    /// up. At the clip's first moment it shows `angle` with no cut.
+    SwitchAngle {
+        segment_id: SegmentId,
+        at: Micros,
+        angle: String,
+        #[serde(default, skip_serializing_if = "SegmentId::is_empty")]
+        right_id: SegmentId,
+    },
+    /// Cut the multi-camera clip `segment_id` at each of `cuts`, in time
+    /// order, and show the angle each names from there to the next. With
+    /// `replace` the cuts it was made into are first joined again, so a
+    /// list can be rewritten.
+    CutAngles {
+        segment_id: SegmentId,
+        cuts: Vec<crate::edit::AngleCut>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        replace: bool,
+    },
+    /// Sound `angle` under every cut of the multi-camera clip `segment_id`,
+    /// or with `follow` the angle each cut shows. `None` keeps the angle.
+    SetMulticamSound {
+        segment_id: SegmentId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        follow: bool,
+    },
+    /// Play `angle` of the multi-camera clip `segment_id` `by` later beside
+    /// the others, or earlier below 0. What every cut shows of the others
+    /// stays.
+    SlideAngle {
+        segment_id: SegmentId,
+        angle: String,
+        by: Micros,
+    },
+    /// Name an angle of the multi-camera clip `segment_id`. A blank name
+    /// goes back to the one its place gives it.
+    RenameAngle {
+        segment_id: SegmentId,
+        angle: String,
+        name: String,
+    },
+    /// Make the multi-camera clip `segment_id` and the cuts it touches plain
+    /// clips of the angles they show, named from `prefix`. The kept sound
+    /// goes on the sound row `sound_track_id` in as few clips as it takes;
+    /// when the sound follows the picture each clip keeps its own.
+    FlattenMulticam {
+        segment_id: SegmentId,
+        #[serde(default, skip_serializing_if = "TrackId::is_empty")]
+        sound_track_id: TrackId,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        prefix: String,
+    },
+    /// Take the cut between two touching cuts of a multi-camera clip out:
+    /// `left_id` plays on to the end of `right_id`, with its own angle.
+    JoinCuts {
+        left_id: SegmentId,
+        right_id: SegmentId,
+    },
+    /// Move the cut between two clips that touch on one row to `at`: one
+    /// gives up what the other plays on into, and nothing else moves.
+    RollCut {
+        left_id: SegmentId,
+        right_id: SegmentId,
+        at: Micros,
+    },
     /// Play `material_id` in `segment_id` in place of its media, keeping
-    /// the clip's edits. A picture takes a picture, a sound a sound.
+    /// the clip's edits. A picture takes a picture, a sound a sound. What
+    /// the old media was cropped, frozen, steadied, reframed and enhanced
+    /// to is kept too, as far as `keep` says; a crop is the one that shows
+    /// the same shape on the new media.
     ReplaceMedia {
         segment_id: SegmentId,
         material_id: MaterialId,
+        #[serde(default)]
+        keep: ReplaceKeep,
     },
     /// Play `material_id` in every clip of `scope` that plays the same file
     /// as `segment_id`, in place of it. Each clip keeps its edits and its
@@ -1609,7 +1754,9 @@ pub enum Request {
         height: i32,
         ratio: String,
     },
-    /// Store the color around a fitted picture. An empty string clears it.
+    /// Store the color around a fitted picture, in place of a drawn
+    /// background. An empty string clears it. Clearing it, or putting it in
+    /// a drawn background's place, takes the keys on the color off.
     SetLetterbox {
         segment_id: SegmentId,
         color: String,

@@ -14,7 +14,8 @@ use std::io::Cursor;
 
 use build::{
     Track, block_head, bytes, cluster, cues, ebml_header, ebml_laced, element, file, fixed, group,
-    info, live_file, simple, tracks, uint, unknown, unknown_cluster, with_seek_head, xiph,
+    info, live_file, seek_head, simple, tracks, uint, unknown, unknown_cluster, with_seek_head,
+    xiph,
 };
 use cutlass_codec::{CodecId, Packet, StreamCodec};
 use cutlass_container::{Demux, Landing, OpenError, ReadError, SeekError, SeekTo};
@@ -289,6 +290,12 @@ fn block_additions_ride_on_their_packet_with_the_default_id() {
             (b"plain".to_vec(), false, vec![]),
         ]
     );
+    // No more are kept than any real block has, however little they take.
+    for (count, reads) in [(256, true), (257, false)] {
+        let mores = vec![addition(None, b""); count];
+        let mut demux = open(bytes_of(vec![with(0, b"key", &mores, None)])).expect("open");
+        assert_eq!(demux.read_packet().is_ok(), reads, "{count} additions");
+    }
     // A BlockAddID of 0 is outside the schema's range.
     let zero = bytes_of(vec![with(0, b"key", &[addition(Some(0), b"a")], None)]);
     let mut demux = open(zero).expect("open");
@@ -601,6 +608,99 @@ fn discarding(track: u64, relative: i16, duration: Option<u64>, discard_ns: u64)
     // A signed integer: eight octets keep the sign bit clear.
     body.extend(bytes(ids::DISCARD_PADDING, &discard_ns.to_be_bytes()));
     element(ids::BLOCK_GROUP, &body)
+}
+
+#[test]
+fn second_seek_heads_are_read_once_and_only_so_many_bytes_of_them() {
+    let opus = Track::audio(1, "A_OPUS", 48_000.0, 2).with_private(&opus_head(312));
+    let size = 300_000;
+    // Empty Void elements inside SeekHeads: `count` entries, `step` apart,
+    // each at a header of a SeekHead that runs to the end of the last one.
+    let build = |count: u64, step: u64| {
+        let nested = {
+            let mut out = Vec::new();
+            for index in 0..if step == 0 { 1 } else { count } {
+                let inner = size - index * step;
+                out.extend_from_slice(&[0x11, 0x4D, 0x9B, 0x74]);
+                out.extend_from_slice(&[0x10 | (inner >> 24) as u8]);
+                out.extend_from_slice(&inner.to_be_bytes()[5..]);
+            }
+            let voids = (size + 8) as usize - out.len();
+            out.extend([0xEC, 0x80].repeat(voids / 2));
+            out
+        };
+        let mut at = 0;
+        loop {
+            let entries: Vec<(u32, u64)> = (0..count)
+                .map(|index| (ids::SEEK_HEAD, at + index * step))
+                .collect();
+            let head = vec![
+                seek_head(&entries),
+                info(1_000_000, None),
+                tracks(std::slice::from_ref(&opus)),
+            ];
+            let found = head.iter().map(|part| part.len() as u64).sum();
+            if found == at {
+                let mut children = head;
+                children.push(nested);
+                children.push(cluster(0, &[simple(1, 0, true, b"o")]));
+                return file("matroska", &children);
+            }
+            at = found;
+        }
+    };
+    // The same SeekHead a thousand times, then a thousand that nest.
+    for step in [0, 8] {
+        let bytes = build(1000, step);
+        let length = bytes.len() as u64;
+        let mut demux = open(bytes).expect("open");
+        let read = demux.consumed();
+        assert!(read < 12 << 20, "{read} bytes read of {length}");
+        assert_eq!(all(&mut demux).len(), 1);
+    }
+}
+
+#[test]
+fn a_seek_that_finds_no_keyframe_passes_a_run_of_voids_once() {
+    // Seventeen empty Clusters a cue point each, then a Cluster of nothing
+    // but Voids, or one block of another track with as many Voids behind it.
+    let voids = [0xEC, 0x80].repeat(1_500_000);
+    let mut other = element(ids::BLOCK, &block_head(2, 0, 0));
+    other.extend_from_slice(&voids);
+    for sea in [voids, element(ids::BLOCK_GROUP, &other)] {
+        let empty = cluster(0, &[]);
+        let build = |at: u64| {
+            let points: Vec<_> = (0..17)
+                .map(|index| (index + 1, 1, at + index * empty.len() as u64))
+                .collect();
+            [
+                info(1_000_000, None),
+                tracks(&[h264(), mp3()]),
+                cues(&points),
+            ]
+        };
+        let mut at = 0;
+        let mut children = loop {
+            let head = build(at);
+            let found = head.iter().map(|part| part.len() as u64).sum();
+            if found == at {
+                break head.to_vec();
+            }
+            at = found;
+        };
+        children.extend(vec![empty; 17]);
+        children.push(cluster(0, std::slice::from_ref(&sea)));
+        let mut demux = open(file("matroska", &children)).expect("open");
+        let before = demux.consumed();
+        let sought = demux.seek(SeekTo {
+            track: 1,
+            time: 100,
+            end: None,
+        });
+        assert!(sought.is_err());
+        let read = demux.consumed() - before;
+        assert!(read < 2 * sea.len() as u64, "{read} bytes read");
+    }
 }
 
 /// One Cluster of an Opus track with a 20 ms DefaultDuration and an AAC

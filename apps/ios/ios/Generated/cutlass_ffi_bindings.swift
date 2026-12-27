@@ -916,21 +916,17 @@ nonisolated public func FfiConverterTypeAiProgress_lower(_ value: AiProgress) ->
 
 
 /**
- * One drag's snapping, taken when the drag starts. Asking it does not wait
- * on the editor, so a phone asks on every finger move.
+ * One drag's snapping, taken when the drag starts, for
+ * [`StripTouch`](crate::strip_touch::StripTouch) to ask on every finger move
+ * without waiting on the editor.
  */
 nonisolated public protocol DragSnapProtocol: AnyObject, Sendable {
     
-    /**
-     * Where the clip starts, or the edge sits, with the finger at
-     * `time_us` and the playhead at `playhead_us`.
-     */
-    func at(timeUs: Int64, playheadUs: Int64)  -> SnapLook
-    
 }
 /**
- * One drag's snapping, taken when the drag starts. Asking it does not wait
- * on the editor, so a phone asks on every finger move.
+ * One drag's snapping, taken when the drag starts, for
+ * [`StripTouch`](crate::strip_touch::StripTouch) to ask on every finger move
+ * without waiting on the editor.
  */
 nonisolated open class DragSnap: DragSnapProtocol, @unchecked Sendable {
     fileprivate let handle: UInt64
@@ -984,21 +980,6 @@ nonisolated open class DragSnap: DragSnapProtocol, @unchecked Sendable {
 
     
 
-    
-    /**
-     * Where the clip starts, or the edge sits, with the finger at
-     * `time_us` and the playhead at `playhead_us`.
-     */
-nonisolated open func at(timeUs: Int64, playheadUs: Int64) -> SnapLook  {
-    return try!  FfiConverterTypeSnapLook_lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_cutlass_ffi_bindings_fn_method_dragsnap_at(
-            self.uniffiCloneHandle(),
-        FfiConverterInt64.lower(timeUs),
-        FfiConverterInt64.lower(playheadUs),uniffiCallStatus
-    )
-})
-}
     
 
     
@@ -1298,8 +1279,9 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     
     /**
      * Import the library item the phone wrote at `path`, a path from
-     * `library_destination`, without copying it, keeping `library_id`.
-     * A refused file there is removed. Returns the material id.
+     * `library_destination` or `library_file`, without copying it, keeping
+     * `library_id`. A refused new file there is removed. Returns the
+     * material id.
      */
     func importInPlace(path: String, libraryId: String) throws  -> String
     
@@ -1313,6 +1295,13 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
      * library, without its picture. Returns the material id, for `append`.
      */
     func importSoundOf(path: String) throws  -> String
+    
+    /**
+     * [`Self::import_subtitles`] with the picked file at `path`: Rust
+     * reads it, in UTF-8, UTF-16 or Windows-1252, and refuses one over
+     * 8 MB.
+     */
+    func importSubtitleFile(path: String) throws 
     
     /**
      * Bring in a subtitle file (SRT or LRC, by the extension of
@@ -1342,6 +1331,15 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
      * the project, for `import_in_place`; nothing is written.
      */
     func libraryDestination(name: String) throws  -> String
+    
+    /**
+     * The project's file of the photo library item `library_id`, last
+     * changed there at `modified_ms`, for `import_in_place` to bring in
+     * again with no second copy. `None` when it has none that is still
+     * what the item looks like: then write the item as a new one. Ask
+     * before writing, as the date asked with is kept with what is written.
+     */
+    func libraryFile(libraryId: String, modifiedMs: Int64) throws  -> String?
     
     /**
      * The phone library ids of the photos and videos the project's clips
@@ -1392,13 +1390,6 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
      * the playhead within `snap_us`. Returns the start it landed on.
      */
     func moveClip(clipId: String, row: UInt32, between: Bool, startUs: Int64, snapUs: Int64, playheadUs: Int64) throws  -> Int64
-    
-    /**
-     * Where a clip held at `row` (or the gap above it, with `between`) and
-     * `start_us` would land if let go, as `move_clip` reads it. `None` when
-     * it would miss the rows. Nothing changes.
-     */
-    func moveLanding(clipId: String, row: UInt32, between: Bool, startUs: Int64, snapUs: Int64, playheadUs: Int64) throws  -> MoveLanding?
     
     /**
      * Move the mask at `from` to `to` in the list. One undo step.
@@ -1460,6 +1451,14 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func recoverAudio(clipId: String) throws 
     
     func redo() throws 
+    
+    /**
+     * Give back the memory the project does without while the app is out of
+     * sight: the preview's open clips and pictures, and the filmstrips'.
+     * What is asked for next is read again. Does not wait for the editor,
+     * and does nothing while playing.
+     */
+    func releaseMemory() throws 
     
     /**
      * [`Self::detach_preview`], returning once the view is let go and
@@ -1525,7 +1524,8 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     /**
      * Write the draft into the project folder, on a thread of its own:
      * the call does not wait for the disk. A write that failed is answered
-     * by the next save. Closing the project waits for the last write.
+     * by the next save, or by [`Self::settle`]. Closing the project waits
+     * for the last write.
      */
     func save() throws 
     
@@ -1677,6 +1677,14 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
      * Set a clip's linear gain, as one undo step. Below zero is refused.
      */
     func setVolume(clipId: String, volume: Double) throws 
+    
+    /**
+     * Wait until every save is on the disk, and answer the last one that
+     * failed, if none has been told of it. For a screen that lets go of
+     * the project: after its last save there is no other to answer. Call
+     * it off the main thread.
+     */
+    func settle() throws 
     
     /**
      * How a shape clip looks, or `None` when it is not a shape.
@@ -2225,6 +2233,16 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func makePicked(clipId: String, progress: JobProgress) throws 
     
     /**
+     * How many mattes and AI remove photos an export has to make before
+     * its frames, and the features whose models to download first: above
+     * all for clips inside a template or a compound clip, which have no
+     * panel to make them from. Before an export ask with `for_export`
+     * true, which closes a compound open for editing, as the export does;
+     * after a template's places are filled, with it false.
+     */
+    func mattesDue(forExport: Bool) throws  -> MattesDue
+    
+    /**
      * The clip's Remove BG; nil when it is not a video or a photo.
      */
     func removeBgState(clipId: String) throws  -> RemoveBgState?
@@ -2265,6 +2283,14 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
      * Stop the item following its track, one undo step.
      */
     func stopFollowing(itemId: String) throws 
+    
+    /**
+     * Make what [`Self::mattes_due`] counts, one after another; none due
+     * does nothing. Slow, and it needs their models: call it off the main
+     * thread. Nothing in the draft changes: each clip is cut or filled
+     * once its file is made. Stopped or failed, it keeps those it made.
+     */
+    func sweepMattes(forExport: Bool, progress: JobProgress) throws 
     
     /**
      * The box around the object tapped at canvas `x`, `y` in the video
@@ -3381,8 +3407,9 @@ nonisolated open func importFromLibrary(path: String, libraryId: String)throws  
     
     /**
      * Import the library item the phone wrote at `path`, a path from
-     * `library_destination`, without copying it, keeping `library_id`.
-     * A refused file there is removed. Returns the material id.
+     * `library_destination` or `library_file`, without copying it, keeping
+     * `library_id`. A refused new file there is removed. Returns the
+     * material id.
      */
 nonisolated open func importInPlace(path: String, libraryId: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
@@ -3420,6 +3447,20 @@ nonisolated open func importSoundOf(path: String)throws  -> String  {
         FfiConverterString.lower(path),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * [`Self::import_subtitles`] with the picked file at `path`: Rust
+     * reads it, in UTF-8, UTF-16 or Windows-1252, and refuses one over
+     * 8 MB.
+     */
+nonisolated open func importSubtitleFile(path: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_import_subtitle_file(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -3486,6 +3527,24 @@ nonisolated open func libraryDestination(name: String)throws  -> String  {
     uniffi_cutlass_ffi_bindings_fn_method_editor_library_destination(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(name),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The project's file of the photo library item `library_id`, last
+     * changed there at `modified_ms`, for `import_in_place` to bring in
+     * again with no second copy. `None` when it has none that is still
+     * what the item looks like: then write the item as a new one. Ask
+     * before writing, as the date asked with is kept with what is written.
+     */
+nonisolated open func libraryFile(libraryId: String, modifiedMs: Int64)throws  -> String?  {
+    return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_library_file(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(libraryId),
+        FfiConverterInt64.lower(modifiedMs),uniffiCallStatus
     )
 })
 }
@@ -3605,26 +3664,6 @@ nonisolated open func moveClip(clipId: String, row: UInt32, between: Bool, start
     return try  FfiConverterInt64.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_move_clip(
-            self.uniffiCloneHandle(),
-        FfiConverterString.lower(clipId),
-        FfiConverterUInt32.lower(row),
-        FfiConverterBool.lower(between),
-        FfiConverterInt64.lower(startUs),
-        FfiConverterInt64.lower(snapUs),
-        FfiConverterInt64.lower(playheadUs),uniffiCallStatus
-    )
-})
-}
-    
-    /**
-     * Where a clip held at `row` (or the gap above it, with `between`) and
-     * `start_us` would land if let go, as `move_clip` reads it. `None` when
-     * it would miss the rows. Nothing changes.
-     */
-nonisolated open func moveLanding(clipId: String, row: UInt32, between: Bool, startUs: Int64, snapUs: Int64, playheadUs: Int64)throws  -> MoveLanding?  {
-    return try  FfiConverterOptionTypeMoveLanding.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
-        uniffiCallStatus in
-    uniffi_cutlass_ffi_bindings_fn_method_editor_move_landing(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(clipId),
         FfiConverterUInt32.lower(row),
@@ -3793,6 +3832,20 @@ nonisolated open func redo()throws   {try rustCallWithError(FfiConverterTypeEdit
 }
     
     /**
+     * Give back the memory the project does without while the app is out of
+     * sight: the preview's open clips and pictures, and the filmstrips'.
+     * What is asked for next is read again. Does not wait for the editor,
+     * and does nothing while playing.
+     */
+nonisolated open func releaseMemory()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_release_memory(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * [`Self::detach_preview`], returning once the view is let go and
      * nothing draws into it: for a view that goes as soon as the caller
      * returns, as Android's `Surface` does after `surfaceDestroyed`. Waits
@@ -3942,7 +3995,8 @@ nonisolated open func ruler(pixelSize: Double, fromUs: Int64, toUs: Int64)throws
     /**
      * Write the draft into the project folder, on a thread of its own:
      * the call does not wait for the disk. A write that failed is answered
-     * by the next save. Closing the project waits for the last write.
+     * by the next save, or by [`Self::settle`]. Closing the project waits
+     * for the last write.
      */
 nonisolated open func save()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
@@ -4306,6 +4360,20 @@ nonisolated open func setVolume(clipId: String, volume: Double)throws   {try rus
             self.uniffiCloneHandle(),
         FfiConverterString.lower(clipId),
         FfiConverterDouble.lower(volume),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Wait until every save is on the disk, and answer the last one that
+     * failed, if none has been told of it. For a screen that lets go of
+     * the project: after its last save there is no other to answer. Call
+     * it off the main thread.
+     */
+nonisolated open func settle()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_settle(
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 }
 }
@@ -5638,6 +5706,24 @@ nonisolated open func makePicked(clipId: String, progress: JobProgress)throws   
 }
     
     /**
+     * How many mattes and AI remove photos an export has to make before
+     * its frames, and the features whose models to download first: above
+     * all for clips inside a template or a compound clip, which have no
+     * panel to make them from. Before an export ask with `for_export`
+     * true, which closes a compound open for editing, as the export does;
+     * after a template's places are filled, with it false.
+     */
+nonisolated open func mattesDue(forExport: Bool)throws  -> MattesDue  {
+    return try  FfiConverterTypeMattesDue_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_mattes_due(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(forExport),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The clip's Remove BG; nil when it is not a video or a photo.
      */
 nonisolated open func removeBgState(clipId: String)throws  -> RemoveBgState?  {
@@ -5737,6 +5823,22 @@ nonisolated open func stopFollowing(itemId: String)throws   {try rustCallWithErr
     uniffi_cutlass_ffi_bindings_fn_method_editor_stop_following(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(itemId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Make what [`Self::mattes_due`] counts, one after another; none due
+     * does nothing. Slow, and it needs their models: call it off the main
+     * thread. Nothing in the draft changes: each clip is cut or filled
+     * once its file is made. Stopped or failed, it keeps those it made.
+     */
+nonisolated open func sweepMattes(forExport: Bool, progress: JobProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_sweep_mattes(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(forExport),
+        FfiConverterTypeJobProgress_lower(progress),uniffiCallStatus
     )
 }
 }
@@ -7762,6 +7864,432 @@ nonisolated public func FfiConverterTypeSpeechProgress_lower(_ value: SpeechProg
 
 
 /**
+ * One open timeline strip. It never waits on the editor, so the main thread
+ * asks it on every finger move. Only that thread should use it.
+ */
+nonisolated public protocol StripTouchProtocol: AnyObject, Sendable {
+    
+    /**
+     * A finger took hold of `clip_id` with the playhead at `playhead_us`.
+     * Nil, and nothing is held, when the clip has gone, is locked, is on
+     * main and would be moved, or is off it and would be reordered.
+     * Otherwise, but for a reorder, ask `Editor.drag_snap` for its snapping,
+     * off the main thread, and pass that to `give_snap`.
+     */
+    func begin(clipId: String, grab: StripGrab, playheadUs: Int64)  -> HeldStart?
+    
+    /**
+     * The system took the touch away: the clip goes back and nothing is
+     * recorded. A clip already let go still waits for `landed`.
+     */
+    func cancel() 
+    
+    /**
+     * The finger has gone `dx` right and `dy` down since it took the clip,
+     * and is `x` into the strip. Nil when no clip is held.
+     */
+    func drag(dx: Double, dy: Double, x: Double, playheadUs: Int64)  -> HeldLook?
+    
+    /**
+     * The finger lifted after going `dx` right and `dy` down: what to
+     * record. After anything but `Nothing`, call `landed` once the project
+     * is read back, refused or not.
+     */
+    func dropHeld(dx: Double, dy: Double, playheadUs: Int64)  -> Dropped
+    
+    /**
+     * The focus once `clip_id` is selected: nil with no clip or one no lane
+     * holds, kept for a main clip, and the clip's own group otherwise. The
+     * rows follow once `set_focus` is given it. While a clip is held to
+     * move, and until it has landed, it is the focus there is.
+     */
+    func focusAfter(clipId: String?)  -> RowGroup?
+    
+    /**
+     * The snapping asked for when drag `drag` began. Nil, and it is not
+     * used, when that drag is over.
+     */
+    func giveSnap(drag: UInt64, snap: DragSnap, playheadUs: Int64)  -> HeldLook?
+    
+    /**
+     * What drag `drag` recorded was read back, so its clip rests again.
+     * False, and nothing changes, when that drag is not the one waited for.
+     *
+     * The rows were kept while a clip was held to move. After this or
+     * `cancel`, set the focus to what `focus_after` gives.
+     */
+    func landed(drag: UInt64)  -> Bool
+    
+    /**
+     * How the held clip shows when the playhead moved and the finger did
+     * not. After `drop_held` it stays as it was left, until `landed`. Nil
+     * when no clip is held.
+     */
+    func look(playheadUs: Int64)  -> HeldLook?
+    
+    /**
+     * Scroll the rows after main to `y`. Answers the scroll, kept in its
+     * limits.
+     */
+    func scrollTo(y: Double)  -> Double
+    
+    /**
+     * The rows for the same lanes with `focus` in focus. While a clip is
+     * held to move, and until it has landed, the focus stays as it was.
+     */
+    func setFocus(focus: RowGroup?)  -> StripRows
+    
+    /**
+     * The rows for `lanes` with `focus` in focus, after an edit. A focus no
+     * lane holds draws as none.
+     *
+     * A drag goes on, but not once its clip has gone or its lane is locked:
+     * `look` is then nil. When the lanes differ it loses its snapping, so
+     * ask for that again and give it with the same number.
+     */
+    func setLanes(lanes: [Lane], focus: RowGroup?)  -> StripRows
+    
+    /**
+     * Take the strip's width, the height its rows show in and the points a
+     * microsecond takes. Answers the scroll, kept in its limits.
+     */
+    func setView(width: Double, shown: Double, pixelSize: Double)  -> Double
+    
+    /**
+     * `seconds` have gone by since the last frame of sliding. Seek to
+     * `seek_us`, if any, then ask `look` with the playhead that leaves,
+     * after the last tick too.
+     */
+    func tick(seconds: Double, playheadUs: Int64)  -> StripTick
+    
+}
+/**
+ * One open timeline strip. It never waits on the editor, so the main thread
+ * asks it on every finger move. Only that thread should use it.
+ */
+nonisolated open class StripTouch: StripTouchProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_cutlass_ffi_bindings_fn_clone_striptouch(self.handle, $0) }
+    }
+    /**
+     * A strip with no lanes, not yet measured.
+     */
+public convenience init() {
+    let handle =
+        try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_constructor_striptouch_new(uniffiCallStatus
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_cutlass_ffi_bindings_fn_free_striptouch(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * A finger took hold of `clip_id` with the playhead at `playhead_us`.
+     * Nil, and nothing is held, when the clip has gone, is locked, is on
+     * main and would be moved, or is off it and would be reordered.
+     * Otherwise, but for a reorder, ask `Editor.drag_snap` for its snapping,
+     * off the main thread, and pass that to `give_snap`.
+     */
+nonisolated open func begin(clipId: String, grab: StripGrab, playheadUs: Int64) -> HeldStart?  {
+    return try!  FfiConverterOptionTypeHeldStart.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_striptouch_begin(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterTypeStripGrab_lower(grab),
+        FfiConverterInt64.lower(playheadUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The system took the touch away: the clip goes back and nothing is
+     * recorded. A clip already let go still waits for `landed`.
+     */
+nonisolated open func cancel()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_striptouch_cancel(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The finger has gone `dx` right and `dy` down since it took the clip,
+     * and is `x` into the strip. Nil when no clip is held.
+     */
+nonisolated open func drag(dx: Double, dy: Double, x: Double, playheadUs: Int64) -> HeldLook?  {
+    return try!  FfiConverterOptionTypeHeldLook.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_striptouch_drag(
+            self.uniffiCloneHandle(),
+        FfiConverterDouble.lower(dx),
+        FfiConverterDouble.lower(dy),
+        FfiConverterDouble.lower(x),
+        FfiConverterInt64.lower(playheadUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The finger lifted after going `dx` right and `dy` down: what to
+     * record. After anything but `Nothing`, call `landed` once the project
+     * is read back, refused or not.
+     */
+nonisolated open func dropHeld(dx: Double, dy: Double, playheadUs: Int64) -> Dropped  {
+    return try!  FfiConverterTypeDropped_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_striptouch_drop_held(
+            self.uniffiCloneHandle(),
+        FfiConverterDouble.lower(dx),
+        FfiConverterDouble.lower(dy),
+        FfiConverterInt64.lower(playheadUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The focus once `clip_id` is selected: nil with no clip or one no lane
+     * holds, kept for a main clip, and the clip's own group otherwise. The
+     * rows follow once `set_focus` is given it. While a clip is held to
+     * move, and until it has landed, it is the focus there is.
+     */
+nonisolated open func focusAfter(clipId: String?) -> RowGroup?  {
+    return try!  FfiConverterOptionTypeRowGroup.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_striptouch_focus_after(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The snapping asked for when drag `drag` began. Nil, and it is not
+     * used, when that drag is over.
+     */
+nonisolated open func giveSnap(drag: UInt64, snap: DragSnap, playheadUs: Int64) -> HeldLook?  {
+    return try!  FfiConverterOptionTypeHeldLook.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_striptouch_give_snap(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(drag),
+        FfiConverterTypeDragSnap_lower(snap),
+        FfiConverterInt64.lower(playheadUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * What drag `drag` recorded was read back, so its clip rests again.
+     * False, and nothing changes, when that drag is not the one waited for.
+     *
+     * The rows were kept while a clip was held to move. After this or
+     * `cancel`, set the focus to what `focus_after` gives.
+     */
+nonisolated open func landed(drag: UInt64) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_striptouch_landed(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(drag),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * How the held clip shows when the playhead moved and the finger did
+     * not. After `drop_held` it stays as it was left, until `landed`. Nil
+     * when no clip is held.
+     */
+nonisolated open func look(playheadUs: Int64) -> HeldLook?  {
+    return try!  FfiConverterOptionTypeHeldLook.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_striptouch_look(
+            self.uniffiCloneHandle(),
+        FfiConverterInt64.lower(playheadUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Scroll the rows after main to `y`. Answers the scroll, kept in its
+     * limits.
+     */
+nonisolated open func scrollTo(y: Double) -> Double  {
+    return try!  FfiConverterDouble.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_striptouch_scroll_to(
+            self.uniffiCloneHandle(),
+        FfiConverterDouble.lower(y),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The rows for the same lanes with `focus` in focus. While a clip is
+     * held to move, and until it has landed, the focus stays as it was.
+     */
+nonisolated open func setFocus(focus: RowGroup?) -> StripRows  {
+    return try!  FfiConverterTypeStripRows_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_striptouch_set_focus(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionTypeRowGroup.lower(focus),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The rows for `lanes` with `focus` in focus, after an edit. A focus no
+     * lane holds draws as none.
+     *
+     * A drag goes on, but not once its clip has gone or its lane is locked:
+     * `look` is then nil. When the lanes differ it loses its snapping, so
+     * ask for that again and give it with the same number.
+     */
+nonisolated open func setLanes(lanes: [Lane], focus: RowGroup?) -> StripRows  {
+    return try!  FfiConverterTypeStripRows_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_striptouch_set_lanes(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceTypeLane.lower(lanes),
+        FfiConverterOptionTypeRowGroup.lower(focus),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Take the strip's width, the height its rows show in and the points a
+     * microsecond takes. Answers the scroll, kept in its limits.
+     */
+nonisolated open func setView(width: Double, shown: Double, pixelSize: Double) -> Double  {
+    return try!  FfiConverterDouble.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_striptouch_set_view(
+            self.uniffiCloneHandle(),
+        FfiConverterDouble.lower(width),
+        FfiConverterDouble.lower(shown),
+        FfiConverterDouble.lower(pixelSize),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * `seconds` have gone by since the last frame of sliding. Seek to
+     * `seek_us`, if any, then ask `look` with the playhead that leaves,
+     * after the last tick too.
+     */
+nonisolated open func tick(seconds: Double, playheadUs: Int64) -> StripTick  {
+    return try!  FfiConverterTypeStripTick_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_striptouch_tick(
+            self.uniffiCloneHandle(),
+        FfiConverterDouble.lower(seconds),
+        FfiConverterInt64.lower(playheadUs),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeStripTouch: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = StripTouch
+
+    public static func lift(_ handle: UInt64) throws -> StripTouch {
+        return StripTouch(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: StripTouch) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StripTouch {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: StripTouch, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeStripTouch_lift(_ handle: UInt64) throws -> StripTouch {
+    return try FfiConverterTypeStripTouch.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeStripTouch_lower(_ value: StripTouch) -> UInt64 {
+    return FfiConverterTypeStripTouch.lower(value)
+}
+
+
+
+
+
+
+/**
  * A template's places with the picks made so far.
  */
 nonisolated public protocol TemplatePickProtocol: AnyObject, Sendable {
@@ -7787,9 +8315,20 @@ nonisolated public protocol TemplatePickProtocol: AnyObject, Sendable {
     func places()  -> [PickPlace]
     
     /**
+     * `tap` for an item picked where the places are not shown: it goes in
+     * the first empty place that takes it.
+     */
+    func putWhereItFits(id: String, video: Bool, lengthUs: Int64?)  -> PlaceTap
+    
+    /**
      * Give the places linked to the last one filled its item too.
      */
     func replaceLinked() 
+    
+    /**
+     * How many items fill every place, linked places sharing one.
+     */
+    func separate()  -> UInt32
     
     /**
      * Empty place `at` and choose it.
@@ -7933,6 +8472,22 @@ nonisolated open func places() -> [PickPlace]  {
 }
     
     /**
+     * `tap` for an item picked where the places are not shown: it goes in
+     * the first empty place that takes it.
+     */
+nonisolated open func putWhereItFits(id: String, video: Bool, lengthUs: Int64?) -> PlaceTap  {
+    return try!  FfiConverterTypePlaceTap_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_templatepick_put_where_it_fits(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),
+        FfiConverterBool.lower(video),
+        FfiConverterOptionInt64.lower(lengthUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Give the places linked to the last one filled its item too.
      */
 nonisolated open func replaceLinked()  {try! rustCall() {
@@ -7941,6 +8496,18 @@ nonisolated open func replaceLinked()  {try! rustCall() {
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * How many items fill every place, linked places sharing one.
+     */
+nonisolated open func separate() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_templatepick_separate(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -8598,6 +9165,85 @@ nonisolated public func FfiConverterTypeAnimationPreset_lift(_ buf: RustBuffer) 
 #endif
 nonisolated public func FfiConverterTypeAnimationPreset_lower(_ value: AnimationPreset) -> RustBuffer {
     return FfiConverterTypeAnimationPreset.lower(value)
+}
+
+
+/**
+ * A language the app has.
+ */
+nonisolated public struct AppLanguage: Equatable, Hashable {
+    /**
+     * What a setting keeps, such as `pt-BR`.
+     */
+    public var tag: String
+    /**
+     * Its name in the language itself, never translated.
+     */
+    public var name: String
+    /**
+     * Whether its screens run from right to left.
+     */
+    public var rightToLeft: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * What a setting keeps, such as `pt-BR`.
+         */tag: String, 
+        /**
+         * Its name in the language itself, never translated.
+         */name: String, 
+        /**
+         * Whether its screens run from right to left.
+         */rightToLeft: Bool) {
+        self.tag = tag
+        self.name = name
+        self.rightToLeft = rightToLeft
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension AppLanguage: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeAppLanguage: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppLanguage {
+        return
+            try AppLanguage(
+                tag: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                rightToLeft: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AppLanguage, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.tag, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterBool.write(value.rightToLeft, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeAppLanguage_lift(_ buf: RustBuffer) throws -> AppLanguage {
+    return try FfiConverterTypeAppLanguage.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeAppLanguage_lower(_ value: AppLanguage) -> RustBuffer {
+    return FfiConverterTypeAppLanguage.lower(value)
 }
 
 
@@ -10737,6 +11383,64 @@ nonisolated public func FfiConverterTypeCut_lower(_ value: Cut) -> RustBuffer {
 
 
 /**
+ * Where a dropped clip goes: a lane, or the gap above it. The lane count is
+ * a new lane under the last.
+ */
+nonisolated public struct DropSpot: Equatable, Hashable {
+    public var row: UInt32
+    public var between: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(row: UInt32, between: Bool) {
+        self.row = row
+        self.between = between
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension DropSpot: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeDropSpot: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DropSpot {
+        return
+            try DropSpot(
+                row: FfiConverterUInt32.read(from: &buf), 
+                between: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DropSpot, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.row, into: &buf)
+        FfiConverterBool.write(value.between, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeDropSpot_lift(_ buf: RustBuffer) throws -> DropSpot {
+    return try FfiConverterTypeDropSpot.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeDropSpot_lower(_ value: DropSpot) -> RustBuffer {
+    return FfiConverterTypeDropSpot.lower(value)
+}
+
+
+/**
  * What the Applies to sheet shows: what the effect runs over now, and the
  * overlay clips it could run over instead.
  */
@@ -11760,6 +12464,154 @@ nonisolated public func FfiConverterTypeGraphCurve_lower(_ value: GraphCurve) ->
 
 
 /**
+ * How the held clip shows now.
+ */
+nonisolated public struct HeldLook: Equatable, Hashable {
+    /**
+     * The drag's number, for `give_snap` and `landed`.
+     */
+    public var drag: UInt64
+    /**
+     * The time of the line the clip or edge is pulled to.
+     */
+    public var lineUs: Int64?
+    /**
+     * Time, or the row of squares, is sliding under the finger: call `tick`
+     * each frame.
+     */
+    public var ticking: Bool
+    public var place: HeldPlace
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The drag's number, for `give_snap` and `landed`.
+         */drag: UInt64, 
+        /**
+         * The time of the line the clip or edge is pulled to.
+         */lineUs: Int64?, 
+        /**
+         * Time, or the row of squares, is sliding under the finger: call `tick`
+         * each frame.
+         */ticking: Bool, place: HeldPlace) {
+        self.drag = drag
+        self.lineUs = lineUs
+        self.ticking = ticking
+        self.place = place
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension HeldLook: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeHeldLook: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> HeldLook {
+        return
+            try HeldLook(
+                drag: FfiConverterUInt64.read(from: &buf), 
+                lineUs: FfiConverterOptionInt64.read(from: &buf), 
+                ticking: FfiConverterBool.read(from: &buf), 
+                place: FfiConverterTypeHeldPlace.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: HeldLook, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.drag, into: &buf)
+        FfiConverterOptionInt64.write(value.lineUs, into: &buf)
+        FfiConverterBool.write(value.ticking, into: &buf)
+        FfiConverterTypeHeldPlace.write(value.place, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeHeldLook_lift(_ buf: RustBuffer) throws -> HeldLook {
+    return try FfiConverterTypeHeldLook.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeHeldLook_lower(_ value: HeldLook) -> RustBuffer {
+    return FfiConverterTypeHeldLook.lower(value)
+}
+
+
+/**
+ * A drag that has begun.
+ */
+nonisolated public struct HeldStart: Equatable, Hashable {
+    /**
+     * What to ask `Editor.drag_snap` with, but for a reorder.
+     */
+    public var snapUs: Int64
+    public var look: HeldLook
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * What to ask `Editor.drag_snap` with, but for a reorder.
+         */snapUs: Int64, look: HeldLook) {
+        self.snapUs = snapUs
+        self.look = look
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension HeldStart: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeHeldStart: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> HeldStart {
+        return
+            try HeldStart(
+                snapUs: FfiConverterInt64.read(from: &buf), 
+                look: FfiConverterTypeHeldLook.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: HeldStart, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.snapUs, into: &buf)
+        FfiConverterTypeHeldLook.write(value.look, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeHeldStart_lift(_ buf: RustBuffer) throws -> HeldStart {
+    return try FfiConverterTypeHeldStart.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeHeldStart_lower(_ value: HeldStart) -> RustBuffer {
+    return FfiConverterTypeHeldStart.lower(value)
+}
+
+
+/**
  * One HSL colour's settings, each -1 to 1.
  */
 nonisolated public struct HslColor: Equatable, Hashable {
@@ -12601,6 +13453,77 @@ nonisolated public func FfiConverterTypeMastering_lower(_ value: Mastering) -> R
 
 
 /**
+ * What an export has to cut out and fill before its frames.
+ */
+nonisolated public struct MattesDue: Equatable, Hashable {
+    /**
+     * The mattes and AI remove photos the movie draws with that the
+     * project lacks.
+     */
+    public var count: UInt32
+    /**
+     * The features whose models are not on this phone yet.
+     */
+    public var needs: [PickFeature]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The mattes and AI remove photos the movie draws with that the
+         * project lacks.
+         */count: UInt32, 
+        /**
+         * The features whose models are not on this phone yet.
+         */needs: [PickFeature]) {
+        self.count = count
+        self.needs = needs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension MattesDue: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeMattesDue: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MattesDue {
+        return
+            try MattesDue(
+                count: FfiConverterUInt32.read(from: &buf), 
+                needs: FfiConverterSequenceTypePickFeature.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MattesDue, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.count, into: &buf)
+        FfiConverterSequenceTypePickFeature.write(value.needs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeMattesDue_lift(_ buf: RustBuffer) throws -> MattesDue {
+    return try FfiConverterTypeMattesDue.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeMattesDue_lower(_ value: MattesDue) -> RustBuffer {
+    return FfiConverterTypeMattesDue.lower(value)
+}
+
+
+/**
  * How loud a mix measured.
  */
 nonisolated public struct MixLevels: Equatable, Hashable {
@@ -12686,64 +13609,6 @@ nonisolated public func FfiConverterTypeMixLevels_lift(_ buf: RustBuffer) throws
 #endif
 nonisolated public func FfiConverterTypeMixLevels_lower(_ value: MixLevels) -> RustBuffer {
     return FfiConverterTypeMixLevels.lower(value)
-}
-
-
-/**
- * Where a held clip would land: on row `row` (top is 0), or, when `opens`
- * is set, in a new row opened in the gap above row `row`.
- */
-nonisolated public struct MoveLanding: Equatable, Hashable {
-    public var row: UInt32
-    public var opens: Bool
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(row: UInt32, opens: Bool) {
-        self.row = row
-        self.opens = opens
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-nonisolated extension MoveLanding: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-nonisolated public struct FfiConverterTypeMoveLanding: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MoveLanding {
-        return
-            try MoveLanding(
-                row: FfiConverterUInt32.read(from: &buf), 
-                opens: FfiConverterBool.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: MoveLanding, into buf: inout [UInt8]) {
-        FfiConverterUInt32.write(value.row, into: &buf)
-        FfiConverterBool.write(value.opens, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-nonisolated public func FfiConverterTypeMoveLanding_lift(_ buf: RustBuffer) throws -> MoveLanding {
-    return try FfiConverterTypeMoveLanding.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-nonisolated public func FfiConverterTypeMoveLanding_lower(_ value: MoveLanding) -> RustBuffer {
-    return FfiConverterTypeMoveLanding.lower(value)
 }
 
 
@@ -14496,75 +15361,6 @@ nonisolated public func FfiConverterTypeSlipLook_lower(_ value: SlipLook) -> Rus
 
 
 /**
- * Where a dragged clip or edge sits, and the snap line it is pulled to.
- */
-nonisolated public struct SnapLook: Equatable, Hashable {
-    /**
-     * A moved clip's start, or a trimmed edge's time.
-     */
-    public var timeUs: Int64
-    /**
-     * Where to draw the snap line; `None` when nothing is near.
-     */
-    public var lineUs: Int64?
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(
-        /**
-         * A moved clip's start, or a trimmed edge's time.
-         */timeUs: Int64, 
-        /**
-         * Where to draw the snap line; `None` when nothing is near.
-         */lineUs: Int64?) {
-        self.timeUs = timeUs
-        self.lineUs = lineUs
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-nonisolated extension SnapLook: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-nonisolated public struct FfiConverterTypeSnapLook: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SnapLook {
-        return
-            try SnapLook(
-                timeUs: FfiConverterInt64.read(from: &buf), 
-                lineUs: FfiConverterOptionInt64.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: SnapLook, into buf: inout [UInt8]) {
-        FfiConverterInt64.write(value.timeUs, into: &buf)
-        FfiConverterOptionInt64.write(value.lineUs, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-nonisolated public func FfiConverterTypeSnapLook_lift(_ buf: RustBuffer) throws -> SnapLook {
-    return try FfiConverterTypeSnapLook.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-nonisolated public func FfiConverterTypeSnapLook_lower(_ value: SnapLook) -> RustBuffer {
-    return FfiConverterTypeSnapLook.lower(value)
-}
-
-
-/**
  * What the phone redraws after an edit, read in one trip; see
  * [`Editor::snapshot`].
  */
@@ -15313,6 +16109,371 @@ nonisolated public func FfiConverterTypeStickerSetCard_lower(_ value: StickerSet
 
 
 /**
+ * An "+ Add" row, shown under the others while no lane holds its kind.
+ */
+nonisolated public struct StripAdd: Equatable, Hashable {
+    /**
+     * Its top before any scroll. It scrolls with the rows.
+     */
+    public var top: Double
+    public var height: Double
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Its top before any scroll. It scrolls with the rows.
+         */top: Double, height: Double) {
+        self.top = top
+        self.height = height
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension StripAdd: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeStripAdd: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StripAdd {
+        return
+            try StripAdd(
+                top: FfiConverterDouble.read(from: &buf), 
+                height: FfiConverterDouble.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StripAdd, into buf: inout [UInt8]) {
+        FfiConverterDouble.write(value.top, into: &buf)
+        FfiConverterDouble.write(value.height, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeStripAdd_lift(_ buf: RustBuffer) throws -> StripAdd {
+    return try FfiConverterTypeStripAdd.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeStripAdd_lower(_ value: StripAdd) -> RustBuffer {
+    return FfiConverterTypeStripAdd.lower(value)
+}
+
+
+/**
+ * A row the strip draws: one lane, or every lane of a group on one line.
+ * Heights are points, or dp, down from the top of main.
+ */
+nonisolated public struct StripRow: Equatable, Hashable {
+    /**
+     * The lanes it draws, by their index in the lane list, top first.
+     */
+    public var lanes: [UInt32]
+    /**
+     * The group it stands for; nil for main and a row no group takes.
+     */
+    public var group: RowGroup?
+    /**
+     * More than one lane on one line: a clip on it moves in time only.
+     */
+    public var summary: Bool
+    /**
+     * Its top before any scroll. Main does not scroll.
+     */
+    public var top: Double
+    public var height: Double
+    /**
+     * On a summary row, the lane to draw: every clip of its lanes in the
+     * order to draw them, bottom first, and locked, muted or off when all
+     * its lanes are. Nil on a row of one lane: draw that lane.
+     */
+    public var merged: Lane?
+    /**
+     * On a summary row, the clips drawn over another of the same start
+     * and end: each shows the edge of a card behind it.
+     */
+    public var stacked: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The lanes it draws, by their index in the lane list, top first.
+         */lanes: [UInt32], 
+        /**
+         * The group it stands for; nil for main and a row no group takes.
+         */group: RowGroup?, 
+        /**
+         * More than one lane on one line: a clip on it moves in time only.
+         */summary: Bool, 
+        /**
+         * Its top before any scroll. Main does not scroll.
+         */top: Double, height: Double, 
+        /**
+         * On a summary row, the lane to draw: every clip of its lanes in the
+         * order to draw them, bottom first, and locked, muted or off when all
+         * its lanes are. Nil on a row of one lane: draw that lane.
+         */merged: Lane?, 
+        /**
+         * On a summary row, the clips drawn over another of the same start
+         * and end: each shows the edge of a card behind it.
+         */stacked: [String]) {
+        self.lanes = lanes
+        self.group = group
+        self.summary = summary
+        self.top = top
+        self.height = height
+        self.merged = merged
+        self.stacked = stacked
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension StripRow: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeStripRow: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StripRow {
+        return
+            try StripRow(
+                lanes: FfiConverterSequenceUInt32.read(from: &buf), 
+                group: FfiConverterOptionTypeRowGroup.read(from: &buf), 
+                summary: FfiConverterBool.read(from: &buf), 
+                top: FfiConverterDouble.read(from: &buf), 
+                height: FfiConverterDouble.read(from: &buf), 
+                merged: FfiConverterOptionTypeLane.read(from: &buf), 
+                stacked: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StripRow, into buf: inout [UInt8]) {
+        FfiConverterSequenceUInt32.write(value.lanes, into: &buf)
+        FfiConverterOptionTypeRowGroup.write(value.group, into: &buf)
+        FfiConverterBool.write(value.summary, into: &buf)
+        FfiConverterDouble.write(value.top, into: &buf)
+        FfiConverterDouble.write(value.height, into: &buf)
+        FfiConverterOptionTypeLane.write(value.merged, into: &buf)
+        FfiConverterSequenceString.write(value.stacked, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeStripRow_lift(_ buf: RustBuffer) throws -> StripRow {
+    return try FfiConverterTypeStripRow.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeStripRow_lower(_ value: StripRow) -> RustBuffer {
+    return FfiConverterTypeStripRow.lower(value)
+}
+
+
+/**
+ * What the strip draws again when its rows change.
+ */
+nonisolated public struct StripRows: Equatable, Hashable {
+    /**
+     * Top first.
+     */
+    public var rows: [StripRow]
+    /**
+     * The kinds drawn as lines by main while another is in focus. Those
+     * above main come first, top first, then audio's below it.
+     */
+    public var lines: [TimelineLine]
+    /**
+     * The "+ Add audio" row, when it shows.
+     */
+    public var addAudio: StripAdd?
+    /**
+     * The "+ Add text" row, when it shows, under the one for audio.
+     */
+    public var addText: StripAdd?
+    /**
+     * The whole height, "+ Add" rows and the gap under the last included.
+     */
+    public var height: Double
+    /**
+     * The scroll, kept in the limits these rows set: zero or less.
+     */
+    public var scroll: Double
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Top first.
+         */rows: [StripRow], 
+        /**
+         * The kinds drawn as lines by main while another is in focus. Those
+         * above main come first, top first, then audio's below it.
+         */lines: [TimelineLine], 
+        /**
+         * The "+ Add audio" row, when it shows.
+         */addAudio: StripAdd?, 
+        /**
+         * The "+ Add text" row, when it shows, under the one for audio.
+         */addText: StripAdd?, 
+        /**
+         * The whole height, "+ Add" rows and the gap under the last included.
+         */height: Double, 
+        /**
+         * The scroll, kept in the limits these rows set: zero or less.
+         */scroll: Double) {
+        self.rows = rows
+        self.lines = lines
+        self.addAudio = addAudio
+        self.addText = addText
+        self.height = height
+        self.scroll = scroll
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension StripRows: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeStripRows: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StripRows {
+        return
+            try StripRows(
+                rows: FfiConverterSequenceTypeStripRow.read(from: &buf), 
+                lines: FfiConverterSequenceTypeTimelineLine.read(from: &buf), 
+                addAudio: FfiConverterOptionTypeStripAdd.read(from: &buf), 
+                addText: FfiConverterOptionTypeStripAdd.read(from: &buf), 
+                height: FfiConverterDouble.read(from: &buf), 
+                scroll: FfiConverterDouble.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StripRows, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeStripRow.write(value.rows, into: &buf)
+        FfiConverterSequenceTypeTimelineLine.write(value.lines, into: &buf)
+        FfiConverterOptionTypeStripAdd.write(value.addAudio, into: &buf)
+        FfiConverterOptionTypeStripAdd.write(value.addText, into: &buf)
+        FfiConverterDouble.write(value.height, into: &buf)
+        FfiConverterDouble.write(value.scroll, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeStripRows_lift(_ buf: RustBuffer) throws -> StripRows {
+    return try FfiConverterTypeStripRows.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeStripRows_lower(_ value: StripRows) -> RustBuffer {
+    return FfiConverterTypeStripRows.lower(value)
+}
+
+
+/**
+ * What one frame of sliding time does.
+ */
+nonisolated public struct StripTick: Equatable, Hashable {
+    /**
+     * Where to seek. A seek stops at the ends of the timeline. Nil when it
+     * is the squares that slide.
+     */
+    public var seekUs: Int64?
+    /**
+     * Whether to tick again.
+     */
+    public var going: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Where to seek. A seek stops at the ends of the timeline. Nil when it
+         * is the squares that slide.
+         */seekUs: Int64?, 
+        /**
+         * Whether to tick again.
+         */going: Bool) {
+        self.seekUs = seekUs
+        self.going = going
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension StripTick: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeStripTick: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StripTick {
+        return
+            try StripTick(
+                seekUs: FfiConverterOptionInt64.read(from: &buf), 
+                going: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StripTick, into buf: inout [UInt8]) {
+        FfiConverterOptionInt64.write(value.seekUs, into: &buf)
+        FfiConverterBool.write(value.going, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeStripTick_lift(_ buf: RustBuffer) throws -> StripTick {
+    return try FfiConverterTypeStripTick.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeStripTick_lower(_ value: StripTick) -> RustBuffer {
+    return FfiConverterTypeStripTick.lower(value)
+}
+
+
+/**
  * What of the open project a template can let a person change.
  */
 nonisolated public struct TemplateMaking: Equatable, Hashable {
@@ -15830,6 +16991,63 @@ nonisolated public func FfiConverterTypeTemplateWords_lift(_ buf: RustBuffer) th
 #endif
 nonisolated public func FfiConverterTypeTemplateWords_lower(_ value: TemplateWords) -> RustBuffer {
     return FfiConverterTypeTemplateWords.lower(value)
+}
+
+
+/**
+ * A variable of a message, by the name it has there without the `$`.
+ */
+nonisolated public struct TextArg: Equatable, Hashable {
+    public var name: String
+    public var value: TextValue
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, value: TextValue) {
+        self.name = name
+        self.value = value
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension TextArg: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeTextArg: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TextArg {
+        return
+            try TextArg(
+                name: FfiConverterString.read(from: &buf), 
+                value: FfiConverterTypeTextValue.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TextArg, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterTypeTextValue.write(value.value, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeTextArg_lift(_ buf: RustBuffer) throws -> TextArg {
+    return try FfiConverterTypeTextArg.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeTextArg_lower(_ value: TextArg) -> RustBuffer {
+    return FfiConverterTypeTextArg.lower(value)
 }
 
 
@@ -16581,110 +17799,6 @@ nonisolated public func FfiConverterTypeTimelineLine_lift(_ buf: RustBuffer) thr
 #endif
 nonisolated public func FfiConverterTypeTimelineLine_lower(_ value: TimelineLine) -> RustBuffer {
     return FfiConverterTypeTimelineLine.lower(value)
-}
-
-
-/**
- * A row the timeline draws: one lane, or every lane of a group on one
- * line.
- */
-nonisolated public struct TimelineRow: Equatable, Hashable {
-    /**
-     * The lanes it draws, by their index in the lane list, top first.
-     */
-    public var lanes: [UInt32]
-    /**
-     * The group it stands for; nil for main and a row no group takes.
-     */
-    public var group: RowGroup?
-    /**
-     * More than one lane on one line: a clip on it moves in time only.
-     */
-    public var summary: Bool
-    /**
-     * On a summary row, its clips' ids in the order to draw them, bottom
-     * first; empty on a row of one lane, which draws its clips in place.
-     */
-    public var order: [String]
-    /**
-     * On a summary row, the clips drawn over another of the same start
-     * and end: each shows the edge of a card behind it.
-     */
-    public var stacked: [String]
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(
-        /**
-         * The lanes it draws, by their index in the lane list, top first.
-         */lanes: [UInt32], 
-        /**
-         * The group it stands for; nil for main and a row no group takes.
-         */group: RowGroup?, 
-        /**
-         * More than one lane on one line: a clip on it moves in time only.
-         */summary: Bool, 
-        /**
-         * On a summary row, its clips' ids in the order to draw them, bottom
-         * first; empty on a row of one lane, which draws its clips in place.
-         */order: [String], 
-        /**
-         * On a summary row, the clips drawn over another of the same start
-         * and end: each shows the edge of a card behind it.
-         */stacked: [String]) {
-        self.lanes = lanes
-        self.group = group
-        self.summary = summary
-        self.order = order
-        self.stacked = stacked
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-nonisolated extension TimelineRow: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-nonisolated public struct FfiConverterTypeTimelineRow: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TimelineRow {
-        return
-            try TimelineRow(
-                lanes: FfiConverterSequenceUInt32.read(from: &buf), 
-                group: FfiConverterOptionTypeRowGroup.read(from: &buf), 
-                summary: FfiConverterBool.read(from: &buf), 
-                order: FfiConverterSequenceString.read(from: &buf), 
-                stacked: FfiConverterSequenceString.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: TimelineRow, into buf: inout [UInt8]) {
-        FfiConverterSequenceUInt32.write(value.lanes, into: &buf)
-        FfiConverterOptionTypeRowGroup.write(value.group, into: &buf)
-        FfiConverterBool.write(value.summary, into: &buf)
-        FfiConverterSequenceString.write(value.order, into: &buf)
-        FfiConverterSequenceString.write(value.stacked, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-nonisolated public func FfiConverterTypeTimelineRow_lift(_ buf: RustBuffer) throws -> TimelineRow {
-    return try FfiConverterTypeTimelineRow.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-nonisolated public func FfiConverterTypeTimelineRow_lower(_ value: TimelineRow) -> RustBuffer {
-    return FfiConverterTypeTimelineRow.lower(value)
 }
 
 
@@ -17732,6 +18846,114 @@ nonisolated public func FfiConverterTypeCaptionCase_lower(_ value: CaptionCase) 
 
 
 /**
+ * What a lifted finger records.
+ */
+
+nonisolated public enum Dropped: Equatable, Hashable {
+    
+    case nothing
+    /**
+     * For `Editor.move_clip`.
+     */
+    case move(clipId: String, spot: DropSpot, startUs: Int64, snapUs: Int64
+    )
+    /**
+     * For `Editor.trim`.
+     */
+    case trim(clipId: String, startEdge: Bool, timeUs: Int64, snapUs: Int64
+    )
+    /**
+     * For `Editor.reorder`.
+     */
+    case reorder(clipId: String, place: UInt32
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+nonisolated extension Dropped: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeDropped: FfiConverterRustBuffer {
+    typealias SwiftType = Dropped
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Dropped {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .nothing
+        
+        case 2: return .move(clipId: try FfiConverterString.read(from: &buf), spot: try FfiConverterTypeDropSpot.read(from: &buf), startUs: try FfiConverterInt64.read(from: &buf), snapUs: try FfiConverterInt64.read(from: &buf)
+        )
+        
+        case 3: return .trim(clipId: try FfiConverterString.read(from: &buf), startEdge: try FfiConverterBool.read(from: &buf), timeUs: try FfiConverterInt64.read(from: &buf), snapUs: try FfiConverterInt64.read(from: &buf)
+        )
+        
+        case 4: return .reorder(clipId: try FfiConverterString.read(from: &buf), place: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: Dropped, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .nothing:
+            writeInt(&buf, Int32(1))
+        
+        
+        case let .move(clipId,spot,startUs,snapUs):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(clipId, into: &buf)
+            FfiConverterTypeDropSpot.write(spot, into: &buf)
+            FfiConverterInt64.write(startUs, into: &buf)
+            FfiConverterInt64.write(snapUs, into: &buf)
+            
+        
+        case let .trim(clipId,startEdge,timeUs,snapUs):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(clipId, into: &buf)
+            FfiConverterBool.write(startEdge, into: &buf)
+            FfiConverterInt64.write(timeUs, into: &buf)
+            FfiConverterInt64.write(snapUs, into: &buf)
+            
+        
+        case let .reorder(clipId,place):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(clipId, into: &buf)
+            FfiConverterUInt32.write(place, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeDropped_lift(_ buf: RustBuffer) throws -> Dropped {
+    return try FfiConverterTypeDropped.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeDropped_lower(_ value: Dropped) -> RustBuffer {
+    return FfiConverterTypeDropped.lower(value)
+}
+
+
+
+/**
  * Why a call left the project as it was.
  */
 public 
@@ -18142,6 +19364,138 @@ nonisolated public func FfiConverterTypeFillSide_lift(_ buf: RustBuffer) throws 
 #endif
 nonisolated public func FfiConverterTypeFillSide_lower(_ value: FillSide) -> RustBuffer {
     return FfiConverterTypeFillSide.lower(value)
+}
+
+
+
+/**
+ * Where the held clip shows, in points, or dp: from where it rests, or for
+ * a reorder from the strip's left side.
+ */
+
+nonisolated public enum HeldPlace: Equatable, Hashable {
+    
+    case move(x: Double, y: Double, 
+        /**
+         * The middle of the gap where the drop would open a row, down from
+         * the top of main with the rows as scrolled. Nil when it opens none.
+         */opensY: Double?
+    )
+    case trim(
+        /**
+         * How far right the clip's left edge has gone.
+         */cut: Double, width: Double, 
+        /**
+         * The time `width` covers.
+         */shownUs: Int64, 
+        /**
+         * How far right the clips and cuts on main at or after the clip's
+         * resting end go, as main stays packed. 0 off main.
+         */push: Double, 
+        /**
+         * How far left Cover and Sound go with the first main clip's start:
+         * 0 or less.
+         */lead: Double, 
+        /**
+         * Where the edge is, for the frames the trim would show.
+         */edgeUs: Int64
+    )
+    /**
+     * Main is folded into squares, one for each clip. The place at `n` has
+     * its left edge at `first + n * step`.
+     */
+    case reorder(
+        /**
+         * The middle of the held square.
+         */middle: Double, first: Double, 
+        /**
+         * The place left open for it. The other clips take the rest in
+         * their order.
+         */place: UInt32, 
+        /**
+         * The side of a square.
+         */square: Double, step: Double
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+nonisolated extension HeldPlace: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeHeldPlace: FfiConverterRustBuffer {
+    typealias SwiftType = HeldPlace
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> HeldPlace {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .move(x: try FfiConverterDouble.read(from: &buf), y: try FfiConverterDouble.read(from: &buf), opensY: try FfiConverterOptionDouble.read(from: &buf)
+        )
+        
+        case 2: return .trim(cut: try FfiConverterDouble.read(from: &buf), width: try FfiConverterDouble.read(from: &buf), shownUs: try FfiConverterInt64.read(from: &buf), push: try FfiConverterDouble.read(from: &buf), lead: try FfiConverterDouble.read(from: &buf), edgeUs: try FfiConverterInt64.read(from: &buf)
+        )
+        
+        case 3: return .reorder(middle: try FfiConverterDouble.read(from: &buf), first: try FfiConverterDouble.read(from: &buf), place: try FfiConverterUInt32.read(from: &buf), square: try FfiConverterDouble.read(from: &buf), step: try FfiConverterDouble.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: HeldPlace, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .move(x,y,opensY):
+            writeInt(&buf, Int32(1))
+            FfiConverterDouble.write(x, into: &buf)
+            FfiConverterDouble.write(y, into: &buf)
+            FfiConverterOptionDouble.write(opensY, into: &buf)
+            
+        
+        case let .trim(cut,width,shownUs,push,lead,edgeUs):
+            writeInt(&buf, Int32(2))
+            FfiConverterDouble.write(cut, into: &buf)
+            FfiConverterDouble.write(width, into: &buf)
+            FfiConverterInt64.write(shownUs, into: &buf)
+            FfiConverterDouble.write(push, into: &buf)
+            FfiConverterDouble.write(lead, into: &buf)
+            FfiConverterInt64.write(edgeUs, into: &buf)
+            
+        
+        case let .reorder(middle,first,place,square,step):
+            writeInt(&buf, Int32(3))
+            FfiConverterDouble.write(middle, into: &buf)
+            FfiConverterDouble.write(first, into: &buf)
+            FfiConverterUInt32.write(place, into: &buf)
+            FfiConverterDouble.write(square, into: &buf)
+            FfiConverterDouble.write(step, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeHeldPlace_lift(_ buf: RustBuffer) throws -> HeldPlace {
+    return try FfiConverterTypeHeldPlace.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeHeldPlace_lower(_ value: HeldPlace) -> RustBuffer {
+    return FfiConverterTypeHeldPlace.lower(value)
 }
 
 
@@ -19494,6 +20848,95 @@ nonisolated public func FfiConverterTypeSpeechStage_lower(_ value: SpeechStage) 
 
 
 /**
+ * What a finger took hold of on a clip.
+ */
+
+nonisolated public enum StripGrab: Equatable, Hashable {
+    
+    /**
+     * The whole clip, off main.
+     */
+    case move
+    case trimStart
+    case trimEnd
+    /**
+     * A clip on main, to change its place. It asks for no snapping.
+     */
+    case reorder
+
+
+
+
+
+}
+
+#if compiler(>=6)
+nonisolated extension StripGrab: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeStripGrab: FfiConverterRustBuffer {
+    typealias SwiftType = StripGrab
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StripGrab {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .move
+        
+        case 2: return .trimStart
+        
+        case 3: return .trimEnd
+        
+        case 4: return .reorder
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: StripGrab, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .move:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .trimStart:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .trimEnd:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .reorder:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeStripGrab_lift(_ buf: RustBuffer) throws -> StripGrab {
+    return try FfiConverterTypeStripGrab.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeStripGrab_lower(_ value: StripGrab) -> RustBuffer {
+    return FfiConverterTypeStripGrab.lower(value)
+}
+
+
+
+/**
  * How a clip is marked for its project's template.
  */
 
@@ -19811,6 +21254,92 @@ nonisolated public func FfiConverterTypeTextStyleChange_lift(_ buf: RustBuffer) 
 #endif
 nonisolated public func FfiConverterTypeTextStyleChange_lower(_ value: TextStyleChange) -> RustBuffer {
     return FfiConverterTypeTextStyleChange.lower(value)
+}
+
+
+
+/**
+ * What fills a variable of a message. A count is a number, not its digits:
+ * the number picks the plural.
+ */
+
+nonisolated public enum TextValue: Equatable, Hashable {
+    
+    case words(words: String
+    )
+    case whole(number: Int64
+    )
+    case decimal(number: Double
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+nonisolated extension TextValue: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeTextValue: FfiConverterRustBuffer {
+    typealias SwiftType = TextValue
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TextValue {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .words(words: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 2: return .whole(number: try FfiConverterInt64.read(from: &buf)
+        )
+        
+        case 3: return .decimal(number: try FfiConverterDouble.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: TextValue, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .words(words):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(words, into: &buf)
+            
+        
+        case let .whole(number):
+            writeInt(&buf, Int32(2))
+            FfiConverterInt64.write(number, into: &buf)
+            
+        
+        case let .decimal(number):
+            writeInt(&buf, Int32(3))
+            FfiConverterDouble.write(number, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeTextValue_lift(_ buf: RustBuffer) throws -> TextValue {
+    return try FfiConverterTypeTextValue.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeTextValue_lower(_ value: TextValue) -> RustBuffer {
+    return FfiConverterTypeTextValue.lower(value)
 }
 
 
@@ -21242,6 +22771,54 @@ nonisolated fileprivate struct FfiConverterOptionTypeFrame: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterOptionTypeHeldLook: FfiConverterRustBuffer {
+    typealias SwiftType = HeldLook?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeHeldLook.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeHeldLook.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterOptionTypeHeldStart: FfiConverterRustBuffer {
+    typealias SwiftType = HeldStart?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeHeldStart.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeHeldStart.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterOptionTypeKeyframes: FfiConverterRustBuffer {
     typealias SwiftType = Keyframes?
 
@@ -21266,6 +22843,30 @@ nonisolated fileprivate struct FfiConverterOptionTypeKeyframes: FfiConverterRust
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterOptionTypeLane: FfiConverterRustBuffer {
+    typealias SwiftType = Lane?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLane.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLane.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterOptionTypeMaskHandles: FfiConverterRustBuffer {
     typealias SwiftType = MaskHandles?
 
@@ -21282,30 +22883,6 @@ nonisolated fileprivate struct FfiConverterOptionTypeMaskHandles: FfiConverterRu
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeMaskHandles.read(from: &buf)
-        default: throw UniffiInternalError.unexpectedOptionalTag
-        }
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-nonisolated fileprivate struct FfiConverterOptionTypeMoveLanding: FfiConverterRustBuffer {
-    typealias SwiftType = MoveLanding?
-
-    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
-        guard let value = value else {
-            writeInt(&buf, Int8(0))
-            return
-        }
-        writeInt(&buf, Int8(1))
-        FfiConverterTypeMoveLanding.write(value, into: &buf)
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
-        switch try readInt(&buf) as Int8 {
-        case 0: return nil
-        case 1: return try FfiConverterTypeMoveLanding.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -21450,6 +23027,30 @@ nonisolated fileprivate struct FfiConverterOptionTypeStage: FfiConverterRustBuff
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeStage.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterOptionTypeStripAdd: FfiConverterRustBuffer {
+    typealias SwiftType = StripAdd?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeStripAdd.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeStripAdd.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -21939,6 +23540,31 @@ nonisolated fileprivate struct FfiConverterSequenceTypeAnimationPreset: FfiConve
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeAnimationPreset.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterSequenceTypeAppLanguage: FfiConverterRustBuffer {
+    typealias SwiftType = [AppLanguage]
+
+    public static func write(_ value: [AppLanguage], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAppLanguage.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AppLanguage] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AppLanguage]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAppLanguage.read(from: &buf))
         }
         return seq
     }
@@ -23122,6 +24748,31 @@ nonisolated fileprivate struct FfiConverterSequenceTypeStickerSetCard: FfiConver
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterSequenceTypeStripRow: FfiConverterRustBuffer {
+    typealias SwiftType = [StripRow]
+
+    public static func write(_ value: [StripRow], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeStripRow.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [StripRow] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [StripRow]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeStripRow.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterSequenceTypeTemplatePlace: FfiConverterRustBuffer {
     typealias SwiftType = [TemplatePlace]
 
@@ -23189,6 +24840,31 @@ nonisolated fileprivate struct FfiConverterSequenceTypeTemplateWords: FfiConvert
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeTemplateWords.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterSequenceTypeTextArg: FfiConverterRustBuffer {
+    typealias SwiftType = [TextArg]
+
+    public static func write(_ value: [TextArg], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTextArg.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TextArg] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TextArg]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTextArg.read(from: &buf))
         }
         return seq
     }
@@ -23289,31 +24965,6 @@ nonisolated fileprivate struct FfiConverterSequenceTypeTimelineLine: FfiConverte
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeTimelineLine.read(from: &buf))
-        }
-        return seq
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-nonisolated fileprivate struct FfiConverterSequenceTypeTimelineRow: FfiConverterRustBuffer {
-    typealias SwiftType = [TimelineRow]
-
-    public static func write(_ value: [TimelineRow], into buf: inout [UInt8]) {
-        let len = Int32(value.count)
-        writeInt(&buf, len)
-        for item in value {
-            FfiConverterTypeTimelineRow.write(item, into: &buf)
-        }
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TimelineRow] {
-        let len: Int32 = try readInt(&buf)
-        var seq = [TimelineRow]()
-        seq.reserveCapacity(Int(len))
-        for _ in 0 ..< len {
-            seq.append(try FfiConverterTypeTimelineRow.read(from: &buf))
         }
         return seq
     }
@@ -23439,6 +25090,31 @@ nonisolated fileprivate struct FfiConverterSequenceTypeWave: FfiConverterRustBuf
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeWave.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterSequenceTypePickFeature: FfiConverterRustBuffer {
+    typealias SwiftType = [PickFeature]
+
+    public static func write(_ value: [PickFeature], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePickFeature.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PickFeature] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PickFeature]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePickFeature.read(from: &buf))
         }
         return seq
     }
@@ -23727,17 +25403,17 @@ nonisolated public func flingStep(velocity: Double, elapsed: Double) -> Fling  {
 })
 }
 /**
- * The focus once `clip_id` is selected, after `previous`: nil with no
- * clip, kept for a main clip, and the clip's own group otherwise. A clip
- * no lane holds counts as none.
+ * The folders in the Cutlass folder at `root` whose files can be
+ * downloaded or made again: the cache, the models, the proxies, the logs
+ * and the downloaded content. A phone keeps them out of the person's
+ * backups, which are for the projects, templates, presets, stickers and
+ * settings: the models alone are gigabytes.
  */
-nonisolated public func focusAfterSelect(lanes: [Lane], previous: RowGroup?, clipId: String?) -> RowGroup?  {
-    return try!  FfiConverterOptionTypeRowGroup.lift(try! rustCall() {
+nonisolated public func foldersMadeAgain(root: String) -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
         uniffiCallStatus in
-    uniffi_cutlass_ffi_bindings_fn_func_focus_after_select(
-        FfiConverterSequenceTypeLane.lower(lanes),
-        FfiConverterOptionTypeRowGroup.lower(previous),
-        FfiConverterOptionString.lower(clipId),uniffiCallStatus
+    uniffi_cutlass_ffi_bindings_fn_func_folders_made_again(
+        FfiConverterString.lower(root),uniffiCallStatus
     )
 })
 }
@@ -24035,30 +25711,20 @@ nonisolated public func tileSide() -> UInt32  {
 })
 }
 /**
- * The kinds drawn as lines by main for `lanes` with `focus` in focus:
- * every kind with a lane but the one in focus, none without a focus. The
- * lines above main come first, top first, then audio's below it.
+ * Wait until the timing lines Rust has handed to the log so far are in
+ * it, `at_most_ms` milliseconds at most. A thread of its own writes them,
+ * so a call that found a report due comes back before its lines: a
+ * benchmark that sums them from the log file asks this after the call and
+ * before it reads. False when the time ran out or a report was dropped,
+ * and the lines in the file are then not all there were.
+ *
+ * Waits, so never from the main thread.
  */
-nonisolated public func timelineLines(lanes: [Lane], focus: RowGroup?) -> [TimelineLine]  {
-    return try!  FfiConverterSequenceTypeTimelineLine.lift(try! rustCall() {
+nonisolated public func timingWritten(atMostMs: UInt32) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
         uniffiCallStatus in
-    uniffi_cutlass_ffi_bindings_fn_func_timeline_lines(
-        FfiConverterSequenceTypeLane.lower(lanes),
-        FfiConverterOptionTypeRowGroup.lower(focus),uniffiCallStatus
-    )
-})
-}
-/**
- * The rows to draw for `lanes`, top first, with `focus` in focus: main
- * and one row per group with none, main and the group's own rows with
- * one. A focus no lane holds draws as none.
- */
-nonisolated public func timelineRows(lanes: [Lane], focus: RowGroup?) -> [TimelineRow]  {
-    return try!  FfiConverterSequenceTypeTimelineRow.lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_cutlass_ffi_bindings_fn_func_timeline_rows(
-        FfiConverterSequenceTypeLane.lower(lanes),
-        FfiConverterOptionTypeRowGroup.lower(focus),uniffiCallStatus
+    uniffi_cutlass_ffi_bindings_fn_func_timing_written(
+        FfiConverterUInt32.lower(atMostMs),uniffiCallStatus
     )
 })
 }
@@ -24161,7 +25827,8 @@ nonisolated public func aiModelQuestion(model: AiModelKind) -> String  {
 })
 }
 /**
- * The model `model` is in the Cutlass folder at `root`.
+ * The model `model` is in the Cutlass folder at `root`. It looks at the
+ * model's files only and waits for nothing, so the main thread may ask.
  */
 nonisolated public func aiModelReady(root: String, model: AiModelKind) -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
@@ -24376,6 +26043,58 @@ nonisolated public func projectGlow(width: UInt32, height: UInt32, rgba: Data) -
 })
 }
 /**
+ * Every language for the setting's list, English first and the rest by tag.
+ */
+nonisolated public func languages() -> [AppLanguage]  {
+    return try!  FfiConverterSequenceTypeAppLanguage.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_languages(uniffiCallStatus
+    )
+})
+}
+/**
+ * Show the app in the language of `setting`, a tag or empty to follow the
+ * phone, and give the language that is. `system_tags` are the phone's
+ * languages, the preferred one first. A setting this version does not know
+ * follows the phone too. Call it at start and when the setting changes, then
+ * draw the screens again.
+ */
+nonisolated public func setLanguage(setting: String, systemTags: [String]) -> AppLanguage  {
+    return try!  FfiConverterTypeAppLanguage_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_set_language(
+        FfiConverterString.lower(setting),
+        FfiConverterSequenceString.lower(systemTags),uniffiCallStatus
+    )
+})
+}
+/**
+ * The words of the message `id`, with its variables filled in, or those of
+ * its attribute for `id.attribute`. A translation that is missing shows in
+ * English.
+ */
+nonisolated public func text(id: String, args: [TextArg]) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_text(
+        FfiConverterString.lower(id),
+        FfiConverterSequenceTypeTextArg.lower(args),uniffiCallStatus
+    )
+})
+}
+/**
+ * The words of messages without variables, in the order asked for: a
+ * screen's words in one call.
+ */
+nonisolated public func texts(ids: [String]) -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_texts(
+        FfiConverterSequenceString.lower(ids),uniffiCallStatus
+    )
+})
+}
+/**
  * A video's length on its browser tile, such as `0:07` or `1:02:03`.
  */
 nonisolated public func mediaLength(lengthUs: Int64) -> String  {
@@ -24512,6 +26231,17 @@ nonisolated public func pickProfileAuto(root: String, side: UInt32)throws  -> St
         FfiConverterUInt32.lower(side),uniffiCallStatus
     )
 })
+}
+/**
+ * Let the selection model and the frame it read go, giving their memory
+ * back, when the system asks for it. The next tap loads them again. A tap
+ * being worked on keeps them.
+ */
+nonisolated public func releaseSelectModel()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_release_select_model(uniffiCallStatus
+    )
+}
 }
 /**
  * Hold the picking models to the CPU, or let them run where this phone
@@ -25076,7 +26806,7 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_fling_step() != 37021) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_func_focus_after_select() != 38696) {
+    if (uniffi_cutlass_ffi_bindings_checksum_func_folders_made_again() != 8698) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_graph_curves() != 9398) {
@@ -25154,10 +26884,7 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_tile_side() != 59523) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_func_timeline_lines() != 48026) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_cutlass_ffi_bindings_checksum_func_timeline_rows() != 35858) {
+    if (uniffi_cutlass_ffi_bindings_checksum_func_timing_written() != 50890) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_tool_bar() != 18374) {
@@ -25184,7 +26911,7 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_ai_model_question() != 28249) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_func_ai_model_ready() != 26011) {
+    if (uniffi_cutlass_ffi_bindings_checksum_func_ai_model_ready() != 6662) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_ai_processor() != 36602) {
@@ -25238,6 +26965,18 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_project_glow() != 24094) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_languages() != 61937) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_set_language() != 43092) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_text() != 34679) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_texts() != 39635) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_func_media_length() != 1690) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -25269,6 +27008,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_pick_profile_auto() != 54701) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_release_select_model() != 40155) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_set_picks_on_cpu() != 28395) {
@@ -25508,13 +27250,16 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_from_library() != 11513) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_in_place() != 39136) {
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_in_place() != 50322) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_own_sticker() != 47172) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_sound_of() != 5995) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_subtitle_file() != 63738) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_subtitles() != 5378) {
@@ -25530,6 +27275,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_library_destination() != 28588) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_library_file() != 50900) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_library_ids_in_use() != 35833) {
@@ -25554,9 +27302,6 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_move_clip() != 46451) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_move_landing() != 28958) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_move_mask() != 57008) {
@@ -25595,6 +27340,9 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_redo() != 49063) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_release_memory() != 54277) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_release_preview() != 30291) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -25628,7 +27376,7 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_ruler() != 61631) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_save() != 64031) {
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_save() != 40044) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_seek() != 47374) {
@@ -25704,6 +27452,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_volume() != 9150) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_settle() != 27241) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_shape_style() != 58512) {
@@ -25988,6 +27739,9 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_make_picked() != 16434) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_mattes_due() != 50176) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_remove_bg_state() != 65386) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -26007,6 +27761,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_stop_following() != 19851) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_sweep_mattes() != 10804) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_tap_track_box() != 41214) {
@@ -26261,10 +28018,46 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_librarypick_tap() != 34435) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_method_dragsnap_at() != 798) {
+    if (uniffi_cutlass_ffi_bindings_checksum_method_jobprogress_fraction() != 50612) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_method_jobprogress_fraction() != 50612) {
+    if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_begin() != 45871) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_cancel() != 4338) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_drag() != 30990) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_drop_held() != 35509) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_focus_after() != 6218) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_give_snap() != 53448) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_landed() != 8046) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_look() != 19485) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_scroll_to() != 16740) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_set_focus() != 61128) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_set_lanes() != 33103) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_set_view() != 62267) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_striptouch_tick() != 57201) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_templatepick_choose() != 45017) {
@@ -26279,7 +28072,13 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_templatepick_places() != 56637) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_templatepick_put_where_it_fits() != 1545) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_templatepick_replace_linked() != 17751) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_templatepick_separate() != 41447) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_templatepick_take_out() != 40589) {
@@ -26310,6 +28109,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_constructor_librarypick_new() != 59632) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_constructor_striptouch_new() != 2288) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_constructor_templatepick_new() != 44247) {

@@ -1,0 +1,1 @@
+Your settings file was damaged, so some settings are back to how they came. The old file is kept as {}.

@@ -790,7 +790,8 @@ fn decodes_on_gpu(frame: &cutlass_eval::FrameLayers) -> bool {
         | cutlass_eval::GpuSource::Relight { .. }
         | cutlass_eval::GpuSource::Retouch(_)
         | cutlass_eval::GpuSource::Package(_)
-        | cutlass_eval::GpuSource::Vector(_) => false,
+        | cutlass_eval::GpuSource::Vector(_)
+        | cutlass_eval::GpuSource::Model(_) => false,
     })
 }
 
@@ -821,7 +822,8 @@ fn decodes_in_place(frame: &cutlass_eval::FrameLayers) -> bool {
         | cutlass_eval::GpuSource::Relight { .. }
         | cutlass_eval::GpuSource::Retouch(_)
         | cutlass_eval::GpuSource::Package(_)
-        | cutlass_eval::GpuSource::Vector(_) => false,
+        | cutlass_eval::GpuSource::Vector(_)
+        | cutlass_eval::GpuSource::Model(_) => false,
     })
 }
 
@@ -1019,6 +1021,32 @@ fn the_gpu_compositor_matches_the_cpu_frame() {
     for (name, size, edit) in cases {
         gpu_matches_cpu(&renderer, &fonts, &readers, &path, name, size, edit);
     }
+}
+
+/// A 10-bit HLG movie with the platform decoders off, as on a PC without
+/// one for it: its planes go up as decoded and the GPU converts them as the
+/// CPU does, instead of the CPU on the window's thread.
+#[test]
+fn a_ten_bit_movie_decoded_in_rust_is_converted_on_the_gpu_like_the_cpu() {
+    let movies = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../local-files");
+    let path = movies.join("IMG_9420.MOV");
+    if !path.is_file() {
+        eprintln!("skipped: ../local-files/IMG_9420.MOV is missing");
+        return;
+    }
+    let Some(renderer) = importing_renderer() else {
+        eprintln!("skipped: no GPU");
+        return;
+    };
+    let off = cutlass_settings::Hardware {
+        decode: false,
+        encode: false,
+        ..cutlass_settings::Hardware::default()
+    };
+    let readers = crate::readers::readers_with(crate::register_codecs_with(&off).0);
+    let fonts = crate::face::FaceTable::default();
+    let name = "decoded in Rust";
+    gpu_matches_cpu(&renderer, &fonts, &readers, &path, name, (960, 540), |_| {});
 }
 
 /// The materials `requests` give the clip `movie`, put on `draft`. Only
@@ -1532,7 +1560,9 @@ fn gpu_matches_cpu_in(
         decodes_on_gpu(&layers),
         "{name}: the movie did not reach the GPU"
     );
-    if cfg!(target_os = "macos") {
+    if name.starts_with("decoded in Rust") {
+        assert!(!decodes_in_place(&layers), "{name}: not decoded in Rust");
+    } else if cfg!(target_os = "macos") {
         assert!(
             decodes_in_place(&layers),
             "{name}: the movie was copied off the GPU"

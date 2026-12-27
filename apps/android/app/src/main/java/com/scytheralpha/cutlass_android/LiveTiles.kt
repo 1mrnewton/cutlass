@@ -7,21 +7,25 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import java.nio.ByteBuffer
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 import uniffi.cutlass_ffi_bindings.drawTiles
 import uniffi.cutlass_ffi_bindings.tileSide
@@ -32,21 +36,19 @@ import uniffi.cutlass_ffi_bindings.tileSide
  * One clock per picker asks for every tile on screen at once at the
  * preview rate, off the main thread, and a tile shows its newest picture.
  * A tile with none yet is grey, as a video's was before its first frame.
+ * `draw` answers each tile's RGBA after playing for some microseconds.
  */
 @Stable
-class LiveTiles(private val scope: CoroutineScope) {
+class LiveTiles(private val draw: (List<String>, Long) -> List<ByteArray>) {
     /** Each tile's newest picture, by id. */
     val pictures = mutableStateMapOf<String, ImageBitmap>()
 
     /** The tiles on screen, in the order they came; main thread only. */
-    private val shown = mutableListOf<String>()
-    private var clock: Job? = null
+    private val shown = mutableStateListOf<String>()
     private val started = SystemClock.uptimeMillis()
 
     fun show(id: String) {
-        if (id in shown) return
-        shown += id
-        if (clock == null) start()
+        if (id !in shown) shown += id
     }
 
     fun hide(id: String) {
@@ -54,25 +56,20 @@ class LiveTiles(private val scope: CoroutineScope) {
         pictures.remove(id)
     }
 
-    fun stop() {
-        clock?.cancel()
-        clock = null
-    }
-
-    private fun start() {
-        clock = scope.launch {
-            while (isActive && shown.isNotEmpty()) {
+    /** Draw the tiles shown, again and again, until the caller is cancelled. */
+    suspend fun play() {
+        snapshotFlow { shown.isNotEmpty() }.collectLatest { some ->
+            while (some) {
                 val ids = shown.toList()
                 val elapsed = (SystemClock.uptimeMillis() - started) * 1000
                 val drawn = withContext(Dispatchers.Default) {
-                    drawTiles(ids, elapsed).map(::picture)
+                    draw(ids, elapsed).map(::picture)
                 }
                 for ((id, picture) in ids.zip(drawn)) {
                     if (picture != null && id in shown) pictures[id] = picture
                 }
                 delay(1000L / RATE)
             }
-            clock = null
         }
     }
 
@@ -92,12 +89,30 @@ class LiveTiles(private val scope: CoroutineScope) {
     }
 }
 
-/** A picker's tiles, stopped when the picker goes. */
+/**
+ * Whether something is over the whole editor, such as the export sheet, so
+ * its panels stay but nobody sees them.
+ */
+val LocalPanelsCovered = compositionLocalOf { false }
+
+/** What draws the tiles: Rust, or a test's stand-in. */
+internal val LocalTileDrawer = staticCompositionLocalOf<(List<String>, Long) -> List<ByteArray>> { ::drawTiles }
+
+/**
+ * A picker's tiles. They play while the picker can be seen: not under a
+ * sheet or the full screen, where they stay as they are, and not while the
+ * app is out of sight. Each round is GPU work an export wants too.
+ */
 @Composable
 fun rememberLiveTiles(): LiveTiles {
-    val scope = rememberCoroutineScope()
-    val tiles = remember { LiveTiles(scope) }
-    DisposableEffect(tiles) { onDispose { tiles.stop() } }
+    val draw = LocalTileDrawer.current
+    val tiles = remember(draw) { LiveTiles(draw) }
+    if (!LocalPanelsCovered.current) {
+        val screen = LocalLifecycleOwner.current
+        LaunchedEffect(tiles, screen) {
+            screen.repeatOnLifecycle(Lifecycle.State.STARTED) { tiles.play() }
+        }
+    }
     return tiles
 }
 

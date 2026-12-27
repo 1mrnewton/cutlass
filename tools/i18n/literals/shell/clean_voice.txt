@@ -1,0 +1,16 @@
+Clean voice
+Downloading the model
+Isolate voice
+Preparing the model
+The voice model is ready
+Voice model
+nothing is selected
+save the project first
+the clip changed while its voice was isolated
+the clip has no sound of its own
+the clip is not on the timeline
+the clip's sound could not be cleaned: {reason}
+the voice could not be isolated: {reason}
+the voice model did not download: {message}
+the {} model is not on this machine
+the {} model is not on this machine

@@ -14,12 +14,14 @@ mod atomic;
 mod author_paths;
 mod backup;
 mod bundle;
+mod card;
 mod enhance;
 mod faces;
 mod folder;
 mod history;
 mod hold;
 mod json;
+mod listing;
 mod matte;
 mod names;
 mod projects;
@@ -37,39 +39,45 @@ mod upgrade;
 use std::fmt;
 use std::path::PathBuf;
 
+pub use atomic::write_atomic;
 pub use backup::copy_backup;
 pub use bundle::{
     BUNDLE_EXTENSION, BUNDLE_FORMAT_VERSION, BundleInfo, export_template, install_bundle, is_bundle,
 };
 pub use cutlass_model::Draft;
+pub use cutlass_model::Protocol;
 pub use enhance::{EnhanceKey, enhanced_file, find_enhanced};
 pub use faces::{ClipFaces, FacesKey, load_faces, save_faces};
 pub use folder::{
-    DockItem, DraftMeta, Folder, IdMap, IdPair, MaterialBin, Opened, ProjectIndex, TimelineEntry,
-    TimelineLayout, open,
+    DamagedPart, DockItem, DraftMeta, Folder, IdMap, IdPair, MaterialBin, Opened, ProjectIndex,
+    TimelineEntry, TimelineLayout, damaged_part, open,
 };
 pub use history::{HISTORY_FILE, NoHistory, read_history};
 pub use hold::{Hold, Holder, held_address, hold, holder, name_holder};
 pub use json::{JsonLimit, parse_draft, write_draft};
+pub use listing::ProjectList;
 pub use matte::{MatteKey, find_matte, matte_file, remove_mattes_but};
 pub use projects::{
-    ListedProject, create_project, create_project_sized, delete_project, duplicate_project,
-    list_projects, listed_project, rename_project, saved_at,
+    ListedProject, clear_stopped_copies, create_project, create_project_sized, delete_project,
+    duplicate_project, list_projects, list_projects_again, listed_project, rename_project,
+    saved_at,
 };
 pub use proxies::ProjectProxies;
-pub use reframe::{ReframeKey, SubjectPath, load_subject_path, save_subject_path};
+pub use reframe::{
+    ReframeKey, SubjectPath, has_subject_path, load_subject_path, save_subject_path,
+};
 pub use relight::{RelightKey, find_relight, relight_file};
 pub use removed::{RemoveKey, find_removed, remove_removed_but, removed_file};
 pub use repair::{RepairNote, repair};
 pub use sound::{SoundKey, SoundKind, find_sound, sound_file};
-pub use stable::{StableKey, load_camera_path, save_camera_path};
+pub use stable::{StableKey, has_camera_path, load_camera_path, save_camera_path};
 pub use templates::{
     ListedTemplate, TEMPLATE_FILE, TEMPLATE_FORMAT_VERSION, TEMPLATE_PREVIEW_DIR, TemplateInfo,
     TemplateInside, TemplateSave, TemplateSummary, delete_template, list_templates,
     listed_template, plays_only_own_files, save_as_template, save_as_template_with,
     template_inside, use_template,
 };
-pub use upgrade::{BUILD, Protocol, upgrade};
+pub use upgrade::{BUILD, upgrade};
 
 /// Why a folder could not be read or written.
 #[derive(Debug)]
@@ -79,6 +87,9 @@ pub enum StoreError {
     /// A project file, or one string, array, or object in it, is past the
     /// bound this loader reads. Nothing is built from the file.
     TooLarge { path: PathBuf, limit: JsonLimit },
+    /// The draft nests more compound clips in each other than this loader
+    /// reads back, so it was not written.
+    TooDeep,
     /// `new_version` is empty, so no upgrade task can be ordered.
     EmptyProtocol { draft_id: String },
     /// `new_version` is not a numeric protocol version.
@@ -117,6 +128,9 @@ impl fmt::Display for StoreError {
             Self::TooLarge { path, limit } => {
                 write!(formatter, "could not read {}: {limit}", path.display())
             }
+            Self::TooDeep => formatter.write_str(
+                "the project was not saved: compound clips are nested too deep in each other to open again",
+            ),
             Self::EmptyProtocol { draft_id } => {
                 write!(formatter, "draft {draft_id} has an empty protocol version")
             }

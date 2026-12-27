@@ -8,7 +8,7 @@
 use crate::ebml::{self, Child, Children, EbmlError};
 use crate::error::{Error, Result};
 use crate::ids;
-use crate::limits::MAX_STRIPPED_HEADER;
+use crate::limits::{MAX_COUNTED_TRACKS, MAX_KEPT_CUES, MAX_STRIPPED_HEADER};
 
 /// The document type of the EBML header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -534,33 +534,84 @@ pub struct Cue {
     pub relative: Option<u64>,
 }
 
+/// The fewest bytes one entry takes: a CueTrackPositions of an empty CueTrack
+/// and an empty CueClusterPosition.
+const MIN_CUE_BYTES: usize = 6;
+
 /// Parses Cues into one list sorted by track, then time, then position.
-/// At most `max_entries` entries are kept; more is a limit error.
+/// More than `max_entries` entries is a limit error. At most about
+/// [`MAX_KEPT_CUES`] are kept: past that every n-th of each track is, and
+/// the one of the last Cluster. A seek then walks from an earlier cue point
+/// to the same landing.
 pub fn parse_cues(data: &[u8], max_entries: u32) -> Result<Vec<Cue>> {
     let mut cues = Vec::new();
+    let mut every = 1;
+    if data.len() / MIN_CUE_BYTES > MAX_KEPT_CUES {
+        let mut total = 0_usize;
+        each_cue(data, max_entries, |_| total += 1)?;
+        every = total.div_ceil(MAX_KEPT_CUES).max(1);
+        cues.reserve_exact(total.div_ceil(every) + MAX_COUNTED_TRACKS + 1);
+    }
+    if every == 1 {
+        each_cue(data, max_entries, |cue| cues.push(cue))?;
+    } else {
+        // Entries seen of each track. Past the first tracks, which are more
+        // than a file may have, the rest count as one.
+        let mut seen: Vec<(u64, usize)> = Vec::new();
+        let mut last: Option<Cue> = None;
+        each_cue(data, max_entries, |cue| {
+            let slot = match seen.iter().position(|(track, _)| *track == cue.track) {
+                Some(slot) => slot,
+                None if seen.len() < MAX_COUNTED_TRACKS => {
+                    seen.push((cue.track, 0));
+                    seen.len() - 1
+                }
+                None => MAX_COUNTED_TRACKS - 1,
+            };
+            if seen[slot].1.is_multiple_of(every) {
+                cues.push(cue);
+            }
+            seen[slot].1 += 1;
+            if last.is_none_or(|last| cue.cluster > last.cluster) {
+                last = Some(cue);
+            }
+        })?;
+        cues.extend(last);
+    }
+    cues.sort_unstable_by_key(|cue| (cue.track, cue.time, cue.cluster));
+    if every > 1 {
+        cues.dedup();
+    }
+    Ok(cues)
+}
+
+/// Gives `take` each entry of Cues in file order.
+fn each_cue(data: &[u8], max_entries: u32, mut take: impl FnMut(Cue)) -> Result<()> {
+    let mut left = max_entries;
     for point in Children::new(data) {
         let point = point?;
         if point.id != ids::CUE_POINT {
             continue;
         }
         let mut time = None;
-        let mut positions = Vec::new();
         for child in Children::new(point.data) {
             let child = child?;
-            match child.id {
-                ids::CUE_TIME => time = Some(ebml::uint(child.id, child.data)?),
-                ids::CUE_TRACK_POSITIONS => positions.push(child.data),
-                _ => {}
+            if child.id == ids::CUE_TIME {
+                time = Some(ebml::uint(child.id, child.data)?);
             }
         }
         let Some(time) = time else {
             continue;
         };
-        for position in positions {
+        for position in Children::new(point.data) {
+            let position = position?;
+            if position.id != ids::CUE_TRACK_POSITIONS {
+                continue;
+            }
             let mut track = None;
             let mut cluster = None;
             let mut relative = None;
-            for child in Children::new(position) {
+            for child in Children::new(position.data) {
                 let child = child?;
                 match child.id {
                     ids::CUE_TRACK => track = Some(ebml::uint(child.id, child.data)?),
@@ -576,14 +627,12 @@ pub fn parse_cues(data: &[u8], max_entries: u32) -> Result<Vec<Cue>> {
             let (Some(track), Some(cluster)) = (track, cluster) else {
                 continue;
             };
-            if cues.len() >= usize::try_from(max_entries).unwrap_or(usize::MAX) {
-                return Err(Error::Limit {
-                    what: "cue entries",
-                    value: u64::from(max_entries) + 1,
-                    limit: u64::from(max_entries),
-                });
-            }
-            cues.push(Cue {
+            left = left.checked_sub(1).ok_or(Error::Limit {
+                what: "cue entries",
+                value: u64::from(max_entries) + 1,
+                limit: u64::from(max_entries),
+            })?;
+            take(Cue {
                 time,
                 track,
                 cluster,
@@ -591,8 +640,7 @@ pub fn parse_cues(data: &[u8], max_entries: u32) -> Result<Vec<Cue>> {
             });
         }
     }
-    cues.sort_unstable_by_key(|cue| (cue.track, cue.time, cue.cluster));
-    Ok(cues)
+    Ok(())
 }
 
 /// One SeekHead entry: a top-level element and its Segment Position.
@@ -645,6 +693,7 @@ mod tests {
     };
     use crate::ebml::{put_bytes, put_float, put_master, put_uint};
     use crate::ids;
+    use crate::limits::{MAX_COUNTED_TRACKS, MAX_KEPT_CUES};
 
     fn header(doc: &[u8], read_version: u64) -> Vec<u8> {
         let mut body = Vec::new();
@@ -791,6 +840,44 @@ mod tests {
             ]
         );
         assert!(matches!(parse_cues(&body, 1), Err(Error::Limit { .. })));
+    }
+
+    #[test]
+    fn more_cues_than_are_kept_are_thinned_evenly() {
+        // Two tracks in turn, one CuePoint each.
+        let points = MAX_KEPT_CUES as u64;
+        let mut body = Vec::new();
+        for index in 0..points {
+            let mut point = vec![0xB3, 0x84];
+            point.extend_from_slice(&u32::try_from(index).unwrap().to_be_bytes());
+            for track in [1, 2] {
+                point.extend_from_slice(&[0xB7, 0x89, 0xF7, 0x81, track, 0xF1, 0x84]);
+                point.extend_from_slice(&u32::try_from(index * 10).unwrap().to_be_bytes());
+            }
+            body.extend_from_slice(&[0xBB, 0x80 | u8::try_from(point.len()).unwrap()]);
+            body.extend_from_slice(&point);
+        }
+        let cues = parse_cues(&body, u32::MAX).expect("cues");
+        assert!(cues.len() <= MAX_KEPT_CUES + 3, "{} kept", cues.len());
+        for track in [1, 2] {
+            let own: Vec<u64> = cues
+                .iter()
+                .filter(|cue| cue.track == track)
+                .map(|cue| cue.time)
+                .collect();
+            assert_eq!(own[0], 0);
+            assert!(own.windows(2).all(|pair| pair[1] - pair[0] <= 2));
+            assert!(own[own.len() - 1] >= points - 2);
+        }
+        let last = cues.iter().map(|cue| cue.cluster).max();
+        assert_eq!(last, Some((points - 1) * 10));
+        // One point of the smallest positions there are.
+        let mut tiny = vec![0xB3, 0x80];
+        tiny.extend([0xB7, 0x84, 0xF7, 0x80, 0xF1, 0x80].repeat(MAX_KEPT_CUES * 3));
+        let mut body = Vec::new();
+        put_master(&mut body, ids::CUE_POINT, &tiny);
+        let cues = parse_cues(&body, u32::MAX).expect("cues");
+        assert!(cues.capacity() <= MAX_KEPT_CUES + MAX_COUNTED_TRACKS + 1);
     }
 
     #[test]

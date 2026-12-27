@@ -148,6 +148,21 @@ fn model_dir(into: &Path) -> Option<PathBuf> {
     Some(dir)
 }
 
+fn write_float_wav(
+    file: &mut File,
+    rate: u32,
+    channels: usize,
+    samples: &[f32],
+) -> std::io::Result<()> {
+    let shape = Shape {
+        rate,
+        channels,
+        frames: samples.len() / channels,
+    };
+    file.write_all(&wav_head(shape)?)?;
+    write_floats(file, samples)
+}
+
 /// The whole of a WAV in the project, read as the player reads it.
 fn read_all(path: &Path) -> (Vec<f32>, u32, usize) {
     let mut media = readers().open(path).unwrap();
@@ -202,11 +217,14 @@ fn a_sound_is_not_written_through_a_link_left_beside_it() {
     let mine = root.0.join("mine");
     std::fs::write(&mine, b"mine").unwrap();
     std::os::unix::fs::symlink(&mine, path.with_extension("wav.part")).unwrap();
-    let layout = Layout {
+    let shape = Shape {
         rate: 48_000,
         channels: 1,
+        frames: 64,
     };
-    assert_eq!(write_sound(&root.0, &ask, layout, &[0.5; 64]), Ok(path));
+    let mut sound = SoundFile::create(&root.0, &ask, shape).unwrap();
+    sound.write(&[0.5; 64]).unwrap();
+    assert_eq!(sound.finish().unwrap(), path);
     assert_eq!(std::fs::read(&mine).unwrap(), b"mine");
 }
 
@@ -315,24 +333,214 @@ fn reduce_noise_makes_a_cleaned_sound_lined_up_with_the_file() {
 
 #[test]
 fn stopping_keeps_no_sound() {
-    let (root, draft) = project("stop", noise());
+    // Enhance voice is stopped while it polishes the voice it put aside.
+    let enhance = Some(CleanVoice {
+        enhance: Some(75.0),
+        ..CleanVoice::default()
+    });
+    for (name, voice, stop_at) in [("stop", noise(), 0.3), ("stop-late", enhance, 0.95)] {
+        let (root, draft) = project(name, voice);
+        let Some(dir) = model_dir(&root.0) else {
+            return;
+        };
+        let dirs = |_: AiModel| dir.clone();
+        let asks = missing_sounds(&draft, &root.0);
+        assert_eq!(asks.len(), 1);
+        let job = TestJob {
+            stop_at: Some(stop_at),
+            ..TestJob::default()
+        };
+        assert_eq!(
+            make_sounds(&readers(), &dirs, &asks, &root.0, &job),
+            Err(JobError::Stopped)
+        );
+        assert!(!asks[0].made(&root.0));
+        assert!(job.last.get() < 1.0);
+        let folder = root.0.join("Resources/audio_voice");
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0, "{name}");
+    }
+}
+
+/// A sweep after an edit is stopped as an export starts its own for the
+/// same sound: the first job hears the stop only after the second has
+/// begun to write.
+#[test]
+fn a_job_stopped_after_the_next_began_the_same_sound_leaves_that_one_its_files() {
+    let (root, draft) = project("twice", noise());
+    let ask = &missing_sounds(&draft, &root.0)[0];
+    let shape = Shape {
+        rate: 44_100,
+        channels: 2,
+        frames: 4,
+    };
+    let folder = root.0.join("Resources/audio_voice");
+    let files = || std::fs::read_dir(&folder).unwrap().count();
+
+    let first = SoundFile::create(&root.0, ask, shape).unwrap();
+    let first_voice = Aside::create(&first.path).unwrap();
+    let mut second = SoundFile::create(&root.0, ask, shape).unwrap();
+    let mut second_voice = Aside::create(&second.path).unwrap();
+    assert_eq!(files(), 4, "each job has its own two files");
+    // The first job is stopped: its files go, the second's stay.
+    drop(first_voice);
+    drop(first);
+    assert_eq!(files(), 2);
+    second_voice.write(&[0.5; 8]).unwrap();
+    second_voice.back_to_start().unwrap();
+    let mut voice = Vec::new();
+    second_voice.read(8, &mut voice).unwrap();
+    assert_eq!(voice, [0.5; 8]);
+    second.write(&voice).unwrap();
+    drop(second_voice);
+    let made = second.finish().unwrap();
+    assert!(ask.made(&root.0));
+    assert_eq!(read_all(&made).0, [0.5; 8]);
+    assert_eq!(files(), 1, "only the sound is left");
+}
+
+/// An app closed in the middle of a job leaves that job's files.
+#[test]
+fn the_files_a_dead_job_left_go_when_the_sound_is_made_again() {
+    let (root, draft) = project("left", noise());
+    let ask = &missing_sounds(&draft, &root.0)[0];
+    let shape = Shape {
+        rate: 44_100,
+        channels: 2,
+        frames: 4,
+    };
+    let running = SoundFile::create(&root.0, ask, shape).unwrap();
+    let name = running
+        .path
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let folder = running.path.parent().unwrap().to_path_buf();
+    // Left by jobs that are gone, the last two as they were first named.
+    let left = ["77-0.part", "77-0.voice", "part", "voice"].map(|end| format!("{name}.{end}"));
+    // Another sound's, whose setting has changed since: nothing asks for
+    // it by that name again.
+    let left = left.map(String::from).into_iter().chain([
+        format!("other-{name}.77-0.part"),
+        format!("other-{name}.voice"),
+    ]);
+    let left: Vec<String> = left.collect();
+    // Not a job's: a sound, a file of some other kind, and one a job has
+    // made and not yet locked.
+    let kept = [
+        format!("other-{name}"),
+        format!("{name}.txt"),
+        format!("{name}.78-0.part"),
+    ];
+    for file in left.iter().chain(&kept) {
+        let made: &[u8] = if file.ends_with("78-0.part") {
+            b""
+        } else {
+            b"old"
+        };
+        std::fs::write(folder.join(file), made).unwrap();
+    }
+    let mut next = SoundFile::create(&root.0, ask, shape).unwrap();
+    for file in &left {
+        assert!(!folder.join(file).exists(), "{file}");
+    }
+    for file in &kept {
+        assert!(folder.join(file).exists(), "{file}");
+    }
+    // The job still running kept its own, and both end well.
+    assert!(running.scratch.path.exists());
+    next.write(&[0.25; 8]).unwrap();
+    next.finish().unwrap();
+    running.finish().unwrap();
+    assert!(ask.made(&root.0));
+}
+
+#[test]
+fn enhance_leaves_only_its_sound_in_the_project() {
+    let (root, draft) = project(
+        "enhance",
+        Some(CleanVoice {
+            enhance: Some(75.0),
+            ..CleanVoice::default()
+        }),
+    );
     let Some(dir) = model_dir(&root.0) else {
         return;
     };
     let dirs = |_: AiModel| dir.clone();
     let asks = missing_sounds(&draft, &root.0);
-    let job = TestJob {
-        stop_at: Some(0.3),
-        ..TestJob::default()
+    make_sounds(&readers(), &dirs, &asks, &root.0, &TestJob::default()).unwrap();
+    let left: Vec<PathBuf> = std::fs::read_dir(root.0.join("Resources/audio_voice"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    // The samples the cleaning makes of the stretch held whole.
+    let (made, rate, channels) = read_all(&left[0]);
+    let start = 11_025 * 2;
+    let whole = cutlass_audio::clean::clean(
+        &Denoiser::load(&dir).unwrap(),
+        &talk()[start..start + 66_150 * 2],
+        channels,
+        rate,
+        how(asks[0].clean),
+        &mut |_| true,
+    )
+    .unwrap();
+    assert!(made == whole);
+}
+
+/// The sound is in the project's file as it is made, not held to the end.
+#[test]
+fn a_long_clip_is_written_as_it_is_read() {
+    let root = temp("long");
+    let Some(dir) = model_dir(&root.0) else {
+        return;
     };
-    assert_eq!(
-        make_sounds(&readers(), &dirs, &asks, &root.0, &job),
-        Err(JobError::Stopped)
-    );
-    assert!(!asks[0].made(&root.0));
-    let folder = root.0.join("Resources/audio_voice");
-    let left = std::fs::read_dir(&folder).map_or(0, Iterator::count);
-    assert_eq!(left, 0, "{}", folder.display());
+    let mut file = File::create(root.0.join("talk.wav")).unwrap();
+    let seconds = 40;
+    let shape = Shape {
+        rate: 48_000,
+        channels: 1,
+        frames: 48_000 * seconds,
+    };
+    file.write_all(&wav_head(shape).unwrap()).unwrap();
+    let talk: Vec<f32> = talk()[..96_000].to_vec();
+    for _ in 0..seconds / 2 {
+        write_floats(&mut file, &talk).unwrap();
+    }
+    drop(file);
+    let ask = VoiceAsk {
+        source: root.0.join("talk.wav"),
+        range: TimeRange::new(0, seconds as i64 * 1_000_000),
+        clean: VoiceClean::Voice,
+    };
+    /// Notes how much of the sound is in the project at each step.
+    struct Watch(PathBuf, RefCell<Vec<u64>>);
+    impl Job for Watch {
+        fn stage(&self, _: &str) {}
+        fn fraction(&self, _: f32) {
+            let written = std::fs::read_dir(&self.0)
+                .into_iter()
+                .flatten()
+                .map(|entry| entry.unwrap().metadata().unwrap().len())
+                .sum();
+            self.1.borrow_mut().push(written);
+        }
+        fn cancelled(&self) -> bool {
+            false
+        }
+    }
+    let kind = ask.clean.kind();
+    let path = sound_file(&root.0, kind, &ask.key(), &ask.range).unwrap();
+    let job = Watch(path.parent().unwrap().to_path_buf(), RefCell::default());
+    let dirs = |_: AiModel| dir.clone();
+    isolate(&readers(), &dirs, &ask, false, &root.0, &job).unwrap();
+    let written = job.1.borrow();
+    let half = written[written.len() / 2];
+    let whole = path.metadata().unwrap().len();
+    assert!(half > whole / 4, "{half} of {whole} bytes half way through");
 }
 
 #[test]
@@ -389,12 +597,12 @@ fn a_clip_longer_than_an_hour_or_with_no_file_is_refused() {
     ask.range = TimeRange::new(0, LONGEST + 1);
     assert_eq!(fits(&ask), Err(TOO_LONG));
     assert_eq!(
-        read_stretch(&readers(), &ask, &part).unwrap_err(),
-        JobError::Failed(TOO_LONG.to_owned())
+        Stretch::open(&readers(), &ask, &part).err(),
+        Some(JobError::Failed(TOO_LONG.to_owned()))
     );
     ask.range = TimeRange::new(0, 1_000);
     ask.source = root.0.join("gone.wav");
-    assert!(read_stretch(&readers(), &ask, &part).is_err());
+    assert!(Stretch::open(&readers(), &ask, &part).is_err());
 }
 
 #[test]

@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use cutlass_model::{Draft, MaterialId, MaterialRef, SegmentId};
+use cutlass_model::{CanvasPattern, Draft, MaterialId, MaterialRef, SegmentId};
 use cutlass_session::{CANVAS_SHAPES, Request, canvas_for};
 
 use crate::FfiError;
@@ -233,7 +233,46 @@ pub(crate) fn background_requests(
     }
 }
 
-/// The segments on the main lane that show a picture.
+/// The request that puts what is behind every main picture of `draft`
+/// behind the picture `segment_id` as well, once it is on the main lane: a
+/// blur or a drawn background sits on each clip, where a color is the
+/// project's. `None` when they have neither, or not all the same. A drawn
+/// background is copied as stored, so the new clip matches the others
+/// though the app's own list has changed.
+///
+/// A file made elsewhere can hold a blur no request takes. One above 1 is
+/// drawn as 1, so the new clip gets 1 and looks the same; one below 0 is
+/// drawn as no blur at all, so the new clip gets none.
+pub(crate) fn same_background(
+    draft: &Draft,
+    segment_id: &SegmentId,
+    taken: &HashSet<String>,
+) -> Option<Request> {
+    let segment_id = segment_id.clone();
+    let canvas_id = MaterialId::new(fresh(taken, "canvas"));
+    match phone_background(draft) {
+        PhoneBackground::Blur(blur) if blur.is_finite() && blur >= 0.0 => {
+            Some(Request::SetLetterboxBlur {
+                segment_id,
+                blur: Some(blur.min(1.0)),
+                canvas_id,
+            })
+        }
+        PhoneBackground::Blur(_) => None,
+        PhoneBackground::Pattern(_) => {
+            let drawn = drawn_behind(draft, main_pictures(draft).last()?)?;
+            Some(Request::SetLetterboxPattern {
+                segment_id,
+                pattern: Some(drawn.clone()),
+                canvas_id,
+            })
+        }
+        PhoneBackground::None | PhoneBackground::Color(_) => None,
+    }
+}
+
+/// The segments on the main lane that show a picture with bars round it,
+/// which a 3D model has not.
 fn main_pictures(draft: &Draft) -> Vec<SegmentId> {
     let Some(main) = draft.main_track() else {
         return Vec::new();
@@ -244,7 +283,7 @@ fn main_pictures(draft: &Draft) -> Vec<SegmentId> {
             matches!(
                 draft.materials.get(segment.material_id.as_str()),
                 Some(MaterialRef::Video(_) | MaterialRef::Draft(_))
-            )
+            ) && !cutlass_eval::shows_model(draft, segment)
         })
         .map(|segment| segment.id.clone())
         .collect()
@@ -253,6 +292,11 @@ fn main_pictures(draft: &Draft) -> Vec<SegmentId> {
 /// The name of the drawn background behind a segment's picture, if its
 /// canvas is one.
 fn pattern_of(draft: &Draft, segment_id: &SegmentId) -> Option<String> {
+    drawn_behind(draft, segment_id).map(|pattern| pattern.name.clone())
+}
+
+/// The drawn background behind a segment's picture, if its canvas is one.
+fn drawn_behind<'a>(draft: &'a Draft, segment_id: &SegmentId) -> Option<&'a CanvasPattern> {
     let segment = draft
         .tracks
         .iter()
@@ -263,7 +307,7 @@ fn pattern_of(draft: &Draft, segment_id: &SegmentId) -> Option<String> {
         .iter()
         .find_map(|id| match draft.materials.get(id.as_str()) {
             Some(MaterialRef::Canvas(canvas)) if canvas.kind == "canvas_pattern" => {
-                canvas.pattern.as_ref().map(|pattern| pattern.name.clone())
+                canvas.pattern.as_ref()
             }
             _ => None,
         })

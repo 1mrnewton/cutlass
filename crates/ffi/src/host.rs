@@ -28,6 +28,20 @@ impl Commands {
         self.session = session.starting_at(revision);
     }
 
+    /// Say that this draft is the inside of a compound clip `levels` down
+    /// from the project, so an edit here counts them toward how deep
+    /// compound clips nest (`Session::under`).
+    pub fn under(&mut self, levels: usize) {
+        let session = std::mem::replace(&mut self.session, Session::open(Draft::empty("")));
+        self.session = session.under(levels);
+    }
+
+    /// How many compound clips this draft is inside of: 0 for a project.
+    #[must_use]
+    pub fn levels_above(&self) -> usize {
+        self.session.levels_above()
+    }
+
     /// The open draft.
     #[must_use]
     pub fn draft(&self) -> &Draft {
@@ -133,6 +147,13 @@ impl Commands {
     /// Forget every undo and redo step. The revision advances.
     pub fn clear_history(&mut self) -> Result<u64, FfiError> {
         Ok(self.session.clear_history()?)
+    }
+
+    /// Make `draft`, this one tidied, the open draft with nothing to undo.
+    /// The revision advances.
+    pub fn start_over(&mut self, draft: Draft) -> Result<u64, FfiError> {
+        self.session.restore(self.session.revision(), draft)?;
+        self.clear_history()
     }
 
     /// Whether there is a step to undo, and one to redo.

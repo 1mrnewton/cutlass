@@ -84,6 +84,8 @@ What is refused:
 
 - An unknown major brand with no known compatible brand: `Error::UnsupportedBrand`. A file that is not this family: `Error::NotThisFamily`.
 - A box size that runs past its parent: `Error::HostileSize`. A short file: `Error::Truncated`.
+- A constant sample size, or a fragment run without rows, that claims more bytes than the file has: `Error::HostileSize`.
+- Two tracks with one id: `Error::DuplicateTrack`.
 - Media data in another file (an external data reference): `Error::ExternalReference`.
 - A sample outside `mdat`: `Error::SampleExtendsPastMedia`.
 - A `sidx` that points at another `sidx`, a HEIF item with more than one extent, and a HEIF construction method other than 0 or 1: `Error::Unsupported`.
@@ -132,6 +134,7 @@ cargo test -p cutlass-isobmff
 ```
 
 - Unit tests in `src/behavior.rs` build files by hand and through the muxer. They cover both index places, the sample tables, negative composition offsets, edit lists, the display matrix, seek, fragments, a HEIF item, an unknown codec, and hostile input (short header, wrong family, size past the parent, 40 nested boxes, external reference).
+- `src/hostile.rs` builds small files that ask for far more memory or work than they hold: stated sample counts, empty fragments, HEIF item lists, split edit lists, and two tracks with one id.
 - `src/demux/grouped_audio.rs` covers constant-size audio with files built byte by byte: `sowt` entries of version 0 and 1 with `stsz` sample size 1, a version 2 `lpcm` entry, a version 1 compressed block, entries with rate 0 at 96 and 88.2 kHz, seek to a frame inside a packet, tables that do not describe the payload, and a PCM movie longer than the samples limit written by this muxer and opened again. `ffmpeg_pcm_files_give_the_packets_ffprobe_lists` asks FFmpeg for `pcm_s16le`, `pcm_s24be`, and `pcm_f32le` in `.mov` and `.mp4` and compares every packet's times and size with `ffprobe -show_packets` and the bytes with FFmpeg's stream copy; it prints `not available` and passes without FFmpeg. `src/index.rs` checks the grouped packets against the row-per-frame table on 200 generated chunk layouts.
 - `src/mux_tests.rs` covers the writer's layouts. A 500 s movie at 59.94 fps with 44.1 kHz sound, and tracks and edits past 2^32 ticks, read back with exact durations. Fast start and the recoverable layout hold the packets the progressive layout holds. An unfinished recoverable file cut at every seventh byte still has every fragment that ends before the cut, and this crate's demuxer reads it when it is cut at a fragment's end. Fragments start on video keyframes with one `traf` a track, and `sidx` and `tfra` point at them. With FFmpeg installed, `ffprobe -show_format -show_streams -show_packets` reports the packets and durations of FFmpeg's own H.264 and AAC file for each layout, `ffmpeg -v error -i <file> -f null -` prints nothing, and an unfinished recoverable file cut at and between fragment ends gives FFmpeg every whole fragment.
 - `src/oracle.rs` compares against FFmpeg. `ffmpeg_and_gstreamer_see_the_same_packets` reads FFmpeg's progressive MP4, fragmented MP4, and QuickTime files and compares packet count, payload hash, size, duration, keyframe flag, and composition offset with `ffmpeg -c copy -f framehash`. `ffmpeg_reads_files_this_muxer_wrote` does the reverse for files this muxer wrote. `ffmpeg_motion_jpeg_files_demux_and_remux` covers Motion JPEG. `ffmpeg_decodes_flac_written_from_each_form_of_configuration` remuxes FFmpeg's FLAC-in-MP4 (44.1 kHz mono and 96 kHz stereo) from each form of FLAC extradata and has FFmpeg decode the same sound. These tests print `not available` and pass when `ffmpeg` or `ffprobe` is not on the `PATH`. GStreamer's `gst-discoverer-1.0` is asked for the codec and width when it is installed.
@@ -214,10 +217,14 @@ Limits, from `src/limits.rs`:
 | `moov`, `moof`, `meta`, or `sidx` held in memory | 64 MiB |
 | Tracks | 64 |
 | Samples per track (constant-size audio is not counted) | 4,000,000 |
+| Samples held for all tracks of a file, or of one `moof` | 8,000,000 |
+| Bytes claimed by one constant-size `stsz`, or by one `trun` without rows | the size of the file |
+| Bytes claimed by every `trun` without rows, in one walk or in reading on from a seek | four times the size of the file |
+| `sidx` rows | 4,000,000 |
 | One packet | 64 MiB |
 | Box nesting | 32 |
-| Boxes visited at open | 2,000,000 |
-| Edits per track | 4,096 |
+| Boxes visited at open, or passed for one packet or seek | 2,000,000 |
+| Edits per track, over all of its `elst` boxes | 4,096 |
 | Sample descriptions per track | 16 |
 | Payload held when `moov` is written first on an output that cannot be read back | 256 MiB |
 

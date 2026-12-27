@@ -186,6 +186,7 @@ impl Blurs {
                 size: (size.0 + 1, size.1),
                 format: SUMS_FORMAT,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+                samples: 1,
             },
         );
         let group = self.pool.group(
@@ -298,6 +299,7 @@ pub(crate) fn scratch(
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::STORAGE_BINDING,
+            samples: 1,
         },
     )
     .1

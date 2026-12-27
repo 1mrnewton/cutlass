@@ -1,10 +1,12 @@
 //! The animation file: its size, frame rate, in and out points, layers and
 //! precompositions.
 
+use std::collections::HashMap;
+
 use serde_json::Value;
 
 use crate::LottieError;
-use crate::limits::{Limits, MAX_BYTES, MAX_EDGE};
+use crate::limits::{Limits, MAX_BYTES, MAX_EDGE, MAX_OBJECTS};
 use crate::prop::{Prop, number_prop, shape_prop};
 use crate::shape::{Item, PathShape, parse_items};
 use crate::transform::Transform;
@@ -103,6 +105,7 @@ impl Animation {
         if bytes.len() > MAX_BYTES {
             return Err(LottieError::Limit("file size"));
         }
+        objects(bytes)?;
         let root: Value =
             serde_json::from_slice(bytes).map_err(|error| LottieError::Json(error.to_string()))?;
         let Value::Object(object) = &root else {
@@ -126,7 +129,8 @@ impl Animation {
         }
         let mut limits = Limits::default();
         // Precompositions first, so a layer can find its comp by id.
-        let mut ids: Vec<String> = Vec::new();
+        // The first of two with one id is the one a layer means.
+        let mut ids: HashMap<&str, usize> = HashMap::new();
         let mut raw: Vec<&Value> = Vec::new();
         if let Some(Value::Array(assets)) = object.get("assets") {
             for asset in assets {
@@ -135,7 +139,7 @@ impl Animation {
                 else {
                     continue;
                 };
-                ids.push(id.to_owned());
+                ids.entry(id).or_insert(raw.len());
                 raw.push(layers);
             }
         }
@@ -207,9 +211,38 @@ impl Animation {
     }
 }
 
+/// Refuse `bytes` when it opens more objects than an animation has. Read,
+/// an object of a few bytes takes hundreds, so a file inside the byte
+/// limit could take over a gigabyte before anything in it is looked at.
+fn objects(bytes: &[u8]) -> Result<(), LottieError> {
+    let mut left = MAX_OBJECTS;
+    let mut quoted = false;
+    let mut escaped = false;
+    for byte in bytes {
+        if escaped {
+            escaped = false;
+        } else if quoted {
+            match byte {
+                b'\\' => escaped = true,
+                b'"' => quoted = false,
+                _ => {}
+            }
+        } else {
+            match byte {
+                b'"' => quoted = true,
+                b'{' => {
+                    left = left.checked_sub(1).ok_or(LottieError::Limit("objects"))?;
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
 fn parse_layers(
     value: &Value,
-    comp_ids: &[String],
+    comp_ids: &HashMap<&str, usize>,
     limits: &mut Limits,
 ) -> Result<Vec<Layer>, LottieError> {
     let Value::Array(list) = value else {
@@ -226,7 +259,7 @@ fn parse_layers(
                 let comp = object
                     .get("refId")
                     .and_then(Value::as_str)
-                    .and_then(|id| comp_ids.iter().position(|known| known == id));
+                    .and_then(|id| comp_ids.get(id).copied());
                 match comp {
                     Some(comp) => LayerKind::Precomp {
                         comp,

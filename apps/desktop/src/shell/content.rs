@@ -131,7 +131,7 @@ impl Shell {
         };
         let library = library.clone();
         let label = format!("Download {}", set.name);
-        self.start_job(&label, move |progress| {
+        self.start_app_job(&label, move |progress| {
             progress.stage(&format!("Downloading {}", set.name));
             let result = library.install_sticker_set(
                 &Http::new(),

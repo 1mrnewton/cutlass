@@ -34,13 +34,17 @@ pub enum Medium {
     Photo,
     Video,
     Sticker,
+    /// A 3D model, which no slot takes: a template may only contain one.
+    Model,
 }
 
 impl Medium {
-    /// What `video` is: a sticker, a still, or a moving video.
+    /// What `video` is: a 3D model, a sticker, a still, or a moving video.
     #[must_use]
     pub fn of(video: &MaterialVideo) -> Self {
-        if video.kind == crate::MetaType::Sticker.as_str() {
+        if video.is_model() {
+            Self::Model
+        } else if video.kind == crate::MetaType::Sticker.as_str() {
             Self::Sticker
         } else if video.is_still() {
             Self::Photo
@@ -84,7 +88,7 @@ impl SlotTakes {
     pub const fn default_for(medium: Medium) -> Self {
         match medium {
             Medium::Sticker => Self::Sticker,
-            Medium::Photo | Medium::Video => Self::Either,
+            Medium::Photo | Medium::Video | Medium::Model => Self::Either,
         }
     }
 }

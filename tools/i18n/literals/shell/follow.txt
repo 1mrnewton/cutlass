@@ -1,0 +1,39 @@
+Following the new media
+Track
+Track
+Track
+Tracking
+Tracking
+a clip whose mask follows is not drawn along the track
+a mask that follows keeps the target's size
+a removed clip
+at_us is not on the clip
+choose a clip or a mask to follow the target
+draw a box around the target on the preview
+draw a larger box around the target
+move the playhead onto the clip
+move the playhead onto the clip
+move the playhead onto the tracked video
+no clip {} on the timeline
+no tracking job {id}
+not setting up a track
+not setting up a track
+not setting up a track
+select a text, sticker or shape
+select a text, sticker or shape
+the box is not on the clip
+the clip follows no track
+the clip follows no track
+the clip has no track to fix
+the clip has no track to fix
+the clip is not drawn there
+the clip is not on the timeline
+the clip is not on the timeline
+the item follows no track
+the item's track is unreadable
+the project changed while the clip was tracked
+the project changed while the new media was tracked
+the tracking job was stopped
+tracking belongs on a video clip
+tracking belongs on a video clip
+tracking belongs on a video clip

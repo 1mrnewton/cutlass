@@ -94,6 +94,11 @@ pub fn save_chat_of(file: &Path, project: &str, messages: &[Message]) -> std::io
 /// Write `text` to `file`, which on Unix only its owner can then read: the
 /// assistant's conversations and notes say what the user is working on.
 pub fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
+    written_private(file, text).map(|_| ())
+}
+
+/// [`write_private`], handing back the file still open for writing.
+fn written_private(file: &Path, text: &str) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -103,12 +108,61 @@ pub fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
     // no modes, as exFAT, cannot, and the text is still written.
     #[cfg(unix)]
     let _ = out.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600));
-    out.write_all(text.as_bytes())
+    out.write_all(text.as_bytes())?;
+    Ok(out)
+}
+
+/// Put `text` in place of `file`, the only copy of what it holds, in one
+/// step: it is written beside, flushed and renamed over, so a full disk or
+/// a crash part way leaves the text that was there. Private as
+/// [`write_private`] makes it. A link is followed, and stays a link.
+pub fn replace_private(file: &Path, text: &str) -> std::io::Result<()> {
+    let target = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+    let mut beside = target.clone().into_os_string();
+    beside.push(".part");
+    let beside = std::path::PathBuf::from(beside);
+    // Flushed through the handle that wrote it: Windows refuses to flush a
+    // file opened only to read, and the notes would never be saved there.
+    let written = written_private(&beside, text)
+        .and_then(|out| out.sync_all())
+        .and_then(|()| std::fs::rename(&beside, &target));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&beside);
+    }
+    written
 }
 
 #[cfg(test)]
 mod tests {
     use super::{load_chat, save_chat};
+
+    #[test]
+    fn text_is_replaced_whole_and_a_failed_write_leaves_the_old() {
+        let dir = std::env::temp_dir().join(format!("cutlass-replace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("notes.md");
+        super::replace_private(&file, "one").unwrap();
+        // The old file is never written into, so nothing can cut it short:
+        // a second name for it still holds all it held.
+        let old = dir.join("old");
+        std::fs::hard_link(&file, &old).unwrap();
+        super::replace_private(&file, "two").unwrap();
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "one");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "two");
+        std::fs::remove_file(&old).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        // The write beside cannot be made: the text that was there stays.
+        std::fs::create_dir_all(dir.join("notes.md.part")).unwrap();
+        assert!(super::replace_private(&file, "three").is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "two");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
     use crate::model::{Message, ToolCall};
 
     #[test]

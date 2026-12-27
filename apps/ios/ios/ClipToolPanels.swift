@@ -113,7 +113,7 @@ struct OpacityPanel: View {
                     .accessibilityValue(percent)
                     Text(percent)
                         .font(.footnote.monospacedDigit())
-                        .frame(width: 44, alignment: .trailing)
+                        .frame(minWidth: 44, alignment: .trailing)
                 }
                 .disabled(blend?.on == false)
                 .opacity(blend?.on == false ? 0.4 : 1)
@@ -176,11 +176,7 @@ struct FadePanel: View {
     }
 
     private func row(_ title: String, value: Binding<Double>) -> some View {
-        HStack(spacing: 12) {
-            Text(title)
-                .font(.footnote)
-                .foregroundStyle(.white.opacity(0.7))
-                .frame(width: 64, alignment: .leading)
+        SliderRow(title, width: 64, color: .white.opacity(0.7)) {
             Slider(value: value, in: 0...max(longest, 0.1)) { editing in
                 if !editing {
                     model.setFade(
@@ -191,9 +187,10 @@ struct FadePanel: View {
             .tint(Palette.accent)
             .accessibilityLabel(title)
             .accessibilityValue(String(format: "%.1f seconds", value.wrappedValue))
+        } end: {
             Text(String(format: "%.1fs", value.wrappedValue))
                 .font(.footnote.monospacedDigit())
-                .frame(width: 40, alignment: .trailing)
+                .frame(minWidth: 40, alignment: .trailing)
         }
     }
 }

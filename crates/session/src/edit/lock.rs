@@ -62,7 +62,7 @@ pub fn lock(draft: &mut Draft, ask: &LockAsk<'_>) -> Result<(), EditError> {
     let segment = &draft.tracks[t].segments[s];
     let movie = matches!(
         draft.materials.get(segment.material_id.as_str()),
-        Some(MaterialRef::Video(video)) if video.kind != "photo"
+        Some(MaterialRef::Video(video)) if video.has_frames()
     );
     if draft.tracks[t].kind != TrackType::Video || !movie {
         return Err(EditError::NotVideo);
@@ -393,10 +393,13 @@ fn drop_lock(
     let start = segment.target.start.0;
     clear_keys(segment, first - start, first + length - start);
     segment.extra_material_refs.retain(|r| r != &record.id);
-    draft
-        .materials
-        .lock_objects
-        .retain(|raw| raw.id != record.id);
+    // The other half of a split clip lists the same record.
+    if super::own::users(draft, &record.id) == 0 {
+        draft
+            .materials
+            .lock_objects
+            .retain(|raw| raw.id != record.id);
+    }
     match added {
         Some(added) if canvas_of(draft, t, s).as_ref() == Some(&added) => {
             if canvas {

@@ -19,17 +19,46 @@ struct AIAsk: Equatable {
 
 /// Hears an AI job's or download's steps and share on Rust's threads, and
 /// hands them to the main thread. A stop is kept here for Rust to read.
+///
+/// A job that draws with the GPU and keeps what it drew runs inside
+/// [`drawing`]: Rust asks after each frame whether to go on, so that is
+/// where it waits while the app is not in front ([`Front`]).
 final class AIListener: AiProgress, @unchecked Sendable {
     private let report: @Sendable (String?, Double?) -> Void
-    private let state = OSAllocatedUnfairLock(initialState: (stop: false, shown: Float(-1)))
+    private let state = OSAllocatedUnfairLock(
+        initialState: (stop: false, shown: Float(-1), began: Int?.none, left: false))
 
     init(report: @escaping @Sendable (String?, Double?) -> Void) {
         self.report = report
     }
 
-    var stopped: Bool { state.withLock { $0.stop } }
+    nonisolated var stopped: Bool { state.withLock { $0.stop } }
 
-    func stop() { state.withLock { $0.stop = true } }
+    nonisolated func stop() { state.withLock { $0.stop = true } }
+
+    /// Run `work`, which draws with the GPU and keeps what it drew, such
+    /// as a matte. It starts once the app is in front, and each
+    /// [`fraction`] it asks waits while the app is not. When the app went
+    /// to the background in the middle of a frame, the work is stopped and
+    /// this throws [`Front.Left`]: what was drawn then may be wrong, and
+    /// Rust keeps nothing of a job that was told to stop.
+    nonisolated func drawing<T>(_ work: () throws -> T) throws -> T {
+        let front = Front.shared
+        guard let began = front.begin(stopped: { self.state.withLock { $0.stop } }) else {
+            throw CancellationError()
+        }
+        state.withLock { $0.began = began }
+        defer {
+            state.withLock { $0.began = nil }
+            front.end()
+        }
+        do {
+            return try work()
+        } catch {
+            if state.withLock({ $0.left && !$0.stop }) { throw Front.Left() }
+            throw error
+        }
+    }
 
     nonisolated func stage(text: String) {
         state.withLock { $0.shown = -1 }
@@ -37,13 +66,27 @@ final class AIListener: AiProgress, @unchecked Sendable {
     }
 
     nonisolated func fraction(done: Float) -> Bool {
-        let (stop, fresh) = state.withLock { state in
+        let (stop, fresh, began) = state.withLock { state in
             let fresh = done - state.shown >= 0.005 || done >= 1
             if fresh { state.shown = done }
-            return (state.stop, fresh)
+            return (state.stop, fresh, state.began)
         }
         if fresh { report(nil, Double(done)) }
-        return !stop
+        guard !stop else { return false }
+        guard let began else { return true }
+        let front = Front.shared
+        // The app went to the background while a frame was being drawn.
+        // Looked at before waiting as well as after: the app may be closed
+        // while it waits, and Rust must have heard the no by then, so that
+        // nothing of the frame is in the project when it opens again.
+        let spoiled = {
+            guard front.spoils != began else { return false }
+            self.state.withLock { $0.left = true }
+            return true
+        }
+        if spoiled() { return false }
+        guard front.pass(stopped: { self.state.withLock { $0.stop } }) else { return false }
+        return !spoiled()
     }
 }
 
@@ -88,7 +131,7 @@ extension EditorModel {
         ai = AIWork(tool: tool, clip: clip, stage: "Starting")
         let listener = makeAIListener()
         aiListener = listener
-        UIApplication.shared.isIdleTimerDisabled = true
+        StayAwake.keep(self.job("ai"), true)
         let started = ContinuousClock.now
         Task.detached(priority: .userInitiated) {
             let result = Result {
@@ -97,7 +140,7 @@ extension EditorModel {
                 return answer
             }
             await MainActor.run {
-                UIApplication.shared.isIdleTimerDisabled = StayAwake.always
+                StayAwake.keep(self.job("ai"), false)
                 self.ai = nil
                 self.aiListener = nil
                 self.aiTook = (tool, ContinuousClock.now - started, result.isSuccess)
@@ -122,17 +165,22 @@ extension EditorModel {
         ai = AIWork(tool: "Download", clip: "", stage: "Downloading", fraction: 0)
         let listener = makeAIListener()
         aiListener = listener
+        LongDownload.begin(self.job("models"), "Downloading the model") { listener.stop() }
         let root = Places.root
         Task.detached(priority: .userInitiated) {
-            let result = Result { try downloadAiModel(root: root, model: ask.model, progress: listener) }
+            let result = Result {
+                try LongDownload.fetch { try downloadAiModel(root: root, model: ask.model, progress: listener) }
+            }
+            await LongDownload.end(self.job("models"), done: result.isSuccess)
+            await LongDownload.onScreen()
             await MainActor.run {
                 self.ai = nil
                 self.aiListener = nil
                 switch result {
-                case .success: then?()
+                case .success: if let then { self.onceFree(then) }
                 case let .failure(error):
                     if listener.stopped {
-                        self.say("Download stopped. It goes on from here next time.")
+                        self.say(LongDownload.stopped)
                     } else {
                         self.show(error)
                     }
@@ -156,7 +204,10 @@ extension EditorModel {
             Task { @MainActor in
                 guard let self, var now = self.ai else { return }
                 if let stage { now.stage = stage; now.fraction = nil }
-                if let fraction { now.fraction = fraction }
+                if let fraction {
+                    now.fraction = fraction
+                    LongDownload.progress(self.job("models"), fraction)
+                }
                 self.ai = now
             }
         }
@@ -187,9 +238,14 @@ extension EditorModel {
 
     /// Cut the clip to `ratio` around its subject, or stop with "".
     func reframe(_ clip: String, _ ratio: String, stability: Int64 = 2, speed: Int64 = 2) {
+        Front.shared.watch()
         runAI("Auto reframe", clip: clip, needs: ratio.isEmpty ? [] : [.depth]) { editor, listener in
-            try editor.reframe(
-                clipId: clip, ratio: ratio, stability: stability, speed: speed, progress: listener)
+            // Where the subject is found is kept in the project and used
+            // from then on: it is not looked for while the app is away.
+            try listener.drawing {
+                try editor.reframe(
+                    clipId: clip, ratio: ratio, stability: stability, speed: speed, progress: listener)
+            }
             return 0
         }
     }
@@ -200,8 +256,10 @@ extension EditorModel {
             say("Select a sound first")
             return
         }
+        Front.shared.watch()
         runAI("Auto beats", clip: clip, needs: [.beats]) { editor, listener in
-            try editor.autoBeats(clipId: clip, progress: listener)
+            // The beats heard are marked on the clip: not while away.
+            try listener.drawing { try editor.autoBeats(clipId: clip, progress: listener) }
         } done: { [weak self] marked in
             self?.say(
                 marked == 0 ? "No new beats were found"
@@ -210,7 +268,7 @@ extension EditorModel {
     }
 }
 
-private extension Result {
+extension Result {
     var isSuccess: Bool {
         if case .success = self { return true }
         return false
@@ -264,10 +322,10 @@ struct AIModelAlert: ViewModifier {
             get: { model.aiAsk != nil },
             set: { if !$0 { model.declineAIModel() } }
         )) {
-            Button("Download") { model.acceptAIModel() }
+            Button(Connection.now.download) { model.acceptAIModel() }
             Button("Not now", role: .cancel) { model.declineAIModel() }
         } message: {
-            Text(model.aiAsk?.question ?? "")
+            Text(Connection.now.asking(model.aiAsk?.question ?? ""))
         }
     }
 }

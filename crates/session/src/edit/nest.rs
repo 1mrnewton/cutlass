@@ -9,17 +9,32 @@
 use std::collections::BTreeSet;
 
 use cutlass_model::{
-    Draft, MaterialDraft, MaterialId, MaterialRef, Materials, Micros, Segment, SegmentId,
+    Draft, MaterialDraft, MaterialId, MaterialRef, Materials, Micros, Protocol, Segment, SegmentId,
     TimeRange, Track, TrackFlag, TrackId, TrackType,
 };
 
 use super::linkage::drop_pairs_where;
 use super::locate;
 use super::speed::curve_points;
+use super::track::lane_fits;
 use super::{EditError, ensure_unlocked};
 
 /// What a new compound clip is called.
 pub const COMPOUND_NAME: &str = "Compound clip";
+
+/// The most compound clips inside each other. A project file reads back
+/// 127 levels of JSON and each compound clip takes four, but reading it
+/// also takes stack: 24 deep passed the 512 KB a phone gives a thread.
+pub(crate) const MAX_COMPOUND_DEPTH: usize = 16;
+
+/// How many compound clips are inside each other in `draft`, 0 for none.
+pub(crate) fn depth(draft: &Draft) -> usize {
+    let insides = draft.materials.drafts.iter();
+    insides
+        .map(|material| 1 + material.draft.as_deref().map_or(0, depth))
+        .max()
+        .unwrap_or(0)
+}
 
 /// The ids of the materials `segments` use.
 fn used(segments: &[&Segment]) -> BTreeSet<String> {
@@ -33,17 +48,17 @@ fn used(segments: &[&Segment]) -> BTreeSet<String> {
     ids
 }
 
-fn end(range: &TimeRange) -> i64 {
+pub(super) fn end(range: &TimeRange) -> i64 {
     range.start.0.saturating_add(range.duration.0)
 }
 
 /// A row a picture clip can sit on: the main row or a video overlay.
-fn is_picture_row(track: &Track) -> bool {
+pub(super) fn is_picture_row(track: &Track) -> bool {
     matches!(track.kind, TrackType::Video | TrackType::Mixed)
 }
 
 /// Clips on one row may touch but not overlap.
-fn ensure_apart(track: &Track) -> Result<(), EditError> {
+pub(super) fn ensure_apart(track: &Track) -> Result<(), EditError> {
     for pair in track.segments.windows(2) {
         if end(&pair[0].target) > pair[1].target.start.0 {
             return Err(super::overlap(&pair[1].target, &pair[0]));
@@ -100,21 +115,35 @@ fn with_bound_effects(draft: &Draft, segment_ids: &[SegmentId]) -> Vec<SegmentId
     ids
 }
 
-/// Make the clips `segment_ids` one compound clip `segment_id`, which
-/// plays the draft material `material_id`, from the first one's start to
-/// the last one's end. A compound clip is a picture, so it sits on the top
-/// video row of the clips; when none of them is on a video row, it goes on
-/// the nearest video overlay to their row nearest the main row that is
-/// free then, with nothing drawn between, or else on a new video row in
-/// the place of that row.
-/// Clips that are all sound stay on their top sound row. An effect clip
-/// bound to one of the clips goes in with them, and its span counts.
-pub fn create_compound(
+/// Where clips lifted off the timeline came from, for the compound clip
+/// that plays them.
+pub(super) struct Lifted {
+    /// Where the first of them started on the timeline.
+    start: i64,
+    /// From there to where the last of them ended.
+    length: i64,
+    render_index: i32,
+    /// The video rows the clips were on, top first.
+    pub picture_rows: Vec<usize>,
+    /// The top row the clips were on when all of them are sounds.
+    sound_row: Option<usize>,
+    /// The picked row nearest the main row that is not a sound row.
+    lowest: Option<usize>,
+    /// The id of the row made when none has room.
+    new_row: TrackId,
+}
+
+/// Take the clips `segment_ids`, and the effect clips bound to them, off
+/// the timeline for the new compound clip `segment_id` playing the new
+/// material `material_id`, or refuse with nothing taken. The draft that
+/// comes back has them on the rows they had, the first of them at 0, with
+/// the materials they use. [`put_in`] puts the clip in their place.
+pub(super) fn lift(
     draft: &mut Draft,
     segment_ids: &[SegmentId],
     segment_id: &SegmentId,
     material_id: &MaterialId,
-) -> Result<(), EditError> {
+) -> Result<(Draft, Lifted), EditError> {
     if segment_ids.is_empty() {
         return Err(EditError::MissingSegment);
     }
@@ -129,26 +158,26 @@ pub fn create_compound(
     if draft.materials.get(material_id.as_str()).is_some() {
         return Err(EditError::duplicate_material(material_id.as_str()));
     }
-    let (mut picture, mut sound) = (None::<usize>, None::<usize>);
-    // The picked row nearest the main row that is not a sound row.
+    let (mut pictures, mut sound) = (BTreeSet::new(), None::<usize>);
     let mut lowest: Option<usize> = None;
     let mut all_sound = true;
     for id in segment_ids {
         let (track_index, _) = locate(draft, id)?;
         let track = &draft.tracks[track_index];
         ensure_unlocked(track.attribute)?;
-        let top = |row: Option<usize>| Some(row.map_or(track_index, |row| row.min(track_index)));
         if is_picture_row(track) {
-            picture = top(picture);
+            pictures.insert(track_index);
         }
         if track.kind == TrackType::Audio {
-            sound = top(sound);
+            sound = Some(sound.map_or(track_index, |row| row.min(track_index)));
         } else {
             all_sound = false;
             lowest = Some(lowest.map_or(track_index, |row| row.max(track_index)));
         }
     }
-    let host = picture.or(sound.filter(|_| all_sound));
+    let picture_rows: Vec<usize> = pictures.into_iter().collect();
+    let sound_row = sound.filter(|_| all_sound);
+    let host = picture_rows.first().copied().or(sound_row);
     let new_row = TrackId::new(format!("{segment_id}-video"));
     if host.is_none() && draft.tracks.iter().any(|track| track.id == new_row) {
         return Err(EditError::TrackKind);
@@ -213,6 +242,9 @@ pub fn create_compound(
     // shapes over it. Ungrouping finds the host row by its id.
     inside.materials.retain(|id| keep.contains(id));
 
+    // A matte needs both its clips on one timeline, so one that would reach
+    // into the compound or out of it goes, as it does with its source.
+    drop_lost_mattes(&mut inside);
     drop_pairs_where(draft, |pair| {
         segment_ids.contains(&pair.owner) || segment_ids.contains(&pair.dependent)
     });
@@ -221,13 +253,38 @@ pub fn create_compound(
             .segments
             .retain(|segment| !segment_ids.contains(&segment.id));
     }
+    drop_lost_mattes(draft);
+    let lifted = Lifted {
+        start,
+        length: finish - start,
+        render_index,
+        picture_rows,
+        sound_row,
+        lowest,
+        new_row,
+    };
+    Ok((inside, lifted))
+}
+
+/// Put a clip that plays the whole of `material` from `start` for `length`
+/// in the place of what was `lifted`: on the row `host`, or when that is
+/// `None` on a video overlay near where the clips were. The clip and its
+/// row are returned; the caller checks that the row has room.
+pub(super) fn put_in(
+    draft: &mut Draft,
+    lifted: &Lifted,
+    host: Option<usize>,
+    segment_id: &SegmentId,
+    material: MaterialDraft,
+    (start, length): (i64, i64),
+) -> usize {
     let mut compound = Segment::new(
         segment_id.clone(),
-        material_id.clone(),
-        TimeRange::new(start, finish - start),
+        material.id.clone(),
+        TimeRange::new(start, length),
     );
-    compound.source_range = Some(TimeRange::new(0, finish - start));
-    compound.render_index = render_index;
+    compound.source_range = Some(TimeRange::new(0, length));
+    compound.render_index = lifted.render_index;
     let host = host.unwrap_or_else(|| {
         // In the place of the picked row nearest the main row, which the
         // compound empties; never below the main row or a sound row.
@@ -236,14 +293,14 @@ pub fn create_compound(
             .iter()
             .position(|track| track.is_main() || track.kind == TrackType::Audio)
             .unwrap_or(draft.tracks.len());
-        let at = lowest.map_or(floor, |lowest| lowest.min(floor));
+        let at = lifted.lowest.map_or(floor, |lowest| lowest.min(floor));
         // A video overlay next to it with room, with nothing drawn between
         // at that time, takes the compound instead: scenes grouped one
         // after another share a row, so a transition can join them.
-        if let Some(row) = free_overlay_near(draft, at, floor, start, finish) {
+        if let Some(row) = free_overlay_near(draft, at, floor, start, start + length) {
             return row;
         }
-        let mut row = Track::main(new_row);
+        let mut row = Track::main(lifted.new_row.clone());
         row.flag = TrackFlag::SubVideo;
         draft.tracks.insert(at, row);
         at
@@ -251,21 +308,77 @@ pub fn create_compound(
     let row = &mut draft.tracks[host];
     row.segments.push(compound);
     row.segments.sort_by_key(|segment| segment.target.start.0);
-    ensure_apart(row)?;
-    draft.materials.drafts.push(MaterialDraft::compound(
-        material_id.clone(),
-        COMPOUND_NAME,
-        inside,
-    ));
-    Ok(())
+    draft.materials.drafts.push(material);
+    host
 }
 
-/// The draft a compound clip plays.
-fn inside_of(draft: &Draft, segment: &Segment) -> Option<Draft> {
-    match draft.materials.get(segment.material_id.as_str())? {
-        MaterialRef::Draft(material) => material.draft.as_deref().cloned(),
-        _ => None,
+/// Take the matte off each clip whose matte source `draft` does not hold.
+fn drop_lost_mattes(draft: &mut Draft) {
+    let lost: Vec<SegmentId> = draft
+        .tracks
+        .iter()
+        .flat_map(|track| &track.segments)
+        .filter_map(|segment| segment.matte.as_ref())
+        .filter(|matte| locate(draft, &matte.source).is_err())
+        .map(|matte| matte.source.clone())
+        .collect();
+    for source in &lost {
+        cutlass_model::drop_mattes_from(draft, source);
     }
+}
+
+/// Make the clips `segment_ids` one compound clip `segment_id`, which
+/// plays the draft material `material_id`, from the first one's start to
+/// the last one's end. A compound clip is a picture, so it sits on the top
+/// video row of the clips; when none of them is on a video row, it goes on
+/// the nearest video overlay to their row nearest the main row that is
+/// free then, with nothing drawn between, or else on a new video row in
+/// the place of that row.
+/// Clips that are all sound stay on their top sound row. An effect clip
+/// bound to one of the clips goes in with them, and its span counts.
+pub fn create_compound(
+    draft: &mut Draft,
+    segment_ids: &[SegmentId],
+    segment_id: &SegmentId,
+    material_id: &MaterialId,
+) -> Result<(), EditError> {
+    let (inside, lifted) = lift(draft, segment_ids, segment_id, material_id)?;
+    let material = MaterialDraft::compound(material_id.clone(), COMPOUND_NAME, inside);
+    let host = lifted.picture_rows.first().copied().or(lifted.sound_row);
+    let span = (lifted.start, lifted.length);
+    let row = put_in(draft, &lifted, host, segment_id, material, span);
+    ensure_apart(&draft.tracks[row])
+}
+
+/// The angles of a compound clip's inside. A plain one has none.
+#[derive(Default)]
+struct Angles {
+    any: bool,
+    /// The row of the angle the clip shows.
+    shown: Option<usize>,
+}
+
+/// The draft a compound clip plays, with the angles a multi-camera clip
+/// does not show hidden and those it does not sound muted.
+fn inside_of(draft: &Draft, segment: &Segment) -> Option<(Draft, Angles)> {
+    let MaterialRef::Draft(material) = draft.materials.get(segment.material_id.as_str())? else {
+        return None;
+    };
+    let inside = material.played(segment)?.into_owned();
+    let angles = material
+        .multicam
+        .as_ref()
+        .map_or_else(Angles::default, |multicam| {
+            let shown = multicam.shown(&inside, segment.angle.as_deref());
+            Angles {
+                any: true,
+                shown: shown.and_then(|angle| {
+                    let row = inside.tracks.iter().position(|row| row.id == angle.track)?;
+                    Some(row)
+                }),
+            }
+        });
+    Some((inside, angles))
 }
 
 /// `child` cut to the window `from..to` of the inside timeline and moved
@@ -300,6 +413,8 @@ fn cut_to(
             source.duration = Micros(scaled(right - left));
         }
     }
+    // A key stays on the moment it was set on, as in a trim.
+    cutlass_model::shift_keys(&mut piece, start - left);
     piece.target = TimeRange::new(left + shift, right - left);
     Ok(Some(piece))
 }
@@ -315,12 +430,17 @@ fn is_template(draft: &Draft, segment: &Segment) -> bool {
 /// Put the clips a compound clip `segment_id` shows back on the timeline
 /// in its place. Its inside main row goes on its row; another row goes
 /// back on the row of its id when that is still here and has room, and on
-/// a new row just above otherwise. A compound clip played at another speed is refused.
+/// a new row otherwise: over or under the compound's as it was inside, and
+/// always on its kind's side of the main row. A compound clip played at
+/// another speed is refused.
+/// A multi-camera clip puts the angle it shows on its row and the others on
+/// rows of their own over it, hidden and silent, so it looks and sounds as
+/// it did.
 pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditError> {
     let (host, index) = locate(draft, segment_id)?;
     ensure_unlocked(draft.tracks[host].attribute)?;
     let compound = draft.tracks[host].segments[index].clone();
-    let inside = inside_of(draft, &compound).ok_or(EditError::Compound)?;
+    let (inside, angles) = inside_of(draft, &compound).ok_or(EditError::Compound)?;
     if is_template(draft, &compound) {
         return Err(EditError::ClosedTemplate);
     }
@@ -332,17 +452,33 @@ pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditErro
         .clone()
         .unwrap_or_else(|| TimeRange::new(0, compound.target.duration.0));
     let (from, to) = (window.start.0, end(&window));
-    let shift = compound.target.start.0 - from;
+    let shift = compound.target.start.0.saturating_sub(from);
 
+    // As when a clip goes into a compound: what followed it stays, and
+    // follows nothing. Its pairs left in, the followers would be deleted.
+    drop_pairs_where(draft, |pair| {
+        &pair.owner == segment_id || &pair.dependent == segment_id
+    });
     draft.tracks[host].segments.remove(index);
     let taken = |draft: &Draft, id: &SegmentId| locate(draft, id).is_ok();
     let mut rows: Vec<(usize, Vec<Segment>)> = Vec::new();
     let mut kept: Vec<Segment> = Vec::new();
     let mut renamed_clips: Vec<(SegmentId, SegmentId)> = Vec::new();
+    // The compound's own row takes the marks of no angle, so the angle it
+    // shows is silenced there clip by clip when another one is heard.
+    let silent = angles
+        .shown
+        .filter(|&row| inside.tracks[row].attribute.is_muted());
     for (row_index, row) in inside.tracks.iter().enumerate() {
         let mut pieces = Vec::new();
         for child in &row.segments {
             if let Some(mut piece) = cut_to(&inside, child, from, to, shift)? {
+                if silent == Some(row_index) {
+                    piece.volume = 0.0;
+                    piece
+                        .common_keyframes
+                        .retain(|group| !super::flatten::is_volume(group));
+                }
                 if taken(draft, &piece.id) {
                     let old = piece.id.clone();
                     piece.id = SegmentId::new(format!("{segment_id}-{}", piece.id));
@@ -357,7 +493,8 @@ pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditErro
         kept.extend(pieces.iter().cloned());
         rows.push((row_index, pieces));
     }
-    // An effect bound to a clip that came out renamed stays bound to it.
+    // An effect bound to a clip that came out renamed stays bound to it,
+    // and a clip that shows through one still does.
     for piece in rows.iter_mut().flat_map(|(_, pieces)| pieces.iter_mut()) {
         let bound = piece.bound_clip();
         if let Some((_, new)) = renamed_clips
@@ -365,6 +502,14 @@ pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditErro
             .find(|(old, _)| bound.as_ref() == Some(old))
         {
             piece.bind_to(Some(new));
+        }
+        if let Some(matte) = piece.matte.as_mut() {
+            if let Some((_, new)) = renamed_clips.iter().find(|(old, _)| old == &matte.source) {
+                matte.source = new.clone();
+            } else if !kept.iter().any(|other| other.id == matte.source) {
+                // Its source is outside the part the compound showed.
+                piece.matte = None;
+            }
         }
     }
 
@@ -378,7 +523,7 @@ pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditErro
         if draft.materials.get(id).is_none() {
             continue;
         }
-        if one_material(&draft.materials, id) == one_material(&materials, id) {
+        if draft.materials.get(id) == materials.get(id) {
             materials.remove(id);
             continue;
         }
@@ -406,12 +551,16 @@ pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditErro
     // The row the compound's clips came from on the host row: the one
     // with its id, or the first row (as compounds were once made, and as
     // other apps make them).
-    let host_row = inside
-        .tracks
-        .iter()
-        .position(|row| row.id == draft.tracks[host].id && row.kind == draft.tracks[host].kind)
-        .unwrap_or(0);
-    let mut above = host + 1;
+    let host_row = angles.shown.unwrap_or_else(|| {
+        inside
+            .tracks
+            .iter()
+            .position(|row| row.id == draft.tracks[host].id && row.kind == draft.tracks[host].kind)
+            .unwrap_or(0)
+    });
+    // The compound's own row, which rows opened over it push down.
+    let mut host = host;
+    let mut under = host + 1;
     for (row_index, mut pieces) in rows {
         pieces.iter_mut().for_each(rename);
         let row = &inside.tracks[row_index];
@@ -456,16 +605,47 @@ pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditErro
             segments: pieces,
             ..row.clone()
         };
+        // The inside's main row is an overlay beside the one out here.
+        if track.is_main() {
+            track.flag = TrackFlag::SubVideo;
+        }
         track.segments.sort_by_key(|segment| segment.target.start.0);
         ensure_apart(&track)?;
-        draft.tracks.insert(above, track);
-        above += 1;
+        // A project has one main row, so another opens as an overlay.
+        if track.is_main() && draft.tracks.iter().any(Track::is_main) {
+            track.flag = TrackFlag::SubVideo;
+        }
+        // The angles not shown go over the one that is.
+        let angle = angles.any && track.kind != TrackType::Audio;
+        let over = angle || row_index < host_row;
+        let wanted = if over { host } else { under };
+        let index = if lane_fits(&draft.tracks, &track.kind, wanted) {
+            wanted
+        } else if track.kind == TrackType::Audio {
+            draft.tracks.len()
+        } else {
+            // Just over the main row, under the rows already put there.
+            draft
+                .tracks
+                .iter()
+                .position(Track::is_main)
+                .unwrap_or(draft.tracks.len())
+        };
+        draft.tracks.insert(index, track);
+        if index <= host {
+            host += 1;
+        }
+        if index <= under {
+            under += 1;
+        }
     }
+    // The compound itself may have been a matte's source.
+    drop_lost_mattes(draft);
     Ok(())
 }
 
 /// Where the last clip of `draft` ends.
-fn length_of(draft: &Draft) -> i64 {
+pub(super) fn length_of(draft: &Draft) -> i64 {
     draft
         .tracks
         .iter()
@@ -475,10 +655,47 @@ fn length_of(draft: &Draft) -> i64 {
         .unwrap_or_default()
 }
 
+/// Give a draft handed over to play inside `project` the protocol it is
+/// saved under, and every draft inside it in turn.
+///
+/// One that names none is at the project's: this build read it and this
+/// build writes it. One that names a protocol newer than this build reads,
+/// or something that is not a protocol, is refused, as the store refuses
+/// it at open: saved, it would shut the whole project.
+pub(crate) fn settle_protocol(inside: &mut Draft, project: &str) -> Result<(), EditError> {
+    if inside.new_version.is_empty() {
+        inside.new_version = if project.is_empty() {
+            Protocol::BUILD.to_string()
+        } else {
+            project.to_owned()
+        };
+    }
+    match Protocol::parse(&inside.new_version) {
+        Ok(protocol) if protocol <= Protocol::BUILD => {}
+        _ => return Err(EditError::InsideProtocol),
+    }
+    let own = inside.new_version.clone();
+    for material in &mut inside.materials.drafts {
+        if let Some(child) = material.draft.as_mut() {
+            settle_protocol(child, &own)?;
+        }
+    }
+    Ok(())
+}
+
 /// Store `inside` as the draft the compound material `material_id` plays.
 /// A compound clip that showed the whole inside follows its new length
 /// where its row has room; one cut shorter keeps its cut, ending no later
-/// than the inside does.
+/// than the inside does. A clip the new inside does not reach at all, as
+/// when the inside is emptied to be built again or now ends before the
+/// clip's cut starts, keeps its place and length and plays nothing there:
+/// an inside is never refused for being short, since the window stores it
+/// on every save and on the way back out, and a refusal there loses the
+/// work.
+///
+/// The rows inside a multi-camera clip are its angles: a clip `inside` has
+/// moved off one goes back on it where there is room, and an angle with no
+/// clip left goes, with the cuts on it showing the first angle.
 pub fn set_inside(
     draft: &mut Draft,
     material_id: &MaterialId,
@@ -494,9 +711,11 @@ pub fn set_inside(
     };
     let old = material.draft.as_deref().map_or(0, length_of);
     let mut inside = inside.clone();
+    settle_protocol(&mut inside, &draft.new_version)?;
     let new = length_of(&inside);
     inside.duration = Micros(new);
-    material.draft = Some(Box::new(inside));
+    let was = material.draft.replace(Box::new(inside));
+    super::multicam::keep_angles(draft, material_id, was.as_deref());
     for track_index in 0..draft.tracks.len() {
         let mut row = draft.tracks[track_index].clone();
         let mut changed = false;
@@ -514,10 +733,7 @@ pub fn set_inside(
             } else {
                 window.duration.0.min(new - window.start.0)
             };
-            if length <= 0 {
-                return Err(EditError::SourceBounds);
-            }
-            if length == window.duration.0 {
+            if length <= 0 || length == window.duration.0 {
                 continue;
             }
             #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
@@ -541,10 +757,23 @@ pub fn set_inside(
 }
 
 /// The material `id` alone, written out, to compare two pools' copies.
-fn one_material(materials: &Materials, id: &str) -> Option<serde_json::Value> {
-    let mut one = materials.clone();
-    one.retain(|other| other == id);
-    serde_json::to_value(one).ok()
+pub(super) fn one_material(materials: &Materials, id: &str) -> Option<serde_json::Value> {
+    serde_json::to_value(materials.only(id)).ok()
+}
+
+/// Whether the materials `a` and `b` are the same but for their ids.
+pub(super) fn same_material(materials: &Materials, a: &MaterialId, b: &MaterialId) -> bool {
+    let bare = |id: &MaterialId| -> Option<serde_json::Value> {
+        let mut value = one_material(materials, id.as_str())?;
+        let pools = value.as_object_mut()?.values_mut();
+        for item in pools.filter_map(serde_json::Value::as_array_mut).flatten() {
+            if let Some(fields) = item.as_object_mut() {
+                fields.remove("id");
+            }
+        }
+        Some(value)
+    };
+    bare(a) == bare(b)
 }
 
 #[cfg(test)]
@@ -554,6 +783,7 @@ mod tests {
         Track, TrackType,
     };
 
+    use super::{MAX_COMPOUND_DEPTH, depth};
     use crate::edit::EditError;
     use crate::request::Request;
     use crate::session::Session;
@@ -842,6 +1072,309 @@ mod tests {
     }
 
     #[test]
+    fn compound_clips_nest_only_as_deep_as_a_saved_project_reads_back() {
+        let mut session = session();
+        let wrap = |session: &mut Session, clip: &str, level: usize| {
+            session.apply(
+                session.revision(),
+                &[Request::CreateCompound {
+                    segment_ids: vec![clip.into()],
+                    segment_id: format!("c{level}").into(),
+                    material_id: format!("m{level}").into(),
+                }],
+            )
+        };
+        wrap(&mut session, "a", 1).unwrap();
+        for level in 2..=MAX_COMPOUND_DEPTH {
+            wrap(&mut session, &format!("c{}", level - 1), level).unwrap();
+        }
+        assert_eq!(depth(session.draft()), MAX_COMPOUND_DEPTH);
+        let last = format!("c{MAX_COMPOUND_DEPTH}");
+        let full = session.draft().clone();
+        assert_eq!(
+            wrap(&mut session, &last, 99).unwrap_err(),
+            EditError::CompoundDepth
+        );
+        assert_eq!(session.draft(), &full);
+        // Nor by the inside of one.
+        let deeper = Request::SetInside {
+            material_id: format!("m{MAX_COMPOUND_DEPTH}").into(),
+            inside: Box::new(full.clone()),
+        };
+        let revision = session.revision();
+        assert_eq!(
+            session.apply(revision, &[deeper]).unwrap_err(),
+            EditError::CompoundDepth
+        );
+        // Another clip still groups, and a project saved deeper is still
+        // edited.
+        wrap(&mut session, "b", 100).unwrap();
+        let mut old = full.clone();
+        old.id = "old".into();
+        let mut outer = full;
+        outer.materials.drafts[0].draft = Some(Box::new(old));
+        let mut session = Session::open(outer);
+        assert_eq!(depth(session.draft()), MAX_COMPOUND_DEPTH + 1);
+        session
+            .apply(
+                0,
+                &[Request::SetOpacity {
+                    segment_id: last.into(),
+                    opacity: 0.5,
+                }],
+            )
+            .unwrap();
+    }
+
+    /// The inside of an open compound clip is a session of its own, and
+    /// the limit counted that draft alone: sixteen deep, with the outermost
+    /// open, took one more inside, and the project was then seventeen deep
+    /// and neither saved nor went back.
+    #[test]
+    fn the_levels_above_an_open_compound_clip_count_toward_how_deep_it_nests() {
+        let wrap = |session: &mut Session, clip: &str, name: &str| {
+            session.apply(
+                session.revision(),
+                &[Request::CreateCompound {
+                    segment_ids: vec![clip.into()],
+                    segment_id: format!("c{name}").into(),
+                    material_id: format!("m{name}").into(),
+                }],
+            )
+        };
+        let inside_of = |draft: &Draft, material: &str| {
+            let Some(MaterialRef::Draft(material)) = draft.materials.get(material) else {
+                panic!("no compound material");
+            };
+            material.draft.as_deref().unwrap().clone()
+        };
+        let mut project = session();
+        wrap(&mut project, "a", "1").unwrap();
+        for level in 2..=MAX_COMPOUND_DEPTH {
+            wrap(&mut project, &format!("c{}", level - 1), &level.to_string()).unwrap();
+        }
+        assert_eq!(project.levels_above(), 0);
+        // Open the outermost: fifteen deep inside, and one level above.
+        let outermost = format!("m{MAX_COMPOUND_DEPTH}");
+        let innermost = format!("c{}", MAX_COMPOUND_DEPTH - 1);
+        let opened = inside_of(project.draft(), &outermost);
+        assert_eq!(depth(&opened), MAX_COMPOUND_DEPTH - 1);
+        let mut inside = Session::open(opened.clone()).under(project.levels_above() + 1);
+        assert_eq!(inside.levels_above(), 1);
+        assert_eq!(
+            wrap(&mut inside, &innermost, "more").unwrap_err(),
+            EditError::CompoundDepth
+        );
+        assert_eq!(
+            inside.preview(&[Request::CreateCompound {
+                segment_ids: vec![innermost.as_str().into()],
+                segment_id: "cmore".into(),
+                material_id: "mmore".into(),
+            }]),
+            Err(EditError::CompoundDepth)
+        );
+        assert_eq!(inside.draft(), &opened, "a refused edit changes nothing");
+        // What the inside may still be is stored back and the project is
+        // sixteen deep, as before.
+        let revision = inside.revision();
+        inside
+            .apply(
+                revision,
+                &[Request::SetOpacity {
+                    segment_id: innermost.as_str().into(),
+                    opacity: 0.25,
+                }],
+            )
+            .unwrap();
+        let revision = project.revision();
+        project
+            .apply(
+                revision,
+                &[Request::SetInside {
+                    material_id: outermost.as_str().into(),
+                    inside: Box::new(inside.draft().clone()),
+                }],
+            )
+            .unwrap();
+        assert_eq!(depth(project.draft()), MAX_COMPOUND_DEPTH);
+        // Two levels open: the second counts both above it.
+        let second = inside_of(inside.draft(), &format!("m{}", MAX_COMPOUND_DEPTH - 1));
+        let mut inner = Session::open(second).under(inside.levels_above() + 1);
+        let last = format!("c{}", MAX_COMPOUND_DEPTH - 2);
+        assert_eq!(
+            wrap(&mut inner, &last, "more").unwrap_err(),
+            EditError::CompoundDepth
+        );
+        // Told nothing of the levels above, the same edit was let through:
+        // the fault this test is for.
+        let mut alone = Session::open(opened);
+        wrap(&mut alone, &innermost, "more").unwrap();
+        assert_eq!(depth(alone.draft()), MAX_COMPOUND_DEPTH);
+        // A shallow project opened one level down still nests up to the
+        // limit there, and a project saved deeper than the limit is still
+        // edited inside.
+        let mut shallow = session();
+        wrap(&mut shallow, "a", "1").unwrap();
+        let mut inside = Session::open(inside_of(shallow.draft(), "m1")).under(1);
+        wrap(&mut inside, "a", "1").unwrap();
+        for level in 2..MAX_COMPOUND_DEPTH {
+            wrap(&mut inside, &format!("c{}", level - 1), &level.to_string()).unwrap();
+        }
+        assert_eq!(depth(inside.draft()), MAX_COMPOUND_DEPTH - 1);
+        let top = format!("c{}", MAX_COMPOUND_DEPTH - 1);
+        assert_eq!(
+            wrap(&mut inside, &top, "more").unwrap_err(),
+            EditError::CompoundDepth
+        );
+        let mut old = Session::open(project.draft().clone()).under(3);
+        let revision = old.revision();
+        old.apply(
+            revision,
+            &[Request::SetOpacity {
+                segment_id: format!("c{MAX_COMPOUND_DEPTH}").into(),
+                opacity: 0.5,
+            }],
+        )
+        .unwrap();
+    }
+
+    /// An inside built by hand or by an assistant names no protocol, as
+    /// the set_inside example does not. It was stored that way, and the
+    /// saved project then refused to open at all.
+    #[test]
+    fn an_inside_with_no_protocol_is_stored_at_the_projects_and_one_unreadable_is_refused() {
+        let mut session = session();
+        session.apply(0, &[create()]).unwrap();
+        let stored = |session: &Session| {
+            let Some(MaterialRef::Draft(material)) = session.draft().materials.get("inside") else {
+                panic!("no compound material");
+            };
+            material.draft.as_deref().unwrap().clone()
+        };
+        let set = |inside: &Draft| Request::SetInside {
+            material_id: "inside".into(),
+            inside: Box::new(inside.clone()),
+        };
+        // As JSON with no new_version reads: an empty one.
+        let example: Draft = serde_json::from_str(
+            r#"{"id":"inside","version":360000,"tracks":[{"id":"main","type":"video","segments":[{"id":"a","material_id":"v1","target_timerange":{"start":0,"duration":2000000},"source_timerange":{"start":0,"duration":2000000}}]}],"materials":{"videos":[{"id":"v1","type":"video","path":"/media/a.mp4","duration":10000000}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(example.new_version, "");
+        session.apply(session.revision(), &[set(&example)]).unwrap();
+        assert_eq!(stored(&session).new_version, session.draft().new_version);
+        assert_eq!(stored(&session).new_version, "189.0.0");
+
+        // A draft inside the inside is settled with it, at its parent's.
+        let mut older = example.clone();
+        older.new_version = "116.0.1".to_owned();
+        let mut deepest = Draft::empty("deepest");
+        deepest.new_version.clear();
+        older
+            .materials
+            .drafts
+            .push(cutlass_model::MaterialDraft::compound(
+                "deep".into(),
+                "Deep",
+                deepest,
+            ));
+        session.apply(session.revision(), &[set(&older)]).unwrap();
+        assert_eq!(stored(&session).new_version, "116.0.1");
+        let deep = stored(&session).materials.drafts[0].draft.clone().unwrap();
+        assert_eq!(deep.new_version, "116.0.1");
+
+        // What the next open would refuse is refused now, and nothing moves.
+        let before = session.draft().clone();
+        for unreadable in ["abc", "999.0.0", "189.0.1", "189.0", " 189.0.0"] {
+            let mut inside = example.clone();
+            inside.new_version = unreadable.to_owned();
+            assert_eq!(
+                session
+                    .apply(session.revision(), &[set(&inside)])
+                    .unwrap_err(),
+                EditError::InsideProtocol,
+                "{unreadable}"
+            );
+            let mut nested = older.clone();
+            nested.materials.drafts[0]
+                .draft
+                .as_mut()
+                .unwrap()
+                .new_version = unreadable.to_owned();
+            assert_eq!(
+                session
+                    .apply(session.revision(), &[set(&nested)])
+                    .unwrap_err(),
+                EditError::InsideProtocol,
+                "{unreadable} one draft down"
+            );
+        }
+        assert_eq!(session.draft(), &before);
+    }
+
+    /// The window stores the inside on every save and on the way back
+    /// out, so one that no longer reaches a clip's cut is stored all the
+    /// same: it used to be refused, which failed every save.
+    #[test]
+    fn an_inside_that_no_longer_reaches_a_clip_is_stored_and_the_clip_keeps_its_place() {
+        let stored = |session: &Session| {
+            let Some(MaterialRef::Draft(material)) = session.draft().materials.get("inside") else {
+                panic!("no compound material");
+            };
+            material.draft.as_deref().unwrap().clone()
+        };
+        let set = |inside: &Draft| Request::SetInside {
+            material_id: "inside".into(),
+            inside: Box::new(inside.clone()),
+        };
+        // A whole clip whose inside is emptied.
+        let mut session = session();
+        session.apply(0, &[create()]).unwrap();
+        let whole = session.draft().tracks[0].segments[0].clone();
+        let mut empty = stored(&session);
+        for track in &mut empty.tracks {
+            track.segments.clear();
+        }
+        session.apply(session.revision(), &[set(&empty)]).unwrap();
+        assert_eq!(stored(&session).duration, Micros(0));
+        assert_eq!(session.draft().tracks[0].segments[0], whole);
+        session.undo().unwrap();
+        assert_eq!(stored(&session).tracks[0].segments.len(), 2);
+
+        // A clip cut to start 3 s in, and an inside cut to 2 s.
+        let mut session = Session::open(session.draft().clone());
+        session
+            .apply(
+                0,
+                &[Request::Trim {
+                    segment_id: "nest".into(),
+                    edge: crate::TrimEdge::Start,
+                    time: Micros(3_000_000),
+                }],
+            )
+            .unwrap();
+        let cut = session.draft().tracks[0].segments[0].clone();
+        assert_eq!(cut.source_range, Some(TimeRange::new(3_000_000, 2_000_000)));
+        let mut shorter = stored(&session);
+        shorter.tracks[0].segments.truncate(1);
+        shorter.tracks[1].segments.clear();
+        session.apply(session.revision(), &[set(&shorter)]).unwrap();
+        assert_eq!(stored(&session).duration, Micros(2_000_000));
+        assert_eq!(session.draft().tracks[0].segments[0], cut);
+        // One that still reaches part of the cut ends where the inside does.
+        let mut reaching = stored(&session);
+        reaching.tracks[0].segments[0].target.duration = Micros(4_000_000);
+        session
+            .apply(session.revision(), &[set(&reaching)])
+            .unwrap();
+        let clip = &session.draft().tracks[0].segments[0];
+        assert_eq!(
+            clip.source_range,
+            Some(TimeRange::new(3_000_000, 1_000_000))
+        );
+    }
+
+    #[test]
     fn a_longer_inside_pushes_the_next_clip_along_a_magnetic_main_row_only() {
         for magnet in [true, false] {
             let mut session = session();
@@ -1020,6 +1553,9 @@ mod tests {
             .find(|track| track.kind == TrackType::Sticker)
             .unwrap();
         assert_eq!(ids(sticker), ids(&before.tracks[0]));
+        // Over it still, not hidden behind it.
+        assert_eq!(draft.tracks[0].kind, TrackType::Sticker);
+        assert!(draft.tracks[1].is_main());
     }
 
     #[test]

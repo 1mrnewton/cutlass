@@ -1,0 +1,96 @@
+# The word this language uses for each editing term. What a term means is in
+# locales/en/glossary.txt.
+
+# The project
+
+project = proyek
+media = media
+library = pustaka
+timeline = timeline
+clip = klip
+track = trek
+main track = trek utama
+playhead = playhead
+preview = pratinjau
+canvas = kanvas
+cover = sampul
+template = templat
+compound clip = klip gabungan
+multi-camera clip = klip multikamera
+angle = sudut
+export = ekspor
+import = impor
+
+# Editing on the timeline
+
+split = pisahkan
+trim = pangkas
+# Not potong: that is the clipboard's Cut.
+crop = crop
+ripple delete = hapus dan tutup celah
+slip = geser isi
+freeze frame = bekukan frame
+marker = penanda
+mark in = titik masuk
+mark out = titik keluar
+snap = menempel
+magnet = magnet
+linkage = tautan
+group = kelompokkan
+ungroup = pisahkan kelompok
+undo = urungkan
+redo = ulangi
+
+# The picture
+
+keyframe = keyframe
+transition = transisi
+effect = efek
+filter = filter
+adjustment = penyesuaian
+overlay = overlay
+opacity = opasitas
+blend mode = mode campuran
+mask = mask
+matte = matte
+chroma key = chroma key
+cutout = hapus latar
+stabilize = stabilkan
+tracking = pelacakan
+motion blur = motion blur
+aspect ratio = rasio aspek
+reframe = bingkai ulang
+frame = frame
+frame rate = laju frame
+speed curve = kurva kecepatan
+reverse = putar mundur
+LUT = LUT
+stroke = garis tepi
+letterbox = bilah hitam
+still = gambar diam
+
+# Words on the picture
+
+title = judul
+caption = teks terjemahan
+sticker = stiker
+text style = gaya teks
+
+# Sound
+
+volume = volume
+fade = fade
+mute = bisukan
+solo = solo
+beat = beat
+voiceover = sulih suara
+loudness = kenyaringan
+limiter = limiter
+
+# Files and speed
+
+proxy = proxy
+render = render
+bitrate = bitrate
+codec = codec
+resolution = resolusi

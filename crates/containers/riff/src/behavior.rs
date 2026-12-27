@@ -6,8 +6,8 @@ use cutlass_codec::{
     CodecId, ContainerId, Packet, StreamCodec, StreamParams, Timescale, Timestamp,
 };
 use cutlass_container::{
-    Demux, FailedMux, IndexPlace, Landing, Limits, Mux, MuxError, MuxMode, NewStream, OpenError,
-    ReadError, SeekError, SeekTo, TrackDuration, TrackId,
+    Demux, FailedMux, FileClock, IndexPlace, Landing, Limits, Mux, MuxError, MuxMode, NewStream,
+    OpenError, ReadError, SeekError, SeekTo, TrackDuration, TrackId,
 };
 
 use crate::{CHANNEL_MASK_OFFSET, MAX_KEPT_CHUNK, PCM_PACKET_BYTES, WavDemux, WavMux};
@@ -534,6 +534,57 @@ fn mpeg_in_wav_is_one_frame_and_not_pcm() {
     assert!(matches!(past.landing, Landing::End));
 }
 
+/// Counts the bytes taken from the file.
+struct Counted {
+    inner: Cursor<Vec<u8>>,
+    read: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl std::io::Read for Counted {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let got = self.inner.read(buf)?;
+        self.read
+            .fetch_add(got, std::sync::atomic::Ordering::Relaxed);
+        Ok(got)
+    }
+}
+
+impl std::io::Seek for Counted {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(to)
+    }
+}
+
+#[test]
+fn junk_between_mpeg_frames_does_not_read_the_file_over_and_over() {
+    for (junk, count) in [(3usize, 1_000usize), (1_000, 200), (60_000, 10)] {
+        let mut data = Vec::new();
+        for n in 0..count {
+            let mut frame = mpeg_frame();
+            frame[100] = u8::try_from(n % 200).expect("byte");
+            data.extend(frame);
+            data.resize(data.len() + junk, 0);
+        }
+        data.extend(mpeg_frame());
+        let bytes = riff(&[chunk(b"fmt ", &mp3_fmt()), chunk(b"data", &data)].concat());
+        let len = bytes.len();
+        let read = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Counted {
+            inner: Cursor::new(bytes),
+            read: read.clone(),
+        };
+        let mut demux = WavDemux::open(counted, u64::try_from(len).expect("len")).expect("open");
+        for n in 0..=count {
+            let packet = demux.read_packet().expect("read").expect("frame");
+            assert_eq!(packet.bytes().len(), 417);
+            assert_eq!(usize::from(packet.bytes()[100]), (n % count) % 200);
+        }
+        assert!(demux.read_packet().expect("end").is_none());
+        let read = read.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(read < 5 * len, "{junk}: {read} of {len}");
+    }
+}
+
 fn mpeg_frame() -> Vec<u8> {
     let mut bits = 0u32;
     bits |= 0x7FF << 21;
@@ -855,4 +906,73 @@ fn a_language_tag_is_not_written() {
     let bytes = mux.into_inner().into_inner();
     let demux = must_open(&bytes);
     assert!(demux.streams()[0].language().is_none());
+}
+
+/// A `bext` chunk whose time reference is `samples`, cut to `length` bytes.
+fn bext(samples: u64, length: usize) -> Vec<u8> {
+    let mut payload = vec![b'x'; 338];
+    payload.extend(samples.to_le_bytes());
+    payload.extend([1, 0]);
+    payload.resize(604, 0);
+    payload.truncate(length);
+    chunk(b"bext", &payload)
+}
+
+#[test]
+fn a_bext_time_reference_is_samples_since_midnight() {
+    let clock = |bext: &[u8], after: bool| {
+        let mut body = Vec::new();
+        if !after {
+            body.extend_from_slice(bext);
+        }
+        body.extend(chunk(b"fmt ", &pcm_fmt(1, 96_000, 16)));
+        body.extend(chunk(b"data", &[0; 64]));
+        if after {
+            body.extend_from_slice(bext);
+        }
+        must_open(&riff(&body)).clock().unwrap()
+    };
+    // Eight in the evening: more samples than 32 bits count. The chunk is
+    // found before the sound and after it.
+    let evening = 96_000 * 72_000;
+    for after in [false, true] {
+        let read = clock(&bext(evening, 604), after);
+        let timecode = read.timecode.unwrap();
+        assert_eq!(timecode.ticks, 6_912_000_000);
+        assert_eq!(timecode.day, 8_294_400_000);
+        assert_eq!(timecode.timescale, Timescale::new(96_000));
+        assert_eq!(read.created, None);
+    }
+    assert_eq!(clock(&bext(0, 604), false).timecode.unwrap().ticks, 0);
+    // None, one cut before the reference or inside it, and numbers that are
+    // no time of day.
+    assert_eq!(clock(&[], false), FileClock::default());
+    for length in [0, 337, 338, 345] {
+        assert_eq!(clock(&bext(evening, length), false), FileClock::default());
+    }
+    assert!(clock(&bext(evening, 346), false).timecode.is_some());
+    for hostile in [8_294_400_000, 1 << 63, u64::MAX] {
+        assert_eq!(clock(&bext(hostile, 604), false), FileClock::default());
+    }
+}
+
+/// FFmpeg is an oracle, not a dependency: without it this says so and stops.
+#[test]
+fn ffmpeg_writes_the_time_reference_this_reads() {
+    let path = std::env::temp_dir().join(format!("riff-clock-{}.wav", std::process::id()));
+    let made = std::process::Command::new("ffmpeg")
+        .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i"])
+        .args(["sine=duration=0.1:sample_rate=44100", "-write_bext", "1"])
+        .args(["-metadata", "time_reference=3000000000"])
+        .arg(&path)
+        .status();
+    if !made.is_ok_and(|status| status.success()) {
+        eprintln!("not available: ffmpeg");
+        return;
+    }
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let timecode = must_open(&bytes).clock().unwrap().timecode.unwrap();
+    assert_eq!(timecode.ticks, 3_000_000_000);
+    assert_eq!(timecode.timescale, Timescale::new(44_100));
 }

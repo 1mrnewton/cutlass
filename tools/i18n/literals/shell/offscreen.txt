@@ -1,0 +1,5 @@
+and {} more
+no GPU device was opened to draw them on
+wrote {}
+wrote {}, but {left_out}. Effects are drawn on a GPU, and none could be opened on this machine.
+{count} effect {clips} {are} not in the picture ({}): {}

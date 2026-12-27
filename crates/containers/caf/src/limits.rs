@@ -21,7 +21,8 @@ pub const MAX_FRAMES_PER_PACKET: u32 = 1 << 20;
 /// Bits per channel stored in `desc`.
 pub const MAX_BITS_PER_CHANNEL: u32 = 64;
 
-/// Largest `info` chunk that is parsed. A larger one is skipped and named.
+/// Bytes of `info` chunks parsed for one file, all of them together. A chunk
+/// that would pass this is skipped, still listed in `chunks()`.
 pub const MAX_INFO_BYTES: u64 = 64 * 1024;
 
 /// Bytes of kept chunks (`mark`, `regn`, `strg`, `uuid`, `midi`) held for

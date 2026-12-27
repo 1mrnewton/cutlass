@@ -4,10 +4,11 @@
 //! Direct3D 11 device, so DXVA decodes on the GPU and the picture is copied
 //! back once. An encoder is a hardware encoder transform, such as Intel
 //! Quick Sync, NVENC, or AMF, found by `MFTEnumEx`. When the hardware path
-//! will not open, or refuses its first unit, the same codec runs as the
-//! software transform: `CMSH264DecoderMFT` and `CMSH264EncoderMFT` for
-//! H.264, and whatever HEVC transform is registered, which on most machines
-//! is the HEVC Video Extensions package.
+//! will not open, has no decoder for the picture's size, or refuses its
+//! first unit, the same codec runs as the software transform:
+//! `CMSH264DecoderMFT` and `CMSH264EncoderMFT` for H.264, and whatever HEVC
+//! transform is registered, which on most machines is the HEVC Video
+//! Extensions package.
 //!
 //! Pictures cross as NV12. A decoded picture is CPU RGBA, or planar 4:2:0
 //! when the caller asks for [`PixelFormat::Yuv420p`]. The encoder takes
@@ -28,6 +29,7 @@
 //! so the factory moves on to the Rust codec.
 
 use std::collections::VecDeque;
+use std::num::NonZero;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -35,10 +37,10 @@ use cutlass_decode::{
     CodecError, CodecId, CodecParams, ColorPrimaries, Decoder, Output, Packet, PictureInfo,
     PictureOutput, PixelFormat, SideData, Transfer,
 };
-use cutlass_encode::{AudioInput, Encoder, FrameInput, FrameTime, PictureInput};
+use cutlass_encode::{AudioInput, Encoder, FrameInput, FrameTime, Nv12Frame, PictureInput};
 
-use super::com::{self, Com, DeviceManager, Hresult};
-use super::transform::Transform;
+use super::com::{self, Com, DeviceManager, Hresult, TextureReader, TextureRows};
+use super::transform::{Taken, Transform};
 use super::turn::Turn;
 use crate::format::Guid;
 use crate::limits::{self, even_picture};
@@ -50,6 +52,14 @@ const HNS: i128 = 10_000_000;
 
 /// Pictures between keyframes, as VideoToolbox is asked for.
 const KEYFRAME_INTERVAL: u32 = 30;
+
+/// Units a hardware decoder may take from a keyframe on with no picture to
+/// show for them before it is given up on. Neither codec holds more than
+/// sixteen pictures back, and a picture may come as two fields.
+pub(super) const HELD_UNITS: usize = 64;
+
+/// The most bytes of such units that are kept: four of the largest packets.
+const HELD_BYTES: usize = 4 * limits::MAX_PACKET;
 
 /// The two codecs this module runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,6 +130,16 @@ impl Kind {
         }
     }
 
+    /// Whether an Annex B unit holds a keyframe.
+    fn has_keyframe(self, unit: &[u8]) -> bool {
+        nal::annex_b(unit).is_ok_and(|nals| {
+            nals.iter().any(|nal| {
+                self.nal_type(&nal.bytes)
+                    .is_some_and(|kind| self.is_keyframe(kind))
+            })
+        })
+    }
+
     /// Parameter sets and NAL length size from an `avcC` or `hvcC`.
     fn read_config(self, extra: &[u8]) -> Result<(u8, Vec<Vec<u8>>), CodecError> {
         match self {
@@ -156,6 +176,23 @@ impl Kind {
             }
             Self::Hevc => nal::write_hevc_config(sets),
         }
+    }
+
+    /// A Direct3D device to decode pictures of this size on, when its driver
+    /// has a decoder for them. A transform handed a device whose driver has
+    /// none takes every unit and gives no picture, and no error. A picture is
+    /// coded in whole blocks, and a driver answers for the coded size.
+    fn device(self, width: u32, height: u32) -> Option<DeviceManager> {
+        let (profile, block) = match self {
+            Self::H264 => (com::D3D11_DECODER_PROFILE_H264_VLD_NOFGT, 16),
+            Self::Hevc => (com::D3D11_DECODER_PROFILE_HEVC_VLD_MAIN, 8),
+        };
+        let device = DeviceManager::create().ok()?;
+        let (width, height) = (
+            width.next_multiple_of(block),
+            height.next_multiple_of(block),
+        );
+        device.decodes(&profile, width, height).then_some(device)
     }
 
     /// The decoder transforms to try, best first. `hardware` asks for DXVA.
@@ -233,31 +270,42 @@ enum Candidate {
 }
 
 impl Candidate {
-    fn make(&self) -> Result<(Transform, bool), Hresult> {
+    /// Make the transform. One that asks for a Direct3D device takes
+    /// `device` when it is there, and makes its own when it is not.
+    fn make(&self, device: &mut Option<DeviceManager>) -> Result<(Transform, bool), Hresult> {
         match self {
             Self::Class(clsid, dxva) => {
                 let mft = com::transform(clsid)?;
-                Self::with_device(mft, *dxva)
+                Self::with_device(mft, *dxva, device)
             }
             Self::Activate(activate, dxva) => {
-                let mft = com::activate(activate)?;
-                Self::with_device(mft, *dxva)
+                let (mft, activated) = com::activate(activate)?;
+                let (transform, hardware) = Self::with_device(mft, *dxva, device)?;
+                Ok((transform.activated_by(activated), hardware))
             }
             Self::Hardware(activate) => {
-                let mft = com::activate(activate)?;
-                Ok((Transform::new(mft, true, None)?, true))
+                let (mft, activated) = com::activate(activate)?;
+                let transform = Transform::new(mft, true, None)?;
+                Ok((transform.activated_by(activated), true))
             }
         }
     }
 
-    fn with_device(mft: Com, dxva: bool) -> Result<(Transform, bool), Hresult> {
+    fn with_device(
+        mft: Com,
+        dxva: bool,
+        device: &mut Option<DeviceManager>,
+    ) -> Result<(Transform, bool), Hresult> {
         if !dxva {
             return Ok((Transform::new(mft, false, None)?, false));
         }
         if !com::d3d11_aware(&mft) {
             return Err(com::MF_E_NOTACCEPTING);
         }
-        let device = DeviceManager::create()?;
+        let device = match device.take() {
+            Some(device) => device,
+            None => DeviceManager::create()?,
+        };
         device.attach(&mft)?;
         Ok((Transform::new(mft, true, Some(device))?, true))
     }
@@ -274,6 +322,8 @@ pub struct VideoDecoder {
     sets: Vec<Vec<u8>>,
     send_sets: bool,
     transform: Transform,
+    /// Reads the pictures a decoder with a device leaves on its textures.
+    reader: TextureReader,
     picture: PictureSlot,
     timescale: u32,
     /// Whether a picture has come out yet. Until one has, a hardware
@@ -284,7 +334,43 @@ pub struct VideoDecoder {
     /// (<https://learn.microsoft.com/en-us/windows/uwp/gaming/handling-device-lost-scenarios>),
     /// so the next reset, which starts on a keyframe, goes to software.
     failed: bool,
+    /// What a hardware decoder has been handed and not yet answered, until
+    /// its first picture. `None` once that picture has come, and in software.
+    held: Option<Held>,
 }
+
+/// One unit as it was handed to the transform.
+struct Unit {
+    bytes: Vec<u8>,
+    time: i64,
+    duration: i64,
+}
+
+/// The units a hardware decoder has taken from its first keyframe on, kept
+/// until its first picture shows that none was lost.
+///
+/// A decoder may take units and say nothing while it gives no picture for
+/// them. With an H.264 stream 48 pixels high on an NVIDIA RTX PRO 6000
+/// (driver 32.0.16.2147), the Microsoft decoder took eight units in silence,
+/// went on by itself from the ninth, and never gave the first eight
+/// pictures; a stream of eight units or fewer gave none, drained or not.
+/// Nothing is refused there, so the units are kept, and they are handed to
+/// the software decoder when the first picture is not that of the keyframe.
+#[derive(Default)]
+struct Held {
+    units: Vec<Unit>,
+    bytes: usize,
+}
+
+impl Held {
+    /// Whether more is kept than a decoder that works leaves unanswered.
+    fn full(&self) -> bool {
+        self.units.len() > HELD_UNITS || self.bytes > HELD_BYTES
+    }
+}
+
+/// The samples a decoder gave, and the slots their pictures are read by.
+type Decoded = (Vec<Taken>, Vec<PictureSlot>);
 
 /// Where the picture sits in the transform's output buffers.
 #[derive(Clone, Copy, Default)]
@@ -311,6 +397,8 @@ pub struct VideoEncoder {
     /// Times of the pictures handed in and not yet out, by their
     /// Media Foundation time, so a unit leaves with the caller's own clock.
     times: VecDeque<(i64, FrameTime)>,
+    /// Threads an RGBA picture is converted to NV12 on.
+    threads: usize,
     cancel: Arc<AtomicBool>,
 }
 
@@ -336,10 +424,12 @@ pub fn open_decoder_on(params: &CodecParams, hardware: bool) -> Result<VideoDeco
         height,
         ..PictureSlot::default()
     };
+    // One device answers for every transform that would be handed one.
+    let mut device = hardware.then(|| kind.device(width, height)).flatten();
     let transform = kind
-        .decoders(hardware)
+        .decoders(device.is_some())
         .iter()
-        .find_map(|candidate| build_decoder(kind, candidate, &mut picture).ok())
+        .find_map(|candidate| build_decoder(kind, candidate, &mut picture, &mut device).ok())
         .ok_or_else(decline)?;
     Ok(VideoDecoder {
         kind,
@@ -349,7 +439,9 @@ pub fn open_decoder_on(params: &CodecParams, hardware: bool) -> Result<VideoDeco
         length_size,
         send_sets: !sets.is_empty(),
         sets,
+        held: transform.hardware().then(Held::default),
         transform,
+        reader: TextureReader::default(),
         picture,
         timescale: 30,
         produced: false,
@@ -384,8 +476,63 @@ pub fn open_encoder_on(params: &CodecParams, hardware: bool) -> Result<VideoEnco
         attached: false,
         header: Vec::new(),
         times: VecDeque::new(),
+        threads: conversion_threads(
+            width,
+            height,
+            std::thread::available_parallelism().map_or(1, NonZero::get),
+        ),
         cancel: Arc::new(AtomicBool::new(false)),
     })
+}
+
+/// Pixels of a picture for each thread its conversion to NV12 is split
+/// over. The threads are started for each picture and the pictures after
+/// it are being decoded and drawn on the other cores meanwhile, so more
+/// threads than this do not export faster: on a 28-thread CPU an export of
+/// 1920 by 1080 pictures made 215 a second with one thread, 223 with two
+/// and 218 with four.
+const PIXELS_A_THREAD: u64 = 1_000_000;
+
+/// Most threads one picture is converted on. The same CPU exported 80
+/// pictures of 3840 by 2160 a second with one thread, 87 with two, 89 with
+/// four and 89 with eight.
+const MOST_THREADS: usize = 4;
+
+/// Threads the conversion of a `width` by `height` picture to NV12 is
+/// split over on a CPU with `cpus` threads: one for every
+/// [`PIXELS_A_THREAD`], no more than [`MOST_THREADS`] and no more than
+/// half of the CPU's.
+pub(super) fn conversion_threads(width: u32, height: u32, cpus: usize) -> usize {
+    let pixels = u64::from(width) * u64::from(height);
+    usize::try_from(pixels / PIXELS_A_THREAD)
+        .unwrap_or(MOST_THREADS)
+        .min(MOST_THREADS)
+        .min(cpus / 2)
+        .max(1)
+}
+
+/// A sample of the NV12 picture of `rgba`, for the transform to encode.
+/// The picture is converted in the sample's own memory, on `threads`
+/// threads: converted into memory of ours it would be copied there, and a
+/// 3840 by 2160 picture is 12 MB.
+pub(super) fn rgba_sample(
+    threads: usize,
+    (width, height): (u32, u32),
+    rgba: &[u8],
+    time: i64,
+    duration: i64,
+) -> Result<Com, CodecError> {
+    let layout = Layout::packed(width, height);
+    let len = layout.byte_len()?;
+    let luma = layout.stride * layout.rows;
+    let mut converted = Ok(());
+    let sample = com::sample_of(len, time, duration, |out| {
+        let (y, uv) = out.split_at_mut(luma);
+        let (y, uv) = ((y, layout.stride), (uv, layout.stride));
+        converted = nv12::write_rgba_on(threads, width, height, rgba, y, uv);
+    })
+    .map_err(|_| refused())?;
+    converted.map(|()| sample)
 }
 
 #[cfg(test)]
@@ -398,6 +545,21 @@ impl VideoDecoder {
     /// As if the GPU had failed in the middle of the stream.
     pub fn fail(&mut self) {
         self.failed = true;
+    }
+
+    /// Put `transform` in the place of the decoder that was opened, as the
+    /// GPU decoder when it says it is one.
+    pub fn stand_in(&mut self, transform: Transform) {
+        self.held = transform.hardware().then(Held::default);
+        self.transform = transform;
+        // The staging texture belonged to the device that went.
+        self.reader = TextureReader::default();
+    }
+
+    /// As if no texture could be read: each picture comes through its
+    /// buffer's lock.
+    pub fn lock_pictures(&mut self) {
+        self.reader.refuse();
     }
 }
 
@@ -423,49 +585,68 @@ impl Decoder for VideoDecoder {
         }
         let mut unit = self.annex_b(&packet.data)?;
         if self.send_sets {
-            let sets: Vec<Nal> = self.sets.iter().cloned().map(nal_of).collect();
-            let mut with_sets = nal::to_annex_b(&sets);
-            with_sets.append(&mut unit);
-            unit = with_sets;
+            unit = self.behind_sets(unit);
         }
         let timescale = if packet.timescale == 0 {
             30
         } else {
             packet.timescale
         };
-        let sample = com::sample_from(
-            &unit,
-            to_hns(packet.pts, timescale),
-            to_hns(packet.duration, timescale),
-        )
-        .map_err(|_| malformed())?;
+        let time = to_hns(packet.pts, timescale);
+        let duration = to_hns(packet.duration, timescale);
+        let sample = com::sample_from(&unit, time, duration).map_err(|_| malformed())?;
         self.timescale = timescale;
-        let samples = match self.feed(&sample) {
+        self.hold(unit, time, duration);
+        let mut slots = vec![self.picture];
+        let mut samples = match self.feed(&sample, &mut slots) {
             Ok(samples) => samples,
             Err(_) if self.transform.hardware() && !self.produced => {
                 self.fall_back()?;
-                self.feed(&sample).map_err(|_| malformed())?
+                slots = vec![self.picture];
+                self.feed(&sample, &mut slots).map_err(|_| malformed())?
             }
             Err(_) => {
                 self.failed = self.transform.hardware();
+                // A change made before the failure still holds.
+                self.keep(&slots);
                 return Err(malformed());
             }
         };
         self.send_sets = false;
-        self.pictures(&samples)
+        if self.lost(&samples, false)
+            && let Some(again) = self.again()?
+        {
+            (samples, slots) = again;
+        } else if !samples.is_empty() {
+            self.held = None;
+        }
+        self.pictures(&samples, &slots)
     }
 
     fn drain(&mut self) -> Result<Vec<Output>, CodecError> {
         com::enter()?;
-        let mut picture = self.picture;
-        let kind = self.kind;
+        let mut slots = vec![self.picture];
         let samples = self
             .transform
-            .drain(&mut |mft| choose_output(kind, mft, &mut picture))
+            .drain(&mut |mft| next_slot(mft, &mut slots))
             .map_err(|_| malformed());
         self.failed |= samples.is_err() && self.transform.hardware();
-        self.picture = picture;
-        self.pictures(&samples?)
+        self.keep(&slots);
+        let mut samples = samples?;
+        if self.lost(&samples, true)
+            && let Some(again) = self.again()?
+        {
+            (samples, slots) = again;
+            let before = slots.len().saturating_sub(1);
+            let rest = self
+                .transform
+                .drain(&mut |mft| next_slot(mft, &mut slots))
+                .map_err(|_| malformed())?;
+            samples.extend(rest.into_iter().map(|taken| taken.after(before)));
+        } else if !samples.is_empty() {
+            self.held = None;
+        }
+        self.pictures(&samples, &slots)
     }
 
     fn reset(&mut self) {
@@ -478,18 +659,25 @@ impl Decoder for VideoDecoder {
         }
         self.transform.flush();
         self.send_sets = !self.sets.is_empty();
+        // What was handed in before the flush is no part of what comes next.
+        if let Some(held) = &mut self.held {
+            *held = Held::default();
+        }
     }
 }
 
 impl VideoDecoder {
-    fn feed(&mut self, sample: &Com) -> Result<Vec<Com>, Hresult> {
-        let mut picture = self.picture;
-        let kind = self.kind;
-        let samples = self
-            .transform
-            .feed(sample, &mut |mft| choose_output(kind, mft, &mut picture));
-        self.picture = picture;
-        samples
+    /// Hand one unit in. Each stream change adds its slot to `slots`.
+    fn feed(&mut self, sample: &Com, slots: &mut Vec<PictureSlot>) -> Result<Vec<Taken>, Hresult> {
+        self.transform
+            .feed(sample, &mut |mft| next_slot(mft, slots))
+    }
+
+    /// The last of `slots` holds from here on.
+    fn keep(&mut self, slots: &[PictureSlot]) {
+        if let Some(last) = slots.last() {
+            self.picture = *last;
+        }
     }
 
     /// Swap a hardware decoder that refused its first unit, or failed later,
@@ -504,11 +692,90 @@ impl VideoDecoder {
             .kind
             .decoders(false)
             .iter()
-            .find_map(|candidate| build_decoder(self.kind, candidate, &mut picture).ok())
+            .find_map(|candidate| build_decoder(self.kind, candidate, &mut picture, &mut None).ok())
             .ok_or_else(malformed)?;
+        // The staging texture belonged to the device that went.
+        self.reader = TextureReader::default();
         self.picture = picture;
         self.send_sets = !self.sets.is_empty();
+        self.held = None;
         Ok(())
+    }
+
+    /// The unit behind the parameter sets of the configuration.
+    fn behind_sets(&self, mut unit: Vec<u8>) -> Vec<u8> {
+        let sets: Vec<Nal> = self.sets.iter().cloned().map(nal_of).collect();
+        let mut with_sets = nal::to_annex_b(&sets);
+        with_sets.append(&mut unit);
+        with_sets
+    }
+
+    /// Keep a unit handed to a hardware decoder that has given no picture
+    /// yet. Keeping starts at a keyframe, as no decoder gives a picture for
+    /// what comes before one.
+    fn hold(&mut self, unit: Vec<u8>, time: i64, duration: i64) {
+        let Some(held) = &self.held else {
+            return;
+        };
+        let first = held.units.is_empty();
+        if first && !self.kind.has_keyframe(&unit) {
+            return;
+        }
+        // The sets went in with an earlier unit, which is not kept.
+        let bytes = if first && !self.send_sets {
+            self.behind_sets(unit)
+        } else {
+            unit
+        };
+        if let Some(held) = &mut self.held {
+            held.bytes += bytes.len();
+            held.units.push(Unit {
+                bytes,
+                time,
+                duration,
+            });
+        }
+    }
+
+    /// Whether the hardware decoder lost pictures of the units kept: its
+    /// first picture is later than the keyframe it was handed first, or it
+    /// has none at all at the end of the stream (`ended`) or with too many
+    /// units kept.
+    fn lost(&self, samples: &[Taken], ended: bool) -> bool {
+        let Some(held) = &self.held else {
+            return false;
+        };
+        let Some(keyframe) = held.units.first() else {
+            return false;
+        };
+        match samples.first() {
+            Some(first) => com::sample_time(&first.sample).is_some_and(|time| time > keyframe.time),
+            None => ended || held.full(),
+        }
+    }
+
+    /// Swap the hardware decoder for software and hand that every unit kept,
+    /// for the pictures the hardware one never gave. `None` when there is no
+    /// software decoder: the hardware one stays, with what it did give.
+    fn again(&mut self) -> Result<Option<Decoded>, CodecError> {
+        let Some(held) = self.held.take() else {
+            return Ok(None);
+        };
+        if self.fall_back().is_err() {
+            return Ok(None);
+        }
+        let mut slots = vec![self.picture];
+        let mut samples = Vec::new();
+        for unit in &held.units {
+            let sample =
+                com::sample_from(&unit.bytes, unit.time, unit.duration).map_err(|_| malformed())?;
+            let before = slots.len().saturating_sub(1);
+            let taken = self.feed(&sample, &mut slots).map_err(|_| malformed())?;
+            samples.extend(taken.into_iter().map(|taken| taken.after(before)));
+        }
+        // The first unit kept carries the sets.
+        self.send_sets = false;
+        Ok(Some((samples, slots)))
     }
 
     /// The unit with start codes. Length framing is tried first, as on
@@ -526,10 +793,17 @@ impl VideoDecoder {
         Ok(data.to_vec())
     }
 
-    fn pictures(&mut self, samples: &[Com]) -> Result<Vec<Output>, CodecError> {
+    /// The pictures in `samples`, each read by the slot it came out under.
+    fn pictures(
+        &mut self,
+        samples: &[Taken],
+        slots: &[PictureSlot],
+    ) -> Result<Vec<Output>, CodecError> {
+        self.keep(slots);
         let mut out = Vec::with_capacity(samples.len());
-        for sample in samples {
-            match self.picture(sample) {
+        for taken in samples {
+            let slot = slots.get(taken.changes).ok_or_else(malformed)?;
+            match self.picture(&taken.sample, *slot) {
                 Ok(picture) => out.push(Output::Picture(picture)),
                 Err(error) => {
                     // A lost device may first show when its picture is read.
@@ -545,18 +819,33 @@ impl VideoDecoder {
         Ok(out)
     }
 
-    fn picture(&self, sample: &Com) -> Result<PictureOutput, CodecError> {
-        let slot = self.picture;
+    fn picture(&mut self, sample: &Com, slot: PictureSlot) -> Result<PictureOutput, CodecError> {
         let planar = self.planar;
-        let bytes = com::with_sample_bytes(sample, |bytes| {
-            let layout = slot.layout(bytes.len())?;
+        let convert = |layout: Layout, bytes: &[u8]| {
             if planar {
                 nv12::to_planar(layout, bytes)
             } else {
                 nv12::to_rgba(layout, bytes)
             }
-        })
-        .map_err(|_| malformed())??;
+        };
+        // A decoder with a device leaves the picture on a texture, and
+        // reading that is several times quicker than locking its buffer.
+        let mapped = self.transform.device().and_then(|device| {
+            self.reader.read(device, sample, |bytes, rows| {
+                convert(slot.on_texture(rows), bytes)
+            })
+        });
+        let bytes = match mapped {
+            Some(Ok(bytes)) => bytes,
+            unread => {
+                if unread.is_some() {
+                    // The texture is not laid out as the output type says.
+                    self.reader.refuse();
+                }
+                com::with_sample_bytes(sample, |bytes| convert(slot.layout(bytes.len())?, bytes))
+                    .map_err(|_| malformed())??
+            }
+        };
         let pts = com::sample_time(sample).map_or(0, |time| from_hns(time, self.timescale));
         let info = PictureInfo::new(
             slot.width & !1,
@@ -574,6 +863,17 @@ impl VideoDecoder {
 }
 
 impl PictureSlot {
+    /// The layout of the picture in rows mapped from its texture, where it
+    /// is the top left as it is in a buffer.
+    fn on_texture(self, mapped: TextureRows) -> Layout {
+        Layout {
+            width: self.width & !1,
+            height: self.height & !1,
+            stride: mapped.stride,
+            rows: mapped.rows,
+        }
+    }
+
     /// The layout of a buffer `len` bytes long. The software decoder pads
     /// its rows to the default stride. A Direct3D surface copies out with
     /// rows as wide as the frame. Whichever stride fills the buffer exactly
@@ -616,8 +916,9 @@ fn build_decoder(
     kind: Kind,
     candidate: &Candidate,
     picture: &mut PictureSlot,
+    device: &mut Option<DeviceManager>,
 ) -> Result<Transform, Hresult> {
-    let (mut transform, _) = candidate.make()?;
+    let (mut transform, _) = candidate.make(device)?;
     // A transform without the attribute decodes the same, only later.
     let _ = com::set_low_latency(transform.mft());
     let input = com::media_type()?;
@@ -630,14 +931,22 @@ fn build_decoder(
         picture.height,
     )?;
     com::set_input_type(transform.mft(), &input)?;
-    choose_output(kind, transform.mft(), picture)?;
+    choose_output(transform.mft(), picture)?;
     transform.start()?;
     Ok(transform)
 }
 
+/// Answer a stream change: the new type's slot goes at the end of `slots`.
+fn next_slot(mft: &Com, slots: &mut Vec<PictureSlot>) -> Result<(), Hresult> {
+    let mut picture = slots.last().copied().unwrap_or_default();
+    choose_output(mft, &mut picture)?;
+    slots.push(picture);
+    Ok(())
+}
+
 /// Pick NV12 out of the transform's output types and read where the
 /// picture sits in its buffer.
-fn choose_output(_kind: Kind, mft: &Com, picture: &mut PictureSlot) -> Result<(), Hresult> {
+fn choose_output(mft: &Com, picture: &mut PictureSlot) -> Result<(), Hresult> {
     let mut index = 0;
     let chosen = loop {
         let Some(kind) = com::output_available_type(mft, index)? else {
@@ -656,9 +965,11 @@ fn choose_output(_kind: Kind, mft: &Com, picture: &mut PictureSlot) -> Result<()
         .and_then(|stride| i32::try_from(stride).ok())
         .filter(|stride| *stride > 0)
         .map_or(columns as usize, |stride| stride as usize);
-    let (width, height) = com::get_blob::<16>(&current, &com::MF_MT_MINIMUM_DISPLAY_APERTURE)
-        .and_then(aperture)
-        .unwrap_or((picture.width.min(columns), picture.height.min(rows)));
+    let said =
+        com::get_blob::<16>(&current, &com::MF_MT_MINIMUM_DISPLAY_APERTURE).and_then(aperture);
+    let (width, height) =
+        limits::shown_size((picture.width, picture.height), (columns, rows), said)
+            .map_err(|_| com::MF_E_INVALIDMEDIATYPE)?;
     *picture = PictureSlot {
         width,
         height,
@@ -698,41 +1009,41 @@ impl Encoder for VideoEncoder {
         if frame.width() != self.width || frame.height() != self.height {
             return Err(CodecError::Unsupported { what: "frame" });
         }
-        let picture = match frame.pixel() {
-            PixelFormat::Rgba8 => nv12::from_rgba(self.width, self.height, frame.bytes())?,
-            PixelFormat::Yuv420p => nv12::from_planar(self.width, self.height, frame.bytes())?,
+        // An RGBA picture is converted further down, in the sample itself.
+        let planar = match frame.pixel() {
+            PixelFormat::Rgba8 => None,
+            PixelFormat::Yuv420p => {
+                Some(nv12::from_planar(self.width, self.height, frame.bytes())?)
+            }
             _ => {
                 return Err(CodecError::Unsupported {
                     what: "pixel format",
                 });
             }
         };
-        com::enter()?;
-        let time = frame.time();
-        if !self.started {
-            self.match_rate(time)?;
+        let (threads, size) = (self.threads, (self.width, self.height));
+        self.pushed(frame.time(), |hns, duration| match &planar {
+            Some(picture) => com::sample_from(picture, hns, duration).map_err(|_| refused()),
+            None => rgba_sample(threads, size, frame.bytes(), hns, duration),
+        })
+    }
+
+    fn takes_nv12(&self) -> bool {
+        true
+    }
+
+    /// The picture is in the transform's own layout, so it is copied into
+    /// a sample as it is, 12 MB for 3840 by 2160, and nothing is converted.
+    fn push_nv12(&mut self, input: &Nv12Frame) -> Result<Vec<Packet>, CodecError> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(CodecError::Cancelled);
         }
-        let hns = to_hns(time.pts(), time.timescale());
-        let sample = com::sample_from(&picture, hns, to_hns(time.duration(), time.timescale()))
-            .map_err(|_| refused())?;
-        let samples = match self.feed(&sample) {
-            Ok(samples) => samples,
-            Err(_) if self.transform.hardware() && !self.started => {
-                self.transform = first_encoder(
-                    self.kind,
-                    self.width,
-                    self.height,
-                    self.bitrate,
-                    self.rate,
-                    false,
-                )?;
-                self.feed(&sample).map_err(|_| refused())?
-            }
-            Err(_) => return Err(refused()),
-        };
-        self.started = true;
-        self.times.push_back((hns, time));
-        self.packets(&samples)
+        if input.width() != self.width || input.height() != self.height {
+            return Err(CodecError::Unsupported { what: "frame" });
+        }
+        self.pushed(input.time(), |hns, duration| {
+            com::sample_from(input.bytes(), hns, duration).map_err(|_| refused())
+        })
     }
 
     fn drain(&mut self) -> Result<Vec<Packet>, CodecError> {
@@ -749,6 +1060,11 @@ impl Encoder for VideoEncoder {
         self.header = header;
         let packets = self.packets(&samples?);
         self.times.clear();
+        // Without its settings the file has nothing to open a decoder with
+        // and plays nowhere.
+        if packets.is_ok() && !self.attached {
+            return Err(refused());
+        }
         packets
     }
 
@@ -780,6 +1096,41 @@ impl Encoder for VideoEncoder {
 }
 
 impl VideoEncoder {
+    /// Encode the picture shown at `time`, which `sample` makes the
+    /// transform's sample of from its start and its length, both in units
+    /// of 100 ns.
+    fn pushed(
+        &mut self,
+        time: FrameTime,
+        sample: impl FnOnce(i64, i64) -> Result<Com, CodecError>,
+    ) -> Result<Vec<Packet>, CodecError> {
+        com::enter()?;
+        if !self.started {
+            self.match_rate(time)?;
+        }
+        let hns = to_hns(time.pts(), time.timescale());
+        let duration = to_hns(time.duration(), time.timescale());
+        let sample = sample(hns, duration)?;
+        let samples = match self.feed(&sample) {
+            Ok(samples) => samples,
+            Err(_) if self.transform.hardware() && !self.started => {
+                self.transform = first_encoder(
+                    self.kind,
+                    self.width,
+                    self.height,
+                    self.bitrate,
+                    self.rate,
+                    false,
+                )?;
+                self.feed(&sample).map_err(|_| refused())?
+            }
+            Err(_) => return Err(refused()),
+        };
+        self.started = true;
+        self.times.push_back((hns, time));
+        self.packets(&samples)
+    }
+
     /// Rate control budgets bits per picture, so the transform is rebuilt
     /// at the rate the first picture's duration names.
     fn match_rate(&mut self, time: FrameTime) -> Result<(), CodecError> {
@@ -800,7 +1151,7 @@ impl VideoEncoder {
         Ok(())
     }
 
-    fn feed(&mut self, sample: &Com) -> Result<Vec<Com>, Hresult> {
+    fn feed(&mut self, sample: &Com) -> Result<Vec<Taken>, Hresult> {
         let mut header = std::mem::take(&mut self.header);
         let kind = self.kind;
         let samples = self.transform.feed(sample, &mut |mft| {
@@ -810,10 +1161,10 @@ impl VideoEncoder {
         samples
     }
 
-    fn packets(&mut self, samples: &[Com]) -> Result<Vec<Packet>, CodecError> {
+    fn packets(&mut self, samples: &[Taken]) -> Result<Vec<Packet>, CodecError> {
         let mut packets = Vec::with_capacity(samples.len());
-        for sample in samples {
-            if let Some(packet) = self.packet(sample)? {
+        for taken in samples {
+            if let Some(packet) = self.packet(&taken.sample)? {
                 packets.push(packet);
             }
         }
@@ -853,10 +1204,20 @@ impl VideoEncoder {
             side: Vec::new(),
         };
         if keyframe && !self.attached {
-            if sets.is_empty() {
-                sets = self.header.clone();
-            }
-            if let Ok(config) = self.kind.write_config(&sets) {
+            // An encoder may name them in its output type only once it has
+            // encoded something, without a stream change, or with a later
+            // keyframe. `drain` refuses a stream that never got them.
+            let config = self
+                .kind
+                .write_config(&sets)
+                .or_else(|_| self.kind.write_config(&self.header))
+                .or_else(|_| {
+                    let current =
+                        com::output_current_type(self.transform.mft()).map_err(|_| refused())?;
+                    self.kind
+                        .write_config(&sequence_header(self.kind, &current))
+                });
+            if let Ok(config) = config {
                 packet.side.push(SideData::Config(config));
                 self.attached = true;
             }
@@ -933,7 +1294,7 @@ fn build_encoder(
     (numerator, denominator): (u32, u32),
 ) -> Result<Transform, Hresult> {
     let _turn = matches!(candidate, Candidate::Hardware(_)).then(Turn::take);
-    let (mut transform, _) = candidate.make()?;
+    let (mut transform, _) = candidate.make(&mut None)?;
     let mft = transform.mft();
     let _ = com::set_codec_u32(mft, &com::CODECAPI_B_PICTURE_COUNT, b_pictures());
     let _ = com::set_codec_u32(mft, &com::CODECAPI_GOP_SIZE, KEYFRAME_INTERVAL);

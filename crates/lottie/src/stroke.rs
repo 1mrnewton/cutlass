@@ -2,7 +2,9 @@
 //! polygon, all wound the same way, so their non-zero union is the stroke.
 //! Dashes cut the lines first.
 
+use crate::LottieError;
 use crate::geom::{Affine, Contour, Point, flatten_cubic, transform_cubic};
+use crate::limits::Budget;
 use crate::shape::{Cap, Join};
 
 /// A line through points; `corners` marks the points where cubics meet,
@@ -27,14 +29,21 @@ impl Polyline {
     }
 }
 
-/// `contour` mapped by `map` and cut into lines within `tolerance`.
-pub(crate) fn flatten(contour: &Contour, map: Affine, tolerance: f64) -> Polyline {
+/// `contour` mapped by `map` and cut into lines within `tolerance`. Every
+/// curve and every point it is cut into is charged to `budget`.
+pub(crate) fn flatten(
+    contour: &Contour,
+    map: Affine,
+    tolerance: f64,
+    budget: &mut Budget,
+) -> Result<Polyline, LottieError> {
     let mut line = Polyline {
         closed: contour.closed,
         ..Polyline::default()
     };
     let mut cut = Vec::new();
     for cubic in &contour.cubics {
+        budget.work(1)?;
         let cubic = transform_cubic(map, cubic);
         if !cubic.iter().all(|point| point.is_finite()) {
             continue;
@@ -44,6 +53,7 @@ pub(crate) fn flatten(contour: &Contour, map: Affine, tolerance: f64) -> Polylin
         }
         cut.clear();
         flatten_cubic(&cubic, tolerance, &mut cut);
+        budget.work(cut.len())?;
         let last = cut.len().saturating_sub(1);
         for (index, point) in cut.iter().enumerate() {
             line.push(*point, index == last);
@@ -56,7 +66,7 @@ pub(crate) fn flatten(contour: &Contour, map: Affine, tolerance: f64) -> Polylin
             *first = true;
         }
     }
-    line
+    Ok(line)
 }
 
 /// The pen a stroke is drawn with.
@@ -72,7 +82,13 @@ pub(crate) struct Pen {
 const MAX_DASHES: f64 = 100_000.0;
 
 /// `lines` cut by a dash pattern of lengths, dash first, from `offset`.
-pub(crate) fn dash(lines: Vec<Polyline>, pattern: &[f64], offset: f64) -> Vec<Polyline> {
+/// Every line, every point walked and every cut is charged to `budget`.
+pub(crate) fn dash(
+    lines: Vec<Polyline>,
+    pattern: &[f64],
+    offset: f64,
+    budget: &mut Budget,
+) -> Result<Vec<Polyline>, LottieError> {
     let mut pattern: Vec<f64> = pattern.to_vec();
     if pattern.len() % 2 == 1 {
         pattern.extend_from_within(..);
@@ -85,14 +101,16 @@ pub(crate) fn dash(lines: Vec<Polyline>, pattern: &[f64], offset: f64) -> Vec<Po
             .iter()
             .any(|length| *length < 0.0 || !length.is_finite())
     {
-        return lines;
+        return Ok(lines);
     }
     let total: f64 = lines.iter().map(polyline_length).sum();
     if !total.is_finite() || total / period > MAX_DASHES / pattern.len() as f64 {
-        return lines;
+        return Ok(lines);
     }
     let mut out = Vec::new();
     for line in lines {
+        // Finding where the pattern starts walks the pattern once.
+        budget.work(pattern.len().saturating_add(line.points.len()))?;
         let mut points = line.points.clone();
         let mut corners = line.corners.clone();
         if line.closed
@@ -130,6 +148,7 @@ pub(crate) fn dash(lines: Vec<Polyline>, pattern: &[f64], offset: f64) -> Vec<Po
             let length = to.sub(from).length();
             let mut at = 0.0;
             while length - at > remaining {
+                budget.work(1)?;
                 at += remaining;
                 let point = from.lerp(to, at / length);
                 if index % 2 == 0 {
@@ -157,7 +176,7 @@ pub(crate) fn dash(lines: Vec<Polyline>, pattern: &[f64], offset: f64) -> Vec<Po
             out.push(piece);
         }
     }
-    out
+    Ok(out)
 }
 
 fn polyline_length(line: &Polyline) -> f64 {
@@ -175,23 +194,35 @@ fn polyline_length(line: &Polyline) -> f64 {
 }
 
 /// The polygons that cover `line` drawn with `pen`, each wound with a
-/// positive area. Arcs keep within `tolerance`.
-pub(crate) fn stroke(line: &Polyline, pen: &Pen, tolerance: f64, out: &mut Vec<Vec<Point>>) {
+/// positive area. Arcs keep within `tolerance`. Every point of every
+/// piece is charged to `budget`, kept or not.
+pub(crate) fn stroke(
+    line: &Polyline,
+    pen: &Pen,
+    tolerance: f64,
+    out: &mut Vec<Vec<Point>>,
+    budget: &mut Budget,
+) -> Result<(), LottieError> {
     let h = pen.half;
     if !(h > 0.0 && h.is_finite()) {
-        return;
+        return Ok(());
     }
     let points = &line.points;
     let count = points.len();
+    budget.work(1)?;
     if count == 0 {
-        return;
+        return Ok(());
     }
     let step = arc_step(h, tolerance);
     if count == 1 {
         // A dot: only a round or a square cap shows.
         let center = points[0];
         match pen.cap {
-            Cap::Round => push(out, arc(center, h, 0.0, std::f64::consts::TAU, step)),
+            Cap::Round => push(
+                out,
+                arc(center, h, 0.0, std::f64::consts::TAU, step),
+                budget,
+            )?,
             Cap::Square => push(
                 out,
                 vec![
@@ -200,10 +231,11 @@ pub(crate) fn stroke(line: &Polyline, pen: &Pen, tolerance: f64, out: &mut Vec<V
                     center.add(Point::new(h, h)),
                     center.add(Point::new(-h, h)),
                 ],
-            ),
+                budget,
+            )?,
             Cap::Butt => {}
         }
-        return;
+        return Ok(());
     }
     let segments = if line.closed { count } else { count - 1 };
     let direction = |index: usize| -> Point {
@@ -222,7 +254,11 @@ pub(crate) fn stroke(line: &Polyline, pen: &Pen, tolerance: f64, out: &mut Vec<V
         let to = points[(index + 1) % count];
         let d = direction(index);
         let n = Point::new(-d.y, d.x).scale(h);
-        push(out, vec![from.add(n), to.add(n), to.sub(n), from.sub(n)]);
+        push(
+            out,
+            vec![from.add(n), to.add(n), to.sub(n), from.sub(n)],
+            budget,
+        )?;
     }
     let joints = if line.closed { 0..count } else { 1..count - 1 };
     for vertex in joints {
@@ -233,14 +269,16 @@ pub(crate) fn stroke(line: &Polyline, pen: &Pen, tolerance: f64, out: &mut Vec<V
         } else {
             Join::Bevel
         };
-        joint(out, points[vertex], before, after, join, pen, step);
+        budget.work(1)?;
+        joint(out, points[vertex], before, after, join, pen, step, budget)?;
     }
     if !line.closed {
         let start = direction(0);
         let end = direction(count - 2);
-        cap(out, points[0], start.scale(-1.0), pen, step);
-        cap(out, points[count - 1], end, pen, step);
+        cap(out, points[0], start.scale(-1.0), pen, step, budget)?;
+        cap(out, points[count - 1], end, pen, step, budget)?;
     }
+    Ok(())
 }
 
 /// The angle between arc points so the arc keeps within `tolerance`.
@@ -262,6 +300,7 @@ fn arc(center: Point, radius: f64, from: f64, sweep: f64, step: f64) -> Vec<Poin
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn joint(
     out: &mut Vec<Vec<Point>>,
     vertex: Point,
@@ -270,10 +309,11 @@ fn joint(
     join: Join,
     pen: &Pen,
     step: f64,
-) {
+    budget: &mut Budget,
+) -> Result<(), LottieError> {
     let turn = before.cross(after);
     if turn.abs() < 1e-9 && before.dot(after) > 0.0 {
-        return;
+        return Ok(());
     }
     let side = if turn > 0.0 { -1.0 } else { 1.0 };
     let n0 = Point::new(-before.y, before.x).scale(side);
@@ -282,13 +322,13 @@ fn joint(
     let a = vertex.add(n0.scale(h));
     let b = vertex.add(n1.scale(h));
     match join {
-        Join::Bevel => push(out, vec![vertex, a, b]),
+        Join::Bevel => push(out, vec![vertex, a, b], budget),
         Join::Round => {
             let from = n0.y.atan2(n0.x);
             let sweep = n0.cross(n1).atan2(n0.dot(n1));
             let mut wedge = vec![vertex];
             wedge.extend(arc(vertex, h, from, sweep, step));
-            push(out, wedge);
+            push(out, wedge, budget)
         }
         Join::Miter => {
             let middle = n0.add(n1);
@@ -300,20 +340,27 @@ fn joint(
             };
             if cos_half > 0.0 && 1.0 / cos_half <= pen.miter {
                 let tip = vertex.add(middle.scale(h / (cos_half * length)));
-                push(out, vec![vertex, a, tip, b]);
+                push(out, vec![vertex, a, tip, b], budget)
             } else {
-                push(out, vec![vertex, a, b]);
+                push(out, vec![vertex, a, b], budget)
             }
         }
     }
 }
 
 /// A cap at `end`, the line arriving along `outward`.
-fn cap(out: &mut Vec<Vec<Point>>, end: Point, outward: Point, pen: &Pen, step: f64) {
+fn cap(
+    out: &mut Vec<Vec<Point>>,
+    end: Point,
+    outward: Point,
+    pen: &Pen,
+    step: f64,
+    budget: &mut Budget,
+) -> Result<(), LottieError> {
     let h = pen.half;
     let n = Point::new(-outward.y, outward.x).scale(h);
     match pen.cap {
-        Cap::Butt => {}
+        Cap::Butt => Ok(()),
         Cap::Square => {
             let reach = outward.scale(h);
             push(
@@ -324,7 +371,8 @@ fn cap(out: &mut Vec<Vec<Point>>, end: Point, outward: Point, pen: &Pen, step: f
                     end.sub(n).add(reach),
                     end.sub(n),
                 ],
-            );
+                budget,
+            )
         }
         Cap::Round => {
             let from = n.y.atan2(n.x);
@@ -334,7 +382,7 @@ fn cap(out: &mut Vec<Vec<Point>>, end: Point, outward: Point, pen: &Pen, step: f
             } else {
                 -std::f64::consts::PI
             };
-            push(out, arc(end, h, from, sweep, step));
+            push(out, arc(end, h, from, sweep, step), budget)
         }
     }
 }
@@ -349,15 +397,23 @@ fn area(polygon: &[Point]) -> f64 {
     sum / 2.0
 }
 
-fn push(out: &mut Vec<Vec<Point>>, mut polygon: Vec<Point>) {
+/// Keep `polygon` when it covers anything. It is charged either way: a
+/// piece with no area cost as much to make.
+fn push(
+    out: &mut Vec<Vec<Point>>,
+    mut polygon: Vec<Point>,
+    budget: &mut Budget,
+) -> Result<(), LottieError> {
+    budget.work(polygon.len())?;
     let area = area(&polygon);
     if !area.is_finite() || area.abs() < 1e-12 {
-        return;
+        return Ok(());
     }
     if area < 0.0 {
         polygon.reverse();
     }
     out.push(polygon);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -395,7 +451,14 @@ mod tests {
         for join in [Join::Miter, Join::Round, Join::Bevel] {
             for cap in [Cap::Butt, Cap::Round, Cap::Square] {
                 out.clear();
-                stroke(&zigzag, &pen(cap, join), 0.1, &mut out);
+                stroke(
+                    &zigzag,
+                    &pen(cap, join),
+                    0.1,
+                    &mut out,
+                    &mut Budget::unmetered(),
+                )
+                .unwrap();
                 assert!(!out.is_empty());
                 assert!(out.iter().all(|polygon| area(polygon) > 0.0));
             }
@@ -407,7 +470,14 @@ mod tests {
         let segment = open(&[(0.0, 0.0), (10.0, 0.0)]);
         let total = |cap| {
             let mut out = Vec::new();
-            stroke(&segment, &pen(cap, Join::Miter), 0.01, &mut out);
+            stroke(
+                &segment,
+                &pen(cap, Join::Miter),
+                0.01,
+                &mut out,
+                &mut Budget::unmetered(),
+            )
+            .unwrap();
             out.iter().map(|polygon| area(polygon)).sum::<f64>()
         };
         assert!((total(Cap::Butt) - 40.0).abs() < 1e-9);
@@ -423,16 +493,44 @@ mod tests {
     fn a_sharp_miter_past_its_limit_is_bevelled() {
         let sharp = open(&[(0.0, 0.0), (20.0, 0.0), (0.0, 1.0)]);
         let mut miter = Vec::new();
-        stroke(&sharp, &pen(Cap::Butt, Join::Miter), 0.1, &mut miter);
+        stroke(
+            &sharp,
+            &pen(Cap::Butt, Join::Miter),
+            0.1,
+            &mut miter,
+            &mut Budget::unmetered(),
+        )
+        .unwrap();
         let mut bevel = Vec::new();
-        stroke(&sharp, &pen(Cap::Butt, Join::Bevel), 0.1, &mut bevel);
+        stroke(
+            &sharp,
+            &pen(Cap::Butt, Join::Bevel),
+            0.1,
+            &mut bevel,
+            &mut Budget::unmetered(),
+        )
+        .unwrap();
         let sum = |list: &[Vec<Point>]| list.iter().map(|p| area(p)).sum::<f64>();
         assert!((sum(&miter) - sum(&bevel)).abs() < 1e-9);
         let right = open(&[(0.0, 0.0), (20.0, 0.0), (20.0, 20.0)]);
         let mut miter = Vec::new();
-        stroke(&right, &pen(Cap::Butt, Join::Miter), 0.1, &mut miter);
+        stroke(
+            &right,
+            &pen(Cap::Butt, Join::Miter),
+            0.1,
+            &mut miter,
+            &mut Budget::unmetered(),
+        )
+        .unwrap();
         let mut bevel = Vec::new();
-        stroke(&right, &pen(Cap::Butt, Join::Bevel), 0.1, &mut bevel);
+        stroke(
+            &right,
+            &pen(Cap::Butt, Join::Bevel),
+            0.1,
+            &mut bevel,
+            &mut Budget::unmetered(),
+        )
+        .unwrap();
         // A right angle's miter adds a 2 by 2 square less the bevel's half.
         assert!((sum(&miter) - sum(&bevel) - 2.0).abs() < 1e-9);
     }
@@ -440,7 +538,7 @@ mod tests {
     #[test]
     fn dashes_of_no_length_are_dots_a_round_cap_draws() {
         let long = open(&[(0.0, 0.0), (10.0, 0.0)]);
-        let dots = dash(vec![long], &[0.0, 4.0], 0.0);
+        let dots = dash(vec![long], &[0.0, 4.0], 0.0, &mut Budget::unmetered()).unwrap();
         let at: Vec<Vec<Point>> = dots.iter().map(|dot| dot.points.clone()).collect();
         assert_eq!(
             at,
@@ -452,13 +550,27 @@ mod tests {
         );
         let mut round = Vec::new();
         for dot in &dots {
-            stroke(dot, &pen(Cap::Round, Join::Miter), 0.1, &mut round);
+            stroke(
+                dot,
+                &pen(Cap::Round, Join::Miter),
+                0.1,
+                &mut round,
+                &mut Budget::unmetered(),
+            )
+            .unwrap();
         }
         assert_eq!(round.len(), 3);
         // A butt end has nothing to draw for a dot.
         let mut butt = Vec::new();
         for dot in &dots {
-            stroke(dot, &pen(Cap::Butt, Join::Miter), 0.1, &mut butt);
+            stroke(
+                dot,
+                &pen(Cap::Butt, Join::Miter),
+                0.1,
+                &mut butt,
+                &mut Budget::unmetered(),
+            )
+            .unwrap();
         }
         assert!(butt.is_empty());
     }
@@ -466,7 +578,13 @@ mod tests {
     #[test]
     fn dashes_cut_the_line_by_the_pattern_and_offset() {
         let long = open(&[(0.0, 0.0), (10.0, 0.0)]);
-        let dashes = dash(vec![long.clone()], &[2.0, 1.0], 0.0);
+        let dashes = dash(
+            vec![long.clone()],
+            &[2.0, 1.0],
+            0.0,
+            &mut Budget::unmetered(),
+        )
+        .unwrap();
         assert_eq!(dashes.len(), 4);
         assert_eq!(
             dashes[0].points,
@@ -476,16 +594,47 @@ mod tests {
             dashes[3].points,
             vec![Point::new(9.0, 0.0), Point::new(10.0, 0.0)]
         );
-        let shifted = dash(vec![long.clone()], &[2.0, 1.0], 1.0);
+        let shifted = dash(
+            vec![long.clone()],
+            &[2.0, 1.0],
+            1.0,
+            &mut Budget::unmetered(),
+        )
+        .unwrap();
         assert_eq!(
             shifted[0].points,
             vec![Point::new(0.0, 0.0), Point::new(1.0, 0.0)]
         );
         // A bad pattern leaves the line whole.
-        assert_eq!(dash(vec![long.clone()], &[0.0, 0.0], 0.0).len(), 1);
-        assert_eq!(dash(vec![long.clone()], &[-1.0, 2.0], 0.0).len(), 1);
+        assert_eq!(
+            dash(
+                vec![long.clone()],
+                &[0.0, 0.0],
+                0.0,
+                &mut Budget::unmetered()
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        assert_eq!(
+            dash(
+                vec![long.clone()],
+                &[-1.0, 2.0],
+                0.0,
+                &mut Budget::unmetered()
+            )
+            .unwrap()
+            .len(),
+            1
+        );
         // Too many dashes leaves the line whole too.
-        assert_eq!(dash(vec![long], &[1e-9, 1e-9], 0.0).len(), 1);
+        assert_eq!(
+            dash(vec![long], &[1e-9, 1e-9], 0.0, &mut Budget::unmetered())
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -503,7 +652,7 @@ mod tests {
             ],
             closed: true,
         };
-        let line = flatten(&contour, Affine::IDENTITY, 0.1);
+        let line = flatten(&contour, Affine::IDENTITY, 0.1, &mut Budget::unmetered()).unwrap();
         assert_eq!(line.points[0], Point::new(0.0, 0.0));
         assert_ne!(line.points.last(), Some(&Point::new(0.0, 0.0)));
         assert!(line.corners[0] && line.corners[1]);

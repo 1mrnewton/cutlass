@@ -1,0 +1,31 @@
+integrated {value:.1} LUFS
+integrated: silent (nothing above -70 LUFS)
+integrated: too short to read (it takes 0.4 s)
+it is still being made; look again in a while
+job={id} finished: {wrote}
+limiter at {ceiling:.1} dBTP, set {:.1} dB under it so the coded AAC stays there
+limiter off
+loudness of the whole mix ({:.1} s). As it sums: {as_it_sums}; {}. As the export masters it ({mastering}): {}; {}
+loudness of the whole mix ({:.1} s, as an export with no loudness target and the limiter off carries it): {as_it_sums}; {}
+name the file to export to
+no export {job_id}; export.start names its job
+no gain to {target:.1} LUFS (the mix is too short or quiet to read)
+no loudness target
+no project is open
+no samples past full scale
+one tracking job at a time
+the export stopped before it finished
+the time is before the start
+too short to read
+too short to read (it takes 3 s)
+which the export's limiter holds under its ceiling
+which the file clips: turn the loudest clips down
+which the file clips: turn the loudest clips down
+which the file would clip: turn the loudest clips down or keep the limiter on
+wrote {path}
+{:+.1} dB to {target:.1} LUFS
+{count} samples past full scale, {then}
+{gain}, then the {limiter}
+{integrated}, range {range}, momentary max {}, short-term max {}; true peak {} dBTP, sample peak {} dBFS
+{left_out}. Effects are drawn on a GPU, and none could be opened on this machine.
+{value:.1} LUFS

@@ -1,0 +1,17 @@
+[package]
+name = "cutlass-i18n"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "The app's words in every language, for the desktop and the phones."
+
+[dependencies]
+cutlass-logger = { path = "../logger", version = "0.10.0" }
+fluent-bundle = "0.16"
+# Already under fluent-bundle, which hands out its entries as this crate's types.
+fluent-syntax = "0.12"
+unic-langid = "0.9"
+
+[lints]
+workspace = true

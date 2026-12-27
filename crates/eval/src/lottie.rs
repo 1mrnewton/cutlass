@@ -29,6 +29,11 @@ pub(crate) const MAX_RASTER_EDGE: f64 = 2_048.0;
 /// walks edges once per row instead of once per pixel.
 const MAX_GPU_COST: u64 = 1 << 31;
 
+/// Above this many pixels of canvases for the groups of one frame, half a
+/// gigabyte, the frame is drawn on the CPU too: the GPU holds them all at
+/// once, and the CPU one inside another, each no larger than its group.
+const MAX_GPU_CANVAS_PIXELS: u64 = 1 << 27;
+
 pub(crate) struct LottieLayer {
     pub(crate) paint_layer: i32,
     pub(crate) track_index: usize,
@@ -74,7 +79,10 @@ impl PlacedLottie {
         } else {
             None
         };
-        if kept.is_none() && self.scene.gpu_cost() > MAX_GPU_COST {
+        if kept.is_none()
+            && (self.scene.gpu_cost() > MAX_GPU_COST
+                || self.scene.gpu_canvas_pixels() > MAX_GPU_CANVAS_PIXELS)
+        {
             return None;
         }
         let placement = Placement {
@@ -118,13 +126,14 @@ impl PictureSource for PlacedLottie {
 /// A shape is drawn once at the density its scale asks for and the picture
 /// is kept in `kept`, shown on every frame after, and after moves and other
 /// clips' edits; only a change to the shape, or a scale that crosses a
-/// quarter step, draws it again.
+/// quarter step, draws it again. On a canvas shown at `shown_scale` times
+/// its size it has that many more pixels.
 pub(crate) fn shape_layers(
     draft: &Draft,
     width: u32,
     height: u32,
     time: Micros,
-    kept: &mut HashMap<SegmentId, KeptShape>,
+    (kept, shown_scale): (&mut HashMap<SegmentId, KeptShape>, f64),
 ) -> Vec<LottieLayer> {
     let painted = crate::media::painted(draft, time, (width, height));
     let mut layers = Vec::new();
@@ -164,7 +173,8 @@ pub(crate) fn shape_layers(
             if transform.omitted() {
                 continue;
             }
-            let wanted = shape_wanted(shape, &clip, &uniform, transform, (width, height));
+            let canvas = (width, height);
+            let wanted = shape_wanted(shape, &clip, &uniform, transform, canvas, shown_scale);
             let known = kept
                 .get(&segment.id)
                 .filter(|known| known.wanted == wanted && known.shape == *shape)
@@ -215,12 +225,13 @@ pub(crate) fn shape_layers(
 pub(crate) fn shape_density(
     clip: &cutlass_model::Clip,
     uniform: &cutlass_model::UniformScale,
+    shown_scale: f64,
 ) -> f64 {
     let scale = if uniform.on {
         uniform.value.abs()
     } else {
         clip.scale.x.abs().max(clip.scale.y.abs())
-    };
+    } * shown_scale;
     if scale.is_finite() && scale > 1.0 {
         ((scale * 4.0).ceil() / 4.0).min(MAX_SHAPE_DENSITY)
     } else {
@@ -237,8 +248,9 @@ pub(crate) fn shape_wanted(
     uniform: &cutlass_model::UniformScale,
     transform: PictureTransform,
     canvas: (u32, u32),
+    shown_scale: f64,
 ) -> f64 {
-    let wanted = shape_density(clip, uniform);
+    let wanted = shape_density(clip, uniform, shown_scale);
     if transform.depth().is_none() {
         return wanted;
     }
@@ -254,7 +266,8 @@ pub(crate) fn shape_wanted(
         edge
     };
     let base = (edge(half_w), edge(half_h));
-    let stretch = crate::media::camera_stretch(transform.native(), base, canvas);
+    let stretch = crate::media::camera_stretch(transform.native(), base, canvas)
+        .map(|stretch| stretch * shown_scale);
     crate::media::stretched_density(wanted, stretch, MAX_SHAPE_DENSITY)
 }
 
@@ -848,7 +861,7 @@ mod tests {
         draft.tracks.push(row);
         let mut kept = HashMap::new();
         let shown = |draft: &Draft, kept: &mut HashMap<SegmentId, KeptShape>, time: i64| {
-            let layers = shape_layers(draft, 100, 100, Micros(time), kept);
+            let layers = shape_layers(draft, 100, 100, Micros(time), (kept, 1.0));
             let placed = &layers[0].placed;
             assert!(placed.kept);
             placed.raster().unwrap().clone()
@@ -907,7 +920,7 @@ mod tests {
         let mut kept = HashMap::new();
         let mut first = None;
         for at in 0..40 {
-            let layers = shape_layers(&draft, 100, 100, Micros(at * 1_000), &mut kept);
+            let layers = shape_layers(&draft, 100, 100, Micros(at * 1_000), (&mut kept, 1.0));
             assert_eq!(layers.len(), 2);
             let stays = layers[1].placed.raster().unwrap();
             let first = first.get_or_insert_with(|| stays.clone());
@@ -936,17 +949,29 @@ mod tests {
             .push(Segment::new("shape", "sq", TimeRange::new(0, 1_000_000)));
         draft.tracks.push(row);
         let mut kept = HashMap::new();
-        let flat = shape_layers(&draft, 100, 100, Micros(0), &mut kept)[0]
+        let flat = shape_layers(&draft, 100, 100, Micros(0), (&mut kept, 1.0))[0]
             .placed
             .raster()
             .unwrap()
             .clone();
+        // On a canvas shown at twice its size it has twice the pixels.
+        let shown = shape_layers(&draft, 100, 100, Micros(0), (&mut HashMap::new(), 2.0))[0]
+            .placed
+            .raster()
+            .unwrap()
+            .clone();
+        assert!(
+            shown.width().abs_diff(flat.width() * 2) <= 2,
+            "{} {}",
+            shown.width(),
+            flat.width()
+        );
         // Halfway to the default camera, which stands 100/36 half widths
         // off, it is shown twice as large, and drawn that large.
         let space = &mut draft.tracks[1].segments[0].clip.space;
         space.on = true;
         space.z = 50.0 / 36.0;
-        let near = shape_layers(&draft, 100, 100, Micros(0), &mut kept)[0]
+        let near = shape_layers(&draft, 100, 100, Micros(0), (&mut kept, 1.0))[0]
             .placed
             .raster()
             .unwrap()
@@ -1030,7 +1055,7 @@ mod tests {
         draft.tracks.push(row);
         let mut kept = HashMap::new();
         let mut drawn = |time: i64| {
-            let layers = shape_layers(&draft, 100, 100, Micros(time), &mut kept);
+            let layers = shape_layers(&draft, 100, 100, Micros(time), (&mut kept, 1.0));
             layers[0].placed.raster().unwrap().clone()
         };
         let start = drawn(0);

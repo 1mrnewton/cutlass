@@ -1,0 +1,5 @@
+angle {key} is not available
+move the playhead onto the multi-camera clip
+no thread: {error}
+open the angle viewer{with} to show an angle by its number
+there is no multi-camera clip on the timeline

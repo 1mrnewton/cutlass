@@ -56,10 +56,11 @@ use cutlass_container::{
     SeekLanding, SeekTo, Stream, TrackId, Trim,
 };
 
-use crate::es::{Unit, unknown};
+use crate::es::{HeadScan, Unit, unknown};
 use crate::limits::{
-    MAX_BUFFERED_BYTES, MAX_HELD_PACKETS, MAX_OPEN_SCAN_BYTES, MAX_PROBE_WINDOW_BYTES,
-    MAX_RANDOM_ACCESS_SCAN_BYTES, MAX_SEEK_PROBES, MAX_SEEK_WIDENINGS, MAX_TAIL_SCAN_BYTES,
+    MAX_BUFFERED_BYTES, MAX_HELD_BYTES, MAX_HELD_PACKETS, MAX_OPEN_SCAN_BYTES,
+    MAX_PROBE_WINDOW_BYTES, MAX_RANDOM_ACCESS_SCAN_BYTES, MAX_SEEK_PROBES, MAX_SEEK_RESYNC_BYTES,
+    MAX_SEEK_WIDENINGS, MAX_TAIL_SCAN_BYTES,
 };
 use crate::packet::{self, PAT_PID, PacketSize};
 use crate::pes::pes_times;
@@ -159,6 +160,9 @@ pub struct SeekCost {
     /// Transport packets whose header alone was read looking for a random
     /// access point.
     pub headers: u64,
+    /// Payload bytes read to classify the pictures between a random access
+    /// point and the target.
+    pub head_bytes: u64,
 }
 
 /// What a packet read skips after a seek: the sought stream's units before
@@ -179,8 +183,6 @@ struct Walk {
     /// The last later PES packet whose first picture is a keyframe shown by
     /// the target, and the PES packets after it shown before the target.
     later_key: Option<(u64, u32)>,
-    /// Payload bytes read to classify picture heads.
-    head_bytes: u64,
 }
 
 impl Walk {
@@ -218,6 +220,8 @@ pub struct TsDemux<R> {
     streams: Vec<Stream>,
     ready: VecDeque<(usize, Unit)>,
     held: VecDeque<(usize, Unit)>,
+    /// Bytes of the units in `held`.
+    held_bytes: usize,
     skip: Option<Skip>,
     start: i64,
     end: Option<i64>,
@@ -265,6 +269,7 @@ impl<R: Read + Seek> TsDemux<R> {
         wanted: Option<u16>,
     ) -> Result<Self, OpenError> {
         source.keep_from_here();
+        source.limit_search(Some(MAX_OPEN_SCAN_BYTES));
         let mut sdt = SdtReader::default();
         let (data_start, mut programs, leading) = read_tables(&mut source, wanted, &mut sdt)?;
         let Some(data_start) = data_start else {
@@ -281,17 +286,30 @@ impl<R: Read + Seek> TsDemux<R> {
         let max_tracks = usize::try_from(limits.max_tracks)
             .unwrap_or(usize::MAX)
             .min(255);
-        let mut elementaries: Vec<Elementary> =
-            pmt.streams.iter().take(max_tracks).cloned().collect();
+        // One track per PID, as the pipeline has: a PID listed twice, or the
+        // null PID, would put every later stream's parameters on another.
+        let mut elementaries: Vec<Elementary> = Vec::new();
+        for stream in &pmt.streams {
+            if elementaries.len() < max_tracks
+                && stream.pid != packet::NULL_PID
+                && !elementaries.iter().any(|old| old.pid == stream.pid)
+            {
+                elementaries.push(stream.clone());
+            }
+        }
         let limit = usize::try_from(limits.max_packet_bytes).unwrap_or(usize::MAX);
 
         source.rewind(data_start);
+        source.limit_search(Some(MAX_OPEN_SCAN_BYTES));
         sniff::name_private_streams(&mut source, data_start, &mut elementaries)
             .map_err(OpenError::from_header)?;
         // Read the kept bytes again through the program's streams.
         source.rewind(data_start);
+        source.limit_search(Some(MAX_OPEN_SCAN_BYTES));
         let mut pipeline = Pipeline::new(&elementaries, limit);
         let start = learn(&mut source, &mut pipeline, data_start, &mut sdt)?;
+        // What follows reads the end of the input only, or keeps nothing.
+        source.limit_search(None);
         sdt.name(&mut programs);
 
         let random = length.is_some();
@@ -364,6 +382,7 @@ impl<R: Read + Seek> TsDemux<R> {
             streams,
             ready: VecDeque::new(),
             held: VecDeque::new(),
+            held_bytes: 0,
             skip: None,
             start,
             end,
@@ -415,6 +434,19 @@ impl<R: Read + Seek> TsDemux<R> {
     /// [`MAX_PROBE_WINDOW_BYTES`]: its packet's position and its DTS, or
     /// PTS, unwrapped near `reference`.
     fn probe(
+        &mut self,
+        from: u64,
+        pid: u16,
+        reference: i64,
+    ) -> Result<Option<(u64, i64)>, ReadError> {
+        let left = self.source.search_left();
+        self.source.limit_search(Some(MAX_PROBE_WINDOW_BYTES));
+        let found = self.probe_window(from, pid, reference);
+        self.source.limit_search(left);
+        found
+    }
+
+    fn probe_window(
         &mut self,
         from: u64,
         pid: u16,
@@ -537,9 +569,8 @@ impl<R: Read + Seek> TsDemux<R> {
         );
         self.source.seek(landing).map_err(ReadError::from_packet)?;
         let mut walk = Walk::default();
-        // The PES packet whose start is being read: its position, and the
-        // payload so far.
-        let mut head: Option<(u64, Vec<u8>)> = None;
+        // The PES packet whose start is being read, and its position.
+        let mut head: Option<(u64, HeadScan)> = None;
         loop {
             if self.cancelled {
                 return Err(ReadError::Cancelled);
@@ -560,12 +591,10 @@ impl<R: Read + Seek> TsDemux<R> {
             };
             let payload = &bytes[parsed.payload_at.min(bytes.len())..];
             if !header.start {
-                if let Some((at, data)) = head.as_mut() {
-                    data.extend_from_slice(payload);
-                    let at = *at;
-                    if Self::read_head(kind, &mut head, &mut walk) {
-                        walk.mark_key(at);
-                    }
+                if let Some(&(at, _)) = head.as_ref()
+                    && Self::read_head(kind, &mut head, payload, cost)
+                {
+                    walk.mark_key(at);
                 }
                 continue;
             }
@@ -589,32 +618,30 @@ impl<R: Read + Seek> TsDemux<R> {
                 }
             }
             let body = crate::pes::pes_body(payload).unwrap_or_default();
-            head = Some((position, body.to_vec()));
-            if Self::read_head(kind, &mut head, &mut walk) {
+            head = Some((position, HeadScan::default()));
+            if Self::read_head(kind, &mut head, body, cost) {
                 walk.mark_key(position);
             }
         }
     }
 
-    /// Classifies the PES start in `head`. True when it is a keyframe; the
-    /// head is dropped once decided or too long to be worth reading on.
-    fn read_head(kind: Kind, head: &mut Option<(u64, Vec<u8>)>, walk: &mut Walk) -> bool {
-        let Some((_, data)) = head.as_ref() else {
+    /// Adds `more` to the PES start in `head`. True when it is a keyframe;
+    /// the head is dropped once decided or too long to be worth reading on.
+    fn read_head(
+        kind: Kind,
+        head: &mut Option<(u64, HeadScan)>,
+        more: &[u8],
+        cost: &mut SeekCost,
+    ) -> bool {
+        let Some((_, scan)) = head.as_mut() else {
             return false;
         };
-        walk.head_bytes = walk.head_bytes.saturating_add(data.len() as u64);
-        match crate::es::head_keyframe(kind, data) {
-            Some(key) => {
-                *head = None;
-                key
-            }
-            None => {
-                if data.len() > MAX_HEAD_BYTES {
-                    *head = None;
-                }
-                false
-            }
+        cost.head_bytes = cost.head_bytes.saturating_add(more.len() as u64);
+        let key = scan.push(kind, more);
+        if key.is_some() || scan.taken() > MAX_HEAD_BYTES {
+            *head = None;
         }
+        key.unwrap_or(false)
     }
 
     /// Frames the stream of `track` from `from` up to `target`. Returns the
@@ -724,6 +751,9 @@ impl<R: Read + Seek> TsDemux<R> {
                 }
                 Next::Packet(position, index) => {
                     pipeline.packet(position, self.source.packet(index), &mut out);
+                    if pipeline.buffered() > MAX_BUFFERED_BYTES {
+                        pipeline.shed();
+                    }
                     false
                 }
             };
@@ -851,6 +881,7 @@ impl<R: Read + Seek> TsDemux<R> {
             .set(Some(landing.dts.unwrap_or(landing.pts)));
         self.ready.clear();
         self.held.clear();
+        self.held_bytes = 0;
         self.finished = false;
         self.skip = Some(Skip {
             track,
@@ -962,6 +993,7 @@ impl<R: Read> TsDemux<R> {
         self.pipeline.reset();
         self.ready.clear();
         self.held.clear();
+        self.held_bytes = 0;
         self.skip = None;
         self.finished = true;
     }
@@ -971,6 +1003,7 @@ impl<R: Read> TsDemux<R> {
             if self.skip.is_none()
                 && let Some(held) = self.held.pop_front()
             {
+                self.held_bytes = self.held_bytes.saturating_sub(held.1.bytes.len());
                 return Ok(Some(held));
             }
             if let Some((index, unit)) = self.ready.pop_front() {
@@ -978,11 +1011,18 @@ impl<R: Read> TsDemux<R> {
                     return Ok(Some((index, unit)));
                 };
                 if index != skip.track {
-                    if self.held.len() >= MAX_HELD_PACKETS {
-                        self.held.pop_front();
+                    self.held_bytes = self.held_bytes.saturating_add(unit.bytes.len());
+                    self.held.push_back((index, unit));
+                    // The one just added stays: a packet has its own cap.
+                    while self.held.len() > MAX_HELD_PACKETS
+                        || (self.held_bytes > MAX_HELD_BYTES && self.held.len() > 1)
+                    {
+                        let Some((_, oldest)) = self.held.pop_front() else {
+                            break;
+                        };
+                        self.held_bytes = self.held_bytes.saturating_sub(oldest.bytes.len());
                         self.held_dropped += 1;
                     }
-                    self.held.push_back((index, unit));
                     continue;
                 }
                 let landed =
@@ -1070,7 +1110,9 @@ impl<R: Read + Seek + Send> Demux for TsDemux<R> {
         let before = self.source.consumed();
         let saved = self.source.save();
         let mut cost = SeekCost::default();
+        self.source.limit_search(Some(MAX_SEEK_RESYNC_BYTES));
         let result = self.seek_inner(to, &mut cost);
+        self.source.limit_search(None);
         if result.is_err() {
             // The pipeline was not touched; only the input moved.
             self.source.restore(saved).map_err(ReadError::from_packet)?;
@@ -1275,7 +1317,7 @@ fn learn<R: Read>(
         let learned = pipeline
             .tracks
             .iter()
-            .all(|track| !track.framer.learns_facts() || track.framer.facts().is_some());
+            .all(|track| !track.framer.learns_facts() || track.framer.has_facts());
         if learned && start.is_some() {
             let settled = *settled_at.get_or_insert(position);
             let enough = units

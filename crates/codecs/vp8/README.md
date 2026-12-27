@@ -104,6 +104,7 @@ To run it again: `cargo build --release -p media-bench`, then `python3 scripts/b
 
 - **Containers.** VP8 is read from MP4 (`vp08` with a `vpcC` box) and from WebM and Matroska (`cutlass-matroska`, which the desktop app registers). Export writes it to MP4, or to WebM when the file name ends in `.webm`. The desktop app refuses a VP8 export to MOV.
 - **One thread** for decode and for encode.
+- **Cut frames are refused.** A frame whose first or token partition ends before its macroblocks do gives `CodecError::Truncated` and leaves the decoder as it was, where libvpx marks the frame corrupt. The coder may use one byte past the end, as an encoder that trims its last byte needs.
 - **Pixel caps differ by entry point.** `EngineDecoder` refuses key frames above 8192×8192 pixels. `Decoder::new` and `Vp8Decoder::open` set no area cap, only the 16383 edge limit. A caller that reads untrusted input through them should use `Decoder::with_max_pixels`.
 - **Odd sizes in playback.** `EngineDecoder` drops the last column or row of an odd-sized stream, because the engine's 4:2:0 pictures have even edges. `Decoder` and `Vp8Decoder` keep the odd size.
 - **Display scale is not applied.** The scale bits are reported (`Picture::hscale`, `Picture::vscale`, `Vp8Decoder::scaling`), and no picture is resized.

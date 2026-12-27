@@ -11,9 +11,10 @@
 use egui::{Align, Align2, FontId, Layout, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2};
 
 use cutlass_effects::{Mask, MaskArt, MaskMode, MaskShape};
+use cutlass_i18n::t;
 
 use crate::shell::{KeyedSetting, MaskDraw, MaskRow, Shell};
-use crate::{icons, tokens, ui};
+use crate::{icons, tokens, ui, widgets};
 
 use super::inspector::{
     InspectorState, ROW_GAP, body, keyed_row, pair_row, section, send, setting_step, slider,
@@ -25,27 +26,31 @@ const TILE: f32 = 56.0;
 const NAME: f32 = 18.0;
 
 /// The shapes, by the reference's names.
-const SHAPES: [(MaskShape, &str); 9] = [
-    (MaskShape::Linear, "Split"),
-    (MaskShape::Mirror, "Filmstrip"),
-    (MaskShape::Circle, "Circle"),
-    (MaskShape::Rectangle, "Rectangle"),
-    (MaskShape::Star, "Stars"),
-    (MaskShape::Heart, "Heart"),
-    (MaskShape::Text, "Text"),
-    (MaskShape::Brush, "Brush"),
-    (MaskShape::Pen, "Pen"),
-];
+fn shapes() -> [(MaskShape, &'static str); 9] {
+    [
+        (MaskShape::Linear, t!("mask-shape-split")),
+        (MaskShape::Mirror, t!("mask-shape-filmstrip")),
+        (MaskShape::Circle, t!("mask-shape-circle")),
+        (MaskShape::Rectangle, t!("mask-shape-rectangle")),
+        (MaskShape::Star, t!("mask-shape-stars")),
+        (MaskShape::Heart, t!("mask-shape-heart")),
+        (MaskShape::Text, t!("mask-shape-text")),
+        (MaskShape::Brush, t!("mask-shape-brush")),
+        (MaskShape::Pen, t!("mask-shape-pen")),
+    ]
+}
 
 /// A brush's width on the canvas, in pixels, when it is first picked up.
 const BRUSH_SIZE: f64 = 60.0;
 /// The words a new text mask spells.
+// i18n: not shown: a new mask's first words, kept in the project and set in the
+// app's own face, which may lack another language's letters.
 const NEW_TEXT: &str = "Text";
 
 /// A shape's name on the page.
 fn shape_name(shape: MaskShape) -> &'static str {
-    SHAPES
-        .iter()
+    shapes()
+        .into_iter()
         .find(|(each, _)| *each == shape)
         .map_or("", |(_, name)| name)
 }
@@ -62,6 +67,7 @@ pub(super) fn mask_page(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorSta
     let prefix = if colour { "color-" } else { "" };
     let key = format!("{prefix}mask");
     // The section starts open, and stays as it is folded after that.
+    // i18n: not shown: what the section's first showing is kept under.
     if state.open.insert(format!("{key} seen")) {
         state.open.insert(key.clone());
     }
@@ -69,7 +75,7 @@ pub(super) fn mask_page(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorSta
         ui,
         state,
         &key,
-        "Mask",
+        t!("inspector-page-mask"),
         Some((!rows.is_empty(), true)),
         false,
     );
@@ -91,9 +97,9 @@ pub(super) fn mask_page(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorSta
     let Some(mask) = mask else {
         ui.label(
             RichText::new(if colour {
-                "Pick a shape to keep the colour work inside it."
+                t!("mask-pick-shape-color")
             } else {
-                "Pick a shape to mask the clip."
+                t!("mask-pick-shape")
             })
             .size(12.0)
             .color(tokens::MUTED),
@@ -132,7 +138,7 @@ fn pick_shape(
             let art = shell
                 .text_mask_art(&shell.mask_font(), NEW_TEXT)
                 .ok_or_else(|| {
-                    crate::shell::ShellError::Unavailable("no face can set the text".to_owned())
+                    crate::shell::ShellError::Unavailable(t!("refusal-mask-face").to_owned())
                 })?;
             let MaskArt::Text { aspect, .. } = &art else {
                 return Ok(());
@@ -171,7 +177,11 @@ fn pick_shape(
 fn mask_list(shell: &mut Shell, ui: &mut Ui, rows: &[MaskRow], index: usize, colour: bool) {
     ui.horizontal_wrapped(|ui| {
         for (at, row) in rows.iter().enumerate() {
-            let name = format!("Mask{} {}", at + 1, shape_name(row.mask.shape));
+            let name = t!(
+                "mask-chip",
+                number = at + 1,
+                shape = shape_name(row.mask.shape)
+            );
             if ui
                 .add(ui::Choice::new(at == index, RichText::new(name).size(12.0)))
                 .clicked()
@@ -186,9 +196,9 @@ fn mask_list(shell: &mut Shell, ui: &mut Ui, rows: &[MaskRow], index: usize, col
                 !full,
                 ui::Button::icon("plus")
                     .min_size(Vec2::splat(24.0))
-                    .tip("Add a mask"),
+                    .tip(t!("mask-add")),
             )
-            .on_disabled_hover_text("A clip takes eight masks at most");
+            .on_disabled_hover_text(t!("mask-full"));
         if add.clicked() {
             send(shell, |shell| {
                 shell.add_mask(colour, Mask::new(MaskShape::Rectangle), None)
@@ -198,8 +208,11 @@ fn mask_list(shell: &mut Shell, ui: &mut Ui, rows: &[MaskRow], index: usize, col
     if !rows.is_empty() {
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(index > 0, ui::Button::new("Move up").text_size(12.0))
-                .on_hover_text("Draw this mask earlier")
+                .add_enabled(
+                    index > 0,
+                    ui::Button::new(t!("mask-move-up")).text_size(12.0),
+                )
+                .on_hover_text(t!("mask-move-up-tip"))
                 .clicked()
             {
                 send(shell, |shell| shell.move_focused_mask(true));
@@ -207,9 +220,9 @@ fn mask_list(shell: &mut Shell, ui: &mut Ui, rows: &[MaskRow], index: usize, col
             if ui
                 .add_enabled(
                     index + 1 < rows.len(),
-                    ui::Button::new("Move down").text_size(12.0),
+                    ui::Button::new(t!("mask-move-down")).text_size(12.0),
                 )
-                .on_hover_text("Draw this mask later")
+                .on_hover_text(t!("mask-move-down-tip"))
                 .clicked()
             {
                 send(shell, |shell| shell.move_focused_mask(false));
@@ -217,7 +230,7 @@ fn mask_list(shell: &mut Shell, ui: &mut Ui, rows: &[MaskRow], index: usize, col
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add(ui::Button::icon("delete"))
-                    .on_hover_text("Delete this mask")
+                    .on_hover_text(t!("mask-delete"))
                     .clicked()
                 {
                     send(shell, |shell| shell.set_focused_mask(None));
@@ -231,12 +244,16 @@ fn mask_list(shell: &mut Shell, ui: &mut Ui, rows: &[MaskRow], index: usize, col
 /// How the mask in hand joins the masks before it.
 fn modes(shell: &mut Shell, ui: &mut Ui, mask: Mask) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Combine").size(12.0).color(tokens::MUTED));
+        ui.label(
+            RichText::new(t!("mask-combine"))
+                .size(12.0)
+                .color(tokens::MUTED),
+        );
         for mode in MaskMode::ALL {
             let tip = match mode {
-                MaskMode::Add => "Keep what this mask covers too",
-                MaskMode::Subtract => "Take what this mask covers away",
-                MaskMode::Intersect => "Keep only where this mask and those before it meet",
+                MaskMode::Add => t!("mask-add-tip"),
+                MaskMode::Subtract => t!("mask-subtract-tip"),
+                MaskMode::Intersect => t!("mask-intersect-tip"),
             };
             if ui
                 .add(ui::Choice::new(
@@ -269,11 +286,16 @@ fn drawing(
                 _ => String::new(),
             };
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Text").size(12.0).color(tokens::MUTED));
+                ui.label(
+                    RichText::new(t!("mask-text"))
+                        .size(12.0)
+                        .color(tokens::MUTED),
+                );
+                // i18n: not shown: what the typed text is kept under.
                 let key = format!("{prefix}mask text");
                 let text = state.fields.entry(key).or_default();
                 let field = ui::Field::new(text)
-                    .name("Mask text")
+                    .name(t!("mask-text-field"))
                     .char_limit(cutlass_effects::MAX_MASK_TEXT)
                     .show(ui);
                 let response = field.response;
@@ -294,8 +316,8 @@ fn drawing(
             ui.horizontal(|ui| {
                 let painting = matches!(drawing, Some(MaskDraw::Brush { .. }));
                 for (rubbing, label, tip) in [
-                    (false, "Paint", "Paint on the preview to keep"),
-                    (true, "Erase", "Rub out on the preview"),
+                    (false, t!("mask-paint"), t!("mask-paint-tip")),
+                    (true, t!("mask-erase"), t!("mask-erase-tip")),
                 ] {
                     if ui
                         .add(ui::Choice::new(
@@ -313,8 +335,8 @@ fn drawing(
                 }
                 if painting
                     && ui
-                        .add(ui::Button::new("Done").text_size(12.0))
-                        .on_hover_text("Stop painting and show the handles")
+                        .add(ui::Button::new(t!("mask-done")).text_size(12.0))
+                        .on_hover_text(t!("mask-done-tip"))
                         .clicked()
                 {
                     shell.set_mask_draw(None);
@@ -325,8 +347,11 @@ fn drawing(
                 };
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
-                        .add_enabled(strokes > 0, ui::Button::new("Clear").text_size(12.0))
-                        .on_hover_text("Take every stroke off")
+                        .add_enabled(
+                            strokes > 0,
+                            ui::Button::new(t!("mask-clear")).text_size(12.0),
+                        )
+                        .on_hover_text(t!("mask-clear-tip"))
                         .clicked()
                     {
                         send(shell, |shell| {
@@ -341,7 +366,7 @@ fn drawing(
                 ui,
                 state,
                 &format!("{prefix}mask-brush"),
-                "Brush size",
+                t!("mask-brush-size"),
                 size,
                 4.0..=400.0,
                 |v| format!("{v:.0}"),
@@ -353,15 +378,15 @@ fn drawing(
             let drawing = matches!(shell.mask_draw(), Some(MaskDraw::Pen(_)));
             ui.horizontal(|ui| {
                 let label = if drawing {
-                    "Stop drawing"
+                    t!("mask-pen-stop")
                 } else if art.is_some() {
-                    "Draw again"
+                    t!("mask-pen-again")
                 } else {
-                    "Draw outline"
+                    t!("mask-pen-draw")
                 };
                 if ui
                     .add(ui::Button::new(label).text_size(12.0).on(drawing))
-                    .on_hover_text("Click points on the preview; click the first to close")
+                    .on_hover_text(t!("mask-pen-tip"))
                     .clicked()
                 {
                     shell.set_mask_draw(
@@ -380,9 +405,9 @@ fn shape_tiles(ui: &mut Ui, mask: Option<Mask>) -> Option<MaskShape> {
     let mut picked = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-        for (shape, name) in SHAPES {
+        for (shape, name) in shapes() {
             let on = mask.is_some_and(|mask| mask.shape == shape);
-            if shape_tile(ui, name, on, true).clicked() && !on {
+            if shape_tile(ui, shape, name, on, true).clicked() && !on {
                 picked = Some(shape);
             }
         }
@@ -393,14 +418,14 @@ fn shape_tiles(ui: &mut Ui, mask: Option<Mask>) -> Option<MaskShape> {
 
 /// One shape: its outline in a tile and its name under it, all of it a
 /// button. A shape still to come is dimmed.
-fn shape_tile(ui: &mut Ui, name: &str, on: bool, live: bool) -> egui::Response {
+fn shape_tile(ui: &mut Ui, shape: MaskShape, name: &str, on: bool, live: bool) -> egui::Response {
     let sense = if live { Sense::click() } else { Sense::hover() };
     let (whole, response) = ui.allocate_exact_size(Vec2::new(TILE, TILE + NAME), sense);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, live, name));
     let rect = Rect::from_min_size(whole.min, Vec2::splat(TILE));
     tile_frame(ui, rect, &response, on);
     let ink = if live { tokens::TEXT } else { tokens::FAINT };
-    glyph(ui, rect.shrink(14.0), name, ink);
+    glyph(ui, rect.shrink(14.0), shape, ink);
     ui.painter().text(
         Pos2::new(rect.center().x, rect.max.y + NAME / 2.0 + 1.0),
         Align2::CENTER_CENTER,
@@ -412,7 +437,7 @@ fn shape_tile(ui: &mut Ui, name: &str, on: bool, live: bool) -> egui::Response {
 }
 
 /// The outline drawn on a shape's tile.
-fn glyph(ui: &Ui, rect: Rect, name: &str, ink: egui::Color32) {
+fn glyph(ui: &Ui, rect: Rect, shape: MaskShape, ink: egui::Color32) {
     let painter = ui.painter();
     let stroke = Stroke::new(1.5, ink);
     let frame = |painter: &egui::Painter| {
@@ -422,21 +447,21 @@ fn glyph(ui: &Ui, rect: Rect, name: &str, ink: egui::Color32) {
         let y = rect.min.y + rect.height() * t;
         painter.line_segment([Pos2::new(rect.min.x, y), Pos2::new(rect.max.x, y)], stroke);
     };
-    match name {
-        "Split" => {
+    match shape {
+        MaskShape::Linear => {
             frame(painter);
             across(painter, 0.5);
         }
-        "Filmstrip" => {
+        MaskShape::Mirror => {
             frame(painter);
             across(painter, 0.25);
             across(painter, 0.75);
         }
-        "Circle" => {
+        MaskShape::Circle => {
             frame(painter);
             painter.circle_stroke(rect.center(), rect.width() * 0.32, stroke);
         }
-        "Rectangle" => {
+        MaskShape::Rectangle => {
             frame(painter);
             painter.rect_stroke(
                 rect.shrink(rect.width() * 0.2),
@@ -445,7 +470,7 @@ fn glyph(ui: &Ui, rect: Rect, name: &str, ink: egui::Color32) {
                 egui::StrokeKind::Middle,
             );
         }
-        "Stars" => {
+        MaskShape::Star => {
             frame(painter);
             let (centre, outer) = (rect.center(), rect.width() * 0.34);
             let points = (0..10)
@@ -462,7 +487,7 @@ fn glyph(ui: &Ui, rect: Rect, name: &str, ink: egui::Color32) {
                 .collect();
             painter.add(Shape::closed_line(points, stroke));
         }
-        "Heart" => {
+        MaskShape::Heart => {
             frame(painter);
             let (centre, size) = (rect.center(), rect.width() * 0.024);
             let points = (0..48)
@@ -479,7 +504,7 @@ fn glyph(ui: &Ui, rect: Rect, name: &str, ink: egui::Color32) {
                 .collect();
             painter.add(Shape::closed_line(points, stroke));
         }
-        "Text" => {
+        MaskShape::Text => {
             painter.text(
                 rect.center(),
                 Align2::CENTER_CENTER,
@@ -488,7 +513,7 @@ fn glyph(ui: &Ui, rect: Rect, name: &str, ink: egui::Color32) {
                 ink,
             );
         }
-        _ => {
+        MaskShape::Brush | MaskShape::Pen => {
             let _ = icons::paint(painter, rect, "draw", ink);
         }
     }
@@ -505,6 +530,7 @@ fn settings(
     prefix: &str,
 ) -> Option<Mask> {
     let key = format!("{prefix}mask-settings");
+    // i18n: not shown: what the section's first showing is kept under.
     if state.open.insert(format!("{key} seen")) {
         state.open.insert(key.clone());
     }
@@ -524,14 +550,15 @@ fn settings(
             ui.set_min_height(36.0);
             let name = ui.add(
                 egui::Label::new(
-                    RichText::new("Mask settings")
+                    RichText::new(t!("mask-settings"))
                         .size(13.0)
                         .color(tokens::TEXT),
                 )
                 .selectable(false)
                 .sense(Sense::click()),
             );
-            let name = name.union(super::inspector::chevron(ui, open));
+            widgets::named(&name, t!("mask-settings"));
+            let name = name.union(super::inspector::chevron(ui, open, t!("mask-settings")));
             if name.clicked() {
                 open = !open;
             }
@@ -540,7 +567,7 @@ fn settings(
                     .add(
                         ui::Button::icon("reset")
                             .min_size(Vec2::splat(24.0))
-                            .tip("Reset the mask"),
+                            .tip(t!("mask-reset")),
                     )
                     .clicked()
                 {
@@ -550,8 +577,12 @@ fn settings(
                     });
                 }
                 if ui
-                    .add(ui::Button::new("Invert").text_size(12.0).on(mask.invert))
-                    .on_hover_text("Keep what is outside the shape")
+                    .add(
+                        ui::Button::new(t!("mask-invert"))
+                            .text_size(12.0)
+                            .on(mask.invert),
+                    )
+                    .on_hover_text(t!("mask-invert-tip"))
                     .clicked()
                 {
                     changed = Some(Mask {
@@ -575,7 +606,7 @@ fn settings(
             pair_row(
                 ui,
                 state,
-                "Position",
+                t!("inspector-position"),
                 ("X", percent(mask.x)),
                 ("Y", percent(mask.y)),
             )
@@ -592,7 +623,7 @@ fn settings(
             pair_row(
                 ui,
                 state,
-                "Rotation",
+                t!("mask-rotation"),
                 ("°", f64::from(mask.rotation).round()),
                 ("", f64::NAN),
             )
@@ -609,7 +640,7 @@ fn settings(
                     pair_row(
                         ui,
                         state,
-                        "Size",
+                        t!("mask-size"),
                         ("H", percent(mask.height)),
                         ("", f64::NAN),
                     )
@@ -624,7 +655,7 @@ fn settings(
                         pair_row(
                             ui,
                             state,
-                            "Size",
+                            t!("mask-size"),
                             ("W", percent(mask.width)),
                             ("H", percent(mask.height)),
                         )
@@ -642,7 +673,7 @@ fn settings(
                 ui,
                 state,
                 &format!("{prefix}mask-feather"),
-                "Feather",
+                t!("mask-feather"),
                 percent(mask.feather),
                 0.0..=100.0,
                 |v| format!("{v:.0}"),
@@ -656,7 +687,7 @@ fn settings(
                     ui,
                     state,
                     &format!("{prefix}mask-round"),
-                    "Round corners",
+                    t!("mask-round"),
                     percent(mask.round),
                     0.0..=100.0,
                     |v| format!("{v:.0}"),
@@ -726,7 +757,7 @@ pub(super) fn mask_layer(
     let response = ui.interact(
         area,
         ui.scope_id().with("preview-mask"),
-        Sense::click_and_drag(),
+        Sense::CLICK | Sense::DRAG,
     );
     let reach = f64::from(HANDLE_REACH) * per_point;
     let hover = response
@@ -835,7 +866,7 @@ fn pen_points(
         .interact(
             area,
             ui.scope_id().with("preview-mask-pen"),
-            Sense::click_and_drag(),
+            Sense::CLICK | Sense::DRAG,
         )
         .on_hover_cursor(egui::CursorIcon::Crosshair);
     let reach = 8.0 * per_point;
@@ -880,9 +911,9 @@ fn pen_points(
         painter,
         area,
         if pen.points().is_empty() {
-            "Click to put a point down, drag to curve it"
+            t!("viewer-pen-start")
         } else {
-            "Click the first point to close the mask"
+            t!("mask-pen-close")
         },
     );
     let screen = |p: [f64; 2]| to_screen((p[0], p[1]));
@@ -951,9 +982,9 @@ fn brush(
         painter,
         area,
         if erase {
-            "Drag to rub out"
+            t!("mask-erase-hint")
         } else {
-            "Drag to paint what the mask keeps"
+            t!("mask-paint-hint")
         },
     );
     #[allow(clippy::cast_possible_truncation)]

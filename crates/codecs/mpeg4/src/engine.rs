@@ -27,6 +27,11 @@ use crate::header::Colour;
 /// The largest picture playback opens: the 13-bit VOL edges allow 8191.
 const MAX_PIXELS: u64 = 8192 * 8192;
 
+/// The most pictures of failed packets kept for the next push or drain. One
+/// packet commits at most three. Past the cap the oldest go, as a caller that
+/// carries on after errors has moved past them.
+const MAX_PENDING: usize = 4;
+
 /// Registers the MPEG-4 Visual decoder that playback opens.
 pub fn register_engine_decoders(factory: &mut DecodeFactory) {
     factory.register(CodecId::Mpeg4, open_engine_decoder);
@@ -60,7 +65,7 @@ pub struct EngineDecoder {
     pts: BinaryHeap<Reverse<i64>>,
     timescale: u32,
     /// Pictures a failed packet decoded before its error, given out first
-    /// by the next push or drain.
+    /// by the next push or drain. At most [`MAX_PENDING`].
     pending: Vec<Output>,
 }
 
@@ -84,6 +89,13 @@ impl EngineDecoder {
             timescale: 0,
             pending: Vec::new(),
         })
+    }
+
+    /// Keeps the newest [`MAX_PENDING`] pictures for the next push or drain.
+    fn keep(&mut self, pictures: Vec<Output>) {
+        self.pending.extend(pictures);
+        let over = self.pending.len().saturating_sub(MAX_PENDING);
+        self.pending.drain(..over);
     }
 
     /// Times and describes what one packet decoded.
@@ -186,7 +198,7 @@ impl Decoder for EngineDecoder {
         }
         // A layer of another size showed the picture the old one held.
         let shown = self.finish(displaced, packet.pts)?;
-        self.pending.extend(shown);
+        self.keep(shown);
         if packet.data.is_empty() {
             return Ok(Vec::new());
         }
@@ -196,7 +208,7 @@ impl Decoder for EngineDecoder {
             Err(error) => {
                 if let Some(partial) = self.inner.take_partial() {
                     let committed = self.finish(partial, packet.pts)?;
-                    self.pending.extend(committed);
+                    self.keep(committed);
                 }
                 return Err(error);
             }

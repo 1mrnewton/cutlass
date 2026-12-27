@@ -9,6 +9,7 @@ use cutlass_session::{Request, TextPattern};
 use serde_json::{Map, Value, json};
 
 use crate::inspector::text_look;
+use crate::preset_shelf::{Preset, PresetShelf};
 
 /// A saved look: the face, size, color, pattern, alignment and spacing,
 /// and the outline, shadow, box, glow and curve. The words are not part
@@ -400,71 +401,72 @@ pub fn look_line_width(draft: &Draft, look: &SavedLook) -> f64 {
     })
 }
 
+impl Preset for SavedLook {
+    fn read(bytes: &[u8]) -> Vec<Self> {
+        read_looks(bytes)
+    }
+
+    fn write(looks: &[Self]) -> Vec<u8> {
+        write_looks(looks)
+    }
+}
+
 /// The looks kept with "Save as preset", oldest first, and the file they
 /// are kept in under the Cutlass folder. Every shell keeps them here, so a
 /// look saved on one is on the shelf of every other on that machine.
+///
+/// Another Cutlass may keep or forget a look in the same file at any time.
+/// So the file is read again before each change made here, and the change
+/// is that one look: no look another kept since is written over, and none
+/// it forgot comes back.
 #[derive(Clone, Debug, Default)]
-pub struct LookShelf {
-    file: Option<PathBuf>,
-    looks: Vec<SavedLook>,
-}
+pub struct LookShelf(PresetShelf<SavedLook>);
 
 impl LookShelf {
     /// The looks in `file`, kept there from now on. A file that is not
-    /// there yet holds none.
+    /// there yet holds none. One that is there and cannot be read shows
+    /// none either. Whatever it shows, the file is read again before
+    /// anything is written to it.
     #[must_use]
     pub fn open(file: PathBuf) -> Self {
-        let looks = std::fs::read(&file)
-            .map(|bytes| read_looks(&bytes))
-            .unwrap_or_default();
-        Self {
-            file: Some(file),
-            looks,
-        }
+        Self(PresetShelf::open(file))
     }
 
-    /// The looks, oldest first.
+    /// Whether the file was there and could not be read, so the shelf
+    /// shows no looks though the file may hold some.
+    #[must_use]
+    pub fn unread(&self) -> bool {
+        self.0.unread()
+    }
+
+    /// The looks, oldest first: what the file held when it was last read
+    /// or written here.
     #[must_use]
     pub fn looks(&self) -> &[SavedLook] {
-        &self.looks
+        self.0.kept()
     }
 
-    /// Keep the look of text clip `segment_id`, named after how many there
-    /// are, and return its name. `Err` names why: the clip is not text, or
-    /// the file was not written.
+    /// Keep the look of text clip `segment_id` with the looks the file
+    /// holds now, named after how many those are, and return its name.
+    /// `Err` names why: the clip is not text, or the file was not read or
+    /// not written.
     pub fn keep(&mut self, draft: &Draft, segment_id: &SegmentId) -> Result<String, String> {
-        let name = format!("Preset {}", self.looks.len() + 1);
-        let look = draft
-            .tracks
-            .iter()
-            .flat_map(|track| &track.segments)
-            .find(|segment| &segment.id == segment_id)
-            .and_then(|segment| saved_look(draft, segment, &name))
-            .ok_or_else(|| "a preset is saved from text".to_owned())?;
-        self.looks.push(look);
-        self.write()?;
-        Ok(name)
+        self.0.keep(|name| {
+            draft
+                .tracks
+                .iter()
+                .flat_map(|track| &track.segments)
+                .find(|segment| &segment.id == segment_id)
+                .and_then(|segment| saved_look(draft, segment, name))
+                .ok_or_else(|| "a preset is saved from text".to_owned())
+        })
     }
 
-    /// Forget look `index`.
+    /// Forget look `index` of the looks shown. It is taken from what the
+    /// file holds now, so the looks another Cutlass kept since stay. One
+    /// another has forgotten already is gone, which is all that was asked.
     pub fn forget(&mut self, index: usize) -> Result<(), String> {
-        if index >= self.looks.len() {
-            return Err("no such preset".to_owned());
-        }
-        self.looks.remove(index);
-        self.write()
-    }
-
-    fn write(&self) -> Result<(), String> {
-        let Some(file) = &self.file else {
-            return Ok(());
-        };
-        let failed = |error: std::io::Error| format!("the presets were not saved: {error}");
-        if let Some(parent) = file.parent() {
-            std::fs::create_dir_all(parent).map_err(failed)?;
-        }
-        // In one step, so a full disk leaves the presets as they were.
-        cutlass_files::replace(file, &write_looks(&self.looks)).map_err(failed)
+        self.0.forget(index)
     }
 }
 
@@ -626,7 +628,197 @@ mod tests {
         shelf.forget(0).unwrap();
         assert_eq!(super::LookShelf::open(old).looks().len(), 1);
         assert!(shelf.forget(0).is_err());
-        assert!(super::LookShelf::open(file).looks().is_empty());
+        assert!(super::LookShelf::open(file.clone()).looks().is_empty());
+        // One cut short reads as empty, and the next save keeps it beside.
+        std::fs::write(&file, b"{\"looks\": [{").unwrap();
+        let mut cut = super::LookShelf::open(file.clone());
+        cut.keep(&draft, &title).unwrap();
+        assert!(file.with_file_name("text.json.damaged").exists());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A draft with one title, `title`.
+    fn titled() -> (cutlass_model::Draft, cutlass_model::SegmentId) {
+        let mut draft = cutlass_model::Draft::empty("D");
+        let mut text = cutlass_model::MaterialText::new("words");
+        text.content = "Hi".to_owned();
+        text.font_size = 15.0;
+        draft.materials.texts.push(text);
+        draft.tracks[0].segments.push(cutlass_model::Segment::new(
+            "title",
+            "words",
+            cutlass_model::TimeRange::new(0, 1_000_000),
+        ));
+        (draft, cutlass_model::SegmentId::new("title"))
+    }
+
+    #[test]
+    fn a_shelf_whose_file_did_not_read_writes_nothing_over_it() {
+        let folder = std::env::temp_dir().join(format!("cutlass-unread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let (draft, title) = titled();
+        // Two looks the user has, kept aside while the file does not read.
+        let held = folder.join("held.json");
+        let mut two = super::LookShelf::open(held.clone());
+        two.keep(&draft, &title).unwrap();
+        two.keep(&draft, &title).unwrap();
+        assert!(!two.unread());
+
+        // Something is there under the name that does not read: the shelf
+        // shows none, and neither a save nor a delete goes through.
+        let file = folder.join("text.json");
+        std::fs::create_dir_all(&file).unwrap();
+        let mut shelf = super::LookShelf::open(file.clone());
+        assert!(shelf.unread() && shelf.looks().is_empty());
+        let refused = shelf.keep(&draft, &title).unwrap_err();
+        assert!(refused.contains("could not be read"), "{refused}");
+        assert!(shelf.forget(0).is_err());
+        assert!(file.is_dir() && shelf.looks().is_empty());
+
+        // The fault passes, as a lock or a bad read does: the file is read
+        // before the next change, and the new look joins the two it held.
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(&held, &file).unwrap();
+        assert_eq!(shelf.keep(&draft, &title).as_deref(), Ok("Preset 3"));
+        assert!(!shelf.unread());
+        assert_eq!(super::LookShelf::open(file.clone()).looks().len(), 3);
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_change_that_was_not_written_is_not_on_the_shelf() {
+        let folder = std::env::temp_dir().join(format!("cutlass-unkept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let (draft, title) = titled();
+        let file = folder.join("text.json");
+        let mut shelf = super::LookShelf::open(file.clone());
+        shelf.keep(&draft, &title).unwrap();
+        let held = std::fs::read(&file).unwrap();
+
+        // The file reads, and nothing can be written beside it: the name
+        // the new file is written under is taken by a folder.
+        let taken = folder.join(".text.json.saving");
+        std::fs::create_dir_all(&taken).unwrap();
+        let refused = shelf.keep(&draft, &title).unwrap_err();
+        assert!(refused.contains("were not saved"), "{refused}");
+        assert_eq!(shelf.looks().len(), 1, "a look not saved is shown");
+        assert!(shelf.forget(0).is_err());
+        assert_eq!(shelf.looks().len(), 1, "a look still kept is hidden");
+        assert_eq!(std::fs::read(&file).unwrap(), held);
+
+        // The next save is named for what the file holds.
+        std::fs::remove_dir(&taken).unwrap();
+        assert_eq!(shelf.keep(&draft, &title).as_deref(), Ok("Preset 2"));
+        assert_eq!(super::LookShelf::open(file).looks().len(), 2);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_looks_numbers_read_back_as_they_were_written() {
+        // A shelf finds the look it shows in a file another window wrote by
+        // every part being the same, so no number may come back a hair off.
+        for size in [0.1 + 0.2, 1.0 / 3.0, 2.0_f64.sqrt() * 1e-7, 1e22 / 3.0] {
+            let one = SavedLook {
+                font_size: size,
+                letter_spacing: -size,
+                curve: Some((true, size * 7.0)),
+                ..look()
+            };
+            let written = vec![one];
+            let read = read_looks(&write_looks(&written));
+            assert_eq!(read, written, "{size:e}");
+            assert_eq!(read_looks(&write_looks(&read)), written, "{size:e} again");
+        }
+    }
+
+    /// The names of the looks `file` holds, oldest first.
+    fn names_in(file: &std::path::Path) -> Vec<String> {
+        super::LookShelf::open(file.to_path_buf())
+            .looks()
+            .iter()
+            .map(|look| look.name.clone())
+            .collect()
+    }
+
+    #[test]
+    fn two_shelves_on_one_file_keep_the_looks_of_both() {
+        let folder = std::env::temp_dir().join(format!("cutlass-two-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let (draft, title) = titled();
+        let file = folder.join("Presets").join("text.json");
+        // Two Cutlass windows, each a program of its own, start on one
+        // file that holds nothing yet.
+        let mut first = super::LookShelf::open(file.clone());
+        let mut second = super::LookShelf::open(file.clone());
+        for _ in 0..3 {
+            first.keep(&draft, &title).unwrap();
+        }
+        assert_eq!(names_in(&file).len(), 3);
+
+        // The other keeps one: it joins the three, under a name none has.
+        let name = second.keep(&draft, &title).unwrap();
+        let mut names = names_in(&file);
+        assert_eq!(
+            names.len(),
+            4,
+            "the looks the other window kept were written over, leaving {names:?}"
+        );
+        assert_eq!(name, "Preset 4");
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 4, "two looks have one name");
+        assert_eq!(second.looks().len(), 4, "the shelf shows what is kept");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_shelf_forgets_its_one_look_from_what_the_file_holds_now() {
+        let folder =
+            std::env::temp_dir().join(format!("cutlass-two-forget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let (draft, title) = titled();
+        let file = folder.join("Presets").join("text.json");
+        let mut first = super::LookShelf::open(file.clone());
+        first.keep(&draft, &title).unwrap();
+        first.keep(&draft, &title).unwrap();
+        // A second window starts with the two, and the first keeps a third.
+        let mut second = super::LookShelf::open(file.clone());
+        first.keep(&draft, &title).unwrap();
+
+        // The second forgets its oldest: the third, which it never showed,
+        // stays.
+        second.forget(0).unwrap();
+        assert_eq!(names_in(&file), ["Preset 2", "Preset 3"]);
+        assert_eq!(second.looks().len(), 2, "the shelf shows what is kept");
+
+        // The first still shows all three. Its last is the one that goes,
+        // though the file holds it one place earlier now, and the look the
+        // second forgot does not come back.
+        first.forget(2).unwrap();
+        assert_eq!(names_in(&file), ["Preset 2"]);
+
+        // The second still shows the look the first forgot. It is gone, as
+        // was asked, and no other look goes in its place.
+        second.forget(1).unwrap();
+        assert_eq!(names_in(&file), ["Preset 2"]);
+        assert_eq!(second.looks().len(), 1);
+
+        // The second forgets the last one and keeps two more, the later of
+        // another colour under the name the first still shows. The first
+        // forgets the look it shows: that one is gone, and the new look of
+        // its name is another look, and stays.
+        second.forget(0).unwrap();
+        let (mut green, _) = titled();
+        green.materials.texts[0].text_color = "#00FF00".to_owned();
+        assert_eq!(second.keep(&draft, &title).as_deref(), Ok("Preset 1"));
+        assert_eq!(second.keep(&green, &title).as_deref(), Ok("Preset 2"));
+        assert_eq!(first.looks().len(), 1);
+        first.forget(0).unwrap();
+        assert_eq!(names_in(&file), ["Preset 1", "Preset 2"]);
+        assert_eq!(first.looks().len(), 2, "the shelf shows what is kept");
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

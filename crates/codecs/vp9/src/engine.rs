@@ -76,9 +76,11 @@ impl EngineDecoder {
     }
 
     fn outputs(&self, frames: Vec<VideoOutput>) -> Result<Vec<Output>, CodecError> {
+        // Each picture goes as soon as it is copied: a drain gives all
+        // there were in flight.
         frames
-            .iter()
-            .map(|frame| Ok(Output::Picture(self.picture(frame)?)))
+            .into_iter()
+            .map(|frame| Ok(Output::Picture(self.picture(&frame)?)))
             .collect()
     }
 

@@ -161,9 +161,9 @@ environment variables override encoder constants.
 cargo test --release -p cutlass-av1
 ```
 
-- `tests/fixtures.rs` decodes every stream in `fixtures/` (180 files, 89
+- `tests/fixtures.rs` decodes every stream in `fixtures/` (182 files, 91
   streams; each `.ivf` is one stream, and `name_N.obu` files are one stream
-  with a packet per file) through `Av1Decoder`. Each shown frame of 88 streams
+  with a packet per file) through `Av1Decoder`. Each shown frame of 90 streams
   must match the libdav1d digest stored in `tests/libdav1d-digests.txt`. The
   last stream, `wide.ivf` (16448x64), must be refused with `Limit`. This needs
   no FFmpeg, so it runs in CI.
@@ -430,7 +430,12 @@ Decoder:
 - No large-scale tile decoding.
 - A frame with super resolution is not pipelined: it is parsed and
   reconstructed on one thread.
-- At most 16 frames decode at once.
+- At most 16 frames decode at once, and fewer above 4K, where their bytes
+  decide (`src/dec/decoder/budget.rs`): about 2.5 GB of frames decoding and
+  512 MB of finished ones kept back.
+- A packet that shows more than one frame may show 256 MB of samples; past
+  that it is refused with `CodecError::Limit`. So is one with more than 1 MB
+  of ITU-T T.35 messages.
 - The decoder model info is published but no decoder model is run.
 - Scalability and timecode metadata OBUs are not read.
 - `Av1Decoder` copies every shown picture into packed bytes, a row at a time,

@@ -23,7 +23,7 @@ use std::fmt;
 
 pub use feed::{Asset, FEED_LIMIT, FEED_URL, Offer, Platform, due, offer, parse_checksum};
 pub use fetch::{check, download, get_text};
-pub use install::{Installed, MAC_SIGNER, Relaunch, install, install_signed};
+pub use install::{Installed, MAC_SIGNER, Relaunch, install, install_signed, take_failed_install};
 pub use version::Version;
 
 /// Why a check, download or install failed.

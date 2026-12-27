@@ -1,0 +1,14 @@
+Applied to 1 other cut
+Applied to {n} other cuts
+There is no other cut to put it on
+a transition goes between two clips that touch
+a transition sits on the main track
+no transition is selected
+the clip has no transition
+the clip has no transition
+the clip has no transition
+the clips are too short
+the drag could not be read
+the drag could not be read
+the drag missed the lanes
+the transition is not in the library

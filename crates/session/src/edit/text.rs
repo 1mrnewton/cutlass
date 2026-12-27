@@ -27,9 +27,7 @@ pub fn set_text(draft: &mut Draft, segment_id: &SegmentId, content: &str) -> Res
         text.set_words(content);
         return Ok(());
     }
-    if draft.materials.get(material_id.as_str()).is_some() {
-        return Err(EditError::duplicate_material(material_id.as_str()));
-    }
+    super::ensure_new_material(draft, &material_id)?;
     draft.materials.texts.push(MaterialText {
         id: material_id,
         content: content.to_owned(),
@@ -61,9 +59,7 @@ pub fn add_text(
     if !face_file(face) {
         return Err(EditError::TextFont);
     }
-    if draft.materials.get(material_id.as_str()).is_some() {
-        return Err(EditError::duplicate_material(material_id.as_str()));
-    }
+    super::ensure_new_material(draft, material_id)?;
     if let Some(track) = draft.tracks.iter().find(|track| &track.id == track_id) {
         if !matches!(track.kind, TrackType::Text) {
             return Err(super::track::wrong_row(&track.kind, &TrackType::Text));
@@ -972,9 +968,7 @@ pub fn set_text_glow(
     if glow_id.is_empty() {
         return Err(EditError::MissingMaterial);
     }
-    if draft.materials.get(glow_id.as_str()).is_some() {
-        return Err(EditError::duplicate_material(glow_id.as_str()));
-    }
+    super::ensure_new_material(draft, glow_id)?;
     draft
         .materials
         .effects

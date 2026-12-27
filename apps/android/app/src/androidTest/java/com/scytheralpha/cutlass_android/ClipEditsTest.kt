@@ -111,6 +111,7 @@ class ClipEditsTest {
                 assertNotNull("a still has no sound to extract", model.notice)
 
                 // A movie with a sound track, written by the phone's encoder.
+                model.shorten(1_000_000)
                 val editor = model.beginExport()!!
                 val movie = File(scratch, "edits.mp4")
                 withContext(Dispatchers.Default) {

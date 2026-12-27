@@ -13,7 +13,7 @@
 //! JSON, not of the file's bytes: the history's patches start from that.
 
 use std::fmt;
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use cutlass_model::Draft;
@@ -63,9 +63,22 @@ impl Write for Hashing {
     }
 }
 
-fn fingerprint(draft: &Draft) -> Result<Fingerprint, serde_json::Error> {
+/// The fingerprint of `draft`. `file` is what [`crate::write_draft`] wrote
+/// for it, when that is at hand.
+fn fingerprint(draft: &Draft, file: Option<&[u8]>) -> Result<Fingerprint, serde_json::Error> {
     let mut hashing = Hashing(Sha256::new(), 0);
-    serde_json::to_writer(&mut hashing, draft)?;
+    // Only compound clips are laid out otherwise in the file than in
+    // memory. Without one it is the same JSON and a line's end.
+    match file.and_then(|file| file.strip_suffix(b"\n")) {
+        Some(json) if draft.materials.drafts.is_empty() => {
+            hashing.write_all(json).map_err(serde_json::Error::io)?;
+        }
+        _ => {
+            let mut writer = BufWriter::with_capacity(64 * 1024, &mut hashing);
+            serde_json::to_writer(&mut writer, draft)?;
+            writer.flush().map_err(serde_json::Error::io)?;
+        }
+    }
     let Hashing(hash, bytes) = hashing;
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let sha256 = hash
@@ -133,7 +146,8 @@ pub fn read_history(path: &Path, timeline_id: &str, draft: &Draft) -> Result<Val
         .map(Value::take)
         .and_then(|ends_at| serde_json::from_value::<Fingerprint>(ends_at).ok())
         .ok_or_else(|| NoHistory::Unreadable("it has no fingerprint".to_owned()))?;
-    let opened = fingerprint(draft).map_err(|error| NoHistory::Unreadable(error.to_string()))?;
+    let opened =
+        fingerprint(draft, None).map_err(|error| NoHistory::Unreadable(error.to_string()))?;
     if ends_at != opened {
         return Err(NoHistory::OtherDraft);
     }
@@ -144,11 +158,12 @@ pub fn read_history(path: &Path, timeline_id: &str, draft: &Draft) -> Result<Val
 }
 
 /// Write `history` beside timeline `timeline_id` under the canonical
-/// `root`, ending at `draft`.
+/// `root`, ending at `draft`, which the save wrote as `drafted`.
 pub(crate) fn write_history(
     root: &Path,
     timeline_id: &str,
     draft: &Draft,
+    drafted: &[u8],
     history: &Value,
 ) -> Result<(), StoreError> {
     let file = root
@@ -161,7 +176,7 @@ pub(crate) fn write_history(
     };
     let writing = Writing {
         version: HISTORY_VERSION,
-        ends_at: fingerprint(draft).map_err(json)?,
+        ends_at: fingerprint(draft, Some(drafted)).map_err(json)?,
         history,
     };
     let mut bytes = serde_json::to_vec(&writing).map_err(json)?;
@@ -178,7 +193,7 @@ mod tests {
     use cutlass_model::{Draft, MaterialDraft, MaterialId, MaterialVideo, Segment, TimeRange};
     use serde_json::{Value, json};
 
-    use super::{HISTORY_FILE, NoHistory, read_history};
+    use super::{HISTORY_FILE, NoHistory, fingerprint, read_history};
     use crate::{Folder, duplicate_project, open, rename_project};
 
     struct Temp {
@@ -293,6 +308,21 @@ mod tests {
             .unwrap();
         Folder::new(draft.clone()).save(&root).unwrap();
         assert_eq!(read_history(&root, "D", &draft), Ok(history()));
+    }
+
+    #[test]
+    fn a_fingerprint_is_the_same_from_the_file_as_from_the_draft() {
+        let grouped = draft();
+        let mut plain = grouped.clone();
+        plain.tracks[0].segments.pop();
+        plain.materials.drafts.clear();
+        for draft in [grouped, plain] {
+            let file = crate::write_draft(&draft).unwrap();
+            let whole = fingerprint(&draft, Some(&file)).unwrap();
+            assert_eq!(whole, fingerprint(&draft, None).unwrap());
+            let json = serde_json::to_vec(&draft).unwrap();
+            assert_eq!(whole.bytes, json.len() as u64);
+        }
     }
 
     #[test]

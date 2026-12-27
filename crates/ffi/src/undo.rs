@@ -2,7 +2,8 @@
 //! draft with every save and taken back on open (see
 //! [`cutlass_editor::read_back_history`]), as on the desktop. Clear undo
 //! history forgets it and writes the project at once, so what was deleted
-//! leaves the folder with the saved steps.
+//! leaves the folder with the saved steps: its media too (see
+//! [`crate::leftover`]).
 
 use crate::{FfiError, PhoneHost};
 
@@ -13,12 +14,27 @@ pub const CLEAR_UNDO_QUESTION: &str = "Undo and Redo forget every step, the ones
 
 impl PhoneHost {
     /// Forget every undo and redo step of the project, at every level of
-    /// compound clips open, and write it at once. Refused while a gesture
-    /// is open.
+    /// compound clips open, write it at once, and remove the media files
+    /// nothing in the project names any more. Refused while a gesture is
+    /// open.
     pub fn clear_undo_history(&mut self) -> Result<(), FfiError> {
         self.clear_every_history()?;
         cutlass_logger::info!("undo history cleared");
-        self.save()
+        self.save()?;
+        // Saved and cleared: files that stay behind are no failure of that.
+        match crate::leftover::remove_unnamed(self.root(), &self.awaited) {
+            Ok((files, bytes)) => {
+                cutlass_logger::info!(
+                    "{} files of deleted media removed, {bytes} bytes",
+                    files.len()
+                );
+                // The strip keeps pictures and waveforms by path while the
+                // project is open: a name that went is not given out again.
+                self.retired.extend(files);
+            }
+            Err(error) => cutlass_logger::warn!("the files of deleted media stay: {error}"),
+        }
+        Ok(())
     }
 
     /// Whether there is a step to undo, and one to redo.

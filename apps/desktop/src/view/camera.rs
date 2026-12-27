@@ -8,8 +8,10 @@
 
 use egui::{ComboBox, Ui};
 
+use cutlass_i18n::t;
+
 use crate::shell::{CameraSettings, KeyedSetting, Shell};
-use crate::ui;
+use crate::{ui, widgets};
 
 use super::inspector::{
     InspectorState, body, ease_rows, label_row, pair_row, section, send, setting_row, slider,
@@ -27,16 +29,18 @@ pub(super) const SECTIONS: [&str; 5] = [
 
 /// The camera's keyed parts the Graphs row can ease, and their names on
 /// its chips.
-const EASED: [(KeyedSetting, &str); 8] = [
-    (KeyedSetting::CameraPosition, "Position"),
-    (KeyedSetting::Depth, "Depth"),
-    (KeyedSetting::CameraTilt, "Tilt"),
-    (KeyedSetting::CameraPan, "Pan"),
-    (KeyedSetting::CameraRoll, "Roll"),
-    (KeyedSetting::CameraLens, "Lens"),
-    (KeyedSetting::CameraFocus, "Focus"),
-    (KeyedSetting::CameraBlur, "Blur"),
-];
+fn eased() -> [(KeyedSetting, &'static str); 8] {
+    [
+        (KeyedSetting::CameraPosition, t!("camera-position")),
+        (KeyedSetting::Depth, t!("camera-depth")),
+        (KeyedSetting::CameraTilt, t!("camera-tilt")),
+        (KeyedSetting::CameraPan, t!("camera-pan")),
+        (KeyedSetting::CameraRoll, t!("camera-roll")),
+        (KeyedSetting::CameraLens, t!("camera-lens")),
+        (KeyedSetting::CameraFocus, t!("camera-focus-depth")),
+        (KeyedSetting::CameraBlur, t!("camera-blur")),
+    ]
+}
 
 /// The lens slider's ends, in mm on a 36 mm frame: a wide 12 to a long 200.
 const LENS_RANGE: std::ops::RangeInclusive<f64> = 12.0..=200.0;
@@ -55,7 +59,7 @@ pub(super) fn camera_panel(shell: &mut Shell, ui: &mut Ui, state: &mut Inspector
     position_section(shell, ui, state, &camera);
     turn_section(shell, ui, state, &camera);
     // Easing between the camera's own keys, under its rows.
-    body(ui, |ui| ease_rows(shell, ui, state, &EASED));
+    body(ui, |ui| ease_rows(shell, ui, state, &eased()));
 }
 
 fn move_section(
@@ -64,7 +68,7 @@ fn move_section(
     state: &mut InspectorState,
     camera: &CameraSettings,
 ) {
-    let header = section(ui, state, "camera-move", "Move", None, true);
+    let header = section(ui, state, "camera-move", t!("camera-move"), None, true);
     if header.reset {
         send(shell, |shell| shell.set_camera_move(None));
     }
@@ -74,12 +78,12 @@ fn move_section(
     body(ui, |ui| {
         let current = cutlass_model::camera_preset(&camera.preset);
         let mut picked: Option<Option<&'static str>> = None;
-        label_row(ui, "Move", |ui| {
-            ComboBox::from_id_salt("camera-move")
-                .selected_text(current.map_or("None", |preset| preset.name))
+        label_row(ui, t!("camera-move"), |ui| {
+            let pick = ComboBox::from_id_salt("camera-move")
+                .selected_text(current.map_or(t!("camera-move-none"), |preset| preset.name))
                 .show_ui(ui, |ui| {
                     if ui
-                        .add(ui::Choice::new(current.is_none(), "None").wide())
+                        .add(ui::Choice::new(current.is_none(), t!("camera-move-none")).wide())
                         .clicked()
                     {
                         picked = Some(None);
@@ -91,6 +95,11 @@ fn move_section(
                         }
                     }
                 });
+            widgets::named_pick(
+                &pick.response,
+                t!("camera-move"),
+                current.map_or(t!("camera-move-none"), |preset| preset.name),
+            );
         });
         if let Some(preset) = picked.filter(|preset| *preset != current.map(|now| now.id)) {
             send(shell, |shell| shell.set_camera_move(preset));
@@ -104,7 +113,7 @@ fn lens_section(
     state: &mut InspectorState,
     camera: &CameraSettings,
 ) {
-    let header = section(ui, state, "camera-lens", "Lens", None, true);
+    let header = section(ui, state, "camera-lens", t!("camera-lens"), None, true);
     if header.reset {
         send(shell, |shell| {
             shell.set_camera_lens(cutlass_model::CAMERA_LENS_MM)
@@ -116,9 +125,15 @@ fn lens_section(
     body(ui, |ui| {
         let lens = camera.pose.lens;
         let moved = setting_row(shell, ui, KeyedSetting::CameraLens, true, |ui| {
-            slider(ui, state, "camera-lens", "Lens", lens, LENS_RANGE, |mm| {
-                format!("{mm:.0} mm")
-            })
+            slider(
+                ui,
+                state,
+                "camera-lens",
+                t!("camera-lens"),
+                lens,
+                LENS_RANGE,
+                |mm| format!("{mm:.0} mm"),
+            )
         });
         if let Some(mm) = moved {
             send(shell, |shell| shell.set_camera_lens(mm));
@@ -132,7 +147,7 @@ fn focus_section(
     state: &mut InspectorState,
     camera: &CameraSettings,
 ) {
-    let header = section(ui, state, "camera-focus", "Focus", None, true);
+    let header = section(ui, state, "camera-focus", t!("camera-focus"), None, true);
     if header.reset {
         send(shell, Shell::reset_camera_focus);
     }
@@ -151,7 +166,7 @@ fn focus_section(
                 ui,
                 state,
                 "camera-blur",
-                "Blur",
+                t!("camera-blur"),
                 blur,
                 0.0..=100.0,
                 |share| format!("{share:.0}%"),
@@ -169,7 +184,7 @@ fn focus_section(
                 ui,
                 state,
                 "camera-focus",
-                "Focus",
+                t!("camera-focus-depth"),
                 depth,
                 -reach..=reach,
                 |px| format!("{px:.0}"),
@@ -180,8 +195,8 @@ fn focus_section(
         }
         // The iris: what shape the soft parts take.
         let mut picked: Option<u8> = None;
-        label_row(ui, "Iris", |ui| {
-            ComboBox::from_id_salt("camera-iris")
+        label_row(ui, t!("camera-iris"), |ui| {
+            let pick = ComboBox::from_id_salt("camera-iris")
                 .selected_text(iris_name(camera.blades))
                 .show_ui(ui, |ui| {
                     for blades in IRIS_CHOICES {
@@ -194,6 +209,7 @@ fn focus_section(
                         }
                     }
                 });
+            widgets::named_pick(&pick.response, t!("camera-iris"), &iris_name(camera.blades));
         });
         if let Some(blades) = picked.filter(|blades| *blades != camera.blades) {
             send(shell, |shell| shell.set_camera_blades(blades));
@@ -207,9 +223,9 @@ const IRIS_CHOICES: [u8; 8] = [0, 3, 4, 5, 6, 7, 8, 9];
 /// An iris's name in its menu.
 fn iris_name(blades: u8) -> String {
     if blades == 0 {
-        "Round".to_owned()
+        t!("camera-iris-round").to_owned()
     } else {
-        format!("{blades} blades")
+        t!("camera-iris-blades", blades = i64::from(blades))
     }
 }
 
@@ -219,7 +235,14 @@ fn position_section(
     state: &mut InspectorState,
     camera: &CameraSettings,
 ) {
-    let header = section(ui, state, "camera-position", "Position", None, true);
+    let header = section(
+        ui,
+        state,
+        "camera-position",
+        t!("camera-position"),
+        None,
+        true,
+    );
     if header.reset {
         send(shell, Shell::reset_camera_position);
     }
@@ -236,7 +259,7 @@ fn position_section(
         let pose = &camera.pose;
         let (x, y) = cutlass_editor::canvas_pixels((pose.x, pose.y), canvas);
         let (new_x, new_y) = setting_row(shell, ui, KeyedSetting::CameraPosition, true, |ui| {
-            pair_row(ui, state, "Position", ("X", x), ("Y", y))
+            pair_row(ui, state, t!("camera-position"), ("X", x), ("Y", y))
         });
         if new_x.is_some() || new_y.is_some() {
             let (stored_x, stored_y) =
@@ -252,7 +275,7 @@ fn position_section(
                 ui,
                 state,
                 "camera-depth",
-                "Depth",
+                t!("camera-depth"),
                 depth,
                 -reach..=reach,
                 |px| format!("{px:.0}"),
@@ -270,7 +293,7 @@ fn turn_section(
     state: &mut InspectorState,
     camera: &CameraSettings,
 ) {
-    let header = section(ui, state, "camera-turn", "Turn", None, true);
+    let header = section(ui, state, "camera-turn", t!("camera-turn"), None, true);
     if header.reset {
         send(shell, Shell::reset_camera_turn);
     }
@@ -284,21 +307,21 @@ fn turn_section(
             (
                 KeyedSetting::CameraTilt,
                 "camera-tilt",
-                "Tilt",
+                t!("camera-tilt"),
                 pose.tilt,
                 90.0,
             ),
             (
                 KeyedSetting::CameraPan,
                 "camera-pan",
-                "Pan",
+                t!("camera-pan"),
                 pose.pan,
                 180.0,
             ),
             (
                 KeyedSetting::CameraRoll,
                 "camera-roll",
-                "Roll",
+                t!("camera-roll"),
                 pose.roll,
                 180.0,
             ),
@@ -319,7 +342,7 @@ fn turn_section(
         // orbiting, it turns round a point ahead of it, at first where the
         // canvas plane is, which stays in the middle of the picture.
         let orbiting = camera.orbit > 0.0;
-        if switch_row(ui, "Orbit", orbiting, true).clicked() {
+        if switch_row(ui, t!("camera-orbit"), orbiting, true).clicked() {
             send(shell, |shell| {
                 shell.set_camera_orbit(if orbiting {
                     0.0
@@ -338,7 +361,7 @@ fn turn_section(
                 ui,
                 state,
                 "camera-orbit",
-                "Distance",
+                t!("camera-orbit-distance"),
                 (camera.orbit * half_width).round(),
                 0.0..=reach,
                 |px| format!("{px:.0}"),

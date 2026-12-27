@@ -207,10 +207,14 @@ pub fn stack_clips(clips: &[StackClip]) -> Vec<(usize, bool)> {
         .enumerate()
         .map(|(place, &index)| {
             let clip = clips[index];
-            let stacked = order[..place].iter().any(|&below| {
-                let under = clips[below];
-                under.start == clip.start && under.end == clip.end
-            });
+            // Those that start together are side by side, so a long row is
+            // not looked through again for each of its clips.
+            let stacked = order[..place]
+                .iter()
+                .rev()
+                .map(|&below| clips[below])
+                .take_while(|under| under.start == clip.start)
+                .any(|under| under.end == clip.end);
             (index, stacked)
         })
         .collect()
@@ -338,6 +342,22 @@ mod tests {
                 "{under:?}: {drawn:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_clip_is_stacked_over_any_below_that_starts_with_it() {
+        // Not only over the one just below it.
+        let clips = [clip(0, 0, 50), clip(1, 0, 90), clip(2, 0, 50)];
+        assert_eq!(stack_clips(&clips), [(0, false), (1, false), (2, true)]);
+    }
+
+    /// Looking through every clip below each one takes over a minute here.
+    #[test]
+    fn a_long_row_is_stacked_in_one_pass() {
+        let clips: Vec<StackClip> = (0..200_000).map(|at| clip(0, at, at + 1)).collect();
+        let began = std::time::Instant::now();
+        assert!(stack_clips(&clips).iter().all(|(_, stacked)| !stacked));
+        assert!(began.elapsed() < std::time::Duration::from_secs(10));
     }
 
     #[test]

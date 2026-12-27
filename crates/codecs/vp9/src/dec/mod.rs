@@ -669,6 +669,7 @@ pub fn decode_frame<P: Pixel + Send + Sync>(
             fp.all()?;
         }
         let mut out = fp.finish();
+        let room = w.room(dims.bytes::<P>());
         let writer = frame::writer(&dims, spare);
         let pic = pic_of(Arc::clone(writer.shared()));
         let mut fr = FrameRecon::new(parsed, dims, pics, writer);
@@ -679,7 +680,7 @@ pub fn decode_frame<P: Pixel + Send + Sync>(
         };
         let ret = ret.clone();
         let shown = present.map(|f| (f, Arc::clone(&pic)));
-        w.run(move || {
+        w.run(room, move || {
             for r in 0..rows {
                 if PARSING.load(std::sync::atomic::Ordering::Relaxed) > 0 {
                     std::thread::yield_now();

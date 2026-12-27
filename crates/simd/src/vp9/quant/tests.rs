@@ -21,11 +21,10 @@ fn matches_the_scalar_twin() {
         assert_eq!(a, b, "case {case}");
         assert_eq!(x.bits, y.bits);
         assert_eq!(x.nonzero, y.nonzero);
-        let close = |p: f32, q: f32| (p - q).abs() <= 1e-3 * p.abs().max(q.abs()) + 1e-3;
-        assert!(
-            close(x.err, y.err) && close(x.energy, y.energy),
-            "{x:?} {y:?}"
-        );
+        // To the last bit: a sum that differs is another choice in the
+        // encoder, and another file on another processor.
+        assert_eq!(x.err.to_bits(), y.err.to_bits(), "{x:?} {y:?}");
+        assert_eq!(x.energy.to_bits(), y.energy.to_bits(), "{x:?} {y:?}");
     }
 }
 
@@ -73,9 +72,6 @@ fn scan_matches_the_scalar_twin() {
         assert_eq!(res[0].energy, res[1].energy, "case {case}");
         assert_eq!(res[0].last, res[1].last, "case {case}");
         let (p, q) = (res[0].gain, res[1].gain);
-        assert!(
-            (p - q).abs() <= 1e-3 * p.abs().max(q.abs()) + 1e-3,
-            "case {case}: {p} {q}"
-        );
+        assert_eq!(p.to_bits(), q.to_bits(), "case {case}: {p} {q}");
     }
 }

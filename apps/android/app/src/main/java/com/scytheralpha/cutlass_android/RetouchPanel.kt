@@ -105,15 +105,17 @@ fun EditorModel.findFaces(clip: String) {
 fun EditorModel.findMissingFaces() {
     val editor = offMain ?: return
     if (!pickModelsReady(Places.root, PickFeature.RETOUCH)) return
+    val model = this
+    // The sweep ends when the editor screen leaves.
     val quiet = object : JobProgress {
-        override fun fraction(done: Float): Boolean = true
+        override fun fraction(done: Float): Boolean = !model.closed
     }
     retouchScope.launch {
         val found = withContext(Dispatchers.Default) {
             var found = false
             // A search that fails ends the sweep: it is not tried again
             // until the project opens next.
-            while (runCatching { editor.findFaces(null, quiet) }.getOrDefault(false)) found = true
+            while (!model.closed && runCatching { editor.findFaces(null, quiet) }.getOrDefault(false)) found = true
             found
         }
         if (found) reload()

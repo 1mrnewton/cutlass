@@ -8,9 +8,11 @@ import SwiftUI
 /// Launched with `-cutlassBench <project name>`, the app opens that project,
 /// plays it from the start for twenty seconds while the interface reloads
 /// the project and changes the selection as an editing user would, then
-/// scrubs for five seconds. It prints how smooth the main thread stayed
-/// (every gap between two screen refreshes) and then quits. Rust writes
-/// its own stage timings to the Cutlass log.
+/// scrubs for five seconds, then holds, trims and zooms on the strip (see
+/// `strip`). It prints how smooth the main thread stayed (every gap between
+/// two screen refreshes) and then quits. Rust writes its own stage timings
+/// to the Cutlass log. `-cutlassBenchOnly a,b` runs only the parts named, of
+/// play, scrub, still, reorder, overlay-move, trim and zoom.
 @MainActor
 enum Bench {
     nonisolated static let project: String? = {
@@ -23,6 +25,7 @@ enum Bench {
 
     /// The project to open at launch, when a bench was asked for.
     static func summary() -> ProjectSummary? {
+        if StepBench.project != nil { return StepBench.summary() }
         if AIBench.steps != nil { return AIBench.summary() }
         if GapsBench.steps != nil { return GapsBench.summary() }
         guard let name = project else { return nil }
@@ -31,6 +34,17 @@ enum Bench {
 
     /// `-cutlassBenchQuiet`: play without reloading or changing the selection.
     static let quiet = ProcessInfo.processInfo.arguments.contains("-cutlassBenchQuiet")
+
+    /// `-cutlassBenchOnly`: the parts to run. `nil` runs them all.
+    private static let only: Set<String>? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let at = arguments.firstIndex(of: "-cutlassBenchOnly"), at + 1 < arguments.count else {
+            return nil
+        }
+        return Set(arguments[at + 1].split(separator: ",").map(String.init))
+    }()
+
+    static func runs(_ part: String) -> Bool { only?.contains(part) ?? true }
 
     /// When play started, for `mark`.
     nonisolated(unsafe) static var zero: CFTimeInterval = 0
@@ -54,8 +68,16 @@ enum Bench {
             try? await Task.sleep(for: .milliseconds(50))
         }
         try? await Task.sleep(for: .seconds(2))
-        let clips = model.lanes.flatMap(\.clips).map(\.id)
+        if runs("play") { await play(model) }
+        if runs("scrub") { await scrub(model) }
+        await strip(model)
+        model.seek(0)
+        print("BENCH DONE")
+        exit(0)
+    }
 
+    private static func play(_ model: EditorModel) async {
+        let clips = model.lanes.flatMap(\.clips).map(\.id)
         let play = Refreshes()
         let watch = MainWatch()
         model.seek(from)
@@ -75,7 +97,9 @@ enum Bench {
         play.stop()
         report("play", play)
         print("BENCH play main thread late (ms at s): " + watch.stop().map { String(format: "%.0f@%.2f", $0.late * 1000, $0.at) }.joined(separator: " "))
+    }
 
+    private static func scrub(_ model: EditorModel) async {
         try? await Task.sleep(for: .seconds(1))
         let scrub = Refreshes()
         let from = ContinuousClock.now
@@ -89,12 +113,9 @@ enum Bench {
         report("scrub", scrub)
         // Let Rust write its last timing window.
         try? await Task.sleep(for: .seconds(6))
-        model.seek(0)
-        print("BENCH DONE")
-        exit(0)
     }
 
-    fileprivate static func report(_ name: String, _ refreshes: Refreshes) {
+    static func report(_ name: String, _ refreshes: Refreshes) {
         let gaps = refreshes.gaps.sorted()
         guard !gaps.isEmpty else {
             print("BENCH \(name): no refreshes")
@@ -125,6 +146,8 @@ enum MoveBench {
     private static var refreshes: Refreshes?
     private static var watch: MainWatch?
     private static var count = 0
+    /// The finger lifted, and the second after it is still timed.
+    private static var ending = false
 
     /// The main row folded into squares.
     static func begin(clips: Int) {
@@ -136,9 +159,11 @@ enum MoveBench {
     }
 
     /// The finger lifted; `commit` runs the reorder, if any, and calls its
-    /// argument once the project is read again.
+    /// argument once the project is read again. The first call after a hold
+    /// is the one timed.
     static func end(_ commit: (@escaping () -> Void) -> Void) {
-        guard on, let refreshes, let watch else { return commit {} }
+        guard on, !ending, let refreshes, let watch else { return commit {} }
+        ending = true
         let lifted = CACurrentMediaTime()
         commit {
             print(String(format: "BENCH move reorder read back %.1f ms after release",
@@ -152,13 +177,14 @@ enum MoveBench {
                 .map { String(format: "%.0f@%.2f", $0.late * 1000, $0.at) }.joined(separator: " "))
             Self.refreshes = nil
             Self.watch = nil
+            ending = false
         }
     }
 }
 
 /// Every gap between two screen refreshes the main thread saw.
 @MainActor
-private final class Refreshes: NSObject {
+final class Refreshes: NSObject {
     private(set) var gaps: [Double] = []
     /// When each refresh over 34 ms came, in seconds from the start.
     private(set) var late: [Double] = []
@@ -190,7 +216,7 @@ private final class Refreshes: NSObject {
 /// Asks the main thread to answer every 5 ms from a thread of its own, and
 /// keeps each answer more than 20 ms late: the main thread was busy then.
 /// When an answer is 30 ms late, the main thread's stack is taken once.
-private final class MainWatch: @unchecked Sendable {
+final class MainWatch: @unchecked Sendable {
     private let lock = NSLock()
     private var running = true
     private var lates: [(late: Double, at: Double)] = []

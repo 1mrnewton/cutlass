@@ -625,6 +625,18 @@ fn a_glyph_of_many_points_and_many_tuples_is_moved_in_time() {
 }
 
 #[test]
+fn a_glyph_moved_past_any_real_ones_work_is_refused() {
+    // 40 million moves from a table of 1.3 MB: twice what a glyph may
+    // have, and its parts would each have them again.
+    let bytes = heavy_moves(10_000, 4_000);
+    let font = set(&bytes, &[(WGHT, 1.0)]);
+    assert_eq!(font.outline(1), Err(FontError::BadTable));
+    assert_eq!(font.advance(1), Err(FontError::BadTable));
+    // Where nothing moves, the glyph is drawn.
+    assert!(read(&bytes).expect("face").outline(1).is_ok());
+}
+
+#[test]
 fn counts_past_a_table_are_refused_and_not_walked() {
     let started = std::time::Instant::now();
     // More instances than the table holds: none are listed.

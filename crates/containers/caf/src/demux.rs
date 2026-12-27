@@ -341,6 +341,9 @@ impl<R: Read + Seek> CafDemux<R> {
         if self.ended {
             return Ok(None);
         }
+        // A read that failed part way took bytes that cannot be read again.
+        // What follows them is not whole packets, so it is refused.
+        self.place(self.data.start.saturating_add(self.offset))?;
         let (bytes, frames) = self.packets.entry(0);
         let packet_bytes =
             usize::try_from(bytes).map_err(|_| source("packet size does not fit"))?;

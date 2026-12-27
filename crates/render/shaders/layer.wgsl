@@ -25,6 +25,10 @@ struct Params {
     // is at (picture_x . p, picture_y . p) / (picture_w . p). A flat one
     // has (0, 0, 1).
     picture_w: vec4<f32>,
+    // How a yuv picture is stored: luma columns and rows to one chroma
+    // sample, how many of its codes one 8-bit code is (1, 4 at 10 bits, 16
+    // at 12), and its largest code.
+    planes: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -124,6 +128,12 @@ fn outside(p: vec2<f32>, size: vec2<f32>) -> bool {
     return p.x < 0.0 || p.y < 0.0 || p.x >= size.x || p.y >= size.y;
 }
 
+// A sample's code. A wide one has its high byte in green, which is 0 in a
+// texture of 8-bit samples.
+fn code(sample: vec4<f32>) -> f32 {
+    return sample.r * 255.0 + sample.g * 255.0 * 256.0;
+}
+
 // Picture pixel `index`, through the crop and the file turn to the
 // texture. A pixel the crop leaves outside the source is clear.
 fn picture_pixel(index: vec2<f32>) -> vec4<f32> {
@@ -137,25 +147,31 @@ fn picture_pixel(index: vec2<f32>) -> vec4<f32> {
     if (params.source.w < 0.5) {
         return textureLoad(tex0, texel, 0);
     }
-    let chroma = texel / 2;
+    let chroma = texel / vec2<i32>(params.planes.xy);
     // The range and the matrix the stream names, as the CPU conversion:
     // studio swing is (Y - 16) / 219 and (C - 128) / 224, full range
-    // Y / 255 and (C - 128) / 255.
-    var y = textureLoad(tex0, texel, 0).r * 255.0;
-    var cbcr = vec2<f32>(textureLoad(tex1, chroma, 0).r, textureLoad(tex2, chroma, 0).r);
+    // Y / 255 and (C - 128) / 255, the levels of a wider sample as many
+    // times larger as it has more codes.
+    let shift = params.planes.z;
+    var y = code(textureLoad(tex0, texel, 0));
+    var cb = 0.0;
+    var cr = 0.0;
     if (params.source.w > 1.5) {
-        cbcr = textureLoad(tex1, chroma, 0).rg;
-    }
-    var cb = cbcr.x * 255.0 - 128.0;
-    var cr = cbcr.y * 255.0 - 128.0;
-    if (params.adapt_b.w > 0.5) {
-        y = y / 255.0;
-        cb = cb / 255.0;
-        cr = cr / 255.0;
+        let cbcr = textureLoad(tex1, chroma, 0).rg * 255.0;
+        cb = cbcr.x - 128.0;
+        cr = cbcr.y - 128.0;
     } else {
-        y = (y - 16.0) / 219.0;
-        cb = cb / 224.0;
-        cr = cr / 224.0;
+        cb = code(textureLoad(tex1, chroma, 0)) - 128.0 * shift;
+        cr = code(textureLoad(tex2, chroma, 0)) - 128.0 * shift;
+    }
+    if (params.adapt_b.w > 0.5) {
+        y = y / params.planes.w;
+        cb = cb / params.planes.w;
+        cr = cr / params.planes.w;
+    } else {
+        y = (y - 16.0 * shift) / (219.0 * shift);
+        cb = cb / (224.0 * shift);
+        cr = cr / (224.0 * shift);
     }
     var kr = 0.2126;
     var kb = 0.0722;

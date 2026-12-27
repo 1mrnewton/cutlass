@@ -18,11 +18,13 @@
 //!    header the scan looks [`MAX_RESYNC`] bytes ahead for the next one,
 //!    then gives up on that list.
 //!
-//! An index that is malformed, or that names a chunk outside every `movi`
-//! list, is dropped and the next source is tried; [`IndexSource`] says which
-//! one was used and [`Fallback`] why. Running out of the entry budget
+//! An index that is malformed, names one standard index twice, names a chunk
+//! outside every `movi` list, or names many times the bytes those lists hold
+//! is dropped and the next source is tried; [`IndexSource`] says which one was
+//! used and [`Fallback`] why. Running out of the entry budget
 //! ([`cutlass_container::Limits::max_index_entries`]) is an open error.
 
+use std::collections::BTreeMap;
 use std::io::{Read, Seek};
 
 use cutlass_container::{Limits, OpenError};
@@ -95,7 +97,9 @@ pub(crate) fn build<R: Read + Seek>(
     let mut fallbacks = Vec::new();
     if tracks.iter().any(|track| track.super_index.is_some()) {
         let mut budget = u64::from(limits.max_index_entries);
-        match read_odml(source, tracks, layout, limits, &mut budget) {
+        match read_odml(source, tracks, layout, limits, &mut budget)
+            .and_then(|()| names_no_more_than(tracks, &layout.movi))
+        {
             Ok(()) => return Ok(finish(tracks, IndexSource::OpenDml, fallbacks, 0)),
             Err(Fail::Fatal(error)) => return Err(error),
             Err(Fail::Broken(reason)) => {
@@ -111,7 +115,9 @@ pub(crate) fn build<R: Read + Seek>(
         && let Some(first) = layout.movi.first()
     {
         let mut budget = u64::from(limits.max_index_entries);
-        match read_idx1(source, tracks, *first, at, len, &mut budget) {
+        match read_idx1(source, tracks, *first, at, len, &mut budget)
+            .and_then(|()| names_no_more_than(tracks, &layout.movi[..1]))
+        {
             Ok(()) if layout.movi.len() == 1 => {
                 return Ok(finish(tracks, IndexSource::Idx1, fallbacks, 0));
             }
@@ -132,6 +138,26 @@ pub(crate) fn build<R: Read + Seek>(
     let mut budget = u64::from(limits.max_index_entries);
     let resyncs = scan(source, tracks, &layout.movi, &mut budget)?;
     Ok(finish(tracks, IndexSource::Scan, fallbacks, resyncs))
+}
+
+/// Refuses an index whose chunks together are over twice as long as the
+/// lists they are in. Chunks do not overlap, so such an index names the same
+/// bytes again and again: 16 bytes of it would each time be a packet of up to
+/// 16 MiB, and reading a small file would not end.
+fn names_no_more_than(tracks: &[Track], movi: &[Movi]) -> Result<(), Fail> {
+    let named = tracks
+        .iter()
+        .flat_map(|track| &track.spans)
+        .fold(0_u64, |sum, span| {
+            sum.saturating_add(u64::from(span.size) + 8)
+        });
+    let held = movi.iter().fold(0_u64, |sum, movi| {
+        sum.saturating_add(movi.end.saturating_sub(movi.data()))
+    });
+    if named > held.saturating_mul(2) {
+        return Err(broken("the index names more bytes than movi holds"));
+    }
+    Ok(())
 }
 
 fn finish(
@@ -328,6 +354,23 @@ fn first_chunk<R: Read + Seek>(source: &mut Source<R>, movi: Movi, id: [u8; 4]) 
     None
 }
 
+/// The standard index chunks read so far: start and end of each. No two may
+/// share a byte, so together they hold no more rows than the file has room
+/// for, however often the super indexes name them.
+#[derive(Default)]
+struct ReadChunks(BTreeMap<u64, u64>);
+
+impl ReadChunks {
+    fn add(&mut self, start: u64, end: u64) -> Result<(), Fail> {
+        let before = self.0.range(..end).next_back();
+        if before.is_some_and(|(_, last)| *last > start) {
+            return Err(broken("two super index entries name the same bytes"));
+        }
+        self.0.insert(start, end);
+        Ok(())
+    }
+}
+
 fn read_odml<R: Read + Seek>(
     source: &mut Source<R>,
     tracks: &mut [Track],
@@ -335,6 +378,7 @@ fn read_odml<R: Read + Seek>(
     limits: &Limits,
     budget: &mut u64,
 ) -> Result<(), Fail> {
+    let mut chunks = ReadChunks::default();
     for track in tracks.iter_mut() {
         let Some(indx) = track.super_index.clone() else {
             return Err(broken(format!("stream {} has no indx", track.number)));
@@ -360,7 +404,12 @@ fn read_odml<R: Read + Seek>(
                     let at = 24 + row * 16;
                     let offset = u64_at(&indx, at).map_err(|_| broken("super index row"))?;
                     let size = u32_at(&indx, at + 8).map_err(|_| broken("super index row"))?;
-                    read_standard(source, track, layout, limits, offset, size, budget)?;
+                    let bytes = read_standard(source, track, limits, offset, size, &mut chunks)?;
+                    let header = IndexHeader::parse(&bytes)?;
+                    if header.kind != 1 || header.stream != Some(track.number) {
+                        return Err(broken("ix chunk is not a standard index of this stream"));
+                    }
+                    standard_entries(&bytes, &header, track, layout, budget)?;
                 }
             }
             1 => standard_entries(&indx, &header, track, layout, budget)?,
@@ -395,15 +444,15 @@ impl IndexHeader {
     }
 }
 
+/// The payload of the `ix##` chunk a super index entry of `track` names.
 fn read_standard<R: Read + Seek>(
     source: &mut Source<R>,
-    track: &mut Track,
-    layout: &Layout,
+    track: &Track,
     limits: &Limits,
     offset: u64,
     size: u32,
-    budget: &mut u64,
-) -> Result<(), Fail> {
+    chunks: &mut ReadChunks,
+) -> Result<Vec<u8>, Fail> {
     source
         .seek(offset)
         .map_err(|error| broken(format!("ix chunk: {error}")))?;
@@ -422,19 +471,15 @@ fn read_standard<R: Read + Seek>(
     let limit = u64::from(limits.max_index_entries)
         .saturating_mul(12)
         .saturating_add(24);
-    let bytes = source
+    chunks.add(offset, offset.saturating_add(8).saturating_add(declared))?;
+    source
         .read_vec(declared, limit)
         .map_err(|error| match error {
             cutlass_container::SourceError::HostileSize { declared, limit } => {
                 Fail::Fatal(OpenError::HostileSize { declared, limit })
             }
             other => broken(format!("ix chunk: {other}")),
-        })?;
-    let header = IndexHeader::parse(&bytes)?;
-    if header.kind != 1 || header.stream != Some(track.number) {
-        return Err(broken("ix chunk is not a standard index of this stream"));
-    }
-    standard_entries(&bytes, &header, track, layout, budget)
+        })
 }
 
 fn standard_entries(
@@ -463,12 +508,7 @@ fn standard_entries(
         let data = base
             .checked_add(u64::from(offset))
             .ok_or_else(|| broken("standard index offset overflows"))?;
-        if size > 0
-            && !layout
-                .movi
-                .iter()
-                .any(|movi| movi.holds(data, u64::from(size)))
-        {
+        if size > 0 && !layout.holds(data, u64::from(size)) {
             return Err(broken("standard index entry points outside movi"));
         }
         track.push(data, size, raw & 0x8000_0000 == 0, budget)?;
@@ -542,6 +582,9 @@ fn plausible(id: [u8; 4]) -> bool {
             || matches!(&id, b"JUNK" | b"LIST" | b"idx1"))
 }
 
+/// The next chunk header from `from` on. The search stays in the source's
+/// read-ahead buffer, so many short runs of garbage cost one read of each
+/// byte.
 fn resync<R: Read + Seek>(
     source: &mut Source<R>,
     from: u64,
@@ -549,12 +592,14 @@ fn resync<R: Read + Seek>(
     streams: usize,
 ) -> Option<u64> {
     let stop = from.saturating_add(MAX_RESYNC).min(end);
-    let mut window = vec![0u8; 64 * 1024];
     let mut at = from;
     while at + 8 <= stop {
-        let room = usize::try_from((end - at).min(64 * 1024)).ok()?;
         source.seek(at).ok()?;
-        source.read_exact(&mut window[..room]).ok()?;
+        let window = source.peek(8).ok()?;
+        let room = usize::try_from(end - at).map_or(window.len(), |room| room.min(window.len()));
+        if room < 8 {
+            return None;
+        }
         for (offset, candidate) in window[..room].windows(8).enumerate() {
             let here = at + u64::try_from(offset).ok()?;
             if here >= stop {
@@ -577,8 +622,7 @@ fn resync<R: Read + Seek>(
                 return Some(here);
             }
         }
-        let advance = u64::try_from(room.saturating_sub(7)).ok()?.max(1);
-        at += advance;
+        at += u64::try_from(room - 7).ok()?;
     }
     None
 }

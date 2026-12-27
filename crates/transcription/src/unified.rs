@@ -321,7 +321,7 @@ impl ParakeetUnified {
         pcm: &Pcm,
         encoder: &mut EncoderFn<'_>,
     ) -> Result<Vec<Utterance>, RecognizeError> {
-        self.recognize_all(pcm, Some(encoder), &mut Stages::default())
+        self.recognize_all(pcm, Some(encoder), &mut Stages::default(), &|| false)
     }
 
     /// Recognizes `pcm` and says where the time went. `tools/ml-bench` and
@@ -329,7 +329,7 @@ impl ParakeetUnified {
     #[doc(hidden)]
     pub fn recognize_timed(&self, pcm: &Pcm) -> Result<(Vec<Utterance>, Stages), RecognizeError> {
         let mut stages = Stages::default();
-        let heard = self.recognize_all(pcm, None, &mut stages)?;
+        let heard = self.recognize_all(pcm, None, &mut stages, &|| false)?;
         Ok((heard, stages))
     }
 
@@ -338,6 +338,7 @@ impl ParakeetUnified {
         pcm: &Pcm,
         mut encoder: Option<&mut EncoderFn<'_>>,
         stages: &mut Stages,
+        stop: &dyn Fn() -> bool,
     ) -> Result<Vec<Utterance>, RecognizeError> {
         if pcm.sample_rate != features::SAMPLE_RATE {
             return Err(RecognizeError::SampleRate {
@@ -354,6 +355,9 @@ impl ParakeetUnified {
             let mut pending = std::collections::VecDeque::new();
             let mut offset = 0;
             while offset < pcm.samples.len() {
+                if stop() {
+                    return Err(RecognizeError::Stopped);
+                }
                 let end = (offset + CHUNK_SAMPLES).min(pcm.samples.len());
                 let encoder: Option<&mut EncoderFn<'_>> = match &mut encoder {
                     Some(encoder) => Some(&mut **encoder),
@@ -589,7 +593,15 @@ impl Recognizer for ParakeetUnified {
     }
 
     fn recognize(&self, pcm: &Pcm) -> Result<Vec<Utterance>, RecognizeError> {
-        self.recognize_all(pcm, None, &mut Stages::default())
+        self.recognize_until(pcm, &|| false)
+    }
+
+    fn recognize_until(
+        &self,
+        pcm: &Pcm,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Vec<Utterance>, RecognizeError> {
+        self.recognize_all(pcm, None, &mut Stages::default(), stop)
     }
 }
 
@@ -998,6 +1010,36 @@ mod tests {
             model.encoder.encode(&[], 0),
             Err(ModelError::Shape)
         ));
+    }
+
+    #[test]
+    fn hearing_stops_at_the_window_it_is_asked_to() {
+        let Some((model, mut pcm)) = real(Precision::Bytes) else {
+            return;
+        };
+        pcm.samples = pcm.samples.repeat(10);
+        let windows = pcm.samples.len().div_ceil(CHUNK_SAMPLES);
+        assert!(windows > 2, "{windows}");
+        let asked = std::cell::Cell::new(0);
+        let encoded = std::cell::Cell::new(0);
+        let heard = model.recognize_all(
+            &pcm,
+            Some(&mut |_, frames| {
+                encoded.set(encoded.get() + 1);
+                Some(vec![0.0; frames.div_ceil(8) * HIDDEN])
+            }),
+            &mut Stages::default(),
+            &|| {
+                asked.set(asked.get() + 1);
+                asked.get() > 1
+            },
+        );
+        assert_eq!(heard, Err(RecognizeError::Stopped));
+        assert_eq!(encoded.get(), 1, "of {windows} windows");
+        assert_eq!(
+            model.recognize_until(&pcm, &|| true),
+            Err(RecognizeError::Stopped)
+        );
     }
 
     #[test]

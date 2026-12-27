@@ -259,11 +259,12 @@ fn sample_keys(keys: &mut [KeySample<'_>], at: i64) -> Option<f64> {
 }
 
 fn blend(left: &KeySample<'_>, right: &KeySample<'_>, at: i64) -> f64 {
-    let span = (right.time - left.time) as f64;
+    // Two keys can be further apart than a time holds.
+    let span = right.time.abs_diff(left.time) as f64;
     if span == 0.0 {
         return right.value;
     }
-    let along = (at - left.time) as f64 / span;
+    let along = at.abs_diff(left.time) as f64 / span;
     let linear = left.value + (right.value - left.value) * along;
     if let Some(points) = right.graph {
         let eased = graph_ease(points, along).unwrap_or(along);
@@ -1389,6 +1390,15 @@ mod tests {
         // The hold's chain ends on its last value, so the key lands.
         assert_eq!(graph_ease(&graphs[0].graph_points, 0.999_999), Some(0.0));
         assert_eq!(graph_ease(&graphs[0].graph_points, 1.0), Some(1.0));
+    }
+
+    #[test]
+    fn keys_as_far_apart_as_times_go_still_blend() {
+        let mut segment = segment();
+        put_key(&mut segment, "KFTypePositionX", Micros(i64::MIN), 0.0);
+        put_key(&mut segment, "KFTypePositionX", Micros(i64::MAX), 1.0);
+        let (clip, _) = clip_at(&segment, &[], Micros(2_000)).unwrap();
+        assert_eq!(clip.transform.x, 0.5);
     }
 
     #[test]

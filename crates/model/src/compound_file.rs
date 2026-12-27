@@ -9,6 +9,8 @@
 //! depth. A file in the in-memory layout, as earlier builds wrote, reads
 //! unchanged.
 
+use std::collections::{HashMap, HashSet};
+
 use serde_json::Value;
 
 use crate::draft::Draft;
@@ -52,29 +54,39 @@ fn to_file(draft: &mut Draft) {
             to_file(inside);
         }
     }
+    let materials = draft.materials.by_id();
+    let mut seen = HashSet::new();
     let played: Vec<MaterialId> = draft
         .tracks
         .iter()
         .flat_map(|track| &track.segments)
         .filter_map(
-            |segment| match draft.materials.get(segment.material_id.as_str()) {
+            |segment| match materials.get(segment.material_id.as_str()) {
                 Some(MaterialRef::Draft(material)) if material.draft.is_some() => {
-                    Some(material.id.clone())
+                    seen.insert(&material.id).then(|| material.id.clone())
                 }
                 _ => None,
             },
         )
         .collect();
-    let mut made: Vec<(MaterialId, MaterialId)> = Vec::new();
+    if played.is_empty() {
+        return;
+    }
+    let mut taken: HashSet<String> = materials.into_keys().map(str::to_owned).collect();
+    let mut places: HashMap<MaterialId, usize> = HashMap::new();
+    for (place, material) in draft.materials.drafts.iter().enumerate() {
+        places.entry(material.id.clone()).or_insert(place);
+    }
+    let mut made: HashMap<MaterialId, MaterialId> = HashMap::new();
     for id in played {
-        if made.iter().any(|(draft_id, _)| *draft_id == id) {
-            continue;
-        }
         let mut video_id = MaterialId::new(format!("{id}-video"));
-        while draft.materials.get(video_id.as_str()).is_some() {
+        while taken.contains(video_id.as_str()) {
             video_id = MaterialId::new(format!("{video_id}-video"));
         }
-        let Some(material) = draft.materials.drafts.iter_mut().find(|m| m.id == id) else {
+        let Some(material) = places
+            .get(&id)
+            .and_then(|place| draft.materials.drafts.get_mut(*place))
+        else {
             continue;
         };
         let inside = material.draft.as_deref();
@@ -97,17 +109,15 @@ fn to_file(draft: &mut Draft) {
         );
         material.crop = Crop::default();
         draft.materials.videos.push(video);
-        made.push((id, video_id));
+        taken.insert(video_id.as_str().to_owned());
+        made.insert(id, video_id);
     }
     for segment in draft
         .tracks
         .iter_mut()
         .flat_map(|track| &mut track.segments)
     {
-        let Some((draft_id, video_id)) = made
-            .iter()
-            .find(|(draft_id, _)| *draft_id == segment.material_id)
-        else {
+        let Some((draft_id, video_id)) = made.get_key_value(&segment.material_id) else {
             continue;
         };
         segment.material_id = video_id.clone();
@@ -127,69 +137,85 @@ pub fn compounds_from_file(draft: &mut Draft) {
             compounds_from_file(inside);
         }
     }
+    if !draft
+        .materials
+        .drafts
+        .iter()
+        .any(|material| material.draft.is_some())
+    {
+        return;
+    }
+    let materials = draft.materials.by_id();
+    let mut seen = HashSet::new();
     let mut moved: Vec<(MaterialId, MaterialId)> = Vec::new();
     for segment in draft
         .tracks
         .iter_mut()
         .flat_map(|track| &mut track.segments)
     {
-        if !matches!(
-            draft.materials.get(segment.material_id.as_str()),
-            Some(MaterialRef::Video(_))
-        ) {
-            continue;
-        }
-        let Some(at) = segment.extra_material_refs.iter().position(|id| {
-            matches!(
-                draft.materials.get(id.as_str()),
-                Some(MaterialRef::Draft(material)) if material.draft.is_some()
-            )
-        }) else {
+        let Some(MaterialRef::Video(video)) = materials.get(segment.material_id.as_str()) else {
             continue;
         };
-        let draft_id = segment.extra_material_refs.remove(at);
-        let video_id = std::mem::replace(&mut segment.material_id, draft_id.clone());
-        if !moved.contains(&(draft_id.clone(), video_id.clone())) {
-            moved.push((draft_id, video_id));
+        let Some((at, compound)) =
+            segment
+                .extra_material_refs
+                .iter()
+                .enumerate()
+                .find_map(|(at, id)| match materials.get(id.as_str()) {
+                    Some(MaterialRef::Draft(material)) if material.draft.is_some() => {
+                        Some((at, &material.id))
+                    }
+                    _ => None,
+                })
+        else {
+            continue;
+        };
+        segment.extra_material_refs.remove(at);
+        segment.material_id = compound.clone();
+        if seen.insert((compound, &video.id)) {
+            moved.push((compound.clone(), video.id.clone()));
         }
     }
+    let mut videos: HashMap<MaterialId, usize> = HashMap::new();
+    for (place, video) in draft.materials.videos.iter().enumerate() {
+        videos.entry(video.id.clone()).or_insert(place);
+    }
+    let mut places: HashMap<MaterialId, usize> = HashMap::new();
+    for (place, material) in draft.materials.drafts.iter().enumerate() {
+        places.entry(material.id.clone()).or_insert(place);
+    }
     for (draft_id, video_id) in &moved {
-        let Some(video) = draft.materials.videos.iter().find(|v| v.id == *video_id) else {
+        let Some(video) = videos
+            .get(video_id)
+            .and_then(|place| draft.materials.videos.get(*place))
+        else {
             continue;
         };
         let crop = video.crop;
-        let name = video
-            .rest
-            .get("material_name")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        if let Some(material) = draft
-            .materials
-            .drafts
-            .iter_mut()
-            .find(|m| m.id == *draft_id)
+        if let Some(material) = places
+            .get(draft_id)
+            .and_then(|place| draft.materials.drafts.get_mut(*place))
         {
             if crop != WHOLE && crop != Crop::default() {
                 material.crop = crop;
             }
             if material.name.is_empty() {
-                material.name = name;
+                material.name = video
+                    .rest
+                    .get("material_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
             }
         }
     }
-    let used = |draft: &Draft, id: &MaterialId| {
-        draft
-            .tracks
-            .iter()
-            .flat_map(|track| &track.segments)
-            .any(|segment| segment.material_id == *id || segment.extra_material_refs.contains(id))
-    };
-    let dropped: Vec<MaterialId> = moved
-        .iter()
-        .map(|(_, video_id)| video_id.clone())
-        .filter(|video_id| !used(draft, video_id))
-        .collect();
+    let mut dropped: HashSet<&MaterialId> = moved.iter().map(|(_, video_id)| video_id).collect();
+    for segment in draft.tracks.iter().flat_map(|track| &track.segments) {
+        dropped.remove(&segment.material_id);
+        for id in &segment.extra_material_refs {
+            dropped.remove(id);
+        }
+    }
     draft
         .materials
         .videos
@@ -292,5 +318,86 @@ mod tests {
         assert_eq!(file.materials.drafts[0].name, "Compound clip7");
         assert!(file.materials.videos.is_empty());
         assert_eq!(file.tracks[0].segments[0].material_id.as_str(), "nest");
+    }
+
+    /// Every clip is looked up at once, not one walk of the materials each:
+    /// this many took minutes to open and to save.
+    #[test]
+    fn a_project_of_many_compounds_is_read_and_written_in_one_pass() {
+        const COUNT: usize = 40_000;
+        let mut draft = Draft::empty("D");
+        for index in 0..COUNT {
+            let id = format!("nest-{index}");
+            draft.materials.drafts.push(MaterialDraft::compound(
+                id.as_str().into(),
+                &id,
+                Draft::empty("inside"),
+            ));
+            let start = i64::try_from(index).unwrap() * 1_000;
+            draft.tracks[0].segments.push(Segment::new(
+                format!("clip-{index}"),
+                id.as_str(),
+                TimeRange::new(start, 1_000),
+            ));
+        }
+        let started = std::time::Instant::now();
+        let mut back = compounds_to_file(&draft);
+        assert_eq!(back.materials.videos.len(), COUNT);
+        compounds_from_file(&mut back);
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        assert!(back == draft);
+    }
+
+    #[test]
+    fn every_id_is_found_as_one_lookup_finds_it() {
+        let mut draft = with_compound();
+        // One id in two pools, twice in one, in a pool this model does not
+        // list, and none at all.
+        for (id, kind) in [("nest", "a"), ("twice", "b"), ("twice", "c"), ("", "d")] {
+            let mut video = MaterialVideo::new(id);
+            video.kind = kind.to_owned();
+            draft.materials.videos.push(video);
+        }
+        draft.materials.extra_pools.insert(
+            "later".to_owned(),
+            serde_json::json!([{"id": "late"}, {"id": "twice"}, {}]),
+        );
+        let all = draft.materials.by_id();
+        for id in ["nest", "twice", "late", "", "gone"] {
+            assert_eq!(all.get(id).copied(), draft.materials.get(id), "{id}");
+        }
+        assert_eq!(all.len(), 3);
+    }
+
+    /// Every save and open lays the draft out this way. With a look through
+    /// the materials for each clip, this takes many times the bound in a
+    /// debug build.
+    #[test]
+    fn a_very_long_captioned_project_is_laid_out_and_read_at_once() {
+        let mut draft = with_compound();
+        let mut captions = crate::track::Track::main("captions");
+        captions.kind = crate::TrackType::Text;
+        for at in 0..50_000 {
+            let id = format!("text{at}");
+            let text = crate::materials::MaterialText::new(id.as_str());
+            draft.materials.texts.push(text);
+            let span = TimeRange::new(at * 1_000_000, 900_000);
+            captions
+                .segments
+                .push(Segment::new(format!("caption{at}"), id, span));
+        }
+        draft.tracks.push(captions);
+        let quickest = (0..3)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                let mut file = compounds_to_file(&draft);
+                compounds_from_file(&mut file);
+                let took = started.elapsed();
+                assert_eq!(file, draft);
+                took
+            })
+            .min()
+            .unwrap();
+        assert!(quickest < std::time::Duration::from_secs(2), "{quickest:?}");
     }
 }

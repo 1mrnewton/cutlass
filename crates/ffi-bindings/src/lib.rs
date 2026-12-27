@@ -9,13 +9,13 @@
 #![forbid(unsafe_code)]
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::UNIX_EPOCH;
 
 use cutlass_ffi::{Drag, FfiError, Home, PhoneHost, Spot};
-use cutlass_ffi::{Micros, SegmentId};
+use cutlass_ffi::{FrameRate, Micros, SegmentId};
 
 uniffi::setup_scaffolding!();
 
@@ -28,6 +28,7 @@ mod cover;
 mod effect;
 mod grade;
 mod home;
+mod language;
 mod library_pick;
 mod mastering;
 mod picks;
@@ -40,6 +41,7 @@ mod speech_models;
 mod speed;
 mod stable;
 mod sticker_sets;
+mod strip_touch;
 mod template;
 mod template_make;
 mod template_pick;
@@ -80,14 +82,6 @@ pub struct Frame {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
-}
-
-/// Where a held clip would land: on row `row` (top is 0), or, when `opens`
-/// is set, in a new row opened in the gap above row `row`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct MoveLanding {
-    pub row: u32,
-    pub opens: bool,
 }
 
 fn spot(between: bool) -> Spot {
@@ -191,163 +185,6 @@ impl From<RowGroup> for cutlass_ffi::RowGroup {
             RowGroup::Effects => Self::Effects,
         }
     }
-}
-
-/// A row the timeline draws: one lane, or every lane of a group on one
-/// line.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct TimelineRow {
-    /// The lanes it draws, by their index in the lane list, top first.
-    pub lanes: Vec<u32>,
-    /// The group it stands for; nil for main and a row no group takes.
-    pub group: Option<RowGroup>,
-    /// More than one lane on one line: a clip on it moves in time only.
-    pub summary: bool,
-    /// On a summary row, its clips' ids in the order to draw them, bottom
-    /// first; empty on a row of one lane, which draws its clips in place.
-    pub order: Vec<String>,
-    /// On a summary row, the clips drawn over another of the same start
-    /// and end: each shows the edge of a card behind it.
-    pub stacked: Vec<String>,
-}
-
-/// The rows to draw for `lanes`, top first, with `focus` in focus: main
-/// and one row per group with none, main and the group's own rows with
-/// one. A focus no lane holds draws as none.
-#[uniffi::export]
-#[must_use]
-pub fn timeline_rows(lanes: Vec<Lane>, focus: Option<RowGroup>) -> Vec<TimelineRow> {
-    let kinds: Vec<_> = lanes
-        .iter()
-        .map(|lane| (lane.group.map(Into::into), lane.main))
-        .collect();
-    cutlass_ffi::grouped_rows(&kinds, focus.map(Into::into))
-        .into_iter()
-        .map(|row| {
-            let (order, stacked) = if row.summary {
-                stack_row(&lanes, &row.lanes)
-            } else {
-                (Vec::new(), Vec::new())
-            };
-            TimelineRow {
-                lanes: row
-                    .lanes
-                    .into_iter()
-                    .map(|index| u32::try_from(index).unwrap_or(u32::MAX))
-                    .collect(),
-                group: row.group.map(Into::into),
-                summary: row.summary,
-                order,
-                stacked,
-            }
-        })
-        .collect()
-}
-
-/// A kind drawn as a thin line by main while another kind is in focus.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct TimelineLine {
-    pub group: RowGroup,
-    /// Drawn above main; audio is drawn below it.
-    pub above: bool,
-    /// The time its clips cover, in time order, as few spans as cover it.
-    pub spans: Vec<LineSpan>,
-}
-
-/// Time from `start_us` to `end_us` that a line marks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct LineSpan {
-    pub start_us: i64,
-    pub end_us: i64,
-}
-
-/// The kinds drawn as lines by main for `lanes` with `focus` in focus:
-/// every kind with a lane but the one in focus, none without a focus. The
-/// lines above main come first, top first, then audio's below it.
-#[uniffi::export]
-#[must_use]
-pub fn timeline_lines(lanes: Vec<Lane>, focus: Option<RowGroup>) -> Vec<TimelineLine> {
-    let kinds: Vec<_> = lanes
-        .iter()
-        .map(|lane| (lane.group.map(Into::into), lane.main))
-        .collect();
-    cutlass_ffi::kind_lines(&kinds, focus.map(Into::into))
-        .into_iter()
-        .map(|line| {
-            let spans: Vec<(i64, i64)> = line
-                .lanes
-                .iter()
-                .filter_map(|index| lanes.get(*index))
-                .flat_map(|lane| lane.clips.iter())
-                .map(|clip| {
-                    (
-                        clip.start_us,
-                        clip.start_us.saturating_add(clip.duration_us.max(0)),
-                    )
-                })
-                .collect();
-            TimelineLine {
-                group: line.group.into(),
-                above: line.above,
-                spans: cutlass_ffi::merge_spans(&spans)
-                    .into_iter()
-                    .map(|(start_us, end_us)| LineSpan { start_us, end_us })
-                    .collect(),
-            }
-        })
-        .collect()
-}
-
-/// The draw order and the stacked clips of the row drawing `rows` of
-/// `lanes`, as [`cutlass_ffi::stack_clips`] decides them.
-fn stack_row(lanes: &[Lane], rows: &[usize]) -> (Vec<String>, Vec<String>) {
-    let clips: Vec<&Clip> = rows
-        .iter()
-        .filter_map(|index| lanes.get(*index))
-        .flat_map(|lane| lane.clips.iter())
-        .collect();
-    let spans: Vec<cutlass_ffi::StackClip> = rows
-        .iter()
-        .enumerate()
-        .filter_map(|(place, index)| lanes.get(*index).map(|lane| (place, lane)))
-        .flat_map(|(place, lane)| {
-            lane.clips.iter().map(move |clip| cutlass_ffi::StackClip {
-                lane: place,
-                start: clip.start_us,
-                end: clip.start_us.saturating_add(clip.duration_us.max(0)),
-            })
-        })
-        .collect();
-    let mut order = Vec::with_capacity(clips.len());
-    let mut stacked = Vec::new();
-    for (index, covers) in cutlass_ffi::stack_clips(&spans) {
-        if let Some(clip) = clips.get(index) {
-            order.push(clip.id.clone());
-            if covers {
-                stacked.push(clip.id.clone());
-            }
-        }
-    }
-    (order, stacked)
-}
-
-/// The focus once `clip_id` is selected, after `previous`: nil with no
-/// clip, kept for a main clip, and the clip's own group otherwise. A clip
-/// no lane holds counts as none.
-#[uniffi::export]
-#[must_use]
-pub fn focus_after_select(
-    lanes: Vec<Lane>,
-    previous: Option<RowGroup>,
-    clip_id: Option<String>,
-) -> Option<RowGroup> {
-    let selected = clip_id.and_then(|id| {
-        lanes
-            .iter()
-            .find(|lane| lane.clips.iter().any(|clip| clip.id == id))
-            .map(|lane| (lane.group.map(Into::into), lane.main))
-    });
-    cutlass_ffi::focus_after_select(previous.map(Into::into), selected).map(Into::into)
 }
 
 /// What the phone redraws after an edit, read in one trip; see
@@ -519,6 +356,20 @@ pub struct Exported {
 #[uniffi::export(with_foreign)]
 pub trait ExportProgress: Send + Sync {
     fn progress(&self, done: u64, total: u64) -> bool;
+}
+
+/// Wait until the timing lines Rust has handed to the log so far are in
+/// it, `at_most_ms` milliseconds at most. A thread of its own writes them,
+/// so a call that found a report due comes back before its lines: a
+/// benchmark that sums them from the log file asks this after the call and
+/// before it reads. False when the time ran out or a report was dropped,
+/// and the lines in the file are then not all there were.
+///
+/// Waits, so never from the main thread.
+#[uniffi::export]
+#[must_use]
+pub fn timing_written(at_most_ms: u32) -> bool {
+    cutlass_ffi::timing::written(std::time::Duration::from_millis(u64::from(at_most_ms)))
 }
 
 /// The short sides, in pixels, an export may be, smallest first.
@@ -1932,7 +1783,35 @@ pub fn start(root: String) -> Result<(), EditorError> {
     let _ = std::thread::Builder::new()
         .name("sticker sets".to_owned())
         .spawn(move || cutlass_ffi::load_sticker_sets(&content));
+    // A copy of a project that the app was ended in the middle of can be
+    // gigabytes, which only this gives back.
+    let _ = std::thread::Builder::new()
+        .name("stopped copies".to_owned())
+        .spawn(move || cutlass_ffi::clear_stopped_copies(&home.projects()));
     Ok(())
+}
+
+/// The folders in the Cutlass folder at `root` whose files can be
+/// downloaded or made again: the cache, the models, the proxies, the logs
+/// and the downloaded content. A phone keeps them out of the person's
+/// backups, which are for the projects, templates, presets, stickers and
+/// settings: the models alone are gigabytes.
+#[uniffi::export]
+#[must_use]
+pub fn folders_made_again(root: String) -> Vec<String> {
+    let Ok(home) = Home::at(root) else {
+        return Vec::new();
+    };
+    [
+        home.cache(),
+        home.models(),
+        home.proxies(),
+        home.logs(),
+        home.content(),
+    ]
+    .iter()
+    .map(|folder| folder.display().to_string())
+    .collect()
 }
 
 /// The pixels on a side of a picker tile [`draw_tiles`] draws.
@@ -2272,6 +2151,13 @@ fn device_audio() -> cutlass_ffi::AudioHost {
 fn open_home(root: &str) -> Result<Home, EditorError> {
     // A project closed a moment ago may still be writing.
     cutlass_ffi::settle_saves();
+    settings_home(root)
+}
+
+/// The Cutlass folder at `root` for a call that reads or writes its
+/// settings and no project. It does not wait for the saves being written,
+/// so a tap may call it on the main thread.
+fn settings_home(root: &str) -> Result<Home, EditorError> {
     Home::open(root).map_err(|error| EditorError::from(FfiError::from(error)))
 }
 
@@ -2314,6 +2200,9 @@ pub struct Editor {
     host: Option<JoinHandle<()>>,
     /// The Cutlass folder the project is in, where the speech model is.
     home: Home,
+    /// The project's rate after the last job, for the ruler: the strip asks
+    /// for it as it scrolls, and must not wait behind a picture decoding.
+    rate: Arc<Mutex<FrameRate>>,
 }
 
 impl Drop for Editor {
@@ -2414,9 +2303,24 @@ impl Editor {
         Ok(path.to_string_lossy().into_owned())
     }
 
+    /// The project's file of the photo library item `library_id`, last
+    /// changed there at `modified_ms`, for `import_in_place` to bring in
+    /// again with no second copy. `None` when it has none that is still
+    /// what the item looks like: then write the item as a new one. Ask
+    /// before writing, as the date asked with is kept with what is written.
+    pub fn library_file(
+        &self,
+        library_id: String,
+        modified_ms: i64,
+    ) -> Result<Option<String>, EditorError> {
+        let path = self.run(move |host| host.library_file(&library_id, modified_ms))?;
+        Ok(path.map(|path| path.to_string_lossy().into_owned()))
+    }
+
     /// Import the library item the phone wrote at `path`, a path from
-    /// `library_destination`, without copying it, keeping `library_id`.
-    /// A refused file there is removed. Returns the material id.
+    /// `library_destination` or `library_file`, without copying it, keeping
+    /// `library_id`. A refused new file there is removed. Returns the
+    /// material id.
     pub fn import_in_place(&self, path: String, library_id: String) -> Result<String, EditorError> {
         self.run(move |host| host.import_in_place(&PathBuf::from(path), &library_id))?
             .map_err(EditorError::from)
@@ -2853,6 +2757,14 @@ impl Editor {
             .map_err(EditorError::from)
     }
 
+    /// [`Self::import_subtitles`] with the picked file at `path`: Rust
+    /// reads it, in UTF-8, UTF-16 or Windows-1252, and refuses one over
+    /// 8 MB.
+    pub fn import_subtitle_file(&self, path: String) -> Result<(), EditorError> {
+        self.run(move |host| host.import_subtitle_file(&PathBuf::from(path)))?
+            .map_err(EditorError::from)
+    }
+
     /// Change what a text clip says, as one undo step.
     pub fn set_text(&self, clip_id: String, content: String) -> Result<(), EditorError> {
         self.run(move |host| host.set_text(&SegmentId::new(clip_id), &content))?
@@ -3183,6 +3095,14 @@ impl Editor {
         self.run(|host| host.attach_screen(None))
     }
 
+    /// Give back the memory the project does without while the app is out of
+    /// sight: the preview's open clips and pictures, and the filmstrips'.
+    /// What is asked for next is read again. Does not wait for the editor,
+    /// and does nothing while playing.
+    pub fn release_memory(&self) -> Result<(), EditorError> {
+        self.post(|host| host.release_memory())
+    }
+
     /// Show the picture at `time_us` on the attached view, as [`Self::frame`]
     /// draws it but never read back. The first one waits for the GPU to
     /// open, on the calling thread.
@@ -3242,34 +3162,6 @@ impl Editor {
         };
         self.run(move |host| host.move_clip(&SegmentId::new(clip_id), drag, spot(between)))?
             .map(|start| start.0)
-            .map_err(EditorError::from)
-    }
-
-    /// Where a clip held at `row` (or the gap above it, with `between`) and
-    /// `start_us` would land if let go, as `move_clip` reads it. `None` when
-    /// it would miss the rows. Nothing changes.
-    pub fn move_landing(
-        &self,
-        clip_id: String,
-        row: u32,
-        between: bool,
-        start_us: i64,
-        snap_us: i64,
-        playhead_us: i64,
-    ) -> Result<Option<MoveLanding>, EditorError> {
-        let drag = Drag {
-            row,
-            time: Micros(start_us),
-            snap: Micros(snap_us),
-            playhead: Micros(playhead_us),
-        };
-        self.run(move |host| host.move_landing(&SegmentId::new(clip_id), drag, spot(between)))?
-            .map(|landing| {
-                landing.map(|landing| MoveLanding {
-                    row: landing.row,
-                    opens: landing.opens,
-                })
-            })
             .map_err(EditorError::from)
     }
 
@@ -3646,7 +3538,8 @@ impl Editor {
         from_us: i64,
         to_us: i64,
     ) -> Result<Vec<Tick>, EditorError> {
-        let ticks = self.run(move |host| host.ruler(pixel_size, Micros(from_us), Micros(to_us)))?;
+        let rate = *self.rate.lock().unwrap_or_else(PoisonError::into_inner);
+        let ticks = cutlass_ffi::ruler(rate, pixel_size, Micros(from_us), Micros(to_us));
         Ok(ticks
             .into_iter()
             .map(|tick| Tick {
@@ -3851,9 +3744,23 @@ impl Editor {
 
     /// Write the draft into the project folder, on a thread of its own:
     /// the call does not wait for the disk. A write that failed is answered
-    /// by the next save. Closing the project waits for the last write.
+    /// by the next save, or by [`Self::settle`]. Closing the project waits
+    /// for the last write.
     pub fn save(&self) -> Result<(), EditorError> {
         self.run(PhoneHost::save_soon)?.map_err(EditorError::from)
+    }
+
+    /// Wait until every save is on the disk, and answer the last one that
+    /// failed, if none has been told of it. For a screen that lets go of
+    /// the project: after its last save there is no other to answer. Call
+    /// it off the main thread.
+    pub fn settle(&self) -> Result<(), EditorError> {
+        // The wait is on the caller's thread, not the editor's: a slow disk
+        // holds up no seek, edit or frame. Said here and not above, as the
+        // words above are copied into the Kotlin and Swift bindings, which
+        // CI builds again and compares with the committed ones.
+        let saves = self.run(|host| host.settling())?;
+        saves.settle().map_err(EditorError::from)
     }
 }
 
@@ -3871,6 +3778,8 @@ impl Editor {
         let speech_home = home.clone();
         let (jobs, inbox) = mpsc::channel::<Job>();
         let (opened, answer) = mpsc::sync_channel(1);
+        let rate = Arc::new(Mutex::new(FrameRate::FPS_30));
+        let kept_rate = Arc::clone(&rate);
         let host = std::thread::Builder::new()
             .name("cutlass-editor".to_owned())
             .spawn(move || {
@@ -3878,6 +3787,7 @@ impl Editor {
                 let bundle = PathBuf::from(bundle);
                 let mut host = match open(&bundle, &cache) {
                     Ok(mut host) => {
+                        keep_rate(&kept_rate, &host);
                         host.open_audio(device_audio());
                         host.keep_looks_file(looks);
                         host.keep_effects_folder(effect_presets);
@@ -3892,6 +3802,7 @@ impl Editor {
                 // The loop ends when the editor is dropped.
                 while let Ok(job) = inbox.recv() {
                     job(&mut host);
+                    keep_rate(&kept_rate, &host);
                 }
             })
             .map_err(|error| EditorError::Failed {
@@ -3902,6 +3813,7 @@ impl Editor {
             jobs: Some(jobs),
             host: Some(host),
             home: speech_home,
+            rate,
         }))
     }
 }
@@ -3933,19 +3845,28 @@ impl Editor {
         let name = cutlass_ffi::timing::short_name(std::any::type_name_of_val(&job));
         let sent = std::time::Instant::now();
         let (reply, answer) = mpsc::sync_channel(1);
+        let rate = Arc::clone(&self.rate);
         self.jobs
             .as_ref()
             .ok_or_else(closed)?
             .send(Box::new(move |host| {
                 cutlass_ffi::timing::record(("queue wait", name), sent.elapsed());
                 let _timer = cutlass_ffi::timing::Timer::start(("call", name));
-                let _ = reply.send(job(host));
+                let answer = job(host);
+                // Before the answer, so the ruler asked for next has it.
+                keep_rate(&rate, host);
+                let _ = reply.send(answer);
             }))
             .map_err(|_| closed())?;
         let answer = answer.recv().map_err(|_| closed());
         cutlass_ffi::timing::record(("caller blocked", name), sent.elapsed());
         answer
     }
+}
+
+/// Keep the rate of the project `host` has open in `rate`.
+fn keep_rate(rate: &Mutex<FrameRate>, host: &PhoneHost) {
+    *rate.lock().unwrap_or_else(PoisonError::into_inner) = host.ruler_rate();
 }
 
 /// The view at `layer` the preview is shown on.
@@ -3997,31 +3918,32 @@ fn closed() -> EditorError {
 }
 
 fn lanes_of(host: &PhoneHost) -> Vec<Lane> {
-    host.lanes()
-        .into_iter()
-        .map(|lane| Lane {
-            id: lane.track_id.as_str().to_owned(),
-            kind: lane_kind(lane.kind),
-            main: lane.main,
-            group: lane.group.map(RowGroup::from),
-            locked: lane.locked,
-            muted: lane.muted,
-            off: lane.off,
-            clips: lane
-                .clips
-                .into_iter()
-                .map(|clip| Clip {
-                    id: clip.id.as_str().to_owned(),
-                    name: clip.name,
-                    start_us: clip.start.0,
-                    duration_us: clip.duration.0,
-                    volume: clip.volume,
-                    speed: clip.speed,
-                    beats_us: clip.beats.iter().map(|beat| beat.0).collect(),
-                })
-                .collect(),
-        })
-        .collect()
+    host.lanes().into_iter().map(lane_record).collect()
+}
+
+fn lane_record(lane: cutlass_ffi::PhoneLane) -> Lane {
+    Lane {
+        id: lane.track_id.as_str().to_owned(),
+        kind: lane_kind(lane.kind),
+        main: lane.main,
+        group: lane.group.map(RowGroup::from),
+        locked: lane.locked,
+        muted: lane.muted,
+        off: lane.off,
+        clips: lane
+            .clips
+            .into_iter()
+            .map(|clip| Clip {
+                id: clip.id.as_str().to_owned(),
+                name: clip.name,
+                start_us: clip.start.0,
+                duration_us: clip.duration.0,
+                volume: clip.volume,
+                speed: clip.speed,
+                beats_us: clip.beats.iter().map(|beat| beat.0).collect(),
+            })
+            .collect(),
+    }
 }
 
 fn cuts_of(host: &PhoneHost) -> Vec<Cut> {
@@ -4069,19 +3991,71 @@ fn lane_kind(kind: cutlass_ffi::TrackType) -> LaneKind {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-    use std::sync::Arc;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, mpsc};
 
     use super::{
         Editor, LaneKind, create_project, delete_project, delete_template, duplicate_project,
         list_projects, list_templates, rename_project, save_as_template, start, use_template,
     };
 
-    struct Temp(PathBuf);
+    #[test]
+    fn a_reader_of_the_timing_lines_can_wait_for_them() {
+        // The waiting itself is tested in cutlass-ffi, against a held log.
+        // Here: the call is there for a phone's benchmark, and with a log
+        // nobody holds it comes back saying the lines are written.
+        assert!(super::timing_written(10_000));
+    }
+
+    #[test]
+    fn what_can_be_made_again_is_named_for_a_phone_to_keep_out_of_backups() {
+        let temp = Temp::new();
+        let root = PathBuf::from(temp.root());
+        let home = cutlass_ffi::Home::at(&root).unwrap();
+        let folders: Vec<PathBuf> = super::folders_made_again(temp.root())
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
+        // Model weights, thumbnails and renders, proxies, logs, sticker sets.
+        let names: Vec<_> = folders
+            .iter()
+            .map(|folder| folder.strip_prefix(&root).unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            names,
+            ["Cache", "Models", "Proxies", "Logs", "Content"].map(PathBuf::from)
+        );
+        assert!(folders.contains(&home.models()));
+        assert!(home.thumbnails().starts_with(&folders[0]));
+        // What a person made stays in the backup: none of it is in, or is,
+        // a folder left out.
+        for kept in [
+            home.projects(),
+            home.templates(),
+            home.stickers(),
+            home.fonts(),
+            home.settings_file(),
+            home.text_presets_file(),
+            home.colour_presets_file(),
+            home.effect_presets(),
+            home.downloads(),
+        ] {
+            assert!(
+                !folders.iter().any(|folder| kept.starts_with(folder)),
+                "{}",
+                kept.display()
+            );
+        }
+        assert_ne!(folders[0], root);
+        // A root that is not a whole path names nothing.
+        assert!(super::folders_made_again("Cutlass".to_owned()).is_empty());
+    }
+
+    pub(crate) struct Temp(PathBuf);
 
     impl Temp {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
             let path =
@@ -4105,7 +4079,7 @@ mod tests {
                 .to_string()
         }
 
-        fn open(&self) -> Arc<Editor> {
+        pub(crate) fn open(&self) -> Arc<Editor> {
             Editor::open(self.root(), self.bundle(), self.project()).unwrap()
         }
     }
@@ -4116,7 +4090,7 @@ mod tests {
         }
     }
 
-    fn pattern() -> String {
+    pub(crate) fn pattern() -> String {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../engine/fixtures/pattern.png")
             .display()
@@ -4326,6 +4300,66 @@ mod tests {
         }
     }
 
+    /// Whether `editor`'s last save is not on the disk yet.
+    fn still_saving(editor: &Arc<Editor>) -> bool {
+        let (told, settled) = mpsc::channel();
+        let waiting = Arc::clone(editor);
+        std::thread::spawn(move || told.send(waiting.settle()));
+        settled
+            .recv_timeout(std::time::Duration::from_millis(300))
+            .is_err()
+    }
+
+    /// The iPhone asks after every edit, on its main thread, just after the
+    /// edit's save was handed over.
+    #[test]
+    fn a_model_is_looked_for_while_a_save_is_still_writing() {
+        use std::time::Duration;
+
+        let temp = Temp::new();
+        let editor = temp.open();
+        let held = cutlass_ffi::hold_saves(Path::new(&temp.project())).unwrap();
+        editor.save().unwrap();
+
+        let (send, answer) = mpsc::channel();
+        let root = temp.root();
+        std::thread::spawn(move || {
+            send.send(crate::ai::ai_model_ready(
+                root,
+                crate::ai::AiModelKind::Voice,
+            ))
+        });
+        let ready = answer.recv_timeout(Duration::from_secs(5));
+        let waited_for = still_saving(&editor);
+        // Let the save go on before anything can fail.
+        drop(held);
+        assert!(waited_for, "the save was not waiting");
+        drop(editor);
+        assert_eq!(ready, Ok(false));
+    }
+
+    #[test]
+    fn the_ruler_is_read_while_the_editor_is_busy() {
+        use std::time::Duration;
+        let temp = Temp::new();
+        let editor = temp.open();
+        let (go, wait) = mpsc::channel::<()>();
+        editor
+            .post(move |_| {
+                let _ = wait.recv_timeout(Duration::from_secs(20));
+            })
+            .unwrap();
+        let (send, answer) = mpsc::channel();
+        let asked = Arc::clone(&editor);
+        std::thread::spawn(move || send.send(asked.ruler(0.000_05, 0, 2_000_000)));
+        let ticks = answer.recv_timeout(Duration::from_secs(5));
+        // Let the editor go on before anything can fail.
+        drop(go);
+        let ticks = ticks.expect("the ruler waited for the editor").unwrap();
+        assert_eq!(ticks[0].label.as_deref(), Some("00:00"));
+        assert!(ticks.last().unwrap().time_us > 1_000_000);
+    }
+
     #[test]
     fn dropping_the_editor_waits_for_its_host_to_close() {
         // The host thread owns the GPU device. A drop that returned before
@@ -4348,6 +4382,66 @@ mod tests {
         assert_ne!(host, std::thread::current().id());
         drop(editor);
         assert!(finished.load(Ordering::SeqCst));
+    }
+
+    /// A tap that starts a tool or picks a model is on the main thread,
+    /// often just after an edit whose save is still being written.
+    #[test]
+    fn a_model_is_looked_for_and_picked_while_a_save_is_still_writing() {
+        use std::time::Duration;
+        type Tap = Box<dyn FnOnce(String) -> bool + Send>;
+
+        let temp = Temp::new();
+        let editor = temp.open();
+        let held = cutlass_ffi::hold_saves(Path::new(&temp.project())).unwrap();
+        editor.save().unwrap();
+
+        let (send, answers) = mpsc::channel();
+        let root = temp.root();
+        let speech = crate::speech_models::speech_choice(root.clone());
+        let mut voice = crate::voice::voice_choice(root.clone());
+        voice.speed = 1.5;
+        let (picked, wanted) = (speech.clone(), voice.clone());
+        let taps: [(&str, Tap); 4] = [
+            (
+                "ai_model_ready",
+                Box::new(|root| !crate::ai::ai_model_ready(root, crate::ai::AiModelKind::Voice)),
+            ),
+            (
+                "set_speech_choice",
+                Box::new(move |root| crate::speech_models::set_speech_choice(root, picked).is_ok()),
+            ),
+            (
+                "decline_speech_speedup",
+                Box::new(move |root| {
+                    crate::speech_models::decline_speech_speedup(root, speech.model).is_ok()
+                }),
+            ),
+            (
+                "set_voice_choice",
+                Box::new(move |root| crate::voice::set_voice_choice(root, wanted).is_ok()),
+            ),
+        ];
+        // One after the other, as they all write the one settings file.
+        let mut waited = Vec::new();
+        let mut wrong = Vec::new();
+        for (name, tap) in taps {
+            let (send, root) = (send.clone(), root.clone());
+            std::thread::spawn(move || send.send((name, tap(root))));
+            match answers.recv_timeout(Duration::from_secs(5)) {
+                Ok((_, true)) => {}
+                Ok((name, false)) => wrong.push(name),
+                Err(_) => waited.push(name),
+            }
+        }
+        let waited_for = still_saving(&editor);
+        // Let the save go on before anything can fail.
+        drop(held);
+        assert!(waited_for, "the save was not waiting");
+        drop(editor);
+        assert_eq!(waited, [""; 0], "waited for the save");
+        assert_eq!(wrong, [""; 0]);
+        assert_eq!(crate::voice::voice_choice(root).speed, voice.speed);
     }
 
     #[test]
@@ -4667,10 +4761,156 @@ mod tests {
         assert_eq!(listed[0].path, made);
         assert_eq!(listed[0].duration_us, 0);
         assert!(listed[0].modified_ms > 0);
-        assert!(made.starts_with(&format!("{root}/Projects/")));
+        // By its folders: Windows writes them with another separator.
+        assert!(Path::new(&made).starts_with(Path::new(&root).join("Projects")));
         let editor = Editor::open(root, temp.bundle(), made).unwrap();
         assert_eq!(editor.duration_us().unwrap(), 0);
         assert!(temp.0.join("Cutlass/Cache/index.json").is_file());
+    }
+
+    #[test]
+    fn a_last_save_that_fails_is_answered_before_the_project_is_let_go_of() {
+        let temp = Temp::new();
+        let editor = temp.open();
+        editor
+            .add_text("kept".to_owned(), String::new(), 0)
+            .unwrap();
+        editor.save().unwrap();
+        editor.settle().unwrap();
+        // A file where the project was cannot be written into, as a full
+        // disk cannot be written to.
+        let (project, aside) = (PathBuf::from(temp.project()), temp.0.join("aside"));
+        std::fs::rename(&project, &aside).unwrap();
+        std::fs::write(&project, b"in the way").unwrap();
+        editor
+            .add_text("lost".to_owned(), String::new(), 0)
+            .unwrap();
+        editor.save().unwrap();
+        let error = editor.settle().unwrap_err().to_string();
+        assert!(!error.is_empty());
+        assert!(editor.settle().is_ok(), "a failure is told once");
+        drop(editor);
+        // What was saved before it is still there.
+        std::fs::remove_file(&project).unwrap();
+        std::fs::rename(&aside, &project).unwrap();
+        let lanes = temp.open().lanes().unwrap();
+        assert_eq!(lanes.iter().map(|lane| lane.clips.len()).sum::<usize>(), 1);
+    }
+
+    #[test]
+    fn a_job_left_running_cannot_save_over_the_project_opened_again() {
+        let temp = Temp::new();
+        let texts = |editor: &Editor| -> usize {
+            let lanes = editor.lanes().unwrap();
+            lanes.iter().map(|lane| lane.clips.len()).sum()
+        };
+        // The editor a long job keeps alive after its screen is gone.
+        let old = temp.open();
+        old.add_text("before".to_owned(), String::new(), 0).unwrap();
+        old.save().unwrap();
+        // The same project opened again and edited three times.
+        let new = temp.open();
+        assert_eq!(texts(&new), 1);
+        for word in ["one", "two", "three"] {
+            new.add_text(word.to_owned(), String::new(), 0).unwrap();
+            new.save().unwrap();
+        }
+        // Those edits are on the disk before the job ends: without that
+        // the two copies' writing threads race, and the later one's can
+        // land last by luck.
+        cutlass_ffi::settle_saves();
+        // The job ends, adds its result to its old copy and saves it.
+        old.add_text("the job's result".to_owned(), String::new(), 0)
+            .unwrap();
+        let error = old.save().unwrap_err();
+        assert!(error.to_string().contains("opened again"), "{error}");
+        drop(old);
+        drop(new);
+        // The later open's edits are on the disk.
+        let again = temp.open();
+        assert_eq!(texts(&again), 4);
+    }
+
+    #[test]
+    fn a_job_left_running_cannot_save_a_deleted_project_into_the_next_new_one() {
+        let temp = Temp::new();
+        let root = temp.root();
+        let texts = |editor: &Editor| -> usize {
+            let lanes = editor.lanes().unwrap();
+            lanes.iter().map(|lane| lane.clips.len()).sum()
+        };
+        // The editor a long job keeps alive after its screen is gone.
+        let made = create_project(root.clone()).unwrap();
+        let old = Editor::open(root.clone(), temp.bundle(), made.clone()).unwrap();
+        for word in ["one", "two"] {
+            old.add_text(word.to_owned(), String::new(), 0).unwrap();
+            old.save().unwrap();
+        }
+        // Its project is deleted at home, and the next new project takes
+        // the folder the deleted one had.
+        delete_project(root.clone(), made.clone()).unwrap();
+        let next = create_project(root.clone()).unwrap();
+        assert_eq!(next, made, "the freed folder is the first free name");
+        // The job ends and saves its copy of the deleted project.
+        old.add_text("the job's result".to_owned(), String::new(), 0)
+            .unwrap();
+        let error = old.save().unwrap_err();
+        assert!(error.to_string().contains("deleted"), "{error}");
+        drop(old);
+        // The new project is still empty, and saves.
+        let new = Editor::open(root.clone(), temp.bundle(), next.clone()).unwrap();
+        assert_eq!(texts(&new), 0);
+        new.add_text("first".to_owned(), String::new(), 0).unwrap();
+        new.save().unwrap();
+        drop(new);
+        let again = Editor::open(root, temp.bundle(), next).unwrap();
+        assert_eq!(texts(&again), 1);
+    }
+
+    /// The save is held, as a nearly full phone holds one.
+    #[test]
+    fn waiting_for_a_slow_save_does_not_hold_the_editor() {
+        use std::time::Duration;
+
+        let temp = Temp::new();
+        let editor = temp.open();
+        editor.save().unwrap();
+        editor.settle().unwrap();
+        let held = cutlass_ffi::hold_saves(Path::new(&temp.project())).unwrap();
+
+        editor
+            .add_text("slow".to_owned(), String::new(), 0)
+            .unwrap();
+        editor.save().unwrap();
+        let (told, settled) = mpsc::channel();
+        let waiting = Arc::clone(&editor);
+        let waiter = std::thread::spawn(move || {
+            let _ = told.send(waiting.settle());
+        });
+        assert!(
+            settled.recv_timeout(Duration::from_millis(300)).is_err(),
+            "the save is still being written"
+        );
+        // The editor answers and takes edits meanwhile.
+        let (answered, answer) = mpsc::channel();
+        let asking = Arc::clone(&editor);
+        let asker = std::thread::spawn(move || {
+            let _ = answered.send(asking.add_text("meanwhile".to_owned(), String::new(), 0));
+        });
+        let free = answer.recv_timeout(Duration::from_secs(20));
+        // Let the write go on, whatever was found, so nothing is left waiting.
+        drop(held);
+        waiter.join().unwrap();
+        asker.join().unwrap();
+        assert!(
+            free.is_ok_and(|added| added.is_ok()),
+            "the editor waited for the disk"
+        );
+        assert!(
+            settled
+                .recv_timeout(Duration::from_secs(20))
+                .is_ok_and(|saved| saved.is_ok())
+        );
     }
 
     #[test]
@@ -4774,13 +5014,17 @@ mod tests {
                 "{outside}"
             );
         }
-        assert!(std::path::Path::new(&project).is_dir());
+        assert!(Path::new(&project).is_dir());
         assert_eq!(list_projects(root).len(), 1);
     }
 
     #[test]
     fn start_lays_out_the_root_and_writes_the_log_there() {
         let temp = Temp::new();
+        // A copy of a project that the app was ended in the middle of.
+        let left = temp.0.join("Cutlass/Projects/.copying/1");
+        std::fs::create_dir_all(left.join("project/Resources")).unwrap();
+        std::fs::write(left.join(".locked"), b"{\"open\":true}").unwrap();
         start(temp.root()).unwrap();
         for folder in [
             "Projects",
@@ -4793,6 +5037,11 @@ mod tests {
             assert!(temp.0.join("Cutlass").join(folder).is_dir(), "{folder}");
         }
         assert!(temp.0.join("Cutlass/Logs/cutlass.log").is_file());
+        let begun = std::time::Instant::now();
+        while left.exists() && begun.elapsed() < std::time::Duration::from_secs(20) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!left.exists(), "the stopped copy still takes the space");
         start(temp.root()).unwrap();
     }
 
@@ -4801,7 +5050,7 @@ mod tests {
         assert!(start("Cutlass".to_owned()).is_err());
         assert!(create_project("Cutlass".to_owned()).is_err());
         assert!(list_projects("Cutlass".to_owned()).is_empty());
-        assert!(!std::path::Path::new("Cutlass").exists());
+        assert!(!Path::new("Cutlass").exists());
     }
 
     #[test]
@@ -4899,106 +5148,5 @@ mod tests {
                 .is_err()
         );
         assert!(editor.retouch("gone".into(), 0).unwrap().is_none());
-    }
-
-    fn lane(id: &str, main: bool, group: Option<super::RowGroup>, clip: &str) -> super::Lane {
-        super::Lane {
-            id: id.to_owned(),
-            kind: LaneKind::Other,
-            main,
-            group,
-            locked: false,
-            muted: false,
-            off: false,
-            clips: vec![super::Clip {
-                id: clip.to_owned(),
-                name: clip.to_owned(),
-                start_us: 0,
-                duration_us: 1,
-                volume: 1.0,
-                speed: 1.0,
-                beats_us: Vec::new(),
-            }],
-        }
-    }
-
-    #[test]
-    fn the_kinds_not_in_focus_are_lines_by_main() {
-        use super::RowGroup::{Audio, TextAndStickers};
-        use super::{LineSpan, timeline_lines};
-        let mut later = lane("t2", false, Some(TextAndStickers), "sticker");
-        later.clips[0].start_us = 5;
-        let lanes = vec![
-            lane("m", true, None, "main"),
-            lane("a", false, Some(Audio), "song"),
-            lane("t1", false, Some(TextAndStickers), "title"),
-            later,
-        ];
-        assert!(timeline_lines(lanes.clone(), None).is_empty());
-        let lines = timeline_lines(lanes.clone(), Some(Audio));
-        assert_eq!(lines.len(), 1, "audio in focus: text is the one line");
-        assert_eq!(lines[0].group, TextAndStickers);
-        assert!(lines[0].above);
-        assert_eq!(
-            lines[0].spans,
-            [
-                LineSpan {
-                    start_us: 0,
-                    end_us: 1
-                },
-                LineSpan {
-                    start_us: 5,
-                    end_us: 6
-                }
-            ]
-        );
-        let lines = timeline_lines(lanes, Some(TextAndStickers));
-        assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0].group, Audio);
-        assert!(!lines[0].above, "audio's line is below main");
-    }
-
-    #[test]
-    fn the_rows_follow_the_focus_the_selection_gives() {
-        use super::RowGroup::{Audio, TextAndStickers};
-        use super::{focus_after_select, timeline_rows};
-        let lanes = vec![
-            lane("t1", false, Some(TextAndStickers), "title"),
-            lane("m", true, None, "main"),
-            lane("a", false, Some(Audio), "song"),
-            lane("t2", false, Some(TextAndStickers), "sticker"),
-        ];
-        let rows = timeline_rows(lanes.clone(), None);
-        assert_eq!(
-            rows.iter().map(|row| row.lanes.clone()).collect::<Vec<_>>(),
-            [vec![1], vec![2], vec![0, 3]],
-            "main first, then audio, then text and stickers"
-        );
-        assert!(rows[2].summary);
-        assert_eq!(rows[2].order, ["title", "sticker"]);
-        assert_eq!(
-            rows[2].stacked,
-            ["sticker"],
-            "both start at 0: the lower lane's is drawn over the title"
-        );
-        assert!(rows[0].order.is_empty(), "a row of one lane draws in place");
-        let focus = focus_after_select(lanes.clone(), None, Some("sticker".to_owned()));
-        assert_eq!(focus, Some(TextAndStickers));
-        let rows = timeline_rows(lanes.clone(), focus);
-        assert_eq!(
-            rows.iter().map(|row| row.lanes.clone()).collect::<Vec<_>>(),
-            [vec![1], vec![0], vec![3]]
-        );
-        assert_eq!(
-            focus_after_select(lanes.clone(), focus, Some("main".to_owned())),
-            focus,
-            "a main clip keeps it"
-        );
-        assert_eq!(focus_after_select(lanes.clone(), focus, None), None);
-        assert_eq!(
-            focus_after_select(lanes, focus, Some("gone".to_owned())),
-            None,
-            "a clip no lane holds is none"
-        );
     }
 }

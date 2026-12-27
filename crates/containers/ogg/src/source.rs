@@ -10,13 +10,18 @@
 //! counted on [`Source::crc_failures`] and the search continues one byte
 //! later, the same recovery FFmpeg and libogg use. The search gives up after
 //! [`MAX_RESYNC_BYTES`] bytes without a valid page.
+//!
+//! A false candidate can claim 64 KiB and the next one can start a few bytes
+//! later, so checksums are paid from a credit that grows with the bytes the
+//! cursor moves past. Real damage never uses it up: a broken page earns more
+//! than it cost. A file of false candidates does, and that ends the search.
 
 use std::io::{Read, Seek};
 
 use cutlass_container::{Input, SourceError};
 
 use crate::error::{Fault, OggError};
-use crate::limits::{MAX_RESYNC_BYTES, PAGE_HEADER_BYTES};
+use crate::limits::{CHECK_CREDIT_PER_BYTE, MAX_CHECK_CREDIT, MAX_RESYNC_BYTES, PAGE_HEADER_BYTES};
 use crate::page::{CAPTURE, Page, parse_header, verify};
 
 /// Bytes asked of the reader per refill.
@@ -47,6 +52,8 @@ pub struct Source<R> {
     eof: bool,
     crc_failures: u64,
     skipped: u64,
+    /// Bytes that may still be spent on checksums that fail.
+    credit: u64,
 }
 
 impl<R: Read> Source<R> {
@@ -59,6 +66,7 @@ impl<R: Read> Source<R> {
             eof: false,
             crc_failures: 0,
             skipped: 0,
+            credit: MAX_CHECK_CREDIT,
         }
     }
 
@@ -121,10 +129,20 @@ impl<R: Read> Source<R> {
 
     fn advance(&mut self, count: usize) {
         self.at = (self.at + count).min(self.buf.len());
+        let earned = u64::try_from(count)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(CHECK_CREDIT_PER_BYTE);
+        self.credit = self.credit.saturating_add(earned).min(MAX_CHECK_CREDIT);
     }
 
     /// Reads the next valid page, scanning past garbage and bad checksums.
     pub fn read_page(&mut self) -> Result<PageRead, Fault> {
+        self.read_page_before(u64::MAX)
+    }
+
+    /// Reads the next valid page that starts before `limit`. A search that
+    /// reaches `limit` is the end, whatever lies past it.
+    pub fn read_page_before(&mut self, limit: u64) -> Result<PageRead, Fault> {
         let mut scanned = 0_u64;
         let mut truncated = None;
         loop {
@@ -134,7 +152,11 @@ impl<R: Read> Source<R> {
                 }
                 return Err(OggError::NoSync { scanned }.into());
             }
-            let have = self.fill(PAGE_HEADER_BYTES)?;
+            let have = if self.position() < limit {
+                self.fill(PAGE_HEADER_BYTES)?
+            } else {
+                0
+            };
             if have == 0 {
                 self.skipped = self.skipped.saturating_add(scanned);
                 if let Some((expected, got)) = truncated {
@@ -167,6 +189,10 @@ impl<R: Read> Source<R> {
                 Candidate::BadChecksum => {
                     self.crc_failures = self.crc_failures.saturating_add(1);
                 }
+                Candidate::Unpaid => {
+                    self.advance(1);
+                    return Err(OggError::NoSync { scanned }.into());
+                }
             }
             self.advance(1);
             scanned = scanned.saturating_add(1);
@@ -196,8 +222,13 @@ impl<R: Read> Source<R> {
         if have < total {
             return Ok(truncated_or_invalid(have, total, self.eof));
         }
+        let cost = u64::try_from(total).unwrap_or(u64::MAX);
+        if cost > self.credit {
+            return Ok(Candidate::Unpaid);
+        }
         let bytes = &self.buf[self.at..self.at + total];
         if !verify(bytes, &header) {
+            self.credit -= cost;
             return Ok(Candidate::BadChecksum);
         }
         let page = Page {
@@ -242,6 +273,8 @@ enum Candidate {
     /// Not a page: wrong version.
     Invalid,
     BadChecksum,
+    /// Too many checksums have failed in too few bytes to check this one.
+    Unpaid,
 }
 
 fn truncated_or_invalid(have: usize, need: usize, eof: bool) -> Candidate {
@@ -351,6 +384,60 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         }
         assert!(source.consumed() < 400 * 1024);
+    }
+
+    #[test]
+    fn overlapping_false_pages_stop_the_search_before_they_cost_time() {
+        // Each candidate claims a table of 255 values and starts 7 bytes
+        // after the last one, so each checksum covers about 32 KiB.
+        let mut bytes = Vec::new();
+        while bytes.len() < 512 * 1024 {
+            bytes.extend_from_slice(&[0x4F, 0x67, 0x67, 0x53, 0x00, 0xFF, 0xFF]);
+        }
+        let mut source = source(bytes);
+        loop {
+            match source.read_page() {
+                Ok(PageRead::End | PageRead::Truncated { .. }) => break,
+                Err(Fault::Ogg(OggError::NoSync { .. })) => {}
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        // 1 MiB of credit and 2 MiB earned pay for about a hundred.
+        assert!(source.crc_failures() < 150, "{}", source.crc_failures());
+    }
+
+    #[test]
+    fn a_long_run_of_real_pages_with_bad_checksums_is_passed() {
+        let mut bytes = Vec::new();
+        for sequence in 0..1_000 {
+            let mut page = encode(FLAG_BOS, 0, 9, sequence, &[255; 16], &[7; 16 * 255]);
+            // One page in thirty is whole.
+            if sequence % 30 != 29 {
+                page[60] ^= 1;
+            }
+            bytes.extend(page);
+        }
+        let mut source = source(bytes);
+        let mut whole = 0;
+        while let PageRead::Page(_) = next(&mut source) {
+            whole += 1;
+        }
+        assert_eq!(whole, 33);
+        assert_eq!(source.crc_failures(), 967);
+    }
+
+    #[test]
+    fn a_search_with_a_limit_does_not_look_past_it() {
+        let mut bytes = page(0, b"a");
+        let second = u64::try_from(bytes.len()).expect("len");
+        bytes.extend(page(1, b"b"));
+        let mut source = source(bytes);
+        assert!(matches!(
+            source.read_page_before(second),
+            Ok(PageRead::Page(_))
+        ));
+        assert!(matches!(source.read_page_before(second), Ok(PageRead::End)));
+        assert!(matches!(next(&mut source), PageRead::Page(_)));
     }
 
     #[test]

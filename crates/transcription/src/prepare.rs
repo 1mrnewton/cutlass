@@ -13,6 +13,24 @@ pub struct Pcm {
 /// `decode` and return the same [`Pcm`].
 pub trait PcmSource: Send {
     fn read(&mut self, range: &TimeRange) -> Result<Pcm, PrepareError>;
+
+    /// [`Self::read`], given up with [`PrepareError::Stopped`] once `stop`
+    /// answers true. A source that reads a long range in parts asks before
+    /// each part; this default asks only at the start.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::read`], and [`PrepareError::Stopped`].
+    fn read_until(
+        &mut self,
+        range: &TimeRange,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Pcm, PrepareError> {
+        if stop() {
+            return Err(PrepareError::Stopped);
+        }
+        self.read(range)
+    }
 }
 
 /// Why a range did not become PCM the recognizer can accept.
@@ -32,6 +50,8 @@ pub enum PrepareError {
     NoAudio,
     /// The packets could not be decoded.
     Decode,
+    /// It was asked to stop before it was done.
+    Stopped,
 }
 
 /// Resample `pcm` to `sample_rate`. The same rate returns the buffer as it is.

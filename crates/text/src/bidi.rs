@@ -5,9 +5,12 @@
 //! even runs left to right, odd right to left. A line is then put in the
 //! order it is seen with [`line_levels`] and [`visual_order`]. The direction
 //! of a paragraph is that of its first strong character, and left to right
-//! when it has none.
+//! when it has none. [`line_order`] is the whole of it for text shaped
+//! elsewhere, such as the desktop window's own words.
 
-use crate::unicode::{Bracket, bidi, closing, props};
+use std::ops::Range;
+
+use crate::unicode::{Bracket, bidi, closing, mirror, props};
 
 /// The deepest embedding the algorithm allows.
 const MAX_DEPTH: u8 = 125;
@@ -65,12 +68,18 @@ fn first_strong(classes: &[u8]) -> Option<u8> {
 /// The levels of `text`, which is one paragraph: it holds no character
 /// that ends a line.
 pub(crate) fn resolve(text: &str) -> Levels {
+    resolve_from(text, None)
+}
+
+/// [`resolve`] in a paragraph that runs the way `base` says, 0 left to
+/// right and 1 right to left, or as its first strong character does.
+fn resolve_from(text: &str, base: Option<u8>) -> Levels {
     let characters: Vec<char> = text.chars().collect();
     let classes: Vec<u8> = characters
         .iter()
         .map(|character| props(*character).bidi())
         .collect();
-    let base = first_strong(&classes).unwrap_or(0);
+    let base = base.or_else(|| first_strong(&classes)).unwrap_or(0) & 1;
     // Text with nothing that runs right to left is all at level 0.
     let plain = base == 0
         && classes.iter().all(|class| {
@@ -112,6 +121,112 @@ pub(crate) fn resolve(text: &str) -> Levels {
         levels,
         classes,
     }
+}
+
+/// Whether `text` has anything of a script that runs right to left, so that
+/// it may be seen in another order than it is stored in. Its digits count
+/// without any letter: a number is read from the left, but a shaper that is
+/// handed one alone takes it for a word of its script and turns it round.
+#[must_use]
+pub fn has_right_to_left(text: &str) -> bool {
+    // Every such character, and nothing in Latin, Greek or Cyrillic but its
+    // punctuation, starts with a byte this high.
+    text.bytes().any(|byte| byte >= 0xD6)
+        && text
+            .chars()
+            .any(|character| character == '\u{200F}' || of_right_to_left_script(character))
+}
+
+/// Whether `character` is of a script that runs right to left: a letter, a
+/// mark, a digit or a sign that a face for such a script has.
+#[must_use]
+pub fn of_right_to_left_script(character: char) -> bool {
+    matches!(
+        character,
+        '\u{590}'..='\u{8FF}'
+            | '\u{FB1D}'..='\u{FDFF}'
+            | '\u{FE70}'..='\u{FEFE}'
+            | '\u{10800}'..='\u{10FFF}'
+            | '\u{1E800}'..='\u{1EFFF}'
+    )
+}
+
+/// Whether `character` is a letter that runs right to left, or a mark that
+/// stands in for one.
+#[must_use]
+pub fn is_right_to_left(character: char) -> bool {
+    character >= '\u{590}' && matches!(props(character).bidi(), bidi::R | bidi::AL)
+}
+
+/// What is drawn for `character` where text runs right to left: the other
+/// bracket for a bracket, and the character itself for most.
+#[must_use]
+pub fn mirrored(character: char) -> char {
+    mirror(character).unwrap_or(character)
+}
+
+/// Whether `character` belongs to the one before it: a mark written on a
+/// letter, or what joins two or holds them apart.
+#[must_use]
+pub fn is_attached(character: char) -> bool {
+    matches!(character, '\u{200C}' | '\u{200D}') || props(character).is_mark()
+}
+
+/// How many of `characters`, from the first on, are read as one: a letter
+/// with its marks, or an emoji made of several, such as a hand with its skin
+/// tone, a family or a flag. 0 when there are none.
+#[must_use]
+pub fn cluster_length(characters: &[char]) -> usize {
+    let Some(first) = characters.first() else {
+        return 0;
+    };
+    let pictograph = props(*first).pictographic();
+    let flag = props(*first).regional_indicator();
+    let mut before = *first;
+    let mut length = 1;
+    for &character in &characters[1..] {
+        let goes_on = is_attached(character)
+            || matches!(character, '\u{1F3FB}'..='\u{1F3FF}' | '\u{E0020}'..='\u{E007F}')
+            || (pictograph && before == '\u{200D}' && props(character).pictographic())
+            || (flag && length == 1 && props(character).regional_indicator());
+        if !goes_on {
+            break;
+        }
+        before = character;
+        length += 1;
+    }
+    length
+}
+
+/// The characters of `text`, one line, in the order they are seen from left
+/// to right: the index of each, counted in characters, and its level. An odd
+/// level runs right to left.
+///
+/// `base` is the way the line runs, 0 left to right and 1 right to left;
+/// `None` takes it from the first strong character.
+#[must_use]
+pub fn line_order(text: &str, base: Option<u8>) -> Vec<(usize, u8)> {
+    let line = 0..text.chars().count();
+    line_orders(text, base, &[line]).pop().unwrap_or_default()
+}
+
+/// [`line_order`] for each of the `lines` one paragraph was broken into,
+/// given as ranges of its characters. What stands on one line can decide
+/// the direction of what is on the next, so lines are not to be asked for
+/// one by one. A range past the end is cut to the text.
+#[must_use]
+pub fn line_orders(text: &str, base: Option<u8>, lines: &[Range<usize>]) -> Vec<Vec<(usize, u8)>> {
+    let resolved = resolve_from(text, base);
+    lines
+        .iter()
+        .map(|line| {
+            let levels = resolved.line_levels(line.start, line.end);
+            visual_order(&levels)
+                .into_iter()
+                .filter_map(|place| Some((line.start + place, *levels.get(place)?)))
+                .collect()
+        })
+        .collect()
 }
 
 /// One entry of the directional status stack.
@@ -602,7 +717,10 @@ pub(crate) fn visual_order(levels: &[u8]) -> Vec<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve, visual_order};
+    use super::{
+        cluster_length, has_right_to_left, is_attached, is_right_to_left, line_order, line_orders,
+        mirrored, of_right_to_left_script, resolve, visual_order,
+    };
 
     /// The levels of `text` as one line, a digit each.
     fn levels(text: &str) -> String {
@@ -729,6 +847,125 @@ mod tests {
         assert_eq!(visual_order(&[2, 2]), [0, 1]);
     }
 
+    /// What [`line_order`] gives, as the characters it names.
+    fn ordered(text: &str, base: Option<u8>) -> String {
+        let characters: Vec<char> = text.chars().collect();
+        line_order(text, base)
+            .into_iter()
+            .map(|(index, _)| characters[index])
+            .collect()
+    }
+
+    #[test]
+    fn a_line_is_ordered_the_way_its_paragraph_runs() {
+        assert!(line_order("", None).is_empty());
+        assert_eq!(line_order("ab", None), [(0, 0), (1, 0)]);
+        assert_eq!(line_order(&format!("{A}{B}"), None), [(1, 1), (0, 1)]);
+        // An English line with a Hebrew name in it, and the same words in a
+        // window that runs right to left.
+        let name = format!("ab {A}{B} cd");
+        assert_eq!(ordered(&name, None), format!("ab {B}{A} cd"));
+        assert_eq!(ordered(&name, Some(0)), format!("ab {B}{A} cd"));
+        assert_eq!(ordered(&name, Some(1)), format!("cd {B}{A} ab"));
+        // The base only matters where nothing strong decides.
+        assert_eq!(ordered("12 34", Some(0)), "12 34");
+        assert_eq!(ordered("12 34", Some(1)), "34 12");
+        assert_eq!(ordered("ab!", Some(1)), "!ab");
+        // Any other number is read by its last bit, as a level is.
+        assert_eq!(ordered("ab!", Some(3)), "!ab");
+    }
+
+    #[test]
+    fn a_line_is_ordered_by_what_stood_on_the_line_before() {
+        // The digits follow an Arabic letter, on another line, so the sign
+        // between them stays theirs and their order is a number's.
+        let text = "\u{627}\u{628} 1-2";
+        let whole = line_orders(text, None, &[0..3, 3..6]);
+        assert_eq!(whole[0], [(2, 1), (1, 1), (0, 1)]);
+        assert_eq!(whole[1], [(5, 2), (4, 1), (3, 2)]);
+        // On its own the second line runs left to right.
+        assert_eq!(line_order("1-2", None), [(0, 0), (1, 0), (2, 0)]);
+        // Ranges that are empty, turned round or past the end give what is
+        // there.
+        let turned = std::ops::Range { start: 4, end: 2 };
+        let cut = line_orders(text, None, &[4..4, 5..99, 80..99, turned]);
+        assert_eq!(cut, [vec![], vec![(5, 2)], vec![], vec![]]);
+    }
+
+    #[test]
+    fn only_scripts_that_run_right_to_left_ask_for_an_order() {
+        for text in [
+            "",
+            "Save…",
+            "Überblendung",
+            "Экспорт",
+            "設定",
+            "सेटिंग",
+            "🎬 clip",
+            "\u{FEFF}clip",
+            "१२३",
+        ] {
+            assert!(!has_right_to_left(text), "{text}");
+        }
+        for text in [
+            "حفظ",
+            "clip לקטה.mp4",
+            "\u{FB2A}",
+            "\u{FEFB}",
+            "\u{1E900}",
+            "\u{200F}",
+            // Numbers alone, Arabic's and Persian's.
+            "\u{661}\u{662}",
+            "clip \u{6F1}\u{6F2}.mp4",
+        ] {
+            assert!(has_right_to_left(text), "{text}");
+        }
+        for character in '\0'..=char::MAX {
+            let class = crate::unicode::props(character).bidi();
+            if is_right_to_left(character) || class == crate::unicode::bidi::AN {
+                assert!(has_right_to_left(&character.to_string()), "{character:?}");
+            }
+        }
+        assert!(of_right_to_left_script('،') && !of_right_to_left_script('1'));
+        for (character, turned) in "()[]{}<>«»‹›≤".chars().zip(")(][}{><»«›‹≥".chars())
+        {
+            assert_eq!(mirrored(character), turned);
+        }
+        for character in "\u{64E}\u{5B8}\u{301}\u{200C}\u{200D}\u{FE0F}".chars() {
+            assert!(is_attached(character), "{character:?}");
+        }
+        assert!(!is_attached('ب') && !is_attached(' ') && !is_attached('\u{200F}'));
+        for character in "a\"/ب،".chars() {
+            assert_eq!(mirrored(character), character);
+        }
+        assert!(is_right_to_left('ب') && is_right_to_left('א'));
+        assert!(!is_right_to_left('،') && !is_right_to_left('\u{64E}') && !is_right_to_left('a'));
+    }
+
+    #[test]
+    fn an_emoji_made_of_several_characters_is_one() {
+        for (text, length) in [
+            ("", 0),
+            ("ab", 1),
+            ("بَّب", 3),
+            ("👍🏽👍", 2),
+            ("👩‍💻💻", 3),
+            ("👨‍👩‍👧 ", 5),
+            ("🏳️‍🌈🌈", 4),
+            ("👩🏽‍💻", 4),
+            ("1️⃣2", 3),
+            // Two flags, and one named by its tags.
+            ("🇬🇭🇬🇭", 2),
+            ("🏴\u{E0067}\u{E0062}\u{E007F}a", 4),
+            // A joiner joins no letters.
+            ("ب\u{200D}ب", 2),
+            ("a\u{200D}👍", 2),
+        ] {
+            let characters: Vec<char> = text.chars().collect();
+            assert_eq!(cluster_length(&characters), length, "{text:?}");
+        }
+    }
+
     /// Compare with another implementation's levels, one case a line: code
     /// points in hex, a semicolon, then a level for each, with `x` where
     /// it does not say, and `e` or `o` where it only says even or odd (a
@@ -752,6 +989,13 @@ mod tests {
                 .collect();
             let resolved = resolve(&text);
             let line = resolved.line_levels(0, resolved.levels.len());
+            // The public order is those levels, put in the order seen.
+            let order: Vec<(usize, u8)> = visual_order(&line)
+                .into_iter()
+                .map(|index| (index, line[index]))
+                .collect();
+            assert_eq!(line_order(&text, None), order, "{points}");
+            assert_eq!(line_order(&text, Some(resolved.base)), order, "{points}");
             let expected: Vec<&str> = expected.split_whitespace().collect();
             let ours: Vec<String> = line
                 .iter()

@@ -63,7 +63,7 @@ struct FiltersPanel: View {
                     .accessibilityValue("\(Int((strength * 100).rounded()))%")
                     Text("\(Int((strength * 100).rounded()))")
                         .font(.footnote.monospacedDigit())
-                        .frame(width: 32, alignment: .trailing)
+                        .frame(minWidth: 32, alignment: .trailing)
                 }
             }
         }
@@ -205,7 +205,7 @@ struct AdjustPanel: View {
                     .accessibilityValue("\(Int((value * 100).rounded()))")
                     Text("\(Int((value * 100).rounded()))")
                         .font(.footnote.monospacedDigit())
-                        .frame(width: 36, alignment: .trailing)
+                        .frame(minWidth: 36, alignment: .trailing)
                 }
             }
     }

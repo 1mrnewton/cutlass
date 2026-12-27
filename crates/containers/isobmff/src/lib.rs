@@ -8,6 +8,7 @@
 
 mod alac;
 mod brand;
+mod clock;
 mod demux;
 mod file_mux;
 mod flac;
@@ -41,6 +42,8 @@ pub use legacy::{
 
 #[cfg(test)]
 mod behavior;
+#[cfg(test)]
+mod hostile;
 #[cfg(test)]
 mod mux_tests;
 #[cfg(test)]

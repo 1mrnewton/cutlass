@@ -258,6 +258,33 @@ pub struct Segment {
         skip_serializing_if = "Option::is_none"
     )]
     pub clean_voice: Option<crate::CleanVoice>,
+    /// The track the clip was put on, when the magnet lifted it to one it
+    /// opened over that, as the clip had no room there. `None` on a clip
+    /// that is where it was put. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_lifted_from",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lifted_from: Option<crate::TrackId>,
+    /// How a 3D model clip is lit and played. `None` is the plain look,
+    /// which is never written. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_model",
+        skip_serializing_if = "crate::model_look::is_plain"
+    )]
+    pub model: Option<crate::ModelLook>,
+    /// The angle a multi-camera clip shows, by its id in the compound's
+    /// [`crate::Multicam`]. `None`, or an id it does not have, shows the
+    /// first angle with a picture. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_angle",
+        deserialize_with = "crate::multicam::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub angle: Option<String>,
     /// Keys this model does not name yet. Video-only fields land here.
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
@@ -346,6 +373,9 @@ impl Segment {
             fill_channel: None,
             voice: None,
             clean_voice: None,
+            lifted_from: None,
+            model: None,
+            angle: None,
             rest: Map::new(),
         }
     }

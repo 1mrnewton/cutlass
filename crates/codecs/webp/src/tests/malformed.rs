@@ -296,6 +296,35 @@ fn pictures_and_canvases_past_the_limits_are_refused_before_allocating() {
 }
 
 #[test]
+fn copies_of_a_large_profile_for_many_frames_are_refused() {
+    let mut tiny = BitWriter::with_capacity(16);
+    header(&mut tiny, 1, 1);
+    tiny.write(0, 3);
+    group(&mut tiny, 280, &[0], 0);
+    let tiny = tiny.finish();
+    let mut anmf = vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100, 0, 0, 0];
+    riff::put_chunk(&mut anmf, b"VP8L", &tiny);
+    let file = |profile: usize, frames: usize| {
+        let icc = vec![0; profile];
+        let mut chunks: Vec<(&[u8; 4], &[u8])> = vec![
+            (b"VP8X", &[0x22, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+            (b"ICCP", &icc),
+            (b"ANIM", &[0; 6]),
+        ];
+        chunks.extend(std::iter::repeat_n((b"ANMF", anmf.as_slice()), frames));
+        riff::file(&chunks)
+    };
+    // 4 MiB for each of 17 pictures; each frame of a packet has its copy.
+    assert!(matches!(
+        decode(&file(4 << 20, 17)),
+        Err(CodecError::Limit { .. })
+    ));
+    assert_eq!(decode(&file(4 << 20, 16)).expect("16 copies"), 16);
+    // A profile of an ordinary size, for as many frames as a packet takes.
+    assert_eq!(decode(&file(3144, 4096)).expect("ordinary"), 4096);
+}
+
+#[test]
 fn a_frame_outside_the_canvas_is_refused() {
     let mut tiny = BitWriter::with_capacity(16);
     header(&mut tiny, 2, 2);

@@ -10,6 +10,7 @@ description = "The desktop editor."
 public-release = ["cutlass-logger/public-release"]
 
 [dependencies]
+cutlass-files = { path = "../../crates/files", version = "0.10.0" }
 cutlass-decode = { path = "../../crates/decode", version = "0.10.0" }
 cutlass-encode = { path = "../../crates/encode", version = "0.10.0" }
 cutlass-editor = { path = "../../crates/editor", version = "0.10.0" }
@@ -34,6 +35,7 @@ cutlass-vision = { path = "../../crates/vision", version = "0.10.0" }
 cutlass-picks = { path = "../../crates/picks", version = "0.10.0" }
 cutlass-ai = { path = "../../crates/ai", version = "0.10.0" }
 cutlass-font = { path = "../../crates/font", version = "0.10.0" }
+cutlass-i18n = { path = "../../crates/i18n", version = "0.10.0" }
 cutlass-icons = { path = "../../crates/icons", version = "0.10.0" }
 cutlass-agent = { path = "../../crates/agent", version = "0.10.0", features = ["script"] }
 cutlass-settings = { path = "../../crates/settings", version = "0.10.0" }
@@ -51,6 +53,7 @@ cutlass-aiff = { path = "../../crates/containers/aiff", version = "0.10.0" }
 cutlass-still = { path = "../../crates/containers/still", version = "0.10.0" }
 cutlass-mp3-container = { path = "../../crates/containers/mp3", version = "0.10.0" }
 cutlass-adts = { path = "../../crates/containers/adts", version = "0.10.0" }
+cutlass-glb = { path = "../../crates/glb", version = "0.10.0" }
 cutlass-probe = { path = "../../crates/probe", version = "0.10.0" }
 cutlass-ogg = { path = "../../crates/containers/ogg", version = "0.10.0" }
 cutlass-flac-container = { path = "../../crates/containers/flac", version = "0.10.0" }
@@ -101,6 +104,8 @@ egui-winit = { version = "0.37", default-features = false, features = [
     "arboard",
     "bytemuck",
 ] }
+# The languages the user's system is set to, the preferred one first.
+sys-locale = "0.3.2"
 rfd = { version = "0.15", default-features = false, features = ["gtk3"] }
 cutlass-model = { version = "0.10.0", path = "../../crates/model" }
 egui = "0.37"
@@ -110,8 +115,12 @@ egui = "0.37"
 epaint_default_fonts = { version = "0.37", features = ["monochrome_emoji_fonts"] }
 cutlass-container = { version = "0.10.0", path = "../../crates/container" }
 cutlass-codec = { path = "../../crates/codec", version = "0.10.0" }
-cutlass-files = { path = "../../crates/files", version = "0.10.0" }
 ctrlc = { version = "3.5.2", features = ["termination"] }
+
+[target.'cfg(unix)'.dependencies]
+# Already in the tree under tempfile: the safe call that raises the limit on
+# open files at start.
+rustix = { version = "1.1.6", features = ["process"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 cutlass-platform-apple = { path = "../../crates/platform-apple", version = "0.10.0" }
@@ -129,3 +138,33 @@ egui_kittest = { version = "=0.37.0", features = ["wgpu"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 cutlass-color = { path = "../../crates/color", version = "0.10.0" }
 cutlass-motion = { path = "../../crates/motion", version = "0.10.0" }
+cutlass-glb = { path = "../../crates/glb", version = "0.10.0", features = ["test-support"] }
+
+# The menu bar's test reads the menus and a window from AppKit itself. Both are in the build
+# through muda.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "bitflags",
+    "NSApplication",
+    "NSButton",
+    "NSControl",
+    "NSEvent",
+    "NSMenu",
+    "NSMenuItem",
+    "NSResponder",
+    "NSView",
+    "NSViewController",
+    "NSWindow",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSGeometry",
+    "NSString",
+    "NSThread",
+] }
+
+[[test]]
+name = "menu_bar"
+harness = false

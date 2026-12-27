@@ -9,6 +9,7 @@ description = "PCM resample, stretch, fades, the limiter, and speech enhancement
 [dependencies]
 cutlass-codec = { path = "../codec", version = "0.10.0" }
 cutlass-ml = { path = "../ml", version = "0.10.0" }
+cutlass-pool = { path = "../pool", version = "0.10.0" }
 rustfft = "6.4.1"
 
 [[bench]]

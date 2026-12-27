@@ -12,26 +12,27 @@ use egui::{Color32, RichText, Sense, Stroke, Ui, Vec2};
 
 use cutlass_effects::{Skin, SkinKey};
 use cutlass_eval::FacesFound;
+use cutlass_i18n::t;
 
 use crate::shell::{KeyedSetting, Shell, face_model_question};
 use crate::{tokens, ui};
 
 use super::audio::{later_section, name_tile};
 use super::inspector::{
-    InspectorState, LATER, ROW_GAP, VALUE_WIDTH, body, check_box, none_tile, note, row_label,
+    InspectorState, ROW_GAP, VALUE_WIDTH, body, check_box, later, none_tile, note, row_label,
     section, send, setting_row, slider, value_box,
 };
 
-/// Why Plump waits: it shades a cheek's or lip's volume, which needs the
-/// face's surface, not five points.
-const PLUMP_LATER: &str = "Later: plumping needs the face's shape in 3D, from a face mesh \
-                           model; Cutlass finds only the eyes, nose and mouth corners";
-
-/// Said in place of sliders that would do nothing.
-pub(crate) const NO_FACE: &str = "No face found in this clip";
-
 /// What the page touches up.
-const PARTS: [&str; 5] = ["Face", "Body", "Hair", "Face presets", "Body presets"];
+fn parts() -> [&'static str; 5] {
+    [
+        t!("retouch-face"),
+        t!("retouch-body"),
+        t!("retouch-hair"),
+        t!("retouch-face-presets"),
+        t!("retouch-body-presets"),
+    ]
+}
 
 /// Skin, in the page's order: each a slider that edits the clip, or
 /// `None` for Plump, which waits.
@@ -48,87 +49,109 @@ const SKIN: [Option<SkinKey>; 9] = [
 ];
 
 /// Face shape, and whether the slider starts in the middle.
-const FACE: [(&str, bool); 12] = [
-    ("Small face", false),
-    ("Slim", true),
-    ("Width", true),
-    ("Jaw", false),
-    ("Cheekbones", false),
-    ("Shorten", false),
-    ("V shape", false),
-    ("Chin length", true),
-    ("Lower", true),
-    ("Middle", true),
-    ("Upper", true),
-    ("Hairline", true),
-];
+fn face_rows() -> [(&'static str, bool); 12] {
+    [
+        (t!("retouch-small-face"), false),
+        (t!("retouch-face-slim"), true),
+        (t!("retouch-width"), true),
+        (t!("retouch-jaw"), false),
+        (t!("retouch-cheekbones"), false),
+        (t!("retouch-shorten"), false),
+        (t!("retouch-v-shape"), false),
+        (t!("retouch-chin"), true),
+        (t!("retouch-lower"), true),
+        (t!("retouch-middle"), true),
+        (t!("retouch-upper"), true),
+        (t!("retouch-hairline"), true),
+    ]
+}
 
-const FEATURES: [&str; 4] = ["Eyes", "Nose", "Mouth", "Eyebrow"];
+fn features() -> [&'static str; 4] {
+    [
+        t!("retouch-eyes"),
+        t!("retouch-nose"),
+        t!("retouch-mouth"),
+        t!("retouch-eyebrow"),
+    ]
+}
 
-/// Each feature's sliders, and whether each starts in the middle.
-const FEATURE_SLIDERS: [&[(&str, bool)]; 4] = [
-    &[
-        ("Size", false),
-        ("Bright eye", false),
-        ("Distance", true),
-        ("Inner", false),
-        ("Position", true),
-        ("Slant", true),
-    ],
-    &[
-        ("Size", false),
-        ("Width", true),
-        ("Bridge", true),
-        ("Tip", true),
-        ("Lift", true),
-    ],
-    &[
-        ("Size", true),
-        ("Width", true),
-        ("Smile", false),
-        ("Lips", true),
-    ],
-    &[
-        ("Thickness", true),
-        ("Position", true),
-        ("Tilt", true),
-        ("Distance", true),
-    ],
-];
+/// The sliders of feature `feature` of [`features`], and whether each
+/// starts in the middle.
+fn feature_rows(feature: usize) -> Vec<(&'static str, bool)> {
+    match feature {
+        0 => vec![
+            (t!("retouch-size"), false),
+            (t!("retouch-bright-eye"), false),
+            (t!("retouch-distance"), true),
+            (t!("retouch-inner"), false),
+            (t!("retouch-position"), true),
+            (t!("retouch-slant"), true),
+        ],
+        1 => vec![
+            (t!("retouch-size"), false),
+            (t!("retouch-width"), true),
+            (t!("retouch-bridge"), true),
+            (t!("retouch-tip"), true),
+            (t!("retouch-lift"), true),
+        ],
+        2 => vec![
+            (t!("retouch-size"), true),
+            (t!("retouch-width"), true),
+            (t!("retouch-smile"), false),
+            (t!("retouch-lips"), true),
+        ],
+        _ => vec![
+            (t!("retouch-thickness"), true),
+            (t!("retouch-position"), true),
+            (t!("retouch-tilt"), true),
+            (t!("retouch-distance"), true),
+        ],
+    }
+}
 
-const MAKEUP: [&str; 11] = [
-    "Looks",
-    "Eyelashes",
-    "Eye shadow",
-    "Eyeliner",
-    "Eyebrow",
-    "Lipstick",
-    "Blush",
-    "Contour",
-    "Highlights",
-    "Eye color",
-    "Freckles",
-];
+fn makeup() -> [&'static str; 11] {
+    [
+        t!("retouch-looks"),
+        t!("retouch-eyelashes"),
+        t!("retouch-eye-shadow"),
+        t!("retouch-eyeliner"),
+        t!("retouch-eyebrow"),
+        t!("retouch-lipstick"),
+        t!("retouch-blush"),
+        t!("retouch-contour"),
+        t!("retouch-highlights"),
+        t!("retouch-eye-color"),
+        t!("retouch-freckles"),
+    ]
+}
 
 /// Whole looks, by our own names.
-const LOOKS: [&str; 14] = [
-    "Natural",
-    "Sun-kissed",
-    "Soft pink",
-    "Clean",
-    "Fresh",
-    "Rosy",
-    "Bold lip",
-    "Dewy",
-    "Warm glow",
-    "Cool tone",
-    "Smoky",
-    "Bright eyes",
-    "Classic",
-    "Freckled",
-];
+fn looks() -> [&'static str; 14] {
+    [
+        t!("retouch-look-natural"),
+        t!("retouch-look-sun-kissed"),
+        t!("retouch-look-soft-pink"),
+        t!("retouch-look-clean"),
+        t!("retouch-look-fresh"),
+        t!("retouch-look-rosy"),
+        t!("retouch-look-bold-lip"),
+        t!("retouch-look-dewy"),
+        t!("retouch-look-warm-glow"),
+        t!("retouch-look-cool-tone"),
+        t!("retouch-look-smoky"),
+        t!("retouch-look-bright-eyes"),
+        t!("retouch-look-classic"),
+        t!("retouch-look-freckled"),
+    ]
+}
 
-const MANUAL: [&str; 3] = ["Face", "Smooth skin", "Freckle and acne"];
+fn manual() -> [&'static str; 3] {
+    [
+        t!("retouch-face"),
+        t!("retouch-smooth-skin"),
+        t!("retouch-freckle-acne"),
+    ]
+}
 
 /// Skin tones, light to deep.
 const TONES: [Color32; 9] = [
@@ -144,24 +167,37 @@ const TONES: [Color32; 9] = [
 ];
 
 /// Body shape, and whether the slider starts in the middle.
-const BODY: [(&str, bool); 8] = [
-    ("Slim", false),
-    ("Long legs", false),
-    ("Small waist", false),
-    ("Shoulders", true),
-    ("Small head", false),
-    ("Chest", true),
-    ("Hips", true),
-    ("Swan neck", false),
-];
+fn body_rows() -> [(&'static str, bool); 8] {
+    [
+        (t!("retouch-body-slim"), false),
+        (t!("retouch-long-legs"), false),
+        (t!("retouch-small-waist"), false),
+        (t!("retouch-shoulders"), true),
+        (t!("retouch-small-head"), false),
+        (t!("retouch-chest"), true),
+        (t!("retouch-hips"), true),
+        (t!("retouch-swan-neck"), false),
+    ]
+}
 
-const HAIR_COLORS: [&str; 10] = [
-    "Black", "Brown", "Chestnut", "Auburn", "Blonde", "Ash", "Silver", "Rose", "Blue", "Green",
-];
+fn hair_colors() -> [&'static str; 10] {
+    [
+        t!("retouch-hair-black"),
+        t!("retouch-hair-brown"),
+        t!("retouch-hair-chestnut"),
+        t!("retouch-hair-auburn"),
+        t!("retouch-hair-blonde"),
+        t!("retouch-hair-ash"),
+        t!("retouch-hair-silver"),
+        t!("retouch-hair-rose"),
+        t!("retouch-hair-blue"),
+        t!("retouch-hair-green"),
+    ]
+}
 
 pub(super) fn retouch_page(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
     ui.add_space(8.0);
-    let part = chips(ui, state, "retouch-part", &PARTS, true);
+    let part = chips(ui, state, "retouch-part", &parts(), true);
     ui.add_space(ROW_GAP);
     match part {
         0 => face(shell, ui, state),
@@ -170,9 +206,9 @@ pub(super) fn retouch_page(shell: &mut Shell, ui: &mut Ui, state: &mut Inspector
                 ui,
                 state,
                 "retouch-body",
-                "Body",
-                Some("Reshape the person in the clip."),
-                Some(&mut |ui: &mut Ui| sliders(ui, &BODY)),
+                t!("retouch-body"),
+                Some(t!("retouch-body-note")),
+                Some(&mut |ui: &mut Ui| sliders(ui, &body_rows())),
             );
         }
         2 => {
@@ -180,9 +216,9 @@ pub(super) fn retouch_page(shell: &mut Shell, ui: &mut Ui, state: &mut Inspector
                 ui,
                 state,
                 "retouch-hair",
-                "Hair color",
-                Some("Dye the person's hair."),
-                Some(&mut |ui: &mut Ui| tiles(ui, &HAIR_COLORS)),
+                t!("retouch-hair-color"),
+                Some(t!("retouch-hair-note")),
+                Some(&mut |ui: &mut Ui| tiles(ui, &hair_colors())),
             );
         }
         _ => {
@@ -191,38 +227,41 @@ pub(super) fn retouch_page(shell: &mut Shell, ui: &mut Ui, state: &mut Inspector
                 state,
                 "retouch-presets",
                 if part == 3 {
-                    "Face presets"
+                    t!("retouch-face-presets")
                 } else {
-                    "Body presets"
+                    t!("retouch-body-presets")
                 },
-                Some("Touch-ups kept with Save as preset show here."),
+                Some(t!("retouch-presets-note")),
                 None,
             );
         }
     }
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        ui.add_enabled(false, ui::Button::new("Save as preset").text_size(12.0))
-            .on_disabled_hover_text(LATER);
+        ui.add_enabled(
+            false,
+            ui::Button::new(t!("inspector-save-preset")).text_size(12.0),
+        )
+        .on_disabled_hover_text(later());
     });
 }
 
 fn face(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
     ui.add_enabled_ui(false, |ui| {
         ui.horizontal(|ui| {
-            row_label(ui, "Faces");
-            ui.add(ui::Button::new("Single face").text_size(12.0));
+            row_label(ui, t!("retouch-faces"));
+            ui.add(ui::Button::new(t!("retouch-single")).text_size(12.0));
         });
     })
     .response
-    .on_disabled_hover_text(LATER);
+    .on_disabled_hover_text(later());
     ui.add_space(ROW_GAP);
     later_section(
         ui,
         state,
         "retouch-auto",
-        "Auto styles",
-        Some("One-click touch-ups picked for the face."),
+        t!("retouch-auto"),
+        Some(t!("retouch-auto-note")),
         None,
     );
     skin(shell, ui, state);
@@ -230,20 +269,20 @@ fn face(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
         ui,
         state,
         "retouch-face",
-        "Face",
+        t!("retouch-face"),
         None,
-        Some(&mut |ui: &mut Ui| sliders(ui, &FACE)),
+        Some(&mut |ui: &mut Ui| sliders(ui, &face_rows())),
     );
     let feature = state.chips.get("retouch-feature").copied().unwrap_or(0);
     later_section(
         ui,
         state,
         "retouch-features",
-        "Features",
+        t!("retouch-features"),
         None,
         Some(&mut |ui: &mut Ui| {
-            chip_row(ui, &FEATURES, feature);
-            sliders(ui, FEATURE_SLIDERS[feature.min(FEATURES.len() - 1)]);
+            chip_row(ui, &features(), feature);
+            sliders(ui, &feature_rows(feature));
         }),
     );
     let makeup = state.chips.get("retouch-makeup").copied().unwrap_or(0);
@@ -251,32 +290,32 @@ fn face(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
         ui,
         state,
         "retouch-makeup",
-        "Makeup",
+        t!("retouch-makeup"),
         None,
         Some(&mut |ui: &mut Ui| {
-            chip_row(ui, &MAKEUP, makeup);
-            tiles(ui, &LOOKS);
+            chip_row(ui, &self::makeup(), makeup);
+            tiles(ui, &looks());
         }),
     );
-    let manual = state.chips.get("retouch-manual").copied().unwrap_or(0);
+    let brush = state.chips.get("retouch-manual").copied().unwrap_or(0);
     later_section(
         ui,
         state,
         "retouch-manual",
-        "Manual",
-        Some("Paint a touch-up onto the face by hand."),
+        t!("retouch-manual"),
+        Some(t!("retouch-manual-note")),
         Some(&mut |ui: &mut Ui| {
-            chip_row(ui, &MANUAL, manual);
+            chip_row(ui, &manual(), brush);
             ui.horizontal(|ui| {
-                row_label(ui, "Brush");
+                row_label(ui, t!("retouch-brush"));
                 ui.add(ui::Button::icon("draw").min_size(Vec2::splat(24.0)));
             });
             ui.add_space(ROW_GAP);
-            dim_slider(ui, "Size", false);
-            dim_slider(ui, "Intensity", false);
+            dim_slider(ui, t!("retouch-size"), false);
+            dim_slider(ui, t!("inspector-intensity"), false);
             ui.horizontal(|ui| {
-                row_label(ui, "Protect face");
-                check_box(ui, false, "Protect face");
+                row_label(ui, t!("retouch-protect-face"));
+                check_box(ui, false, t!("retouch-protect-face"));
             });
         }),
     );
@@ -285,7 +324,7 @@ fn face(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
 /// The Skin section: a slider for each touch-up that edits the clip, Plump
 /// dimmed, then the skin tones, which wait too.
 fn skin(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
-    let header = section(ui, state, "retouch-skin", "Skin", None, false);
+    let header = section(ui, state, "retouch-skin", t!("retouch-skin"), None, false);
     if !header.open {
         return;
     }
@@ -298,7 +337,7 @@ fn skin(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
         if let Some(done) = downloading {
             note(
                 ui,
-                &format!("Downloading the face detector {:.0}%", done * 100.0),
+                &t!("retouch-detector-downloading", percent = percent_done(done)),
             );
         } else if let Some(question) = face_model_question() {
             note(ui, &question);
@@ -306,8 +345,8 @@ fn skin(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
                 row_label(ui, "");
                 let free = shell.job().is_none();
                 if ui
-                    .add_enabled(free, ui::Button::new("Download").text_size(12.0))
-                    .on_disabled_hover_text("Wait for the job that is running.")
+                    .add_enabled(free, ui::Button::new(t!("common-download")).text_size(12.0))
+                    .on_disabled_hover_text(t!("retouch-wait"))
                     .clicked()
                 {
                     send(shell, Shell::download_face_model);
@@ -316,23 +355,32 @@ fn skin(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
             ui.add_space(ROW_GAP);
         }
         if let Some(done) = finding {
-            note(ui, &format!("Finding faces {:.0}%", done * 100.0));
+            note(ui, &t!("retouch-finding", percent = percent_done(done)));
         }
         // A clip with no face anywhere has nothing for the sliders to
         // touch up: say so, and dim them.
         let faceless = finding.is_none() && shell.faces_found() == Some(FacesFound::NoFace);
         if faceless {
-            note(ui, NO_FACE);
+            note(ui, t!("retouch-no-face"));
         }
         ui.add_enabled_ui(!faceless, |ui| skin_sliders(shell, ui, state, &worn));
         ui.add_enabled_ui(false, |ui| {
-            ui.label(RichText::new("Skin tone").size(12.0).color(tokens::MUTED));
+            ui.label(
+                RichText::new(t!("retouch-skin-tone"))
+                    .size(12.0)
+                    .color(tokens::MUTED),
+            );
             ui.add_space(4.0);
             skin_tones(ui);
         })
         .response
-        .on_disabled_hover_text(LATER);
+        .on_disabled_hover_text(later());
     });
+}
+
+/// How far a job is, `done` from 0 to 1, as a whole number of percent.
+fn percent_done(done: f32) -> i64 {
+    (f64::from(done) * 100.0).round() as i64
 }
 
 /// The eight sliders that edit the clip, and Plump, which waits.
@@ -340,9 +388,11 @@ fn skin_sliders(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, worn
     {
         for entry in SKIN {
             let Some(key) = entry else {
-                ui.add_enabled_ui(false, |ui| dim_slider(ui, "Plump", false))
+                // Plump shades a cheek's or lip's volume, which needs the
+                // face's surface, not five points.
+                ui.add_enabled_ui(false, |ui| dim_slider(ui, t!("retouch-plump"), false))
                     .response
-                    .on_disabled_hover_text(PLUMP_LATER);
+                    .on_disabled_hover_text(t!("retouch-plump-later"));
                 continue;
             };
             let stored = f64::from(worn.get(key));

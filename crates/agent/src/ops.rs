@@ -238,7 +238,9 @@ mod tests {
 
     #[test]
     fn a_crlf_checkout_reads_every_entry() {
-        let crlf: &'static str = Box::leak(OPS.replace('\n', "\r\n").into_boxed_str());
+        // On Windows Git has often written them already.
+        let plain = OPS.replace("\r\n", "\n");
+        let crlf: &'static str = Box::leak(plain.replace('\n', "\r\n").into_boxed_str());
         assert!(crlf.contains("\r\n\r\n"));
         assert!(ops().len() > 100, "{}", ops().len());
         assert_eq!(parse(crlf), ops());
@@ -309,9 +311,12 @@ mod tests {
         {"op":"import","medium":{"video":{"id":"m-a","type":"video","path":"/media/a.mp4","width":1920,"height":1080,"duration":10000000,"has_audio":true}}},
         {"op":"import","medium":{"video":{"id":"m-b","type":"video","path":"/media/b.mp4","width":1920,"height":1080,"duration":10000000,"has_audio":true}}},
         {"op":"import","medium":{"video":{"id":"m-c","type":"video","path":"/media/c.mp4","width":1920,"height":1080,"duration":10000000,"has_audio":true}}},
+        {"op":"import","medium":{"video":{"id":"m-robot","type":"model","path":"/media/robot.glb","width":900,"height":1000,"duration":4000000}}},
         {"op":"import","medium":{"audio":{"id":"m-music","type":"music","path":"/media/song.m4a","duration":20000000}}},
         {"op":"place","track_id":"main","segment":{"id":"a","material_id":"m-a","target_timerange":{"start":0,"duration":5000000},"source_timerange":{"start":0,"duration":5000000}}},
         {"op":"place","track_id":"main","segment":{"id":"b","material_id":"m-b","target_timerange":{"start":5000000,"duration":3000000},"source_timerange":{"start":0,"duration":3000000}}},
+        {"op":"insert_track","track_id":"models","kind":"video"},
+        {"op":"place","track_id":"models","segment":{"id":"robot","material_id":"m-robot","target_timerange":{"start":0,"duration":4000000},"source_timerange":{"start":0,"duration":4000000}}},
         {"op":"insert_track","track_id":"music","kind":"audio"},
         {"op":"place","track_id":"music","segment":{"id":"music-1","material_id":"m-music","target_timerange":{"start":0,"duration":10000000},"source_timerange":{"start":0,"duration":10000000}}},
         {"op":"add_text","track_id":"text-1","segment_id":"title-1","material_id":"title-1-text","start":0,"duration":3000000,"content":"Summer trip","face":"Inter[opsz,wght].ttf"},
@@ -338,6 +343,14 @@ mod tests {
         ("ungroup", &["create_compound"]),
         ("set_frameless", &["create_compound"]),
         ("set_inside", &["create_compound"]),
+        ("set_angle", &["create_multicam"]),
+        ("switch_angle", &["create_multicam"]),
+        ("cut_angles", &["create_multicam"]),
+        ("join_cuts", &["create_multicam", "switch_angle"]),
+        ("set_multicam_sound", &["create_multicam"]),
+        ("slide_angle", &["create_multicam"]),
+        ("rename_angle", &["create_multicam"]),
+        ("flatten_multicam", &["create_multicam", "switch_angle"]),
         ("remove_time_mark", &["add_time_mark"]),
         ("remove_beat", &["add_beat"]),
         ("arrange", &["set_free_layer"]),

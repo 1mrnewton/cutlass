@@ -9,6 +9,7 @@
 
 use std::collections::VecDeque;
 
+use crate::Pending;
 use crate::api::{Demuxer, Muxer, StreamInfo};
 use cutlass_codec::access::{CodecError, CodecParams, Packet};
 use cutlass_codec::{CodecId, ContainerId};
@@ -18,7 +19,7 @@ const MAX_BUFFER: usize = 1 << 20;
 const MAX_RESYNC: usize = 1 << 20;
 
 pub struct LatmDemuxer {
-    buf: Vec<u8>,
+    pending: Pending,
     ready: VecDeque<Packet>,
     streams: Vec<StreamInfo>,
     asc: Option<ParsedAsc>,
@@ -41,7 +42,7 @@ impl LatmDemuxer {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            buf: Vec::new(),
+            pending: Pending::default(),
             ready: VecDeque::new(),
             streams: Vec::new(),
             asc: None,
@@ -57,19 +58,14 @@ impl LatmDemuxer {
                 what: "push after finish",
             });
         }
-        if self.buf.len().saturating_add(data.len()) > MAX_BUFFER {
-            return Err(CodecError::Limit {
-                what: "buffered bytes",
-            });
-        }
-        self.buf.extend_from_slice(data);
+        self.pending.push(data, MAX_BUFFER)?;
         self.pull()
     }
 
     pub fn finish_bytes(&mut self) -> Result<(), CodecError> {
         self.ended = true;
         self.pull()?;
-        if self.buf.is_empty() {
+        if self.pending.bytes().is_empty() {
             Ok(())
         } else {
             Err(CodecError::Truncated {
@@ -81,28 +77,23 @@ impl LatmDemuxer {
 
     fn pull(&mut self) -> Result<(), CodecError> {
         loop {
-            if self.buf.len() < 3 {
+            let bytes = self.pending.bytes();
+            if bytes.len() < 3 {
                 return Ok(());
             }
-            if self.buf[0] != 0x56 || self.buf[1] & 0xE0 != 0xE0 {
-                self.buf.remove(0);
-                self.skipped += 1;
+            let length = (usize::from(bytes[1] & 0x1F) << 8) | usize::from(bytes[2]);
+            if bytes[0] != 0x56 || bytes[1] & 0xE0 != 0xE0 || length == 0 {
+                let left = (MAX_RESYNC + 1).saturating_sub(self.skipped);
+                self.skipped += self.pending.resync(0x56, 2, left);
                 if self.skipped > MAX_RESYNC {
                     return Err(CodecError::Limit { what: "resync" });
                 }
                 continue;
             }
-            let length = (usize::from(self.buf[1] & 0x1F) << 8) | usize::from(self.buf[2]);
-            if length == 0 || length > MAX_FRAME {
-                self.buf.remove(0);
-                self.skipped += 1;
-                continue;
-            }
-            if self.buf.len() < 3 + length {
+            let Some(element) = bytes.get(3..3 + length).map(<[u8]>::to_vec) else {
                 return Ok(());
-            }
-            let element = self.buf[3..3 + length].to_vec();
-            self.buf.drain(..3 + length);
+            };
+            self.pending.take(3 + length);
             self.skipped = 0;
             self.take_element(&element)?;
         }
@@ -112,24 +103,35 @@ impl LatmDemuxer {
         let mut bits = Bits::new(element);
         let same = bits.read(1)? == 1;
         if !same {
-            let asc = read_mux_config(&mut bits)?;
-            if self
-                .asc
-                .as_ref()
-                .is_some_and(|prev| prev.bytes != asc.bytes)
-            {
-                return Err(CodecError::Unsupported {
-                    what: "configuration change",
-                });
-            }
-            if self.asc.is_none() {
-                let mut params = CodecParams::audio(CodecId::Aac, asc.rate, asc.layout.clone());
-                params.extra = asc.bytes.clone();
-                self.streams.push(StreamInfo {
-                    index: 0,
-                    timescale: asc.rate,
-                    params,
-                });
+            let asc = match read_mux_config(&mut bits) {
+                Ok(asc) => asc,
+                Err(error) => {
+                    // A configuration this crate does not read is still the
+                    // one later frames reuse. A damaged one is not.
+                    if matches!(error, CodecError::Unsupported { .. }) {
+                        self.asc = None;
+                    }
+                    return Err(error);
+                }
+            };
+            match self.streams.first() {
+                Some(stream) if stream.params.extra != asc.bytes => {
+                    // Frames that reuse it are not in the stream's layout.
+                    self.asc = None;
+                    return Err(CodecError::Unsupported {
+                        what: "configuration change",
+                    });
+                }
+                Some(_) => {}
+                None => {
+                    let mut params = CodecParams::audio(CodecId::Aac, asc.rate, asc.layout.clone());
+                    params.extra.clone_from(&asc.bytes);
+                    self.streams.push(StreamInfo {
+                        index: 0,
+                        timescale: asc.rate,
+                        params,
+                    });
+                }
             }
             self.asc = Some(asc);
         } else if self.asc.is_none() {
@@ -181,7 +183,7 @@ impl Demuxer for LatmDemuxer {
             return Ok(Some(packet));
         }
         if self.ended {
-            if self.buf.is_empty() {
+            if self.pending.bytes().is_empty() {
                 Ok(None)
             } else {
                 Err(CodecError::Truncated {
@@ -600,6 +602,48 @@ mod tests {
         let mut params = CodecParams::audio(CodecId::Aac, 48_000, ChannelLayout::mono());
         params.extra = vec![0x11, 0x88];
         params
+    }
+
+    /// One LOAS frame holding `payload`, with its configuration or without.
+    fn loas(config: Option<&[u8]>, payload: &[u8]) -> Vec<u8> {
+        let mut body = super::BitOut::new();
+        body.write(u32::from(config.is_none()), 1);
+        if let Some(asc) = config {
+            super::write_mux_config(&mut body, asc, super::asc_bits(asc).unwrap());
+        }
+        super::write_length(&mut body, payload.len());
+        for byte in payload {
+            body.write(u32::from(*byte), 8);
+        }
+        let element = body.finish();
+        let mut frame = vec![0x56, 0xE0, u8::try_from(element.len()).unwrap()];
+        frame.extend(element);
+        frame
+    }
+
+    #[test]
+    fn frames_after_a_refused_configuration_wait_for_the_first_one_again() {
+        let stereo = [0x12, 0x10];
+        let surround = [0x11, 0xB0];
+        let mut demux = LatmDemuxer::new();
+        demux.push_bytes(&loas(Some(&stereo), b"AAAA")).unwrap();
+        demux.push_bytes(&loas(None, b"BBBB")).unwrap();
+        assert_eq!(
+            demux.push_bytes(&loas(Some(&surround), b"CCCC")),
+            Err(CodecError::Unsupported {
+                what: "configuration change"
+            })
+        );
+        assert!(demux.push_bytes(&loas(None, b"DDDD")).is_err());
+        demux.push_bytes(&loas(Some(&stereo), b"EEEE")).unwrap();
+        demux.push_bytes(&loas(None, b"FFFF")).unwrap();
+        let mut payloads = Vec::new();
+        while let Ok(Some(packet)) = demux.next_packet() {
+            assert_eq!(packet.timescale, 44_100);
+            payloads.push(packet.data);
+        }
+        assert_eq!(payloads, [b"AAAA", b"BBBB", b"EEEE", b"FFFF"]);
+        assert_eq!(demux.streams().len(), 1);
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! and returns one access unit per read, in decode order. Timestamps stay
 //! in the file timescale.
 
+use crate::clock::FileClock;
 use crate::error::ReadError;
 use crate::seek::{SeekLanding, SeekTo};
 use crate::stream::{Gap, Stream, TrackId};
@@ -50,5 +51,15 @@ pub trait Demux: Send {
     fn indexed_end(&self, track: TrackId) -> Option<i64> {
         let _ = track;
         None
+    }
+
+    /// When the file says it was recorded. This may read a sample, so call
+    /// it before the first packet is read, not between packets. A family
+    /// that states no clock answers with an empty one.
+    ///
+    /// A clock the file states badly is absent. An error is a read that
+    /// failed.
+    fn clock(&mut self) -> Result<FileClock, ReadError> {
+        Ok(FileClock::default())
     }
 }

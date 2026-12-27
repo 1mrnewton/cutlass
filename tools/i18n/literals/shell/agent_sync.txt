@@ -1,0 +1,25 @@
+; its clock and that of {against} part by {} ms at the ends
+Line up clips
+Listening to the clips
+Matching the sound
+a camera and the sound taken off it are one clip, so there is nothing to line up
+a compound clip has no file of its own to line up by; placed at the start, to be moved by hand
+a photo has no moment it was filmed over
+a template cannot be lined up
+all of it was recorded before the timeline starts
+fewer than two of the clips can be lined up ({})
+how it sits beside the others is a guess
+it does not play at normal speed; set that back first
+it has no file
+it is a multi-camera clip already
+it is not on the timeline
+it is the sound taken off one of these cameras, and goes with it
+it plays in reverse; turn that off first
+its sound matches that of {against}
+its sound matches that of {against}, whose own place is a guess
+its track is locked
+no sync job {id} in this project
+only videos, compound clips and sounds can be lined up
+the file of {} is missing: {}
+the others were matched to it
+the sync was stopped

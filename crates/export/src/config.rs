@@ -6,6 +6,7 @@
 //! aspect with integer division.
 
 use std::fmt;
+use std::path::PathBuf;
 
 use cutlass_codec::{CodecId, ContainerId};
 use cutlass_container::MuxError;
@@ -216,8 +217,29 @@ pub enum ExportError {
     PixelMismatch,
     /// The progress callback asked export to stop.
     Cancelled,
-    /// The movie file could not be written or moved into place.
+    /// The movie file could not be written.
     File(String),
+    /// The file was finished and could not be put at its place, for the
+    /// reason `why`. It was kept at `path`.
+    Kept { path: PathBuf, why: String },
+    /// The picture has a 3D model, which only a graphics processor draws,
+    /// and there is none: the model's file name and why there is none.
+    Model { name: String, reason: String },
+}
+
+impl ExportError {
+    /// This error with the finished file it kept, if any, deleted: for a
+    /// file no person asked for, which is made again when it is needed.
+    #[must_use]
+    pub fn without_kept(self) -> Self {
+        match self {
+            Self::Kept { path, why } => {
+                let _ = std::fs::remove_file(path);
+                Self::File(why)
+            }
+            error => error,
+        }
+    }
 }
 
 impl fmt::Display for ExportError {
@@ -259,6 +281,15 @@ impl fmt::Display for ExportError {
             Self::PixelMismatch => formatter.write_str("playback and export pixels differ"),
             Self::Cancelled => formatter.write_str("export was stopped"),
             Self::File(message) => write!(formatter, "the movie could not be written: {message}"),
+            Self::Kept { path, why } => write!(
+                formatter,
+                "{why}. The finished file was kept as {}",
+                path.display()
+            ),
+            Self::Model { name, reason } => write!(
+                formatter,
+                "the 3D model {name} is drawn on a graphics processor (GPU), and {reason}"
+            ),
         }
     }
 }

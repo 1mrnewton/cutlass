@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+mod angle_view;
 mod anthropic;
 mod approval;
 mod chat;
@@ -15,6 +16,7 @@ mod chat_file;
 mod delegate;
 mod draft;
 mod forward;
+mod heard;
 mod r#loop;
 pub mod markdown;
 mod mcp;
@@ -30,6 +32,7 @@ mod script;
 mod settings_tool;
 mod skill;
 mod subagent;
+mod sync_tool;
 mod tools;
 mod translate;
 mod view;
@@ -42,7 +45,9 @@ pub use approval::{ApprovalAction, ApprovalError, Approver, authorize, authorize
 pub use chat::{
     ChatModel, ChatTransport, LoopbackHttp, SYSTEM_PROMPT, parse_reply, prompt_context,
 };
-pub use chat_file::{ChatMiss, load_chat, load_chat_of, save_chat, save_chat_of, write_private};
+pub use chat_file::{
+    ChatMiss, load_chat, load_chat_of, replace_private, save_chat, save_chat_of, write_private,
+};
 pub use delegate::{
     CHILD_TOOLS, DELEGATE, Delegating, definitions_with_delegate, delegate_definition,
 };
@@ -72,11 +77,13 @@ pub use script::{run_script, serve_script};
 pub use settings_tool::{SettingsTool, SettingsToolError, SettingsView};
 pub use skill::{Skill, SkillError, SkillLibrary, SkillPlan, parse_skill_md};
 pub use subagent::{Subagent, SubagentError, SubagentResult, allowed_tools, parent_apply};
+pub use sync_tool::{MOST_SYNC_CLIPS, SyncAsk, SyncJob, Synced, SyncedClip};
 pub use tools::{
-    Catalog, Cuts, EXPORT_SIDES, Export, ExportAsk, Frame, HearAsk, Invocation, Media, MediaInfo,
-    Packages, Player, RESULT_LIMIT, Registry, SayAsk, SelectAsk, SelectEdge, Selected, SoundAsk,
-    Speech, SpeechJob, SpeechPoll, TOOL_NAMES, ToolError, TrackAsk, TrackJob, Tracking,
-    assistant_approvals, catalog_answer, pending_approvals, tool_definitions,
+    Catalog, Cuts, EXPORT_SIDES, Export, ExportAsk, Frame, HearAsk, Invocation, KeptModel, Media,
+    MediaInfo, Packages, Player, RESULT_LIMIT, Registry, SayAsk, SelectAsk, SelectEdge, Selected,
+    SoundAsk, Speech, SpeechJob, SpeechPoll, TOOL_NAMES, ToolError, TrackAsk, TrackJob, Tracking,
+    assistant_approvals, catalog_answer, is_outside, pending_approvals, run_outside,
+    tool_definitions,
 };
 pub use translate::{
     Line as CaptionLine, MAX_LINE as MAX_TRANSLATED_LINE, TRANSLATE_BATCH, TRANSLATE_PROMPT,
@@ -150,6 +157,7 @@ mod tests {
                 width: 0,
                 height: 0,
                 streams: Vec::new(),
+                animations: Vec::new(),
             })
         }
     }

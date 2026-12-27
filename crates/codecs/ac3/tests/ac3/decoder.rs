@@ -376,6 +376,33 @@ fn gapless_side_data_trims_the_delay_and_padding_exactly() {
 }
 
 #[test]
+fn a_false_huge_padding_does_not_hold_the_stream() {
+    for name in ["ac3_stereo_44100.ac3", "eac3_stereo_48000.eac3"] {
+        let data = fixture(name);
+        let clean = decode(&data);
+        let mut decoder = open(codec_of(&data), Options::default());
+        let mut pcm = Vec::new();
+        // The fixture twice over, so that it is longer than the most held.
+        let all = units(&data);
+        for (index, unit) in all.iter().chain(&all).enumerate() {
+            let mut packet = packet(unit, index, 0);
+            packet.side.push(SideData::Gapless {
+                encoder_delay: 0,
+                trailing_padding: u32::MAX,
+                sample_rate: 0,
+            });
+            pcm.extend(samples(decoder.push(&packet).expect("push")));
+            let held = (index + 1) * 1536 - pcm.len() / 2;
+            assert!(held <= 12_288, "{name}: {held} samples held after {index}");
+        }
+        pcm.extend(samples(decoder.drain().expect("drain")));
+        // Every sample still comes out once, in order.
+        assert_eq!(pcm.len(), clean.pcm.len() * 2, "{name}");
+        assert_eq!(pcm[..clean.pcm.len()], clean.pcm, "{name}");
+    }
+}
+
+#[test]
 fn a_timestamp_at_either_end_of_the_range_decodes_with_gapless_side_data() {
     let data = fixture("eac3_stereo_48000.eac3");
     let all = units(&data);

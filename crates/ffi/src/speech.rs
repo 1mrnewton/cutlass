@@ -60,6 +60,9 @@ pub fn download_speech_model(
 ///
 /// [`FfiError::Refused`] when it is not on the phone or does not load.
 pub fn load_speech_model(home: &Home) -> Result<ParakeetUnified, FfiError> {
+    // A load packs Parakeet when only its download is there, and asks
+    // first whether the phone has the room.
+    crate::home::measure_free_room();
     let dir = cutlass_speech::model::folder(&home.models());
     if !cutlass_speech::model::has_model(&dir) {
         return Err(refused("the speech model is not on this phone"));
@@ -177,7 +180,7 @@ pub fn set_speech_choice(home: &Home, model: &str, language: &str) -> Result<(),
         Err(cutlass_settings::SettingsError::Missing { .. }) => {
             (0, cutlass_settings::Settings::default())
         }
-        Err(error) => return Err(refused(format!("the settings do not read: {error:?}"))),
+        Err(error) => return Err(refused(format!("the settings do not read: {error}"))),
     };
     found.id.clone_into(&mut settings.speech.model);
     language.clone_into(&mut settings.speech.language);
@@ -187,7 +190,7 @@ pub fn set_speech_choice(home: &Home, model: &str, language: &str) -> Result<(),
     }
     cutlass_settings::save(&path, generation, &settings)
         .map(drop)
-        .map_err(|error| refused(format!("the settings were not saved: {error:?}")))
+        .map_err(|error| refused(format!("the settings were not saved: {error}")))
 }
 
 /// Download speech model `id` into the phone's `Models` folder, packed
@@ -203,6 +206,7 @@ pub fn download_speech_model_of(
     fraction: &dyn Fn(f32),
     packing: &dyn Fn(),
 ) -> Result<(), FfiError> {
+    crate::home::measure_free_room();
     model_of(id)?
         .download(&home.models(), cancelled, fraction, packing)
         .map_err(refused)
@@ -222,6 +226,7 @@ pub fn load_speech(
     language: &str,
     first_time: &dyn Fn(),
 ) -> Result<Speech, FfiError> {
+    crate::home::measure_free_room();
     let model = model_of(id)?;
     let dir = model.folder(&home.models());
     if !model.present(&dir) {
@@ -494,6 +499,54 @@ mod tests {
             load_speech(&home, whisper, "", &|| {}),
             Err(FfiError::Refused { reason }) if reason.contains("is not on this phone")
         ));
+    }
+
+    #[test]
+    fn settings_that_cannot_be_kept_or_read_are_told_in_words() {
+        let temp = Temp::new();
+        let home = Home::open(temp.path.join("Cutlass")).unwrap();
+        let whisper = cutlass_speech::model::WHISPER.id;
+        let told = || {
+            [
+                set_speech_choice(&home, whisper, "").unwrap_err(),
+                crate::set_voice_choice(&home, "bf_emma", 1.0).unwrap_err(),
+            ]
+            .map(|error| match error {
+                FfiError::Refused { reason } => reason,
+                other => panic!("{other:?}"),
+            })
+        };
+        let file = home.settings_file();
+
+        set_speech_choice(&home, whisper, "").unwrap();
+        // A save puts a new file in the old one's place, so it is the folder
+        // that can refuse it.
+        #[cfg(unix)]
+        {
+            let folder = file.parent().unwrap();
+            let writable = std::fs::metadata(folder).unwrap().permissions();
+            let mut locked = writable.clone();
+            locked.set_readonly(true);
+            std::fs::set_permissions(folder, locked).unwrap();
+            let told = told();
+            std::fs::set_permissions(folder, writable).unwrap();
+            let start = format!(
+                "the settings were not saved: could not access {}: ",
+                file.display()
+            );
+            for reason in told {
+                assert!(reason.starts_with(&start), "{reason}");
+            }
+        }
+
+        std::fs::write(&file, "{").unwrap();
+        let start = format!(
+            "the settings do not read: could not read {}: ",
+            file.display()
+        );
+        for reason in told() {
+            assert!(reason.starts_with(&start), "{reason}");
+        }
     }
 
     #[test]

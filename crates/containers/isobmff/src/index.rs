@@ -10,7 +10,7 @@
 //! the chunk tables when it is asked for.
 
 use crate::legacy::Error;
-use crate::limits::{MAX_PACKET_BYTES, MAX_SAMPLES};
+use crate::limits::{MAX_FILE_SAMPLES, MAX_PACKET_BYTES, MAX_SAMPLES};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Sample {
@@ -76,6 +76,44 @@ impl Sizes {
 pub enum Sync {
     All,
     Only(Vec<u32>),
+}
+
+/// The rows every sample table of one file may still make.
+///
+/// A constant sample size states any count in twelve bytes, so its samples
+/// are also held to the bytes the file has. Every `moov` draws on the same
+/// allowance.
+pub struct Allowance {
+    file_len: u64,
+    left: u64,
+}
+
+impl Allowance {
+    #[must_use]
+    pub const fn new(file_len: u64) -> Self {
+        Self {
+            file_len,
+            left: MAX_FILE_SAMPLES,
+        }
+    }
+
+    fn take(&mut self, sizes: &Sizes) -> Result<(), Error> {
+        let count = sizes.count();
+        if count > MAX_SAMPLES || count > self.left {
+            return Err(Error::Limit {
+                what: "samples",
+                value: count,
+            });
+        }
+        if let Sizes::Constant { size, .. } = sizes {
+            let claimed = count.saturating_mul(u64::from(*size));
+            if claimed > self.file_len {
+                return Err(Error::HostileSize { at: 0, claimed });
+            }
+        }
+        self.left -= count;
+        Ok(())
+    }
 }
 
 pub struct Tables {
@@ -374,14 +412,9 @@ pub fn group(tables: &Tables, framing: Framing) -> Result<Grouped, Error> {
     Ok(out)
 }
 
-pub fn build(tables: &Tables) -> Result<Vec<Sample>, Error> {
+pub fn build(tables: &Tables, allowance: &mut Allowance) -> Result<Vec<Sample>, Error> {
     let count = tables.sizes.count();
-    if count > MAX_SAMPLES {
-        return Err(Error::Limit {
-            what: "samples",
-            value: count,
-        });
-    }
+    allowance.take(&tables.sizes)?;
     if count == 0 {
         return Ok(Vec::new());
     }
@@ -573,7 +606,7 @@ mod tests {
             partial_sync: Vec::new(),
         };
         rows.stts[0].count = u32::MAX;
-        let frames = build(&rows).unwrap();
+        let frames = build(&rows, &mut Allowance::new(u64::MAX)).unwrap();
         let mut out: Vec<Sample> = Vec::new();
         for frame in frames {
             match out.last_mut() {
@@ -658,6 +691,28 @@ mod tests {
                 expected.last().map(|row| row.offset)
             );
         }
+    }
+
+    #[test]
+    fn every_table_of_a_file_draws_on_one_allowance() {
+        let table = |count| Sizes::Constant { size: 1, count };
+        let mut allowance = Allowance::new(u64::MAX);
+        assert!(allowance.take(&table(MAX_SAMPLES + 1)).is_err());
+        allowance.take(&table(MAX_SAMPLES)).unwrap();
+        allowance.take(&table(MAX_SAMPLES)).unwrap();
+        assert_eq!(
+            allowance.take(&table(1)),
+            Err(Error::Limit {
+                what: "samples",
+                value: 1
+            })
+        );
+        // A constant size is also held to the file; listed sizes are not,
+        // since each has a row of its own.
+        let mut allowance = Allowance::new(10);
+        allowance.take(&table(10)).unwrap();
+        assert!(allowance.take(&table(11)).is_err());
+        allowance.take(&Sizes::Table(vec![6, 6])).unwrap();
     }
 
     #[test]

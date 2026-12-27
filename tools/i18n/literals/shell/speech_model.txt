@@ -1,0 +1,14 @@
+" and "
+Download the faster speech encoder
+Download the faster speech encoder?
+Download the speech model
+Download the speech model?
+Downloading the faster speech encoder
+Downloading the speech model
+Preparing the speech model
+The faster speech encoder is in; the next transcript uses it
+The speech model is ready
+the speech model did not download: {message}
+the speech model {} is not on this machine
+there is no speech model {model}; the models are {}
+{} does not hear the language {language}

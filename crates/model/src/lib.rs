@@ -30,7 +30,10 @@ mod linkage;
 mod materials;
 mod matte;
 mod meta;
+mod model_look;
+mod multicam;
 mod paint;
+mod protocol;
 mod relationship;
 mod search;
 mod segment;
@@ -46,12 +49,13 @@ mod typing;
 
 pub use animation::{
     ANIMATION_PRESETS, AnimationPreset, Letter, LetterMotion, LetterPose, LetterStep, LoopMotion,
-    Motion, animated_at, animation_preset, letters_at, segment_animations, streak_at,
+    Motion, animated_at, animation_preset, in_space, letters_at, segment_animations, streak_at,
 };
 pub use bin::{BinFolder, BinLink, BinPath, VirtualStore};
 pub use camera::{
     CAMERA_BLUR_KEY, CAMERA_FOCUS_KEY, CAMERA_LENS_KEY, CameraAt, CameraFocus, LENT_CAMERA_ROW,
-    blades_at, camera_at, camera_of, camera_pose, focus_at, focus_of, lend_camera, orbited,
+    blades_at, camera_at, camera_clip_at, camera_of, camera_pose, focus_at, focus_of, lend_camera,
+    orbited,
 };
 pub use camera_preset::{
     CAMERA_PRESETS, CAMERA_REACH, CameraMotion, CameraMove, CameraPreset, camera_preset,
@@ -106,16 +110,22 @@ pub use materials::{
     TimeMarkItem, VideoAlgorithm, VideoStable, VisibleBeat, VisibleMark, WordColumns,
     beat_timeline_time, beats_to_mark, blades_read, blend_extents, blend_window, clip_mark_time,
     constant_target_duration, curve_mean_speed, curve_source_share, curve_speed_at,
-    curve_speed_factor, curve_target_duration, eased_curve, field_of_view, keywords_in_ranges,
-    lens_for_view, new_beats, new_time_mark, read_font_axes, read_font_features,
-    referenced_time_marks, segment_beats, segment_bloom, segment_speed_curve, segment_time_mark,
-    set_time_mark_items, set_user_beats, source_time_at, split_curve, time_mark_items,
-    track_holds_beats, user_beats, visible_beats, visible_marks, write_font_axes,
+    curve_speed_factor, curve_target_duration, eased_curve, factor_target_duration, field_of_view,
+    keywords_in_ranges, lens_for_view, new_beats, new_time_mark, read_font_axes,
+    read_font_features, referenced_time_marks, segment_beats, segment_bloom, segment_speed_curve,
+    segment_time_mark, set_time_mark_items, set_user_beats, source_time_at, split_curve,
+    time_mark_items, track_holds_beats, user_beats, visible_beats, visible_marks, write_font_axes,
     write_font_features,
 };
 pub use matte::{Matte, MatteMode, drop_mattes_from, is_matte_source, matte_of, matte_sources};
 pub use meta::MetaType;
+pub use model_look::{
+    MAX_MODEL_LIGHT_ANGLE, MAX_MODEL_LIGHT_HEIGHT, MODEL_LIGHTS, ModelAnimation, ModelLightPreset,
+    ModelLook,
+};
+pub use multicam::{Angle, AngleRow, Multicam, PlayedRows, played_inside};
 pub use paint::{DepthCard, PLANE_SLACK, PaintLayers, PaintOrder, is_free_picture, paint_order};
+pub use protocol::{Protocol, ProtocolError};
 pub use relationship::{LinkPair, Relationship};
 pub use search::{Rank, Search, Words};
 pub use segment::{
@@ -136,7 +146,7 @@ pub use text_keys::{
     glow_keyed, text_style_at,
 };
 pub use time::{FrameError, FrameRate, Micros, RangeError, TimeRange, TimecodeLabel};
-pub use track::Track;
+pub use track::{ClipStarts, Track};
 pub use tracking::{
     FollowWith, LOCK_OBJECT, LockWith, TrackMode, TrackPath, TrackSample, VIDEO_TRACKING,
 };

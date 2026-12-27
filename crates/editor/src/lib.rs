@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod act;
+mod angle_wall;
 mod animation;
 mod append;
 mod blend_edit;
@@ -42,11 +43,16 @@ mod lane;
 mod library;
 mod mask;
 mod media_place;
+mod multicam;
 mod other_names;
 mod pen;
+mod preset_file;
+mod preset_shelf;
 mod project_choices;
 mod reorder;
+mod replaced;
 mod ripple;
+mod roll_drag;
 mod row_group;
 mod ruler;
 mod saved_grade;
@@ -56,11 +62,13 @@ mod shape_shelf;
 mod skin_edit;
 mod slip_drag;
 mod snap;
+mod snap_table;
 mod speed_graph;
 mod stable_level;
 mod stage;
 mod stage_space;
 mod sticker_place;
+mod subtitle_text;
 mod subtitles;
 mod sync;
 mod template_fill;
@@ -78,6 +86,10 @@ mod voiceover;
 mod zoom;
 
 pub use act::{can_cut_at, clip_under, delete_side, frame_margin};
+pub use angle_wall::{
+    AngleWall, FollowedCut, WALL_PAGE, WallCell, angle_wall, followed_cut, has_multicam,
+    switch_time, wall_page,
+};
 pub use animation::{ClipAnimation, ClipAnimations, animation_choices, clip_animations};
 pub use append::{Append, AppendLane, append_placement, free_row, material_span};
 pub use blend_edit::{blend_request, clip_blend};
@@ -130,15 +142,18 @@ pub use freeze::{FreezeImage, freeze_requests};
 pub use fresh_ids::{FreshIds, highest_suffix};
 pub use gesture::{
     DropGesture, DropOutcome, GestureError, GestureOutcome, MoveGesture, Placement, TrimGesture,
-    TrimPlan, drop_gesture, move_gesture, placement, trim_gesture,
+    TrimPlan, drop_gesture, move_gesture, placement, trim_gesture, trim_gesture_with,
 };
 pub use grade_edit::{
     clip_grade, curve_request, grade_add_point, grade_curve_points, grade_move_point,
     grade_remove_point, hsl_requests, wheel_requests,
 };
-pub use group_move::{ClipMove, MovePlan, NewLane, move_requests, plan_move, plan_move_between};
+pub use group_move::{
+    ClipMove, MovePlan, NewLane, move_requests, plan_move, plan_move_between,
+    plan_move_between_with, plan_move_with,
+};
 pub use hit::{BadScale, Hit, Pointer, TimelineScale, hit_test};
-pub use inside::with_inside;
+pub use inside::{try_with_inside, with_inside};
 pub use inspector::{
     BACKGROUND_ALPHA_START, BACKGROUND_ROUND_START, CURVE_START, GLOW_RANGE_START,
     GLOW_STRENGTH_START, LetterCase, OUTLINE_START, Panel, RAYS_RANGE_START, RAYS_STRENGTH_START,
@@ -163,35 +178,47 @@ pub use mask::{
     mask_edit_requests, mask_handles, mask_pick, pen_art, text_box,
 };
 pub use media_place::{MediaPlace, extract_request, media_requests, sound_row};
+pub use multicam::{
+    AngleTake, MulticamMiss, MulticamPlan, PlacedTake, PlannedAngles, line_up_plan,
+    multicam_angles, multicam_plan,
+};
 pub use other_names::{Shelved, font_rank, shelf_rank};
 pub use pen::{
     FREEHAND_TOLERANCE, PEN_DRAG_MIN, PenPath, PenPress, STROKE_COLORS, STROKE_WIDTHS, freehand,
     stroke_requests,
 };
+pub use preset_file::{read_preset_file, write_preset_file};
 pub use project_choices::{
     COLOR_SPACES, PROJECT_RATES, PROJECT_RATIOS, PROJECT_RESOLUTIONS, ProjectSettings,
     color_space_name, is_drop_rate, next_canvas, next_color_space, next_rate, project_canvas,
     project_requests, project_settings, rate_fps, rate_label,
 };
 pub use reorder::{place_of, reorder_start};
-pub use ripple::{close_gap, gap_at, ripple_delete};
+pub use replaced::replaced_media_requests;
+pub use ripple::{close_gap, delete_clips, gap_at, ripple_delete};
+pub use roll_drag::{RollGesture, RollPlan, one_multicam, roll_gesture, touching};
 pub use row_group::{
     GroupedRow, KindLine, RowGroup, StackClip, focus_after_select, grouped_rows, kind_lines,
     merge_spans, off_bits, row_group, row_off, row_rank, stack_clips,
 };
 pub use ruler::{RulerStep, Tick, clock, ruler_step, ruler_ticks, zoom_ceiling};
-pub use saved_grade::{SavedGrade, grade_request, read_grades, saved_grade, write_grades};
+pub use saved_grade::{
+    GradeShelf, SavedGrade, grade_request, read_grades, saved_grade, write_grades,
+};
 pub use saved_look::{
     LookShelf, SavedBox, SavedGlow, SavedLook, look_glow_request, look_line_width, look_requests,
     read_looks, saved_look, write_looks,
 };
-pub use scene_map::{MAP_CAMERA_REACH, MapCamera, MapCard, MapItem, MapView, SceneMap, scene_map};
+pub use scene_map::{
+    MAP_CAMERA_REACH, MapBody, MapCamera, MapCard, MapItem, MapView, SceneMap, scene_map,
+};
 pub use shape_shelf::{DRAW_CARD, PEN_CARD, SHAPE_CARD_PREFIX, shape_cards, shape_of_card};
 pub use skin_edit::{
     SkinRefusal, SkinSlider, skin_key_toggle, skin_request, skin_reset, skin_sliders,
 };
 pub use slip_drag::{SlipWindow, slip_window};
-pub use snap::{SnapKind, SnapTarget, snap, snap_span, transition_middle};
+pub use snap::{SnapKind, SnapTarget, Snapping, snap, snap_span, transition_middle};
+pub use snap_table::SnapTable;
 pub use speed_graph::{
     EVEN_CURVE, FASTEST_CURVE_SPEED, MOST_CURVE_POINTS, SLOWEST_CURVE_SPEED, add_curve_point,
     curve_height, curve_line, curve_point_near, curve_speed_of_height, drag_curve_point,
@@ -199,15 +226,19 @@ pub use speed_graph::{
 };
 pub use stable_level::stable_level;
 pub use stage::{
-    MAX_SCALE, MIN_SCALE, NoText, Pose, SCALE_REACH, SNAP_REACH, StageAlign, StageBox,
+    MAX_SCALE, MIN_SCALE, ModelBody, NoText, Pose, SCALE_REACH, SNAP_REACH, StageAlign, StageBox,
     StageGesture, StageGuides, StageStep, TURN_REACH, TextSizes, canvas_size, clip_pose,
     keyed_pose, pose_requests, stage_align, stage_box, stage_gesture, stage_pick,
 };
 pub use sticker_place::{
     STICKER_LENGTH, STICKER_SCALE, StickerFile, StickerPlace, sticker_length, sticker_requests,
 };
+pub use subtitle_text::subtitle_text;
 pub use subtitles::{SubtitleFormat, SubtitleMiss, subtitle_request};
-pub use sync::{SyncMiss, SyncPlan, sync_plan, sync_requests};
+pub use sync::{
+    SyncMiss, SyncMoves, SyncPlan, camera_sounds, has_recorder, mute_camera_requests, staying_clip,
+    sync_plan, sync_requests,
+};
 pub use template_fill::{
     FillError, SlotFraming, TEMPLATE_CARD_PREFIX, TemplateFill, fits_slot, fits_slot_alone,
     slot_framing, slot_framing_request, slot_sound_requests, template_clip_fill_requests,
@@ -234,7 +265,7 @@ pub use title::{
 };
 pub use tools::{Bar, Tool, ToolId, clip_bar, tools};
 pub use transition_shelf::{
-    BarEdge, MainCut, TRANSITION_CARD_PREFIX, TRANSITION_LONGEST, TRANSITION_SHORTEST,
+    BarEdge, LaneBlends, MainCut, TRANSITION_CARD_PREFIX, TRANSITION_LONGEST, TRANSITION_SHORTEST,
     TransitionBar, TransitionMiss, TransitionOffer, bar_length, blend_of, drop_cut, fit_transition,
     found_transitions, main_cut, offer_of, transition_bars, transition_categories,
     transition_everywhere, transition_length_request, transition_limits, transition_of_card,

@@ -19,6 +19,7 @@
 
 #![forbid(unsafe_code)]
 
+mod adapters;
 mod ahead;
 mod blur;
 mod body;
@@ -36,6 +37,12 @@ mod guard;
 mod keep;
 mod layer;
 mod mix;
+mod model;
+mod model_bend;
+mod model_ground;
+mod model_room;
+mod model_store;
+mod nv12;
 mod on_use;
 mod package;
 mod picture;
@@ -48,6 +55,7 @@ mod target;
 mod transition;
 mod vector;
 
+pub use adapters::{adapters_held, hold_adapters};
 pub use card::{CardScene, draw_effect_card, draw_transition_card, middle_square};
 pub use clock::GpuClock;
 pub use cut::Selected;
@@ -56,6 +64,7 @@ pub use cutlass_effects::{Block, Recipe, Step};
 pub use cutlass_gpu::{Affine, Placement, Projective};
 pub use guard::{guard_pipelines, pipelines_turned_off};
 pub use layer::{Layer, Plane, PlaneSource, Planes, Rgba};
+pub use model::largest_model_buffer;
 pub use picture::{Picture, Pixels};
 pub use relight::Relit;
 pub use show::fitted_rect;
@@ -100,6 +109,8 @@ pub enum RenderError {
     Bytes { expected: usize, actual: usize },
     /// The canvas could not be read back.
     Readback(String),
+    /// This device cannot draw 3D models, or not this one.
+    Model(String),
     /// The GPU refused part of a frame, as when its memory is full.
     Refused(String),
 }
@@ -115,6 +126,7 @@ impl fmt::Display for RenderError {
                 write!(formatter, "layer has {actual} bytes, expected {expected}")
             }
             Self::Readback(reason) => write!(formatter, "could not read the canvas: {reason}"),
+            Self::Model(reason) => write!(formatter, "could not draw the 3D model: {reason}"),
             Self::Refused(reason) => write!(formatter, "the GPU refused the frame: {reason}"),
         }
     }
@@ -152,7 +164,16 @@ pub struct Renderer {
     mix: on_use::OnUse<mix::Mix>,
     transition: on_use::OnUse<transition::Transition>,
     vector: on_use::OnUse<vector::Vector>,
+    /// The mesh pass, or why this device cannot run it.
+    model: on_use::OnUse<Result<model::Meshes, String>>,
+    /// The buffers and textures of the models drawn lately.
+    models: model_store::Store,
+    /// Held while a thread sends a model to the GPU ahead of its frame.
+    sending: std::sync::Mutex<()>,
     show: on_use::OnUse<show::Show>,
+    /// The pass that reads a canvas back as NV12. An export goes without
+    /// it, by RGBA.
+    nv12: on_use::OnUse<nv12::Nv12>,
     import: Option<SurfaceImport>,
     pool: std::sync::Arc<pool::Pool>,
     /// The instance and adapter [`Renderer::headless`] opened the device on.
@@ -283,9 +304,19 @@ impl Renderer {
                 vector::Vector::new(&device, std::sync::Arc::clone(&pool))
             })
         };
+        let model = {
+            let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
+            on_use::OnUse::guarded("model", move || {
+                model::Meshes::new(&device, std::sync::Arc::clone(&pool))
+            })
+        };
         let show = {
             let device = device.clone();
             on_use::OnUse::new("show", move || show::Show::new(&device))
+        };
+        let nv12 = {
+            let device = device.clone();
+            on_use::OnUse::guarded("nv12", move || nv12::Nv12::new(&device))
         };
         Self {
             device,
@@ -305,7 +336,11 @@ impl Renderer {
             mix,
             transition,
             vector,
+            model,
+            models: model_store::Store::new(model_store::MAX_BYTES),
+            sending: std::sync::Mutex::new(()),
             show,
+            nv12,
             import: None,
             pool,
             opened: None,
@@ -327,7 +362,7 @@ impl Renderer {
     }
 
     /// How many pipeline groups there are.
-    pub(crate) const GROUPS: usize = 16;
+    pub(crate) const GROUPS: usize = 17;
 
     /// Build one pipeline group, numbered in the order they are wanted.
     pub(crate) fn build_group(&self, group: usize) {
@@ -347,8 +382,23 @@ impl Renderer {
             12 => drop(self.relights.ready()),
             13 => drop(self.retouches.ready()),
             14 => drop(self.packages.ready()),
+            15 => drop(self.model.ready()),
             _ => drop(self.show.ready()),
         }
+    }
+
+    /// Whether a frame with a 3D model draws without building the pipelines
+    /// for it first, which takes a second or two when the system has not
+    /// kept them from before.
+    #[must_use]
+    pub fn models_ready(&self) -> bool {
+        self.model.settled()
+    }
+
+    /// Build what draws 3D models, off the thread that draws, as
+    /// [`Self::warm`] does for everything.
+    pub fn warm_models(&self) {
+        let _ = self.model.ready();
     }
 
     /// Each pipeline group built so far and how long its build took.
@@ -370,6 +420,7 @@ impl Renderer {
             (self.mix.name(), self.mix.took()),
             (self.transition.name(), self.transition.took()),
             (self.vector.name(), self.vector.took()),
+            (self.model.name(), self.model.took()),
             (self.show.name(), self.show.took()),
         ]
         .into_iter()
@@ -384,10 +435,12 @@ impl Renderer {
 
     /// A renderer on its own device, for export and tests.
     pub fn headless() -> Result<Self, RenderError> {
+        let backends = backends(wgpu::Backends::from_env());
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: backends(wgpu::Backends::from_env()),
+            backends,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
+        adapters::hold_listed(&instance, backends);
         let adapter =
             pollster::block_on(
                 instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -468,8 +521,10 @@ impl Renderer {
     }
 
     /// Clear `canvas` and draw `layers`, laid out for a `full` sized
-    /// canvas, shrunk to fit it: a preview drawn at a lower quality. A
-    /// `full` of the canvas's own size is [`Self::draw`].
+    /// canvas, scaled to fit it: a preview drawn at a lower quality, or an
+    /// export larger than the project, whose pictures then show the detail
+    /// the project's canvas has no pixels for. A `full` of the canvas's own
+    /// size is [`Self::draw`].
     pub fn draw_scaled(
         &self,
         canvas: &Canvas,
@@ -486,9 +541,16 @@ impl Renderer {
             self.pool.begin();
             self.draw_into(&mut encoder, canvas.view(), canvas.size(), layers, full)?;
             self.submit(encoder.finish());
-            self.pool.recycle();
+            self.end_frame();
             Ok(())
         })
+    }
+
+    /// After a frame's commands are sent: its working textures go back, and
+    /// what was kept of models that are gone is let go.
+    fn end_frame(&self) {
+        self.pool.recycle();
+        self.models.sweep();
     }
 
     /// Clear `target` and draw `layers` into it. A nested layer is drawn
@@ -503,7 +565,7 @@ impl Renderer {
     ) -> Result<(), RenderError> {
         let (device, queue) = (&self.device, &self.queue);
         // Each layer is placed on the `full` canvas; the target may be
-        // smaller, so its pixel centres map back by the ratio.
+        // another size, so its pixel centres map back by the ratio.
         let scale = (
             f64::from(size.0) / f64::from(full.0.max(1)),
             f64::from(size.1) / f64::from(full.1.max(1)),
@@ -522,6 +584,7 @@ impl Renderer {
                         size: (rgba.width, rgba.height),
                         yuv: false,
                         tone: cutlass_gpu::YuvTone::NONE,
+                        layout: cutlass_gpu::YuvLayout::YUV420,
                         interleaved: false,
                     };
                     bound.push(self.layers.bind(
@@ -607,14 +670,23 @@ impl Renderer {
                             height: inner.1,
                         });
                     }
-                    // A compound's own canvas is drawn whole, then shrunk.
-                    let view = blur::scratch(&self.pool, device, *inner);
-                    self.draw_into(encoder, &view, *inner, layers, *inner)?;
+                    // A compound's own canvas is drawn whole, then shrunk;
+                    // on a larger target it is drawn larger too, as far as
+                    // the target has pixels to show it with.
+                    let drawn = grown(*inner, size, scale, limit);
+                    let view = blur::scratch(&self.pool, device, drawn);
+                    self.draw_into(encoder, &view, drawn, layers, *inner)?;
+                    let times = (
+                        f64::from(drawn.0) / f64::from(inner.0),
+                        f64::from(drawn.1) / f64::from(inner.1),
+                    );
+                    let fit = |placement: Placement| fit(placement.denser(times));
                     let uploaded = layer::Uploaded {
                         views: [view.clone(), view.clone(), view],
-                        size: *inner,
+                        size: drawn,
                         yuv: false,
                         tone: cutlass_gpu::YuvTone::NONE,
+                        layout: cutlass_gpu::YuvLayout::YUV420,
                         interleaved: false,
                     };
                     if let Some((cover, radius)) = blur {
@@ -677,6 +749,7 @@ impl Renderer {
                         size,
                         yuv: false,
                         tone: cutlass_gpu::YuvTone::NONE,
+                        layout: cutlass_gpu::YuvLayout::YUV420,
                         interleaved: false,
                     };
                     bound.clear();
@@ -709,15 +782,19 @@ impl Renderer {
                     incoming,
                 } => {
                     // Each side whole on its own canvas, as a compound is,
-                    // then the mix is shrunk.
+                    // then the mix is shrunk. On a larger target the sides
+                    // are the target's size, as sharp as before the cut.
+                    let larger = size.0 > full.0 && size.1 > full.1;
+                    let whole = if larger { size } else { full };
                     let mut side = |layers: &[Layer<'_>]| {
-                        let view = blur::scratch(&self.pool, device, full);
-                        self.draw_into(encoder, &view, full, layers, full)?;
-                        Ok::<_, RenderError>(canvas_picture(view, full))
+                        let view = blur::scratch(&self.pool, device, whole);
+                        self.draw_into(encoder, &view, whole, layers, full)?;
+                        Ok::<_, RenderError>(canvas_picture(view, whole))
                     };
                     let (outgoing, incoming) = (side(outgoing)?, side(incoming)?);
-                    let mixed = self.blended(encoder, (*kind, *t), outgoing, incoming, full);
-                    let placement = fit(Placement::canvas(full.0, full.1));
+                    let mixed = self.blended(encoder, (*kind, *t), outgoing, incoming, whole);
+                    let placement = Placement::canvas(whole.0, whole.1);
+                    let placement = if larger { placement } else { fit(placement) };
                     bound.push(
                         self.layers
                             .bind(&self.pool, device, queue, &mixed, placement),
@@ -756,6 +833,7 @@ impl Renderer {
                         size: inner,
                         yuv: false,
                         tone: cutlass_gpu::YuvTone::NONE,
+                        layout: cutlass_gpu::YuvLayout::YUV420,
                         interleaved: false,
                     };
                     bound.push(self.layers.bind(
@@ -764,6 +842,44 @@ impl Renderer {
                         queue,
                         &uploaded,
                         fit(*placement),
+                    ));
+                }
+                Layer::Model { frame, opacity } => {
+                    let meshes = match self.model.ready() {
+                        Some(Ok(meshes)) => meshes,
+                        Some(Err(reason)) => return Err(RenderError::Model(reason.clone())),
+                        None => {
+                            return Err(RenderError::Model(
+                                "drawing 3D models stopped the app before, so it is turned off"
+                                    .to_owned(),
+                            ));
+                        }
+                    };
+                    let kept = self
+                        .models
+                        .of(&frame.model, || meshes.upload(device, queue, &frame.model))?;
+                    if let Some(copies) = kept.take_copies() {
+                        model::watched(device, || self.submit(copies)).map_err(|reason| {
+                            self.models.refuse(&frame.model, reason.clone());
+                            RenderError::Model(reason)
+                        })?;
+                    }
+                    let room = meshes.rooms.of(
+                        device,
+                        &|commands| self.submit(commands),
+                        frame.light.room,
+                    )?;
+                    let view = blur::scratch(&self.pool, device, size);
+                    meshes.draw(device, queue, encoder, frame, (&kept, &room), (&view, size))?;
+                    bound.push(self.layers.bind(
+                        &self.pool,
+                        device,
+                        queue,
+                        &canvas_picture(view, size),
+                        Placement {
+                            opacity: *opacity,
+                            ..Placement::canvas(size.0, size.1)
+                        },
                     ));
                 }
                 Layer::Colour { colour, seed, mask } => {
@@ -990,6 +1106,7 @@ impl Renderer {
                         size,
                         yuv: false,
                         tone: cutlass_gpu::YuvTone::NONE,
+                        layout: cutlass_gpu::YuvLayout::YUV420,
                         interleaved: false,
                     };
                     bound.clear();
@@ -1081,6 +1198,7 @@ impl Renderer {
                         size,
                         yuv: false,
                         tone: cutlass_gpu::YuvTone::NONE,
+                        layout: cutlass_gpu::YuvLayout::YUV420,
                         interleaved: false,
                     };
                     bound.clear();
@@ -1200,6 +1318,7 @@ impl Renderer {
             size,
             yuv: false,
             tone: cutlass_gpu::YuvTone::NONE,
+            layout: cutlass_gpu::YuvLayout::YUV420,
             interleaved: false,
         }
     }
@@ -1274,13 +1393,60 @@ impl Renderer {
             size,
             yuv: false,
             tone: cutlass_gpu::YuvTone::NONE,
+            layout: cutlass_gpu::YuvLayout::YUV420,
             interleaved: false,
         }
     }
 
     /// The canvas as premultiplied RGBA bytes, row by row with no padding.
     pub fn read(&self, canvas: &Canvas) -> Result<Vec<u8>, RenderError> {
-        self.watched(|| canvas.read(&self.device, &|commands| self.submit(commands)))
+        let mut bytes = Vec::new();
+        self.read_into(canvas, &mut bytes)?;
+        Ok(bytes)
+    }
+
+    /// `canvas` as [`Renderer::read`] gives it, in `bytes`, in place of
+    /// what that held. A caller that reads picture after picture hands the
+    /// same `bytes` back, and no block the size of a picture is taken from
+    /// the system for each one.
+    ///
+    /// # Errors
+    /// When the GPU refuses or fails the copy or the buffer cannot be
+    /// mapped; `bytes` then holds nothing of use.
+    pub fn read_into(&self, canvas: &Canvas, bytes: &mut Vec<u8>) -> Result<(), RenderError> {
+        self.watched(|| canvas.read_into(&self.device, &|commands| self.submit(commands), bytes))
+    }
+
+    /// Whether [`Renderer::read_nv12_into`] reads a canvas of `width` by
+    /// `height`: both are even, as the chroma of NV12 needs, a picture
+    /// half as tall again is one this device draws, and the pass is built.
+    /// Asking builds it, the first time.
+    #[must_use]
+    pub fn reads_nv12(&self, width: u32, height: u32) -> bool {
+        nv12::drawn_size(&self.device, width, height).is_some() && self.nv12.ready().is_some()
+    }
+
+    /// `canvas` as NV12 in `bytes`, in place of what that held: its rows
+    /// with one byte of luma a pixel, then half as many rows of Cb and Cr
+    /// by turns, a pair for every 2 by 2 block, with no padding. Every
+    /// byte is the one the CPU gives converting the RGBA of
+    /// [`Renderer::read`] (BT.709 in limited range, the alpha left out),
+    /// but the picture is converted on the GPU and what is copied off it
+    /// is three eighths as long.
+    ///
+    /// # Errors
+    /// When [`Renderer::reads_nv12`] is false of the canvas's size, the
+    /// GPU refuses or fails the pass or the copy, or the buffer cannot be
+    /// mapped; `bytes` then holds nothing of use.
+    pub fn read_nv12_into(&self, canvas: &Canvas, bytes: &mut Vec<u8>) -> Result<(), RenderError> {
+        let Some(pass) = self.nv12.ready() else {
+            return Err(RenderError::Readback(
+                "the NV12 pass is turned off".to_owned(),
+            ));
+        };
+        self.watched(|| {
+            canvas.read_nv12_into(&self.device, pass, &|commands| self.submit(commands), bytes)
+        })
     }
 
     /// Every one of `canvases` as [`Renderer::read`] gives it, copied in one
@@ -1295,7 +1461,8 @@ impl Renderer {
     /// Run `work` and give what the GPU refused in it as an error. Nobody
     /// would hear of it otherwise: wgpu hands it to the device's handler,
     /// which ends the program or logs it, and an export would go on with a
-    /// broken picture.
+    /// broken picture. So it is with an effect whose shader the driver
+    /// refused when it was built, which a draw that waits is drawn without.
     pub(crate) fn watched<T>(
         &self,
         work: impl FnOnce() -> Result<T, RenderError>,
@@ -1306,6 +1473,7 @@ impl Renderer {
             wgpu::ErrorFilter::Internal,
         ]
         .map(|filter| self.device.push_error_scope(filter));
+        let before = ahead::refusals();
         let done = work();
         let mut refused = None;
         for scope in scopes.into_iter().rev() {
@@ -1313,7 +1481,10 @@ impl Renderer {
         }
         match refused {
             Some(error) => Err(RenderError::Refused(error.to_string())),
-            None => done,
+            None => match ahead::refused_since(before) {
+                Some(reason) => Err(RenderError::Refused(reason)),
+                None => done,
+            },
         }
     }
 
@@ -1345,12 +1516,96 @@ impl Renderer {
         surface.configure(&self.device, config);
     }
 
+    /// Whether a frame with `model` draws without sending the model to the
+    /// GPU first, which for a large one takes many frames' time: packing
+    /// its points alone is a tenth of a second. If not, it is sent now on a
+    /// thread of its own, and this says so once it is there. Also `true`
+    /// for a model the GPU refused, since the frame says why.
+    ///
+    /// Ask before each frame that draws the model, or will soon: what was
+    /// asked for is kept until that frame.
+    #[must_use]
+    pub fn model_ready(
+        self: &std::sync::Arc<Self>,
+        model: &std::sync::Arc<cutlass_glb::Model>,
+    ) -> bool {
+        if self.model.settled() && !matches!(self.model.ready(), Some(Ok(_))) {
+            return true;
+        }
+        let ready = match self.models.stand(model) {
+            model_store::Stand::Ready => return true,
+            model_store::Stand::Coming => return false,
+            model_store::Stand::Wanted(ready) => ready,
+        };
+        let mut sending = Sending {
+            renderer: std::sync::Arc::clone(self),
+            model: Some(std::sync::Arc::clone(model)),
+            kept: None,
+        };
+        let started = std::thread::Builder::new()
+            .name("cutlass-gpu-model".to_owned())
+            .spawn(move || sending.send());
+        // With no thread the frame sends it itself.
+        ready || started.is_err()
+    }
+
+    /// Whether [`Self::model_ready`] is having `model` sent to the GPU.
+    #[must_use]
+    pub fn model_coming(&self, model: &std::sync::Arc<cutlass_glb::Model>) -> bool {
+        self.models.coming(model)
+    }
+
+    /// Give back what is kept from one frame to the next, and what is kept
+    /// of 3D models nobody holds any more: for when no frame follows, as
+    /// when a project is closed. The next frame makes what it needs again.
+    pub fn rest(&self) {
+        let _frame = self.frame();
+        self.pool.clear();
+        self.models.let_go();
+    }
+
     /// Bytes of the working textures kept from the last frame for the
     /// next: the pictures its layers, effects and blurs drew into.
     /// Canvases are the caller's and are not counted.
     #[must_use]
     pub fn texture_bytes(&self) -> u64 {
         self.pool.texture_bytes()
+    }
+
+    /// Bytes of the buffers and textures kept for the 3D models drawn
+    /// lately. A model's go at the end of the first frame drawn after the
+    /// last [`std::sync::Arc`] of it is dropped, or at [`Self::rest`].
+    #[must_use]
+    pub fn model_bytes(&self) -> u64 {
+        self.models.bytes()
+    }
+}
+
+/// One model on its way to the GPU. Dropped, however its thread ends, it
+/// says what came of that.
+struct Sending {
+    renderer: std::sync::Arc<Renderer>,
+    model: Option<std::sync::Arc<cutlass_glb::Model>>,
+    kept: Option<Result<model_store::Kept, RenderError>>,
+}
+
+impl Sending {
+    fn send(&mut self) {
+        let Renderer { device, queue, .. } = &*self.renderer;
+        // That there are no pipelines is for the frame to say.
+        if let (Some(Ok(meshes)), Some(model)) = (self.renderer.model.ready(), &self.model) {
+            // One at a time: each takes as much memory again as it goes.
+            let _turn = self.renderer.sending.lock();
+            self.kept = Some(meshes.upload(device, queue, model));
+        }
+    }
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        if let Some(model) = self.model.take() {
+            self.renderer.models.arrived(model, self.kept.take());
+        }
     }
 }
 
@@ -1402,8 +1657,21 @@ fn canvas_picture(view: wgpu::TextureView, size: (u32, u32)) -> layer::Uploaded 
         size,
         yuv: false,
         tone: cutlass_gpu::YuvTone::NONE,
+        layout: cutlass_gpu::YuvLayout::YUV420,
         interleaved: false,
     }
+}
+
+/// The size a canvas `inner` is drawn at on a target `size` that is `scale`
+/// times its own full canvas, on a GPU whose textures reach `limit`.
+fn grown(inner: (u32, u32), size: (u32, u32), scale: (f64, f64), limit: u32) -> (u32, u32) {
+    let shown = (f64::from(size.0), f64::from(size.1));
+    let times = cutlass_gpu::grown_by(scale.0.min(scale.1), shown, inner);
+    if times <= 1.0 {
+        return inner;
+    }
+    let most = f64::from(limit) / f64::from(inner.0.max(inner.1));
+    preview_size(inner, times.min(most))
 }
 
 /// A blur `radius` in full-canvas pixels on a canvas `scale` times the size.
@@ -1483,6 +1751,150 @@ mod tests {
             .draw(&canvas, &[Layer::Rgba(layer, Placement::canvas(3, 2))])
             .unwrap();
         assert_eq!(renderer.read(&canvas).unwrap(), premultiplied);
+    }
+
+    #[test]
+    fn a_canvas_is_read_into_the_memory_it_is_handed() {
+        let Some(renderer) = renderer() else { return };
+        // A row of 70 pixels is padded in the buffer it is read back
+        // through, and one of 64 is not.
+        for width in [70_u32, 64] {
+            let height = 3;
+            let len = (width * height * 4) as usize;
+            let pixels: Vec<u8> = (0..len)
+                .map(|at| if at % 4 == 3 { 255 } else { (at % 251) as u8 })
+                .collect();
+            let canvas = renderer.canvas(width, height).unwrap();
+            let layer = Rgba {
+                width,
+                height,
+                bytes: &pixels,
+            };
+            renderer
+                .draw(
+                    &canvas,
+                    &[Layer::Rgba(layer, Placement::canvas(width, height))],
+                )
+                .unwrap();
+            let read = renderer.read(&canvas).unwrap();
+            assert!(read == pixels, "{width} wide");
+
+            // Memory that held a longer picture is used again.
+            let mut bytes = vec![7_u8; len + 100];
+            let (memory, capacity) = (bytes.as_ptr(), bytes.capacity());
+            renderer.read_into(&canvas, &mut bytes).unwrap();
+            assert!(bytes == read, "the picture, and nothing of the one before");
+            assert_eq!((bytes.as_ptr(), bytes.capacity()), (memory, capacity));
+
+            // Too little is made enough.
+            let mut small = vec![7_u8; 5];
+            renderer.read_into(&canvas, &mut small).unwrap();
+            assert!(small == read);
+        }
+    }
+
+    /// A `width` by `height` picture for the NV12 tests: one grey, the
+    /// corners of the colour cube in stripes, or noise, premultiplied.
+    fn nv12_picture(width: u32, height: u32, kind: u32) -> Vec<u8> {
+        let mut state = 0x9E37_79B9_u32 ^ (width * 31 + height * 17 + kind);
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state >> 24) as u8
+        };
+        (0..width * height)
+            .flat_map(|at| match kind {
+                // Black, white and the greys that round each way.
+                0..=3 => [[0, 0, 0, 255], [255; 4], [127, 127, 127, 255], [128; 4]][kind as usize],
+                // The corners of the colour cube, where chroma is at its
+                // ends, a column each.
+                4 => {
+                    let corner = at % width % 8;
+                    let of = |bit: u32| if corner & bit == 0 { 0 } else { 255 };
+                    [of(1), of(2), of(4), 255]
+                }
+                _ => {
+                    let alpha = if kind == 5 { 255 } else { next() };
+                    [
+                        next().min(alpha),
+                        next().min(alpha),
+                        next().min(alpha),
+                        alpha,
+                    ]
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_canvas_read_as_nv12_is_the_cpu_conversion_of_its_rgba() {
+        let Some(renderer) = renderer() else { return };
+        // A row of 256 bytes is not padded in the buffer it is read back
+        // through and the others are; 130 and 258 are an odd count of
+        // chroma pairs.
+        for (width, height) in [(2_u32, 2_u32), (6, 4), (256, 6), (130, 74), (258, 38)] {
+            assert!(renderer.reads_nv12(width, height));
+            let canvas = renderer.canvas(width, height).unwrap();
+            for kind in 0..8 {
+                let pixels = nv12_picture(width, height, kind);
+                let layer = Rgba {
+                    width,
+                    height,
+                    bytes: &pixels,
+                };
+                renderer
+                    .draw(
+                        &canvas,
+                        &[Layer::Rgba(layer, Placement::canvas(width, height))],
+                    )
+                    .unwrap();
+                let rgba = renderer.read(&canvas).unwrap();
+                assert!(rgba == pixels, "{width} by {height}, picture {kind}");
+                let converted = cutlass_color::nv12::from_rgba(width, height, &rgba).unwrap();
+                // The picture before is in the memory handed over, and
+                // nothing of it is left.
+                let mut nv12 = vec![7_u8; converted.len() + 100];
+                let (memory, capacity) = (nv12.as_ptr(), nv12.capacity());
+                renderer.read_nv12_into(&canvas, &mut nv12).unwrap();
+                let differ = nv12.iter().zip(&converted).filter(|(a, b)| a != b).count();
+                assert!(
+                    nv12.len() == converted.len() && differ == 0,
+                    "{width} by {height}, picture {kind}: {differ} bytes differ, {} long for {}",
+                    nv12.len(),
+                    converted.len()
+                );
+                assert_eq!((nv12.as_ptr(), nv12.capacity()), (memory, capacity));
+            }
+            // The canvas reads as RGBA as before, after it was read as NV12.
+            let last = nv12_picture(width, height, 7);
+            assert!(renderer.read(&canvas).unwrap() == last);
+        }
+    }
+
+    #[test]
+    fn a_canvas_with_an_odd_edge_or_too_tall_is_not_read_as_nv12() {
+        let Some(renderer) = renderer() else { return };
+        let limit = renderer.device().limits().max_texture_dimension_2d;
+        // Half as tall again as the tallest even canvas the device draws
+        // is past its textures.
+        let tall = limit - limit % 2;
+        for (width, height) in [(3_u32, 2_u32), (2, 3), (5, 5), (2, tall)] {
+            assert!(!renderer.reads_nv12(width, height), "{width} by {height}");
+        }
+        assert!(renderer.reads_nv12(2, tall / 3 * 2 - tall / 3 * 2 % 2));
+        let canvas = renderer.canvas(3, 2).unwrap();
+        renderer.draw(&canvas, &[]).unwrap();
+        let mut bytes = Vec::new();
+        assert!(matches!(
+            renderer.read_nv12_into(&canvas, &mut bytes),
+            Err(crate::RenderError::Size {
+                width: 3,
+                height: 2
+            })
+        ));
+        // The canvas still reads as RGBA.
+        assert_eq!(renderer.read(&canvas).unwrap().len(), 3 * 2 * 4);
     }
 
     /// Two YUV layers and one RGBA layer over a 4x2 canvas.
@@ -1998,18 +2410,26 @@ mod tests {
 
     /// What the CPU conversion makes of one Y′CbCr sample: the range
     /// expanded, then the matrix with the weights `kr` and `kb`.
-    fn cpu_rgb([y, cb, cr]: [u8; 3], (kr, kb): (f64, f64), full: bool) -> [u8; 3] {
+    fn cpu_rgb(codes: [u8; 3], weights: (f64, f64), full: bool) -> [u8; 3] {
+        cpu_rgb_wide(codes.map(u16::from), weights, full, 8)
+    }
+
+    /// [`cpu_rgb`] of samples `bits` wide.
+    fn cpu_rgb_wide(codes: [u16; 3], (kr, kb): (f64, f64), full: bool, bits: u8) -> [u8; 3] {
+        let [y, cb, cr] = codes.map(f64::from);
+        let shift = f64::from(1_u32 << (bits - 8));
+        let top = f64::from((1_u32 << bits) - 1);
         let (y, cb, cr) = if full {
             (
-                f64::from(y) / 255.0,
-                (f64::from(cb) - 128.0) / 255.0,
-                (f64::from(cr) - 128.0) / 255.0,
+                y / top,
+                (cb - 128.0 * shift) / top,
+                (cr - 128.0 * shift) / top,
             )
         } else {
             (
-                (f64::from(y) - 16.0) / 219.0,
-                (f64::from(cb) - 128.0) / 224.0,
-                (f64::from(cr) - 128.0) / 224.0,
+                (y - 16.0 * shift) / (219.0 * shift),
+                (cb - 128.0 * shift) / (224.0 * shift),
+                (cr - 128.0 * shift) / (224.0 * shift),
             )
         };
         let kg = 1.0 - kr - kb;
@@ -2066,6 +2486,88 @@ mod tests {
         assert_ne!(
             cpu_rgb(samples[4], YuvMatrix::Bt709.weights(), false),
             cpu_rgb(samples[4], YuvMatrix::Bt709.weights(), true)
+        );
+    }
+
+    /// Every depth and chroma layout the decoders write, against what the
+    /// CPU conversion works out for each sample.
+    #[test]
+    fn a_wide_or_fuller_chroma_layer_is_converted_as_the_cpu_does() {
+        use cutlass_gpu::{YuvLayout, YuvTone};
+        let Some(renderer) = renderer() else { return };
+        let (width, height) = (8_u32, 4_u32);
+        for bits in [8_u8, 10, 12] {
+            for (half_width, half_height) in
+                [(true, true), (true, false), (false, true), (false, false)]
+            {
+                let layout = YuvLayout {
+                    half_width,
+                    half_height,
+                    bits,
+                };
+                let (cw, ch) = layout.chroma(width, height);
+                // Codes over the whole range, each chroma sample its own.
+                let top = (1_u32 << bits) - 1;
+                let plane = |count: u32, seed: u32| -> Vec<u16> {
+                    (0..count)
+                        .map(|at| ((at * 7_919 + seed) * 613 % (top + 1)) as u16)
+                        .collect()
+                };
+                let planes = [
+                    plane(width * height, 3),
+                    plane(cw * ch, 101),
+                    plane(cw * ch, 577),
+                ];
+                let mut bytes = Vec::new();
+                for sample in planes.iter().flatten() {
+                    let pair = sample.to_le_bytes();
+                    bytes.extend_from_slice(&pair[..layout.sample_bytes() as usize]);
+                }
+                for full in [false, true] {
+                    let tone = YuvTone {
+                        full_range: full,
+                        ..YuvTone::NONE
+                    };
+                    let drawn = Planes::planar(width, height, &bytes, layout)
+                        .unwrap()
+                        .with_tone(tone);
+                    let canvas = renderer.canvas(width, height).unwrap();
+                    renderer
+                        .draw(
+                            &canvas,
+                            &[Layer::Yuv(drawn, Placement::canvas(width, height))],
+                        )
+                        .unwrap();
+                    let mut want = Vec::new();
+                    for y in 0..height {
+                        for x in 0..width {
+                            let cx = if half_width { x / 2 } else { x };
+                            let cy = if half_height { y / 2 } else { y };
+                            let codes = [
+                                planes[0][(y * width + x) as usize],
+                                planes[1][(cy * cw + cx) as usize],
+                                planes[2][(cy * cw + cx) as usize],
+                            ];
+                            want.extend(cpu_rgb_wide(codes, tone.matrix.weights(), full, bits));
+                            want.push(255);
+                        }
+                    }
+                    close(&renderer.read(&canvas).unwrap(), &want, 1);
+                }
+            }
+        }
+        // Bytes that do not fill the layout are refused.
+        assert!(
+            Planes::planar(
+                8,
+                4,
+                &[0; 48],
+                YuvLayout {
+                    bits: 10,
+                    ..YuvLayout::YUV420
+                }
+            )
+            .is_err()
         );
     }
 

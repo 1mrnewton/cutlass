@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cutlass_download::{ModelFile, fetch_model};
+use cutlass_download::{ModelFile, fetch_model, one_at_a_time, room_for};
 
 use crate::Accent;
 
@@ -271,24 +271,64 @@ pub fn download(
     fraction: &dyn Fn(f32),
 ) -> Result<(), String> {
     let dir = folder(models);
-    let wanted: Vec<&ModelFile> = files()
-        .filter(|file| !dir.join(file.file).is_file())
-        .collect();
-    let total = wanted.iter().map(|file| file.bytes).sum::<u64>().max(1) as f32;
-    let mut done = 0;
-    for file in wanted {
-        let before = done as f32;
-        fetch_model(file, models, cancelled, &|part| {
-            fraction((before + part * file.bytes as f32) / total);
-        })?;
-        done += file.bytes;
-    }
-    Ok(())
+    one_at_a_time(&dir, cancelled, fraction, |fraction| {
+        let wanted: Vec<&ModelFile> = files()
+            .filter(|file| !dir.join(file.file).is_file())
+            .collect();
+        // All of them or none, before the first.
+        room_for(wanted.iter().copied(), models)?;
+        let total = wanted.iter().map(|file| file.bytes).sum::<u64>().max(1) as f32;
+        let mut done = 0;
+        for file in wanted {
+            let before = done as f32;
+            fetch_model(file, models, cancelled, &|part| {
+                fraction((before + part * file.bytes as f32) / total);
+            })?;
+            done += file.bytes;
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Another project is fetching the voices: this one waits for them and
+    /// asks no server for anything.
+    #[test]
+    fn voices_on_their_way_for_another_project_are_waited_for() {
+        let models =
+            std::env::temp_dir().join(format!("cutlass-voice-turn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&models);
+        let dir = folder(&models);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (waiting, seen) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let second = one_at_a_time(&dir, &|| false, &|_| {}, |fraction| {
+                fraction(0.25);
+                let models = &models;
+                let second = scope.spawn(move || {
+                    let from = std::time::Instant::now();
+                    let late = || from.elapsed() > std::time::Duration::from_secs(20);
+                    download(models, &late, &|part| {
+                        let _ = waiting.send(part);
+                    })
+                });
+                assert_eq!(seen.recv().unwrap(), 0.25);
+                for file in files() {
+                    std::fs::write(dir.join(file.file), b"in").unwrap();
+                }
+                Ok(second)
+            })
+            .unwrap();
+            second.join().unwrap().unwrap();
+        });
+        for file in files() {
+            assert_eq!(std::fs::read(dir.join(file.file)).unwrap(), b"in");
+        }
+        let _ = std::fs::remove_dir_all(&models);
+    }
 
     #[test]
     fn every_file_is_pinned_and_in_one_folder() {

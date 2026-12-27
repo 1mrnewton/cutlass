@@ -34,6 +34,10 @@ pub(crate) const MAX_CHUNKS_PER_PACKET: usize = 16_384;
 /// Largest `ICCP` payload kept.
 pub(crate) const MAX_ICC_BYTES: usize = 4 * 1024 * 1024;
 
+/// Most bytes of `ICCP` payload one call may return: each frame of a packet
+/// carries its own copy, and 4096 copies of the largest are 16 GiB.
+pub(crate) const MAX_OUTPUT_ICC_BYTES: usize = 64 * 1024 * 1024;
+
 /// Width and height of one bitstream, or the reason it is refused.
 pub(crate) fn picture_ok(width: u32, height: u32) -> Result<(), CodecError> {
     if width == 0 || height == 0 {

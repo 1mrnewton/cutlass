@@ -352,6 +352,30 @@ fn gapless_timestamps_at_either_end_of_the_range_do_not_overflow() {
 }
 
 #[test]
+fn a_false_huge_padding_does_not_hold_the_stream() {
+    let file = demux(&fixture("sine_44100_j128_crc.mp3"));
+    let clean = decode_packets(&file, false);
+    let mut decoder = open(file.rate, file.channels);
+    let mut pushed = 0;
+    let mut pcm = Vec::new();
+    for index in 0..file.packets.len() {
+        let mut packet = file.packet(index);
+        packet.side.push(SideData::Gapless {
+            encoder_delay: 0,
+            trailing_padding: u32::MAX,
+            sample_rate: file.rate,
+        });
+        pcm.extend(crate::common::samples(decoder.push(&packet).expect("push")));
+        pushed += file.samples_per_frame;
+        let held = pushed - pcm.len() / file.channels;
+        assert!(held <= 9216, "{held} samples held after frame {index}");
+    }
+    // Every sample still comes out once, in order.
+    pcm.extend(crate::common::samples(decoder.drain().expect("drain")));
+    assert_eq!(pcm, clean.pcm);
+}
+
+#[test]
 fn drain_right_after_reset_returns_nothing() {
     let file = demux(&fixture("sweep_22050_mono64.mp3"));
     let mut decoder = open(file.rate, file.channels);

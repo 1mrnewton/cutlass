@@ -51,3 +51,31 @@ fn a_runner_past_its_time_is_killed() {
     let error = slow.execute("1", "{}").expect_err("killed");
     assert!(error.to_string().contains("stopped"), "{error}");
 }
+
+#[test]
+fn a_script_cannot_take_gigabytes_through_its_answer_or_one_operation() {
+    let mut sandbox = local_sandbox(program(), None);
+    // 77 bytes that hold a megabyte and answer with a gigabyte of JSON.
+    let answer = r#"let s=""; s.pad(1000000,"x"); let m=#{}; for i in 0..1000 { m[`k${i}`]=s; } m"#;
+    let error = sandbox.run(answer, "{}").expect_err("too large");
+    assert!(error.to_string().contains("larger than 8 MB"), "{error}");
+    // One replace that would build 3 GB before any limit was asked.
+    let replace =
+        r#"let s = ""; s.pad(32768, "a"); let t = ""; t.pad(98304, "b"); s.replace("a", t); 1"#;
+    let error = sandbox.run(replace, "{}").expect_err("too long");
+    assert!(error.to_string().contains("too large"), "{error}");
+    // One operation that writes a gigabyte of text out of a megabyte held:
+    // the child ends itself in the middle of it, having answered.
+    let one = r#"let s=""; s.pad(1000000,"x"); let a=[]; a.pad(1000,0); for i in 0..1000 { a[i]=s; } a.to_string().len()"#;
+    let error = sandbox.run(one, "{}").expect_err("over memory").to_string();
+    // On a busy computer the look at the memory can come late, and then the
+    // text's own limit or the time's refuses it.
+    assert!(
+        error.contains("more than 512 MB of memory")
+            || error.contains("Length of string too large")
+            || error.contains("ran past"),
+        "{error}"
+    );
+    // The next call is its own process and runs as ever.
+    assert_eq!(sandbox.run("1 + 1", "{}").as_deref(), Ok("2"));
+}

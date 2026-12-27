@@ -10,7 +10,9 @@
 //!
 //! The last index that checked is kept in the folder, so the shelf still
 //! lists what can be downloaded when the network is away; it is checked
-//! again each time it is read.
+//! again each time it is read. An index published before the kept one never
+//! takes its place, so an old one served again can not bring back what was
+//! withdrawn since.
 //!
 //! A set installs into `Sticker sets/<id>/` as its `set.json` and its
 //! files. It is fetched aside and moved into place only when every file is
@@ -116,7 +118,8 @@ pub struct SetEntry {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Index {
     pub format: u32,
-    /// When it was published, as the publisher wrote it.
+    /// When it was published: an ISO 8601 time in UTC, so the later of two
+    /// is the greater text.
     pub published: String,
     pub sticker_sets: Vec<SetEntry>,
 }
@@ -358,10 +361,17 @@ impl Library {
     }
 
     /// Fetch the index, check it, and keep it. On any failure the kept one
-    /// stays as it was.
+    /// stays as it was. When the kept one was published later than the one
+    /// fetched, which a cache that lags or a replayed file gives, the kept
+    /// one stays and is the answer.
     pub fn refresh(&self, transport: &dyn Transport) -> Result<Index, ContentError> {
         let bytes = get_all(transport, &self.url(INDEX_PATH), MAX_INDEX_BYTES as u64)?;
         let index = read_signed(&bytes, &self.key)?;
+        if let Some(kept) = self.cached()
+            && kept.published > index.published
+        {
+            return Ok(kept);
+        }
         write_whole(&self.cached_file(), &bytes)?;
         Ok(index)
     }

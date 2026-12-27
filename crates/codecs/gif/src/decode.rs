@@ -14,7 +14,9 @@ use cutlass_decode::{
     PictureOutput, PixelFormat, Transfer,
 };
 
-/// The largest screen this decoder paints, in pixels.
+/// The largest screen this decoder paints, in pixels, and the most pixels one
+/// packet's images take together. Each image, however small, is returned as
+/// the whole screen, and is decoded whole even where it is off the screen.
 const MAX_PIXELS: usize = 16_384 * 16_384 / 4;
 
 /// LZW codes are at most twelve bits wide.
@@ -98,12 +100,13 @@ impl Decoder for GifDecoder {
             .take()
             .ok_or(CodecError::InvalidApi { what: "gif header" })?;
         let mut outputs = Vec::new();
+        let mut left = MAX_PIXELS;
         let result = (|| {
             while at < data.len() {
                 match data[at] {
                     0x21 => at = self.extension(data, at)?,
                     0x2C => {
-                        at = self.image(&mut screen, data, at)?;
+                        at = self.image(&mut screen, data, at, &mut left)?;
                         outputs.push(self.picture(&screen, packet)?);
                     }
                     0x3B => break,
@@ -163,7 +166,14 @@ impl GifDecoder {
         }
     }
 
-    fn image(&mut self, screen: &mut Screen, data: &[u8], at: usize) -> Result<usize, CodecError> {
+    /// Draw the image at `at`, taking what it costs from the `left` pixels.
+    fn image(
+        &mut self,
+        screen: &mut Screen,
+        data: &[u8],
+        at: usize,
+        left: &mut usize,
+    ) -> Result<usize, CodecError> {
         if at + 10 > data.len() {
             return Err(truncated(at, "gif image descriptor"));
         }
@@ -212,6 +222,9 @@ impl GifDecoder {
             .checked_mul(rect.height)
             .filter(|pixels| *pixels <= MAX_PIXELS)
             .ok_or_else(|| limit("gif image size"))?;
+        *left = left
+            .checked_sub(pixels.max(screen.width * screen.height))
+            .ok_or_else(|| limit("gif packet"))?;
         let indexes = expand(&packed_codes, min_size, pixels)?;
 
         dispose(screen);
@@ -576,6 +589,46 @@ mod tests {
             pixels(&frames[0]),
             [BLUE, BLUE, BLUE, BLUE, RED, RED, RED, RED]
         );
+    }
+
+    #[test]
+    fn one_packet_returns_a_bounded_number_of_screens() {
+        let dot = Rect {
+            left: 0,
+            top: 0,
+            width: 1,
+            height: 1,
+        };
+        // Each picture is a little over half of what a packet may return.
+        let resized = |frames: usize| {
+            let mut data = file(&vec![(dot, 0, None, vec![0], false); frames]);
+            data[6..8].copy_from_slice(&8192_u16.to_le_bytes());
+            data[8..10].copy_from_slice(&4097_u16.to_le_bytes());
+            data
+        };
+        let mut decoder = GifDecoder::default();
+        assert_eq!(decoder.push(&packet(resized(1), 0)).unwrap().len(), 1);
+        assert!(matches!(
+            decoder.push(&packet(resized(2), 0)),
+            Err(CodecError::Limit { what: "gif packet" })
+        ));
+
+        // The same images on a screen of one pixel: decoded whole all the same.
+        let large = Rect {
+            width: 8192,
+            height: 4097,
+            ..dot
+        };
+        let covered = |frames: usize| {
+            let mut data = file(&vec![(large, 0, None, vec![0], false); frames]);
+            data[6..10].copy_from_slice(&[1, 0, 1, 0]);
+            data
+        };
+        assert_eq!(decoder.push(&packet(covered(1), 0)).unwrap().len(), 1);
+        assert!(matches!(
+            decoder.push(&packet(covered(2), 0)),
+            Err(CodecError::Limit { what: "gif packet" })
+        ));
     }
 
     #[test]

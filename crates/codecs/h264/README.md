@@ -243,7 +243,8 @@ To run it again: `cargo build --release -p media-bench`, then `python3 scripts/b
 | Limit | Decoder | Encoder |
 | --- | --- | --- |
 | Picture size | Any size a level in Table A-1 allows: at most 139,264 macroblocks and 16,880 samples on an edge. Larger is `CodecError::Limit { what: "picture size" }`. | At most 4096 on an edge and 8,388,608 pixels: `Limit { what: "coded size" }` |
-| Reference frames | 16 | 2 |
+| Reference frames | 16. Where that is more than the levels hold at the picture's size, their samples may take 2 GiB: `Limit { what: "reference frames" }`. Pictures wait for reordering no longer than the levels allow at that size. | 2 |
+| Commands in one slice or unit | 66 marking commands: `Limit { what: "mmco" }`. 64 SEI messages of the kinds that are used: `Limit { what: "sei messages" }`. | |
 | One NAL unit | 8 MiB | |
 | Parameter set ids | 32 SPS, 256 PPS | One of each |
 | Slice groups | 8 | 1 |

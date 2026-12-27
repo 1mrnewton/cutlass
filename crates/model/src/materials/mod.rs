@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -54,7 +56,8 @@ pub use shape::{
 pub use speed::{
     ConstantSpeedError, CurveSpeed, MOST_CURVE_POINTS, MaterialSpeed, SpeedPoint, SpeedPreset,
     constant_target_duration, curve_mean_speed, curve_source_share, curve_speed_at,
-    curve_speed_factor, curve_target_duration, eased_curve, segment_speed_curve, split_curve,
+    curve_speed_factor, curve_target_duration, eased_curve, factor_target_duration,
+    segment_speed_curve, split_curve,
 };
 pub use text::{
     Bubble, CAPTION_STYLE_KEYS, CARET_WIDTH, MAX_CARET_BLINK, MAX_CARET_WIDTH, MAX_CURVE,
@@ -328,6 +331,32 @@ impl Materials {
         None
     }
 
+    /// What [`Self::get`] finds for every id there is, for a reader that
+    /// asks for many: a lookup at a time goes through every material.
+    #[must_use]
+    pub fn by_id(&self) -> HashMap<&str, MaterialRef<'_>> {
+        let mut found = HashMap::new();
+        macro_rules! take {
+            ($($field:ident, $wrap:path);* $(;)?) => {
+                $(
+                    for item in &self.$field {
+                        found.entry(item.id.as_str()).or_insert($wrap(item));
+                    }
+                )*
+            };
+        }
+        each_pool!(take);
+        for pool in self.extra_pools.values() {
+            for item in pool.as_array().into_iter().flatten() {
+                if let Some(id) = item.get("id").and_then(Value::as_str) {
+                    found.entry(id).or_insert(MaterialRef::Extra(item));
+                }
+            }
+        }
+        found.remove("");
+        found
+    }
+
     /// Whether the videos `a` and `b` show the same file: the same id, or
     /// one a clip's own copy of the other.
     #[must_use]
@@ -360,6 +389,32 @@ impl Materials {
                 items.retain(|item| item.get("id").and_then(Value::as_str).is_none_or(&keep));
             }
         }
+    }
+
+    /// The material `id` alone, in its pool, without copying the others.
+    /// Every pool is empty when there is none.
+    #[must_use]
+    pub fn only(&self, id: &str) -> Self {
+        let mut one = Self::default();
+        macro_rules! copy_to {
+            ($($field:ident, $wrap:path);* $(;)?) => {
+                $(
+                    let found = self.$field.iter().filter(|item| item.id.as_str() == id);
+                    one.$field.extend(found.cloned());
+                )*
+            };
+        }
+        each_pool!(copy_to);
+        for (name, pool) in &self.extra_pools {
+            let found = pool.as_array().map(|items| {
+                let named = |item: &&Value| item.get("id").and_then(Value::as_str) == Some(id);
+                items.iter().filter(named).cloned().collect::<Vec<_>>()
+            });
+            if let Some(items) = found.filter(|items| !items.is_empty()) {
+                one.extra_pools.insert(name.clone(), Value::Array(items));
+            }
+        }
+        one
     }
 
     /// Move every material of `other` into these pools, after the ones here.
@@ -480,6 +535,37 @@ mod tests {
         assert!(!materials.copy_as("f", &"y".into()));
         assert!(!materials.copy_as("missing", &"w".into()));
         assert!(!materials.copy_as("f", &"".into()));
+    }
+
+    #[test]
+    fn one_material_is_copied_out_alone_with_its_pool() {
+        let materials: Materials = serde_json::from_str(
+            r#"{"speeds":[{"id":"s","speed":2.0},{"id":"t"}],"chromas":[{"id":"c","n":3}],"future_pool":[{"id":"z","n":1},{"id":"y"},{"n":2}],"future_word":"x"}"#,
+        )
+        .unwrap();
+        let one = materials.only("s");
+        assert_eq!(one.speeds, [materials.speeds[0].clone()]);
+        assert!(one.chromas.is_empty() && one.extra_pools.is_empty());
+        assert_eq!(materials.only("c").chromas[0].fields["n"], 3);
+        assert_eq!(
+            materials.only("z").extra_pools["future_pool"],
+            serde_json::json!([{ "id": "z", "n": 1 }])
+        );
+        assert_eq!(materials.only("gone"), Materials::default());
+    }
+
+    #[test]
+    fn every_material_by_id_is_the_one_a_lookup_finds() {
+        let materials: Materials = serde_json::from_str(
+            r#"{"videos":[{"id":"v"},{"id":""}],"texts":[{"id":"t","content":"first"},{"id":"t","content":"second"},{"id":"v"}],"stickers":[{"id":"s"}],"future_pool":[{"id":"z","n":1},{"id":"t"},{"n":2}],"odd_pool":5}"#,
+        )
+        .unwrap();
+        let by_id = materials.by_id();
+        assert_eq!(by_id.len(), 4);
+        for id in ["v", "t", "s", "z", "", "none"] {
+            assert_eq!(by_id.get(id).copied(), materials.get(id), "{id:?}");
+        }
+        assert!(matches!(by_id["t"], MaterialRef::Text(text) if text.content == "first"));
     }
 
     #[test]

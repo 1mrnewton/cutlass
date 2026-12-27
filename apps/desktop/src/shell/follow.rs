@@ -625,7 +625,7 @@ impl Shell {
             };
             let video = matches!(
                 inside.materials.get(segment.material_id.as_str()),
-                Some(MaterialRef::Video(video)) if video.kind != "photo"
+                Some(MaterialRef::Video(video)) if video.has_frames()
             );
             if *kind != TrackType::Video || !video {
                 continue;
@@ -795,7 +795,7 @@ impl Shell {
         if *kind != TrackType::Video
             || !matches!(
                 draft.materials.get(segment.material_id.as_str()),
-                Some(MaterialRef::Video(video)) if video.kind != "photo"
+                Some(MaterialRef::Video(video)) if video.has_frames()
             )
         {
             return Err(ShellError::Unavailable(
@@ -903,7 +903,7 @@ impl Shell {
         if *kind != TrackType::Video
             || !matches!(
                 draft.materials.get(segment.material_id.as_str()),
-                Some(MaterialRef::Video(video)) if video.kind != "photo"
+                Some(MaterialRef::Video(video)) if video.has_frames()
             )
         {
             return Err(ShellError::Unavailable(

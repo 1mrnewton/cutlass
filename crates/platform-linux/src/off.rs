@@ -82,6 +82,11 @@ impl OutputQueue {
         self.stream.clear();
     }
 
+    /// Whether the device still plays. This host has none.
+    pub fn resume(&self) -> Result<(), QueueError> {
+        Err(QueueError::NoDevice)
+    }
+
     /// A handle another thread can append through. This host has none.
     #[must_use]
     pub fn sink(&self) -> StreamSink {

@@ -26,7 +26,7 @@ use crate::ahead::ReadAhead;
 use crate::clock::ClockKind;
 use crate::error::EngineError;
 use crate::map::ticks_to_micros;
-use crate::reader::{DecodedFrame, ReaderFactory, Steer};
+use crate::reader::{DecodedFrame, ReaderFactory, Recorded, Steer};
 use crate::source::open_segment;
 
 fn fixture(name: &str) -> PathBuf {
@@ -623,6 +623,78 @@ fn a_real_local_file_opens_when_the_folder_is_present() {
     );
 }
 
+/// A recorder's file: 01:00:10;00 on a 29.97 drop-frame counter, and made at
+/// a known second.
+struct Stamped(Box<dyn Demux>);
+
+impl Demux for Stamped {
+    fn family(&self) -> ContainerId {
+        self.0.family()
+    }
+
+    fn streams(&self) -> &[Stream] {
+        self.0.streams()
+    }
+
+    fn gaps(&self) -> &[Gap] {
+        self.0.gaps()
+    }
+
+    fn read_packet(&mut self) -> Result<Option<FilePacket>, ReadError> {
+        self.0.read_packet()
+    }
+
+    fn seek(&mut self, to: SeekTo) -> Result<SeekLanding, ReadError> {
+        self.0.seek(to)
+    }
+
+    fn cancel(&mut self) {
+        self.0.cancel();
+    }
+
+    fn consumed(&self) -> u64 {
+        self.0.consumed()
+    }
+
+    fn clock(&mut self) -> Result<cutlass_container::FileClock, ReadError> {
+        Ok(cutlass_container::FileClock {
+            timecode: Some(cutlass_container::Timecode {
+                ticks: 108_192 * 1_001,
+                day: 2_589_408 * 1_001,
+                timescale: Timescale::new(30_000),
+            }),
+            created: Some(1_798_020_000),
+        })
+    }
+}
+
+/// The JPEG stands for the recorder's file, and the PNG for its proxy.
+fn open_stamped(path: &Path) -> Result<Box<dyn Demux>, OpenError> {
+    let plain = open_eight(path)?;
+    if path.extension().is_some_and(|end| end == "jpg") {
+        return Ok(Box::new(Stamped(plain)));
+    }
+    Ok(plain)
+}
+
+#[test]
+fn a_files_clocks_are_microseconds_and_come_from_the_file_not_its_proxy() {
+    let path = fixture("pattern.jpg");
+    let proxy = fixture("pattern.png");
+    assert_eq!(factory().recorded(&path), Ok(Recorded::default()));
+    let mut readers = ReaderFactory::new();
+    readers.register_container(probe_script, open_stamped);
+    let readers = readers.with_stand_ins([(path.clone(), proxy)].into());
+    let recorded = readers.recorded(&path).expect("clocks");
+    let code = recorded.timecode.expect("timecode");
+    assert_eq!((code.start.0, code.day.0), (3_610_006_400, 86_399_913_600));
+    assert_eq!(recorded.created, Some(1_798_020_000));
+    assert!(matches!(
+        readers.recorded(Path::new("/no/such/cutlass-recording")),
+        Err(EngineError::MissingFile { .. })
+    ));
+}
+
 #[test]
 fn a_leading_chunk_does_not_spend_the_picture_budget() {
     let mut readers = ReaderFactory::new();
@@ -773,6 +845,82 @@ fn a_seek_back_shows_the_old_picture_until_the_asked_one_is_ready() {
     assert!(shown.iter().all(|start| *start == tick(150)), "{shown:?}");
 }
 
+#[test]
+fn a_clip_that_comes_on_shows_no_picture_from_before_it_did() {
+    let mut readers = ReaderFactory::new();
+    readers.register_container(probe_script, open_sparse_keyframes);
+    readers
+        .decoders_mut()
+        .register(CodecId::Jpeg, |_params| Ok(Box::new(SlowPicture)));
+    let media = readers.open(&fixture("pattern.jpg")).expect("open");
+    let tick = |ticks: i64| ticks_to_micros(ticks, Timescale::new(30)).expect("time");
+    let ahead = ReadAhead::start(media, TimeRange::new(0, 10_000_000), 2).expect("thread");
+    ahead.picture(Micros(tick(150).0 + 10)).expect("first");
+    // It comes on at 119, and by the time it has a picture is asked for 121.
+    let entry = Micros(tick(119).0 + 10);
+    let now = Micros(tick(121).0 + 10);
+    assert!(ahead.try_picture(entry).expect("decodes").is_none());
+    assert!(ahead.since(entry, now).expect("alive").is_none());
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let held = loop {
+        if let Some(held) = ahead.since(entry, now).expect("alive") {
+            break held;
+        }
+        assert!(std::time::Instant::now() < until, "nothing came");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
+    assert!(
+        tick(119) <= held.start && held.start <= tick(121),
+        "{held:?}"
+    );
+
+    // At rest it holds nothing and decodes nothing, and asked again it reads
+    // on from the open file.
+    ahead.rest();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    ahead.rest();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    assert!(ahead.nearest(now).is_none());
+    assert_eq!(ahead.picture(now).expect("again").start, tick(121));
+}
+
+#[test]
+fn pictures_kept_for_stepping_back_are_let_go_once_the_steps_stop() {
+    let mut readers = ReaderFactory::new();
+    readers.register_container(probe_script, open_sparse_keyframes);
+    readers
+        .decoders_mut()
+        .register(CodecId::Jpeg, |_params| Ok(Box::new(OnePicture)));
+    let media = readers.open(&fixture("pattern.jpg")).expect("open");
+    let at = |ticks: i64| {
+        let start = ticks_to_micros(ticks, Timescale::new(30)).expect("time");
+        Micros(start.0 + 10)
+    };
+    let ahead = ReadAhead::start(media, TimeRange::new(0, 10_000_000), 2).expect("thread");
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !done() {
+            assert!(std::time::Instant::now() < end, "{what}: {}", ahead.held());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    ahead.picture(at(150)).expect("first");
+    let before = ahead.picture(at(149)).expect("a step back");
+    // Small pictures: the whole file before the asked time fits.
+    until("the pictures behind are filled in", &|| ahead.held() > 140);
+    // The asked time stands still: the picture on screen, the two behind it
+    // and the two ahead are left.
+    until("the pictures behind are let go", &|| ahead.held() <= 5);
+    let again = ahead.picture(at(149)).expect("still there");
+    assert_eq!(again.start, before.start);
+    // The next step back finds its picture, and fills in behind it again.
+    let back = ahead.picture(at(120)).expect("further back");
+    assert!(back.start.0 <= at(120).0 && at(120).0 < back.end.0);
+    until("the pictures behind are filled in again", &|| {
+        ahead.held() > 110
+    });
+}
+
 /// While set, [`Failing`] refuses every packet.
 static REFUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
@@ -834,6 +982,122 @@ fn a_read_that_does_not_wait_tries_a_failed_time_again_after_a_while() {
         assert!(std::time::Instant::now() < until, "never tried again");
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+}
+
+/// [`OnePicture`], with every packet between 100 and 130 thirtieths refused.
+struct Damaged;
+
+impl Decoder for Damaged {
+    fn codec(&self) -> CodecId {
+        CodecId::Jpeg
+    }
+
+    fn push(&mut self, packet: &Packet) -> Result<Vec<Output>, CodecError> {
+        if (100..130).contains(&packet.pts) {
+            return Err(CodecError::Malformed {
+                at_bit: 0,
+                what: "damaged",
+            });
+        }
+        OnePicture.push(packet)
+    }
+
+    fn drain(&mut self) -> Result<Vec<Output>, CodecError> {
+        Ok(Vec::new())
+    }
+
+    fn reset(&mut self) {}
+}
+
+#[test]
+fn a_clip_that_comes_on_where_its_file_is_damaged_says_so_while_the_time_moves() {
+    let mut readers = ReaderFactory::new();
+    readers.register_container(probe_script, open_two_hundred);
+    readers
+        .decoders_mut()
+        .register(CodecId::Jpeg, |_params| Ok(Box::new(Damaged)));
+    let media = readers.open(&fixture("pattern.jpg")).expect("open");
+    let tick = |ticks: i64| ticks_to_micros(ticks, Timescale::new(30)).expect("time");
+    let ahead = ReadAhead::start(media, TimeRange::new(0, 10_000_000), 2).expect("thread");
+    ahead.picture(Micros(tick(20).0 + 10)).expect("first");
+    // It comes on at 101 and plays on: no time is asked for twice.
+    let entry = Micros(tick(101).0 + 10);
+    let mut now = entry;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let step = |now: &mut Micros| {
+        now.0 += 100;
+        assert!(ahead.try_picture(*now).expect("a new time").is_none());
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        ahead.since(entry, *now)
+    };
+    loop {
+        match step(&mut now) {
+            Err(error) => {
+                assert_ne!(error, EngineError::NotReady, "the decode's own error");
+                break;
+            }
+            Ok(held) => assert!(held.is_none(), "{held:?}"),
+        }
+        assert!(std::time::Instant::now() < until, "it went on waiting");
+    }
+    // It stands while the damage lasts, and goes when a picture comes.
+    for _ in 0..20 {
+        assert!(step(&mut now).is_err());
+    }
+    let past = Micros(tick(131).0 + 10);
+    ahead.picture(past).expect("past the damage");
+    let held = ahead.since(entry, past).expect("good again");
+    assert_eq!(held.map(|held| held.start), Some(tick(131)));
+}
+
+#[test]
+fn a_clip_that_comes_on_past_its_last_picture_shows_that_one_while_the_time_moves() {
+    let mut readers = ReaderFactory::new();
+    readers.register_container(probe_script, open_two_hundred);
+    readers
+        .decoders_mut()
+        .register(CodecId::Jpeg, |_params| Ok(Box::new(SlowPicture)));
+    let media = readers.open(&fixture("pattern.jpg")).expect("open");
+    let tick = |ticks: i64| ticks_to_micros(ticks, Timescale::new(30)).expect("time");
+    let ahead = ReadAhead::start(media, TimeRange::new(0, 20_000_000), 2).expect("thread");
+    ahead.picture(Micros(tick(20).0 + 10)).expect("first");
+    let entry = Micros(tick(300).0);
+    let mut now = entry;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let held = loop {
+        now.0 += 100;
+        let _ = ahead.try_picture(now).expect("decodes");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        if let Some(held) = ahead.since(entry, now).expect("decodes") {
+            break held;
+        }
+        assert!(std::time::Instant::now() < until, "it went on waiting");
+    };
+    // What a caller that waits is given there.
+    let waited = ahead.picture(Micros(now.0 + 100)).expect("the last one");
+    assert_eq!(held.start, waited.start);
+}
+
+#[test]
+fn a_target_that_keeps_moving_past_the_end_is_given_the_last_picture() {
+    let mut readers = ReaderFactory::new();
+    readers.register_container(probe_script, open_two_hundred);
+    readers
+        .decoders_mut()
+        .register(CodecId::Jpeg, |_params| Ok(Box::new(OnePicture)));
+    let mut media = readers.open(&fixture("pattern.jpg")).expect("open");
+    let tick = |ticks: i64| ticks_to_micros(ticks, Timescale::new(30)).expect("time");
+    // It has moved on by the time each picture is decoded, as while playing.
+    let (mut now, mut decoded) = (tick(300), 0);
+    let held = media
+        .decode_steered(now, &TimeRange::new(0, 20_000_000), &mut |_| {
+            decoded += 1;
+            now.0 += 16_667;
+            Steer::Retarget(now)
+        })
+        .expect("the last one");
+    assert_eq!(held.start, tick(199));
+    assert_eq!(decoded, 1, "one seek finds it");
 }
 
 /// [`OnePicture`], three milliseconds a picture, so a test sees a decode on
@@ -1304,6 +1568,14 @@ fn an_indexed_file_opens_once_and_reads_no_packet_for_its_duration() {
     assert_eq!(unindexed.probe(&path).expect("probe").byte_size, 6);
     assert_eq!(script_counts(), (1, 35));
     let _ = std::fs::remove_file(&path);
+}
+
+/// Readers of WAV files alone.
+pub(crate) fn sound_readers() -> ReaderFactory {
+    let mut readers = ReaderFactory::new();
+    readers.register_container(cutlass_riff::probe, open_wav);
+    cutlass_pcm::register_decoders(readers.decoders_mut());
+    readers
 }
 
 fn open_wav(path: &Path) -> Result<Box<dyn Demux>, OpenError> {

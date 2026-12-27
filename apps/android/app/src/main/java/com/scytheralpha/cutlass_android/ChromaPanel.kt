@@ -183,7 +183,7 @@ private fun ChromaSwatch(color: String, chosen: Boolean, tap: () -> Unit) {
             .border(1.dp, Color.White.copy(alpha = 0.15f), shape)
             .clickable(onClick = tap)
             .semantics {
-                contentDescription = color
+                contentDescription = colorName(color)
                 selected = chosen
             },
     )

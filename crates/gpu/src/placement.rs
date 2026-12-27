@@ -158,11 +158,47 @@ impl Placement {
             opacity: 1.0,
         }
     }
+
+    /// The same place on the canvas for the same picture held in a texture
+    /// `times` as many pixels each way.
+    #[must_use]
+    pub fn denser(self, times: (f64, f64)) -> Self {
+        if times == (1.0, 1.0) {
+            return self;
+        }
+        let (kx, ky) = times;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let edge = |edge: u32, k: f64| (f64::from(edge) * k).round().max(1.0) as u32;
+        let size = |(width, height)| (edge(width, kx), edge(height, ky));
+        // From denser pixels to denser pixels.
+        let map = |Affine([a, b, c, d, e, f]): Affine| {
+            Affine([a, b * kx / ky, c * kx, d * ky / kx, e, f * ky])
+        };
+        let [a, b, c, d, e, f, g, h, i] = self.to_picture.0;
+        Self {
+            to_picture: Projective([a * kx, b * kx, c * kx, d * ky, e * ky, f * ky, g, h, i]),
+            picture: size(self.picture),
+            to_oriented: map(self.to_oriented),
+            oriented: size(self.oriented),
+            to_texture: map(self.to_texture),
+            opacity: self.opacity,
+        }
+    }
+}
+
+/// How many times its size each way a canvas `inner`, laid on one that is
+/// itself drawn `scale` times its size, `shown` pixels wide and tall, is
+/// worth drawing at: `scale`, short of more pixels than the whole picture
+/// has, and never less than its own.
+#[must_use]
+pub fn grown_by(scale: f64, shown: (f64, f64), inner: (u32, u32)) -> f64 {
+    let room = (shown.0 / f64::from(inner.0.max(1))).max(shown.1 / f64::from(inner.1.max(1)));
+    scale.min(room).max(1.0)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Affine, Projective};
+    use super::{Affine, Placement, Projective, grown_by};
 
     /// A card turned 60 degrees about its vertical middle line, away from a
     /// camera 400 pixels in front of the canvas: canvas to picture.
@@ -280,6 +316,44 @@ mod tests {
         for (got, want) in [(au, ux - u0), (av, vx - v0), (du, uy - u0), (dv, vy - v0)] {
             assert!((got - want / k).abs() < 1e-3, "{got} {}", want / k);
         }
+    }
+
+    #[test]
+    fn a_denser_picture_sits_where_it_did() {
+        let placement = Placement {
+            to_picture: tilted(),
+            picture: (100, 60),
+            // A quarter turn and a crop.
+            to_oriented: Affine([0.0, 1.0, 5.0, -1.0, 0.0, 90.0]),
+            oriented: (70, 110),
+            to_texture: Affine([1.0, 0.0, 2.0, 0.0, 1.0, 3.0]),
+            opacity: 0.5,
+        };
+        let (kx, ky) = (3.0, 2.0);
+        let dense = placement.denser((kx, ky));
+        assert_eq!((dense.picture, dense.oriented), ((300, 120), (210, 220)));
+        assert_eq!(dense.opacity, 0.5);
+        let at = |placement: Placement, x: f64, y: f64| {
+            let (u, v) = placement.to_picture.apply(x, y).expect("in front");
+            let (u, v) = placement.to_oriented.apply(u, v);
+            placement.to_texture.apply(u, v)
+        };
+        for (x, y) in [(10.0, 4.0), (60.0, 31.5)] {
+            let ((u, v), (du, dv)) = (at(placement, x, y), at(dense, x, y));
+            assert!((du - u * kx).abs() < 1e-9 && (dv - v * ky).abs() < 1e-9);
+        }
+        assert_eq!(placement.denser((1.0, 1.0)), placement);
+    }
+
+    #[test]
+    fn a_canvas_inside_grows_as_far_as_the_whole_picture_has_pixels() {
+        let shown = (3840.0, 2160.0);
+        assert_eq!(grown_by(2.0, shown, (1920, 1080)), 2.0);
+        assert_eq!(grown_by(2.0, shown, (1280, 720)), 2.0);
+        assert_eq!(grown_by(2.0, shown, (2560, 1440)), 1.5);
+        assert_eq!(grown_by(2.0, shown, (7680, 4320)), 1.0);
+        assert_eq!(grown_by(1.0, (1920.0, 1080.0), (640, 360)), 1.0);
+        assert_eq!(grown_by(0.5, (960.0, 540.0), (640, 360)), 1.0);
     }
 
     #[test]

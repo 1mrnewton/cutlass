@@ -31,7 +31,9 @@ use crate::demux::{Cluster, CueState, Cursor, MatroskaDemux, Starts};
 use crate::ebml::{self, EbmlError, Size};
 use crate::error::{Error, Result};
 use crate::ids;
-use crate::limits::{MAX_CLUSTER_SCAN, MAX_CUES_BYTES, MAX_SEEK_WALK, MAX_WALKED_BLOCKS};
+use crate::limits::{
+    MAX_CLUSTER_SCAN, MAX_CUES_BYTES, MAX_SEEK_SKIPS, MAX_SEEK_WALK, MAX_WALKED_BLOCKS,
+};
 use crate::meta;
 use crate::source::Header;
 
@@ -222,8 +224,9 @@ impl<R: Read + Seek> MatroskaDemux<R> {
         let mut visited = steps;
         let mut tries = 0;
         let mut fallback: Option<Found> = None;
+        let mut skips = 0;
         loop {
-            let walk = self.walk_from(starts[at].1, number, target)?;
+            let walk = self.walk_from(starts[at].1, number, target, &mut skips)?;
             visited = visited.saturating_add(walk.visited);
             if let Some(best) = walk.best {
                 return Ok(self.land(best, walk.preroll, target, index_used, visited));
@@ -334,18 +337,24 @@ impl<R: Read + Seek> MatroskaDemux<R> {
     fn read_cues(&mut self) -> Result<Option<Vec<meta::Cue>>> {
         let mut entries = self.seek_head.clone();
         if !entries.iter().any(|entry| entry.id == ids::CUES) {
-            // One level of SeekHead pointing at a second SeekHead.
+            // One level of SeekHead pointing at a second SeekHead. All of
+            // them together hold no more than one header may, and each is
+            // read once, however many entries name it.
+            let mut left = self.limits.max_header_bytes;
+            let mut read = Vec::new();
             for entry in self.seek_head.clone() {
-                if entry.id != ids::SEEK_HEAD {
+                if entry.id != ids::SEEK_HEAD || read.contains(&entry.position) {
                     continue;
                 }
+                read.push(entry.position);
                 let Some(header) = self.element_at(entry.position, ids::SEEK_HEAD)? else {
                     continue;
                 };
                 let Size::Known(size) = header.size else {
                     continue;
                 };
-                let data = self.source.bytes(size, self.limits.max_header_bytes)?;
+                let data = self.source.bytes(size, left)?;
+                left = left.saturating_sub(size);
                 entries.extend(meta::parse_seek_head(&data)?);
             }
         }
@@ -465,15 +474,23 @@ impl<R: Read + Seek> MatroskaDemux<R> {
 
     /// Walks block headers from the Cluster at `start`. A broken or
     /// truncated element ends the walk; what was found before it stands.
-    fn walk_from(&mut self, start: u64, number: u64, target: i64) -> Result<Walk> {
+    /// `skips` counts what the seek passed that was not a block.
+    fn walk_from(&mut self, start: u64, number: u64, target: i64, skips: &mut u32) -> Result<Walk> {
         let mut walk = Walk::default();
-        match self.walk_inner(start, number, target, &mut walk) {
+        match self.walk_inner(start, number, target, &mut walk, skips) {
             Err(error) if walk.first.is_none() => Err(error),
             _ => Ok(walk),
         }
     }
 
-    fn walk_inner(&mut self, start: u64, number: u64, target: i64, walk: &mut Walk) -> Result<()> {
+    fn walk_inner(
+        &mut self,
+        start: u64,
+        number: u64,
+        target: i64,
+        walk: &mut Walk,
+        skips: &mut u32,
+    ) -> Result<()> {
         let mut trail = self.walked.trails.remove(&start).unwrap_or(Trail {
             blocks: Vec::new(),
             resume: Resume::At {
@@ -483,7 +500,7 @@ impl<R: Read + Seek> MatroskaDemux<R> {
         });
         self.walked.blocks = self.walked.blocks.saturating_sub(trail.blocks.len());
         let kept = (trail.blocks.len(), trail.resume);
-        let result = self.walk_trail(&mut trail, number, target, walk);
+        let result = self.walk_trail(&mut trail, number, target, walk, skips);
         if result.is_err() {
             // What the failed read added is not kept, so the next walk
             // fails the same way.
@@ -503,6 +520,7 @@ impl<R: Read + Seek> MatroskaDemux<R> {
         number: u64,
         target: i64,
         walk: &mut Walk,
+        skips: &mut u32,
     ) -> Result<()> {
         for passed in &trail.blocks {
             if walk.visited >= MAX_SEEK_WALK {
@@ -535,7 +553,7 @@ impl<R: Read + Seek> MatroskaDemux<R> {
         let mut keeping = true;
         self.source.seek(position)?;
         let mut pending: Option<Header> = None;
-        while walk.visited < MAX_SEEK_WALK {
+        while walk.visited < MAX_SEEK_WALK && *skips < MAX_SEEK_SKIPS {
             if let Some(current) = cluster
                 && current.end.is_some_and(|end| self.source.position() >= end)
             {
@@ -557,6 +575,9 @@ impl<R: Read + Seek> MatroskaDemux<R> {
                     }
                 }
             };
+            if !matches!(header.id, ids::SIMPLE_BLOCK | ids::BLOCK_GROUP) {
+                *skips += 1;
+            }
             let Some(current) = cluster.as_mut() else {
                 match header.id {
                     ids::CLUSTER => {
@@ -598,7 +619,7 @@ impl<R: Read + Seek> MatroskaDemux<R> {
                 }
                 ids::BLOCK_GROUP => {
                     current.blocks = current.blocks.saturating_add(1);
-                    self.group_head(header, size)?
+                    self.group_head(header, size, skips)?
                 }
                 _ => {
                     self.source.skip(size)?;
@@ -644,7 +665,7 @@ impl<R: Read + Seek> MatroskaDemux<R> {
                 return Ok(());
             }
         }
-        if keeping && walk.visited < MAX_SEEK_WALK {
+        if keeping && walk.visited < MAX_SEEK_WALK && *skips < MAX_SEEK_SKIPS {
             trail.resume = Resume::End;
         }
         Ok(())
@@ -669,6 +690,7 @@ impl<R: Read + Seek> MatroskaDemux<R> {
         &mut self,
         element: Header,
         size: u64,
+        skips: &mut u32,
     ) -> Result<Option<(block::BlockHeader, bool, u32)>> {
         let end = element
             .data
@@ -677,6 +699,14 @@ impl<R: Read + Seek> MatroskaDemux<R> {
         let mut head = None;
         let mut referenced = false;
         while self.source.position() < end {
+            *skips = skips.saturating_add(1);
+            if *skips > MAX_SEEK_SKIPS {
+                return Err(Error::Limit {
+                    what: "elements passed by a seek",
+                    value: u64::from(*skips),
+                    limit: u64::from(MAX_SEEK_SKIPS),
+                });
+            }
             let Some(child) = self.source.header()? else {
                 return Err(Error::malformed("BlockGroup runs past the end"));
             };

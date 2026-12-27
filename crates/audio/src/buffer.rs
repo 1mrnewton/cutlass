@@ -18,6 +18,8 @@ pub(crate) struct Input<'a> {
     pub layout: &'a ChannelLayout,
     pub frames: usize,
     pub channels: usize,
+    /// The frame the data starts at: past 0 only for [`Self::held`].
+    first: usize,
     f32_data: &'a [f32],
     i16_data: &'a [i16],
 }
@@ -47,6 +49,7 @@ impl<'a> Input<'a> {
                     layout: &pcm.layout,
                     frames,
                     channels,
+                    first: 0,
                     f32_data: data,
                     i16_data: &[],
                 })
@@ -62,6 +65,7 @@ impl<'a> Input<'a> {
                     layout: &pcm.layout,
                     frames,
                     channels,
+                    first: 0,
                     f32_data: &[],
                     i16_data: data,
                 })
@@ -69,9 +73,31 @@ impl<'a> Input<'a> {
         }
     }
 
+    /// One channel of `frames` frames at `rate`, of which only `data`, from
+    /// frame `first` on, is here. A frame that is not reads as silence.
+    pub(crate) fn held(
+        data: &'a [f32],
+        first: usize,
+        frames: usize,
+        rate: u32,
+        layout: &'a ChannelLayout,
+    ) -> Self {
+        Self {
+            format: SampleFormat::F32,
+            rate,
+            layout,
+            frames,
+            channels: 1,
+            first,
+            f32_data: data,
+            i16_data: &[],
+        }
+    }
+
     pub(crate) fn sample(&self, frame: usize, channel: usize) -> f32 {
         let Some(index) = frame
-            .checked_mul(self.channels)
+            .checked_sub(self.first)
+            .and_then(|frame| frame.checked_mul(self.channels))
             .and_then(|base| base.checked_add(channel))
         else {
             return 0.0;
@@ -88,7 +114,8 @@ impl<'a> Input<'a> {
 
     fn i16_at(&self, frame: usize, channel: usize) -> i16 {
         let Some(index) = frame
-            .checked_mul(self.channels)
+            .checked_sub(self.first)
+            .and_then(|frame| frame.checked_mul(self.channels))
             .and_then(|base| base.checked_add(channel))
         else {
             return 0;

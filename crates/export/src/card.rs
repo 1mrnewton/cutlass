@@ -14,7 +14,8 @@ use cutlass_model::{Draft, Micros, THUMBNAIL_FILE};
 use crate::ExportError;
 use crate::cover::picture_jpeg;
 use crate::movie::{MovieSources, part_path};
-use crate::still::{still_picture, write_synced};
+use crate::run::small_rgba;
+use crate::still::write_synced;
 
 /// The most rows a card's picture keeps: twice a card's height, and some.
 pub const CARD_ROWS: u32 = 360;
@@ -136,8 +137,12 @@ fn preview_name(index: u32) -> String {
 }
 
 /// The frame at `at`, on black, at most `rows` rows.
-fn frame(sources: &MovieSources<'_>, at: Micros, rows: u32) -> Result<Thumb, ExportError> {
-    let (width, height, rgba) = still_picture(sources, at)?;
+pub(crate) fn frame(
+    sources: &MovieSources<'_>,
+    at: Micros,
+    rows: u32,
+) -> Result<Thumb, ExportError> {
+    let (width, height, rgba) = small_rgba(sources, at, rows)?;
     on_black(width, height, rgba, rows)
         .ok_or_else(|| ExportError::Picture("the frame is empty".to_owned()))
 }
@@ -243,6 +248,10 @@ fn modified(path: &Path) -> Option<SystemTime> {
 
 #[cfg(test)]
 mod tests {
+    use cutlass_glb::testing::cube;
+    use cutlass_model::{Draft, MaterialVideo, Micros, Segment, SegmentId, TimeRange};
+    use cutlass_session::{Request, Session};
+
     use super::shrink;
 
     #[test]
@@ -257,5 +266,66 @@ mod tests {
         // No taller than asked: copied.
         assert_eq!(shrink(4, 4, &rgba, 8).unwrap().rgba, rgba);
         assert!(shrink(4, 4, &rgba[..8], 2).is_none());
+    }
+
+    /// A project whose model is in a compound in a compound has the model on
+    /// its card, drawn from the files in the project's own folder.
+    #[test]
+    fn a_projects_card_shows_a_model_two_compounds_down() {
+        let Some(renderer) = cutlass_render::Renderer::for_test().expect("a GPU is required")
+        else {
+            eprintln!("skipped: no GPU");
+            return;
+        };
+        let project =
+            std::env::temp_dir().join(format!("cutlass-model-card-{}", std::process::id()));
+        std::fs::create_dir_all(&project).unwrap();
+        let white = serde_json::json!({"pbrMetallicRoughness": {"metallicFactor": 0.0}});
+        std::fs::write(project.join("cube.glb"), cube(white).bytes()).unwrap();
+        let mut draft = Draft::empty("draft");
+        (draft.canvas_config.width, draft.canvas_config.height) = (320, 180);
+        draft.duration = Micros(1_000_000);
+        draft.materials.videos.push(MaterialVideo {
+            id: "cube".into(),
+            kind: MaterialVideo::MODEL.to_owned(),
+            path: "cube.glb".to_owned(),
+            width: 180,
+            height: 180,
+            duration: Micros(1_000_000),
+            ..MaterialVideo::default()
+        });
+        let mut segment = Segment::new("cube", "cube", TimeRange::new(0, 1_000_000));
+        segment.source_range = Some(TimeRange::new(0, 1_000_000));
+        segment.clip.space.on = true;
+        draft.tracks[0].segments.push(segment);
+        let mut session = Session::open(draft);
+        for (inside, id) in [("cube", "inner"), ("inner", "outer")] {
+            let compound = Request::CreateCompound {
+                segment_ids: vec![SegmentId::new(inside)],
+                segment_id: id.into(),
+                material_id: format!("{id}-draft").into(),
+            };
+            session.apply(session.revision(), &[compound]).unwrap();
+        }
+        assert_eq!(session.draft().tracks[0].segments[0].id.as_str(), "outer");
+        cutlass_store::Folder::new(session.draft().clone())
+            .save(&project)
+            .unwrap();
+        let drawn = super::write_card(
+            &project,
+            &cutlass_eval::ReaderFactory::new(),
+            &cutlass_encode::EncodeFactory::default(),
+            &cutlass_eval::NoFonts,
+            Some(&renderer),
+        );
+        let card = image::open(super::card_file(&project)).map(|card| card.to_rgb8());
+        std::fs::remove_dir_all(&project).unwrap();
+        drawn.unwrap();
+        let card = card.unwrap();
+        let (width, height) = card.dimensions();
+        let middle = card.get_pixel(width / 2, height / 2).0;
+        assert!(middle.iter().all(|part| *part > 100), "{middle:?}");
+        let corner = card.get_pixel(3, 3).0;
+        assert!(corner.iter().all(|part| *part < 20), "{corner:?}");
     }
 }

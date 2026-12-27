@@ -368,7 +368,7 @@ impl Shell {
             return Ok(());
         }
         let root = Shell::home().models();
-        self.start_job(REMOVE_MODEL_JOB, move |progress| {
+        self.start_app_job(REMOVE_MODEL_JOB, move |progress| {
             let mut result = Ok(());
             for model in models {
                 progress.stage("Downloading the model");

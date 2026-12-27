@@ -3,15 +3,21 @@
 
 use egui::Ui;
 
+use cutlass_i18n::t;
 use cutlass_model::{MatteMode, SegmentId};
 
 use crate::shell::Shell;
-use crate::ui;
+use crate::{ui, widgets};
 
 use super::inspector::{InspectorState, body, label_row, note, section, send, switch_row};
 
 /// What each way of keeping is called.
-const MODES: [(MatteMode, &str); 2] = [(MatteMode::Alpha, "Alpha"), (MatteMode::Luma, "Luma")];
+fn modes() -> [(MatteMode, &'static str); 2] {
+    [
+        (MatteMode::Alpha, t!("inspector-matte-alpha")),
+        (MatteMode::Luma, t!("inspector-matte-luma")),
+    ]
+}
 
 /// The Track matte section. Switched on, the clip takes the first clip it
 /// can show inside; that clip is then drawn only as its matte.
@@ -22,7 +28,7 @@ pub(super) fn track_matte(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorS
         ui,
         state,
         "track-matte",
-        "Track matte",
+        t!("inspector-matte"),
         Some((worn.is_some(), !choices.is_empty() || worn.is_some())),
         false,
     );
@@ -39,10 +45,7 @@ pub(super) fn track_matte(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorS
     }
     let Some((source, mode, invert)) = worn else {
         body(ui, |ui| {
-            note(
-                ui,
-                "Show this clip only inside another clip on the timeline.",
-            );
+            note(ui, t!("inspector-matte-note"));
         });
         return;
     };
@@ -52,8 +55,8 @@ pub(super) fn track_matte(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorS
             .iter()
             .find(|(id, _)| *id == source)
             .map_or(source.as_str(), |(_, name)| name.as_str());
-        label_row(ui, "Inside", |ui| {
-            egui::ComboBox::from_id_salt("track-matte-source")
+        label_row(ui, t!("inspector-matte-inside"), |ui| {
+            let pick = egui::ComboBox::from_id_salt("track-matte-source")
                 .selected_text(named)
                 .show_ui(ui, |ui| {
                     for (id, name) in &choices {
@@ -65,23 +68,26 @@ pub(super) fn track_matte(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorS
                         }
                     }
                 });
+            widgets::named_pick(&pick.response, t!("inspector-matte-inside"), named);
         });
-        label_row(ui, "Keep by", |ui| {
-            let shown = MODES
+        label_row(ui, t!("inspector-matte-keep-by"), |ui| {
+            let modes = modes();
+            let shown = modes
                 .iter()
                 .find(|(each, _)| *each == mode)
-                .map_or("Alpha", |(_, name)| name);
-            egui::ComboBox::from_id_salt("track-matte-mode")
+                .map_or(t!("inspector-matte-alpha"), |(_, name)| *name);
+            let pick = egui::ComboBox::from_id_salt("track-matte-mode")
                 .selected_text(shown)
                 .show_ui(ui, |ui| {
-                    for (each, name) in MODES {
+                    for (each, name) in modes {
                         if ui.add(ui::Choice::new(each == mode, name).wide()).clicked() {
                             wanted = Some((source.clone(), each, invert));
                         }
                     }
                 });
+            widgets::named_pick(&pick.response, t!("inspector-matte-keep-by"), shown);
         });
-        if switch_row(ui, "Invert", invert, true).clicked() {
+        if switch_row(ui, t!("inspector-matte-invert"), invert, true).clicked() {
             wanted = Some((source.clone(), mode, !invert));
         }
     });

@@ -8,6 +8,10 @@ fn one() -> f64 {
     1.0
 }
 
+fn is_zero(value: &i64) -> bool {
+    *value == 0
+}
+
 fn free_crop() -> String {
     "free".to_owned()
 }
@@ -28,6 +32,15 @@ pub struct MaterialVideo {
     pub duration: Micros,
     #[serde(default)]
     pub has_audio: bool,
+    /// The file was read and has no sound track. `has_audio` off does not
+    /// say so: it is off too where nobody looked. Cutlass's own key; absent
+    /// from the file while it is off.
+    #[serde(
+        default,
+        rename = "cutlass_no_sound",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub no_sound: bool,
     /// The clip's own sound was taken off it, as Extract audio does. The
     /// clip is then silent and shows no wave, whether or not the clip that
     /// sound went to is still on the timeline.
@@ -60,6 +73,12 @@ pub struct MaterialVideo {
     /// else, and absent from the file then.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub library_id: String,
+    /// When that library item was last changed there, as the library said
+    /// before the file was copied, in milliseconds since 1970. Only an item
+    /// still of that date looks as this file does. Cutlass's own key; 0
+    /// when unknown, and absent from the file then.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub library_modified: i64,
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
 }
@@ -486,12 +505,49 @@ impl MaterialVideo {
         }
     }
 
+    /// Keep whether the file has a sound track, as read from it. Set the
+    /// kind first: a still has none, and that is not worth a word.
+    pub fn note_sound(&mut self, has: bool) {
+        self.has_audio = has;
+        self.no_sound = !has && !self.is_still();
+    }
+
     /// The material is one still picture: a photo, or an image such as a
     /// PNG or WebP. A still plays as long as its clip does. A GIF moves,
     /// so it is not one.
     #[must_use]
     pub fn is_still(&self) -> bool {
         self.kind == crate::MetaType::Photo.as_str() || self.kind == crate::MetaType::Image.as_str()
+    }
+
+    /// The `kind` a 3D model's material is written with. What tells is its
+    /// file, see [`Self::is_model`].
+    pub const MODEL: &str = "model";
+
+    /// The material is a 3D model: its file is a `.glb`, in either case.
+    /// Its file decides and not its kind, as for a Lottie, so a model
+    /// reads the same whoever wrote the draft.
+    #[must_use]
+    pub fn is_model(&self) -> bool {
+        std::path::Path::new(&self.path)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("glb"))
+    }
+
+    /// The material has no length of its own, so its clip can be any
+    /// length and has no stretch of media to slip or run out of: a still,
+    /// or a 3D model, whose animation starts over or holds.
+    #[must_use]
+    pub fn is_endless(&self) -> bool {
+        self.is_still() || self.is_model()
+    }
+
+    /// The material is filmed footage or a moving picture, whose frames a
+    /// tool can read from its file: not a photo and not a 3D model. An
+    /// `image` counts, as it always has for these tools.
+    #[must_use]
+    pub fn has_frames(&self) -> bool {
+        self.kind != crate::MetaType::Photo.as_str() && !self.is_model()
     }
 }
 
@@ -505,6 +561,7 @@ impl Default for MaterialVideo {
             height: 0,
             duration: Micros(0),
             has_audio: false,
+            no_sound: false,
             has_sound_separated: false,
             crop_ratio: free_crop(),
             crop_scale: 1.0,
@@ -515,6 +572,7 @@ impl Default for MaterialVideo {
             stable: None,
             video_algorithm: None,
             library_id: String::new(),
+            library_modified: 0,
             rest: Map::new(),
         }
     }
@@ -553,11 +611,15 @@ mod tests {
         let mut video = MaterialVideo::new("m");
         let plain = serde_json::to_value(&video).unwrap();
         assert!(plain.get("library_id").is_none());
+        assert!(plain.get("library_modified").is_none());
         video.library_id = "ABC/L0/001".to_owned();
+        video.library_modified = 1_700_000_000_123;
         let text = serde_json::to_string(&video).unwrap();
         let back: MaterialVideo = serde_json::from_str(&text).unwrap();
         assert_eq!(back.library_id, "ABC/L0/001");
+        assert_eq!(back.library_modified, 1_700_000_000_123);
         assert!(back.rest.get("library_id").is_none());
+        assert!(back.rest.get("library_modified").is_none());
     }
 
     #[test]
@@ -568,6 +630,27 @@ mod tests {
         };
         assert!(kind("photo").is_still() && kind("image").is_still());
         assert!(!kind("video").is_still() && !kind("gif").is_still() && !kind("").is_still());
+    }
+
+    #[test]
+    fn a_model_is_told_by_its_file_and_has_no_length_of_its_own() {
+        let video = |kind: &str, path: &str| MaterialVideo {
+            kind: kind.to_owned(),
+            path: path.to_owned(),
+            ..MaterialVideo::new("m")
+        };
+        for kind in [MaterialVideo::MODEL, "video", "photo", ""] {
+            for path in ["media/car.glb", "/a b/CAR.GLB"] {
+                let model = video(kind, path);
+                assert!(model.is_model() && model.is_endless() && !model.has_frames());
+            }
+        }
+        for path in ["car.gltf", "glb", ".glb", "car.glb.mp4", ""] {
+            assert!(!video(MaterialVideo::MODEL, path).is_model(), "{path}");
+        }
+        assert!(video("photo", "a.png").is_endless() && !video("photo", "a.png").has_frames());
+        assert!(video("image", "a.png").is_endless() && video("image", "a.png").has_frames());
+        assert!(!video("video", "a.mp4").is_endless() && video("video", "a.mp4").has_frames());
     }
 
     #[test]

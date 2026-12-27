@@ -3,8 +3,10 @@
 //!
 //! The model loop runs on its own thread, off the frame path. Each tool
 //! call comes back to the window's thread, which runs it on the open
-//! project between frames and sends the result back. Stop lets the turn go
-//! at once: the thread finds out at its next call and ends.
+//! project between frames and sends the result back. A call that waits on
+//! another program, an MCP server or a script, runs on a thread of its own
+//! meanwhile. Stop lets the turn go at once: the thread finds out at its
+//! next call and ends.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -53,6 +55,27 @@ struct Pending {
     /// one allow, and asks for each in turn.
     allowed: Vec<ApprovalAction>,
     refused: ToolOutcome,
+    answer: Sender<ToolOutcome>,
+}
+
+/// What the model is told of a call that Stop found running: its request
+/// had gone out, and giving up the wait does not undo what it asked for.
+const STOPPED_RUNNING: &str = "stopped while it was running: the request had already been sent, \
+    so it may have taken effect. Find out whether it did before doing it again.";
+
+/// What the model is told of a hand-off that Stop found with its helper
+/// at work: it did start, and a helper cannot have changed the project.
+const STOPPED_HELPING: &str = "stopped while its helper was working: the helper gave no answer. \
+    A helper only reads, so nothing in the project was changed by it.";
+
+/// A tool call running on a thread of its own.
+struct Away {
+    /// The call, to answer in the kept conversation when it is given up.
+    call_id: String,
+    name: String,
+    outcome: Receiver<ToolOutcome>,
+    /// Set to give the call up.
+    halt: Arc<AtomicBool>,
     answer: Sender<ToolOutcome>,
 }
 
@@ -119,6 +142,11 @@ pub struct Assistant {
     turn: Vec<Message>,
     running: Option<Running>,
     pending: Option<Pending>,
+    /// The turn's call that runs away from the window now.
+    away: Option<Away>,
+    /// The id of the hand-off whose helper is at work now. A helper's own
+    /// calls are no part of the turn: only the hand-off is answered in it.
+    helping: Option<String>,
     /// Where this conversation is kept; `None` keeps it nowhere.
     chat_file: Option<PathBuf>,
     /// What the project this conversation is about calls itself, kept
@@ -382,6 +410,7 @@ impl Assistant {
         let (events, received) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         self.turn.clear();
+        self.helping = None;
         // Old listings and transcripts are not sent again in full.
         cutlass_agent::shorten_results(&mut self.history, OLD_RESULT_LIMIT);
         let sent_from = cutlass_agent::first_sent(&self.history, budget);
@@ -471,7 +500,28 @@ impl Assistant {
 
     /// [`Self::stop`], saying `notice` in the panel.
     fn halt(&mut self, notice: &str) {
-        self.pending = None;
+        // The loop is told before anything it waits on is let go, and the
+        // senders it waits on are held until the turn is kept: let go
+        // first, they woke its thread with "the user stopped the turn",
+        // which could land in the kept turn in place of the call's real
+        // answer, or let a helper end and answer its hand-off.
+        if let Some(running) = &self.running {
+            running.stop.store(true, Ordering::Relaxed);
+        }
+        let pending = self.pending.take();
+        let away = self.away.take();
+        // A call that runs away from the window was sent: it is answered
+        // with what it gave, if that came, and never as one that did not
+        // run, or the next turn would do it a second time.
+        let given_up = away.as_ref().map(|away| {
+            away.halt.store(true, Ordering::Relaxed);
+            let outcome = away.outcome.try_recv().unwrap_or_else(|_| ToolOutcome {
+                content: STOPPED_RUNNING.to_owned(),
+                is_error: true,
+                picture: None,
+            });
+            (away.call_id.clone(), away.name.clone(), outcome)
+        });
         for entry in &mut self.entries {
             if let Entry::Ask {
                 allowed: allowed @ None,
@@ -482,11 +532,41 @@ impl Assistant {
             }
         }
         if let Some(running) = self.running.take() {
-            running.stop.store(true, Ordering::Relaxed);
+            #[cfg(test)]
+            tests::wait_before_stop_reads();
             // What the loop already sent is part of the turn.
             for event in running.events.try_iter() {
-                if let Event::Heard(message) = event {
-                    self.turn.push(message);
+                match event {
+                    Event::Heard(message) => self.turn.push(message),
+                    Event::Helper { call, outcome } => {
+                        self.helping = outcome.is_none().then_some(call.id);
+                    }
+                    _ => {}
+                }
+            }
+            if let Some((call_id, name, outcome)) = given_up {
+                // Nothing joins the conversation while the call runs, so
+                // its step is the last.
+                if let Some(Entry::Step {
+                    result: result @ None,
+                    failed,
+                    ..
+                }) = self.entries.last_mut()
+                {
+                    *result = Some(outcome.content.clone());
+                    *failed = outcome.is_error;
+                }
+                // A helper's call was made in the helper's own
+                // conversation: an answer to it here would answer a call
+                // this one never made, and no model takes that back.
+                if open_call(&self.turn, &call_id) {
+                    self.turn.push(Message::Tool {
+                        call_id,
+                        name,
+                        content: outcome.content,
+                        is_error: outcome.is_error,
+                        picture: outcome.picture,
+                    });
                 }
             }
             self.keep_turn();
@@ -503,6 +583,8 @@ impl Assistant {
             }
             self.entries.push(Entry::Notice(notice.to_owned()));
         }
+        // Now the loop's thread may wake: nothing reads what it sends.
+        drop((pending, away));
     }
 
     /// Start over: nothing said, and the model forgets the earlier turns.
@@ -525,6 +607,7 @@ impl Assistant {
     /// turn with only its ask did nothing and is not kept.
     fn keep_turn(&mut self) {
         let mut turn = std::mem::take(&mut self.turn);
+        let helping = self.helping.take();
         if turn.len() <= 1 {
             return;
         }
@@ -544,10 +627,16 @@ impl Assistant {
                 .cloned()
                 .collect();
             for call in unanswered {
+                // A hand-off whose helper was at work did start.
+                let content = if helping.as_deref() == Some(call.id.as_str()) {
+                    STOPPED_HELPING
+                } else {
+                    "stopped before it ran"
+                };
                 turn.push(Message::Tool {
                     call_id: call.id,
                     name: call.name,
-                    content: "stopped before it ran".to_owned(),
+                    content: content.to_owned(),
                     is_error: true,
                     picture: None,
                 });
@@ -655,6 +744,33 @@ impl Assistant {
         }
     }
 
+    /// Take the answer of the call that runs away from the window, if one
+    /// does. True while it still runs.
+    fn wait_away(&mut self) -> bool {
+        let Some(away) = &self.away else {
+            return false;
+        };
+        let outcome = match away.outcome.try_recv() {
+            Ok(outcome) => outcome,
+            Err(mpsc::TryRecvError::Empty) => return true,
+            Err(mpsc::TryRecvError::Disconnected) => ToolOutcome {
+                content: "the call ended without an answer".to_owned(),
+                is_error: true,
+                picture: None,
+            },
+        };
+        // Nothing joins the conversation while the call runs, so its step
+        // is the last.
+        if let Some(Entry::Step { result, failed, .. }) = self.entries.last_mut() {
+            *result = Some(outcome.content.clone());
+            *failed = outcome.is_error;
+        }
+        if let Some(away) = self.away.take() {
+            let _ = away.answer.send(outcome);
+        }
+        false
+    }
+
     /// Take what the model's thread sent: run its tool calls on `shell`
     /// and show what it said. True while a turn is still running.
     pub fn poll(&mut self, shell: &mut Shell) -> bool {
@@ -676,6 +792,9 @@ impl Assistant {
             return false;
         }
         loop {
+            if self.wait_away() {
+                return true;
+            }
             let Some(running) = self.running.as_ref() else {
                 return false;
             };
@@ -700,16 +819,20 @@ impl Assistant {
                 Event::Helper {
                     call,
                     outcome: None,
-                } => self.entries.push(Entry::Step {
-                    tool: call.name,
-                    input: call.arguments,
-                    result: None,
-                    failed: false,
-                }),
+                } => {
+                    self.helping = Some(call.id);
+                    self.entries.push(Entry::Step {
+                        tool: call.name,
+                        input: call.arguments,
+                        result: None,
+                        failed: false,
+                    });
+                }
                 Event::Helper {
                     call,
                     outcome: Some(outcome),
                 } => {
+                    self.helping = None;
                     if let Some(Entry::Step { result, failed, .. }) =
                         self.entries.iter_mut().rev().find(|entry| {
                             matches!(entry, Entry::Step { tool, result: None, .. } if *tool == call.name)
@@ -721,6 +844,31 @@ impl Assistant {
                 }
                 Event::Tool { call, answer } => {
                     self.note_others(shell);
+                    if shell.runs_outside(&call) {
+                        // The call edits nothing, so an edit the user makes
+                        // while it runs is seen as theirs at the next call.
+                        self.edited(shell);
+                        self.entries.push(Entry::Step {
+                            tool: call.name.clone(),
+                            input: call.arguments.clone(),
+                            result: None,
+                            failed: false,
+                        });
+                        let (done, outcome) = mpsc::channel();
+                        let halt = Arc::new(AtomicBool::new(false));
+                        let (call_id, name) = (call.id.clone(), call.name.clone());
+                        shell.run_outside_tool(call, Arc::clone(&halt), move |outcome| {
+                            let _ = done.send(outcome);
+                        });
+                        self.away = Some(Away {
+                            call_id,
+                            name,
+                            outcome,
+                            halt,
+                            answer,
+                        });
+                        return true;
+                    }
                     let run = shell.run_agent_tool(&call, &[]);
                     self.edited(shell);
                     if let Some(action) = run.wants {
@@ -747,10 +895,7 @@ impl Assistant {
                     let _ = answer.send(outcome);
                 }
                 Event::Finished(result) => {
-                    let sent_from = self
-                        .running
-                        .take()
-                        .map_or(0, |running| running.sent_from);
+                    let sent_from = self.running.take().map_or(0, |running| running.sent_from);
                     match result {
                         Ok((text, messages)) => {
                             if text.is_empty() {
@@ -785,6 +930,24 @@ impl Assistant {
             }
         }
     }
+}
+
+/// Whether the last reply in `turn` made a call with the id `call_id` that
+/// nothing after it answers yet.
+fn open_call(turn: &[Message], call_id: &str) -> bool {
+    let Some(at) = turn
+        .iter()
+        .rposition(|message| matches!(message, Message::Assistant { .. }))
+    else {
+        return false;
+    };
+    let Message::Assistant { calls, .. } = &turn[at] else {
+        return false;
+    };
+    calls.iter().any(|call| call.id == call_id)
+        && !turn[at + 1..]
+            .iter()
+            .any(|message| matches!(message, Message::Tool { call_id: id, .. } if id == call_id))
 }
 
 /// The panel's lines for a conversation read back.
@@ -1207,6 +1370,15 @@ mod tests {
     use super::{Assistant, Entry};
     use crate::shell::Shell;
 
+    /// Stop waits here in every test, before it reads what the model's
+    /// thread sent: long enough for that thread to wake and send, were
+    /// anything it waits on let go too early. That order came by chance
+    /// in about one run in fifty and put "the user stopped the turn", or
+    /// a helper's late answer, in the kept turn.
+    pub(super) fn wait_before_stop_reads() {
+        std::thread::sleep(Duration::from_millis(30));
+    }
+
     #[test]
     fn translate_says_where_the_captions_go_or_how_to_set_a_model_up() {
         use cutlass_settings::{ModelChoice, Settings};
@@ -1349,6 +1521,228 @@ mod tests {
         assistant.start(model, 8, "and now?");
         finish(&mut assistant, &mut shell);
         assert_eq!(assistant.history.len(), 6);
+        assert_eq!(
+            assistant.entries.last(),
+            Some(&Entry::Said("Still here.".to_owned()))
+        );
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_server_leaves_the_window_free_and_stop_ends_the_call() {
+        use crate::shell::outside_tests::{mcp, window};
+
+        let path =
+            std::env::temp_dir().join(format!("cutlass-assistant-slow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let mut shell = window(&path);
+        let mut assistant = Assistant::default();
+        let model = LocalModel::scripted(vec![
+            completion("", vec![mcp("echo")]),
+            completion("", vec![mcp("slow")]),
+            completion("Done.", Vec::new()),
+        ]);
+        assistant.start(model, 8, "ask the server");
+        let began = Instant::now();
+        let mut longest = Duration::ZERO;
+        let waits = |entry: &Entry| matches!(entry, Entry::Step { input, result: None, .. } if input.contains("slow"));
+        while !assistant.entries.last().is_some_and(waits) {
+            let frame = Instant::now();
+            assert!(assistant.poll(&mut shell));
+            longest = longest.max(frame.elapsed());
+            assert!(began.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // The first call came back to the model and to its step.
+        assert!(assistant.entries.iter().any(|entry| matches!(
+            entry,
+            Entry::Step { result: Some(said), failed: false, .. } if said == "echo: ok"
+        )));
+        for _ in 0..20 {
+            let frame = Instant::now();
+            assert!(assistant.poll(&mut shell), "the call still runs");
+            longest = longest.max(frame.elapsed());
+        }
+        assert!(longest < Duration::from_secs(5), "a frame took {longest:?}");
+        assistant.stop();
+        assert!(!assistant.busy());
+        // The request had gone to the server, so neither the panel nor the
+        // model is told that it did not run.
+        assert!(assistant.entries.iter().any(|entry| matches!(
+            entry,
+            Entry::Step { input, result: Some(said), failed: true, .. }
+                if input.contains("slow") && said == super::STOPPED_RUNNING
+        )));
+        let answers = |assistant: &Assistant| -> Vec<(String, bool)> {
+            assistant
+                .history
+                .iter()
+                .filter_map(|message| match message {
+                    Message::Tool {
+                        content, is_error, ..
+                    } => Some((content.clone(), *is_error)),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            answers(&assistant),
+            [
+                ("echo: ok".to_owned(), false),
+                (super::STOPPED_RUNNING.to_owned(), true)
+            ]
+        );
+        assert!(super::STOPPED_RUNNING.contains("may have taken effect"));
+        // The server is free again for the next turn.
+        let model = LocalModel::scripted(vec![
+            completion("", vec![mcp("echo")]),
+            completion("Done.", Vec::new()),
+        ]);
+        assistant.start(model, 8, "again");
+        finish(&mut assistant, &mut shell);
+        assert_eq!(
+            assistant.entries.last(),
+            Some(&Entry::Said("Done.".to_owned()))
+        );
+        drop(shell);
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_keeps_the_answer_of_a_call_that_was_done_and_not_yet_taken() {
+        use crate::shell::outside_tests::{mcp, window};
+
+        let path =
+            std::env::temp_dir().join(format!("cutlass-assistant-done-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let mut shell = window(&path);
+        let mut assistant = Assistant::default();
+        let model = LocalModel::scripted(vec![
+            completion("", vec![mcp("echo")]),
+            completion("Done.", Vec::new()),
+        ]);
+        assistant.start(model, 8, "ask the server");
+        let began = Instant::now();
+        while assistant.away.is_none() {
+            assert!(assistant.poll(&mut shell));
+            assert!(began.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // The server answers between two frames, and Stop comes first.
+        let outcome = loop {
+            let away = assistant.away.as_mut().unwrap();
+            match away.outcome.try_recv() {
+                Ok(outcome) => break outcome,
+                Err(_) => std::thread::sleep(Duration::from_millis(2)),
+            }
+            assert!(began.elapsed() < Duration::from_secs(20));
+        };
+        assert_eq!(outcome.content, "echo: ok");
+        let (again, taken) = std::sync::mpsc::channel();
+        again.send(outcome).unwrap();
+        assistant.away.as_mut().unwrap().outcome = taken;
+        assistant.stop();
+        let kept: Vec<&Message> = assistant
+            .history
+            .iter()
+            .filter(|message| matches!(message, Message::Tool { .. }))
+            .collect();
+        assert!(
+            matches!(kept[..], [Message::Tool { content, is_error: false, .. }] if content == "echo: ok"),
+            "{kept:?}"
+        );
+        assert!(assistant.entries.iter().any(|entry| matches!(
+            entry,
+            Entry::Step { result: Some(said), failed: false, .. } if said == "echo: ok"
+        )));
+        drop(shell);
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[test]
+    fn stop_during_a_helpers_script_keeps_a_conversation_a_model_takes() {
+        let (mut shell, path) = shell_with_project("helper-stop");
+        let mut assistant = Assistant::default();
+        let call = |id: &str, name: &str, arguments: &str| {
+            vec![ToolCall {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                arguments: arguments.to_owned(),
+            }]
+        };
+        let parent = LocalModel::scripted(vec![
+            completion("", call("parent-1", "agent.delegate", "Work it out.")),
+            completion("Done.", Vec::new()),
+        ]);
+        let mut helper = Some(LocalModel::scripted(vec![
+            completion("", call("helper-1", "sandbox.run", "1 + 1")),
+            completion("Two.", Vec::new()),
+        ]));
+        let child = move || helper.take().ok_or_else(|| "one helper only".to_owned());
+        assistant.launch(parent, Some(child), 8, usize::MAX, "work it out");
+        let began = Instant::now();
+        while assistant.away.is_none() {
+            assert!(assistant.poll(&mut shell));
+            assert!(began.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // Stop comes while the helper's script is away on its thread.
+        assert_eq!(assistant.away.as_ref().unwrap().call_id, "helper-1");
+        assistant.stop();
+        assert!(!assistant.busy());
+        // Every kept answer is to a call the reply before it made, once.
+        let mut open: Vec<String> = Vec::new();
+        for message in &assistant.history {
+            match message {
+                Message::Assistant { calls, .. } => {
+                    assert!(open.is_empty(), "left unanswered: {open:?}");
+                    open = calls.iter().map(|call| call.id.clone()).collect();
+                }
+                Message::Tool { call_id, .. } => {
+                    let at = open.iter().position(|id| id == call_id);
+                    assert!(
+                        at.is_some(),
+                        "result for {call_id}, which no call in the history made: {open:?}"
+                    );
+                    open.remove(at.unwrap());
+                }
+                _ => {}
+            }
+        }
+        assert!(open.is_empty(), "left unanswered: {open:?}");
+        // The hand-off had started, and is not said to have never run.
+        let kept: Vec<&Message> = assistant
+            .history
+            .iter()
+            .filter(|message| matches!(message, Message::Tool { .. }))
+            .collect();
+        assert!(
+            matches!(
+                kept[..],
+                [Message::Tool { call_id, name, content, is_error: true, .. }]
+                    if call_id == "parent-1"
+                        && name == "agent.delegate"
+                        && content == super::STOPPED_HELPING
+            ),
+            "{kept:?}"
+        );
+        // The helper's step is ended in the panel, and so is the hand-off's.
+        assert!(
+            assistant
+                .entries
+                .iter()
+                .all(|entry| !matches!(entry, Entry::Step { result: None, .. }))
+        );
+        assert!(assistant.entries.iter().any(|entry| matches!(
+            entry,
+            Entry::Step { tool, result: Some(_), .. } if tool == "sandbox.run"
+        )));
+        // The next turn is sent the kept conversation and goes through.
+        let model = LocalModel::scripted(vec![completion("Still here.", Vec::new())]);
+        assistant.start(model, 8, "and now?");
+        finish(&mut assistant, &mut shell);
         assert_eq!(
             assistant.entries.last(),
             Some(&Entry::Said("Still here.".to_owned()))

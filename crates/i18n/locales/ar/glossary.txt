@@ -1,0 +1,96 @@
+# The word this language uses for each editing term. What a term means is in
+# locales/en/glossary.txt.
+
+# The project
+
+project = مشروع
+media = وسائط
+library = مكتبة
+timeline = المخطط الزمني
+clip = مقطع
+track = مسار
+main track = المسار الرئيسي
+playhead = رأس التشغيل
+preview = معاينة
+canvas = لوحة
+cover = غلاف
+template = قالب
+compound clip = مقطع مركّب
+multi-camera clip = مقطع متعدد الكاميرات
+angle = زاوية
+export = تصدير
+import = استيراد
+
+# Editing on the timeline
+
+split = تقسيم
+trim = تقليم
+crop = اقتصاص
+ripple delete = حذف مع سد الفراغ
+slip = إزاحة المحتوى
+freeze frame = تجميد الإطار
+marker = علامة
+mark in = نقطة البداية
+mark out = نقطة النهاية
+snap = انجذاب
+magnet = مغناطيس
+linkage = ارتباط
+group = تجميع
+ungroup = فك التجميع
+undo = تراجع
+redo = إعادة
+
+# The picture
+
+keyframe = إطار مفتاحي
+transition = انتقال
+effect = تأثير
+filter = فلتر
+adjustment = ضبط
+overlay = تراكب
+opacity = العتامة
+blend mode = وضع المزج
+mask = قناع
+matte = قناع إضاءة
+chroma key = مفتاح اللون
+cutout = قص الخلفية
+stabilize = تثبيت
+tracking = تتبّع
+motion blur = ضبابية الحركة
+aspect ratio = نسبة العرض إلى الارتفاع
+reframe = إعادة التأطير
+frame = إطار
+frame rate = معدل الإطارات
+speed curve = منحنى السرعة
+reverse = عكس
+LUT = LUT
+stroke = حدّ
+letterbox = أشرطة سوداء
+still = صورة ثابتة
+
+# Words on the picture
+
+title = عنوان
+caption = ترجمة نصية
+sticker = ملصق
+text style = نمط النص
+
+# Sound
+
+volume = مستوى الصوت
+fade = تلاشٍ
+mute = كتم
+solo = منفرد
+beat = إيقاع
+voiceover = تعليق صوتي
+loudness = جهارة الصوت
+limiter = محدِّد الصوت
+
+# Files and speed
+
+# Not وكيل: that is an agent, as an AI one.
+proxy = بروكسي
+render = معالجة
+bitrate = معدل البت
+codec = برنامج ترميز
+resolution = الدقة

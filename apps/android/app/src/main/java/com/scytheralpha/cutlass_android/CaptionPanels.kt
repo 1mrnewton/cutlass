@@ -308,7 +308,7 @@ private fun CaptionRow(
                     focused = it.isFocused
                 }
                 .semantics { contentDescription = "Caption" },
-            textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
+            textStyle = TextStyle(color = Color.White, fontSize = 13.sp, textDirection = typedDirection()),
             keyboardOptions = KeyboardOptions(
                 capitalization = KeyboardCapitalization.Sentences,
                 imeAction = ImeAction.Done,
@@ -355,7 +355,7 @@ private fun CaptionField(value: String, placeholder: String, modifier: Modifier,
         value = value,
         onValueChange = change,
         modifier = modifier.semantics { contentDescription = placeholder },
-        textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
+        textStyle = TextStyle(color = Color.White, fontSize = 15.sp, textDirection = typedDirection()),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
         singleLine = true,
         cursorBrush = SolidColor(Palette.accent),

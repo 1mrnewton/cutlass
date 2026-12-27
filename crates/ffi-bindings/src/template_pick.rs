@@ -49,6 +49,27 @@ pub struct TemplatePick {
     pick: Mutex<cutlass_ffi::TemplatePick>,
 }
 
+impl From<cutlass_ffi::PlaceTap> for PlaceTap {
+    fn from(tap: cutlass_ffi::PlaceTap) -> Self {
+        match tap {
+            cutlass_ffi::PlaceTap::Filled(places) => Self::Filled {
+                places: count(places),
+            },
+            cutlass_ffi::PlaceTap::AskLinked => Self::AskLinked,
+            cutlass_ffi::PlaceTap::Full => Self::Full,
+            cutlass_ffi::PlaceTap::Refused(reason) => Self::Refused { reason },
+        }
+    }
+}
+
+fn item(id: String, video: bool, length_us: Option<i64>) -> cutlass_ffi::PickItem {
+    cutlass_ffi::PickItem {
+        id,
+        video,
+        length: length_us.map(Micros),
+    }
+}
+
 fn count(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
 }
@@ -105,19 +126,21 @@ impl TemplatePick {
     /// Put the item `id` in the chosen place and the empty places linked
     /// to it. `length_us` is a video's length, nil when it is not known.
     pub fn tap(&self, id: String, video: bool, length_us: Option<i64>) -> PlaceTap {
-        let item = cutlass_ffi::PickItem {
-            id,
-            video,
-            length: length_us.map(Micros),
-        };
-        match self.with(|pick| pick.tap(&item)) {
-            cutlass_ffi::PlaceTap::Filled(places) => PlaceTap::Filled {
-                places: count(places),
-            },
-            cutlass_ffi::PlaceTap::AskLinked => PlaceTap::AskLinked,
-            cutlass_ffi::PlaceTap::Full => PlaceTap::Full,
-            cutlass_ffi::PlaceTap::Refused(reason) => PlaceTap::Refused { reason },
-        }
+        let item = item(id, video, length_us);
+        self.with(|pick| pick.tap(&item)).into()
+    }
+
+    /// `tap` for an item picked where the places are not shown: it goes in
+    /// the first empty place that takes it.
+    pub fn put_where_it_fits(&self, id: String, video: bool, length_us: Option<i64>) -> PlaceTap {
+        let item = item(id, video, length_us);
+        self.with(|pick| pick.put_where_it_fits(&item)).into()
+    }
+
+    /// How many items fill every place, linked places sharing one.
+    #[must_use]
+    pub fn separate(&self) -> u32 {
+        count(self.with(|pick| pick.separate()))
     }
 
     /// Give the places linked to the last one filled its item too.

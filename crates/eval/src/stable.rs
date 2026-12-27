@@ -19,6 +19,7 @@ use cutlass_model::{Draft, MaterialRef, Micros, SegmentId, TimeRange};
 use cutlass_motion::{Camera, Gray, MotionError, Path as CameraPath};
 use cutlass_picture::Picture;
 
+use crate::nested::{Missing, drawn_clips, missing};
 use crate::track::{project_rate, upright};
 
 /// The most frames one clip may measure: over four hours at 60 a second.
@@ -77,6 +78,36 @@ pub fn camera_measured(root: &Path, ask: &StableAsk) -> bool {
     cutlass_store::load_camera_path(root, &stable_key(ask)).is_some()
 }
 
+/// What the steadied clips of `draft` and of its compound clips are planned
+/// from that the project at `root` has not measured: a clip steadied by a
+/// request, measured at another frame rate, or whose file changed. With
+/// `range` only those a frame there draws, each kept path read to be sure
+/// of it; without, a file that is there will do. A clip whose file cannot
+/// be read is passed over.
+#[must_use]
+pub fn missing_cameras(
+    draft: &Draft,
+    root: &Path,
+    range: Option<&TimeRange>,
+) -> Vec<Missing<StableAsk>> {
+    missing(drawn_clips(draft, range), |draft, segment| {
+        let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str())
+        else {
+            return None;
+        };
+        if video.is_still() || !video.stable.as_ref().is_some_and(|stable| stable.is_on()) {
+            return None;
+        }
+        let ask = stable_ask(draft, Some(root), &segment.id).ok()?;
+        let measured = if range.is_some() {
+            camera_measured(root, &ask)
+        } else {
+            cutlass_store::has_camera_path(root, &stable_key(&ask))
+        };
+        (ask.source.is_file() && !measured).then_some(ask)
+    })
+}
+
 /// Measure `ask`'s camera as [`measure_camera`] does and keep the path in
 /// project `root`, where the preview and export find it.
 ///
@@ -114,7 +145,9 @@ pub fn stable_ask(
         .flat_map(|track| &track.segments)
         .find(|segment| &segment.id == segment_id)
         .ok_or_else(|| clip("the clip is not on the timeline"))?;
-    if is_graphic(draft, segment) {
+    // Every tool that reads a clip's frames asks here, and a 3D model has
+    // none.
+    if is_graphic(draft, segment) || crate::model3d::shows_model(draft, segment) {
         return Err(clip("only a video clip can be steadied"));
     }
     let stored = media_path(draft, segment)

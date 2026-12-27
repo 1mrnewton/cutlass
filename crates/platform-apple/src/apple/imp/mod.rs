@@ -1,6 +1,8 @@
 //! VideoToolbox, AudioToolbox, and ImageIO.
 
 mod audio;
+#[cfg(target_os = "macos")]
+mod awake;
 mod cf;
 mod coreml;
 mod image;
@@ -11,14 +13,19 @@ mod metal;
 #[cfg(target_os = "macos")]
 mod open;
 mod queue;
+mod room;
 mod surface;
 mod sys;
 mod thread;
 mod video;
+#[cfg(target_os = "macos")]
+mod window;
 
 use cutlass_decode::{CodecId, DecodeFactory};
 use cutlass_encode::EncodeFactory;
 
+#[cfg(target_os = "macos")]
+pub use awake::Awake;
 pub use coreml::{ComputeUnits, CoreMlError, CoreMlModel, os_version};
 pub use image::{decode_file, encode_file};
 pub use layer::MetalLayer;
@@ -28,8 +35,11 @@ pub use metal::import_surface;
 #[cfg(target_os = "macos")]
 pub use open::{listen_for_opened_files, take_opened_files, wake_on_opened_files};
 pub use queue::{OutputQueue, QueueError, StreamSink};
+pub use room::free_room;
 pub use thread::run_at_interface_priority;
 pub use video::{release_buffer, to_cpu, with_pixel_buffer};
+#[cfg(target_os = "macos")]
+pub use window::window_buttons_at_right;
 
 pub fn register_decoders(factory: &mut DecodeFactory) {
     register_decoders_with(factory, true);

@@ -1,5 +1,7 @@
 //! Real files under `../local-files` relative to the checkout.
-//! The test skips when that folder is missing, which is the CI case.
+//! The test skips when that folder is missing, which is the CI case, and
+//! when it holds none of the files named here, as on a machine that keeps
+//! other things under that name.
 
 use std::fs::File;
 use std::io::Cursor;
@@ -25,6 +27,10 @@ fn local_mp3_files_keep_a_monotonic_sample_clock() {
         "sfx_A_sin_20260721_231942.mp3",
         "Seamless_gentle_rain_#1-1784676090807.mp3",
     ];
+    if !names.iter().any(|name| root.join(name).is_file()) {
+        eprintln!("skipped: ../local-files holds none of the files");
+        return;
+    }
     let mut opened = 0;
     for name in names {
         let path = root.join(name);

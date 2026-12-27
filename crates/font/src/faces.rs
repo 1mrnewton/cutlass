@@ -5,6 +5,8 @@
 //! `name` tables, not the outlines. [`single_face`] copies the tables of one
 //! collection face into a standalone font that [`crate::read`] opens.
 
+use std::ops::Range;
+
 use crate::{Directory, FontError, Tag, bytes_at, collection, u16_at, u32_at};
 
 /// The most faces a collection may list.
@@ -118,22 +120,43 @@ const SMALL_SBIX: usize = 8 * 1024 * 1024;
 
 /// One face of a font file as a standalone font, read a table at a time.
 ///
-/// `read_at(offset, len)` returns exactly `len` bytes at `offset`. `index`
-/// is the face of a collection, and `None` for a file that is one face.
-/// Only that face's tables are read, so one face of a large collection
-/// costs what it holds and not the whole file. A large `sbix` table, which
-/// holds every emoji at many sizes, is cut to one size: the largest, up to
-/// 256 pixels per em, that `max_bytes` has room for. A face that still
-/// comes to more than `max_bytes` is refused as unsupported.
+/// `read_into(offset, bytes)` fills `bytes` from `offset`, or returns `None`
+/// when the file is shorter. `index` is the face of a collection, and `None`
+/// for a file that is one face. Only that face's tables are read, so one face
+/// of a large collection costs what it holds and not the whole file; and each
+/// is read to where it stays, so loading takes no more memory than the face
+/// it returns. A large `sbix` table, which holds every emoji at many sizes, is
+/// cut to one size: the largest, up to 256 pixels per em, that `max_bytes` has
+/// room for. A face that still comes to more than `max_bytes` is refused as
+/// unsupported.
 pub fn load_face(
-    mut read_at: impl FnMut(u64, usize) -> Option<Vec<u8>>,
+    read_into: impl FnMut(u64, &mut [u8]) -> Option<()>,
     index: Option<u32>,
     max_bytes: usize,
 ) -> Result<Vec<u8>, FontError> {
+    load(read_into, index, None, max_bytes)
+}
+
+/// Where the bytes of a table being loaded come from.
+enum Origin {
+    /// From this offset of the file on.
+    File(u64),
+    /// These bytes first, then from this offset of the file on.
+    Headed(Vec<u8>, u64),
+    Made(Vec<u8>),
+}
+
+/// [`load_face`], with the table `pin` put in place of any the face has.
+fn load(
+    mut read_into: impl FnMut(u64, &mut [u8]) -> Option<()>,
+    index: Option<u32>,
+    pin: Option<Vec<u8>>,
+    max_bytes: usize,
+) -> Result<Vec<u8>, FontError> {
     let mut read = |offset: u64, len: usize| {
-        read_at(offset, len)
-            .filter(|bytes| bytes.len() == len)
-            .ok_or(FontError::Truncated)
+        let mut bytes = vec![0; len];
+        read_into(offset, &mut bytes).ok_or(FontError::Truncated)?;
+        Ok::<_, FontError>(bytes)
     };
     let header = read(0, 12)?;
     let start = match (&header[..4] == b"ttcf", index) {
@@ -162,41 +185,69 @@ pub fn load_face(
         return Err(FontError::BadTable);
     }
     let records = read(start + 12, count * 16)?;
-    let mut tables = Vec::with_capacity(count);
+    // What the face holds is settled first, and its size with it.
+    let mut tables: Vec<(TableRecord, Origin)> = Vec::with_capacity(count + 1);
     let mut total = 12 + count * 16;
     for slot in 0..count {
         let at = slot * 16;
         let mut tag = [0; 4];
         tag.copy_from_slice(&records[at..at + 4]);
+        if pin.is_some() && &tag == PIN {
+            continue;
+        }
         let checksum = u32_at(&records, at + 4)?;
         let offset = u64::from(u32_at(&records, at + 8)?);
         let length =
             usize::try_from(u32_at(&records, at + 12)?).map_err(|_| FontError::BadTable)?;
         let room = max_bytes.saturating_sub(total);
-        let data = if &tag == b"sbix" && length > SMALL_SBIX {
-            one_strike(&mut read, offset, length, room)?
+        let (length, origin) = if &tag == b"sbix" && length > SMALL_SBIX {
+            let (head, strike, size) = one_strike(&mut read, offset, length, room)?;
+            (head.len() + size, Origin::Headed(head, strike))
         } else if length > room {
             return Err(FontError::Unsupported);
         } else {
-            read(offset, length)?
+            (length, Origin::File(offset))
         };
-        total += data.len().next_multiple_of(4);
-        tables.push((tag, checksum, data));
+        total += length.next_multiple_of(4);
+        tables.push(((tag, checksum, length), origin));
     }
-    let out = assemble(version, &tables)?;
+    if let Some(pin) = pin {
+        tables.push(((*PIN, checksum(&pin), pin.len()), Origin::Made(pin)));
+        // A directory lists its tables in the order of their tags.
+        tables.sort_by_key(|((tag, ..), _)| *tag);
+    }
+    let records: Vec<TableRecord> = tables.iter().map(|(record, _)| *record).collect();
+    let (mut out, places) = laid_out(version, &records)?;
+    for ((_, origin), place) in tables.into_iter().zip(places) {
+        let table = &mut out[place];
+        let (offset, rest) = match origin {
+            Origin::File(offset) => (offset, table),
+            Origin::Headed(head, offset) => {
+                let (first, rest) = table.split_at_mut(head.len());
+                first.copy_from_slice(&head);
+                (offset, rest)
+            }
+            Origin::Made(bytes) => {
+                table.copy_from_slice(&bytes);
+                continue;
+            }
+        };
+        read_into(offset, rest).ok_or(FontError::Truncated)?;
+    }
     crate::read(&out)?;
     Ok(out)
 }
 
-/// An `sbix` table holding one strike of the table at `offset`: the
-/// largest up to [`MAX_STRIKE_PPEM`] that fits in `room`, or the smallest
-/// of all when every strike is larger than that.
+/// One strike of the `sbix` table at `offset`: the largest up to
+/// [`MAX_STRIKE_PPEM`] that fits in `room`, or the smallest of all when every
+/// strike is larger than that. The start of a table that holds it alone, and
+/// where the strike itself is in the file and how long.
 fn one_strike(
     read: &mut impl FnMut(u64, usize) -> Result<Vec<u8>, FontError>,
     offset: u64,
     length: usize,
     room: usize,
-) -> Result<Vec<u8>, FontError> {
+) -> Result<(Vec<u8>, u64, usize), FontError> {
     let header = read(offset, 8)?;
     let strikes = usize::try_from(u32_at(&header, 4)?).map_err(|_| FontError::BadTable)?;
     if strikes == 0 || strikes > MAX_STRIKES {
@@ -239,53 +290,69 @@ fn one_strike(
         })
         .ok_or(FontError::Unsupported)?;
     let size = size_of(at);
-    let mut table = Vec::with_capacity(size + 12);
-    table.extend_from_slice(&header[..4]);
-    table.extend_from_slice(&1_u32.to_be_bytes());
-    table.extend_from_slice(&12_u32.to_be_bytes());
-    table.extend(read(offset + at as u64, size)?);
-    Ok(table)
+    let mut head = Vec::with_capacity(12);
+    head.extend_from_slice(&header[..4]);
+    head.extend_from_slice(&1_u32.to_be_bytes());
+    head.extend_from_slice(&12_u32.to_be_bytes());
+    Ok((head, offset + at as u64, size))
 }
 
 /// The most strikes an `sbix` table is searched through.
 const MAX_STRIKES: usize = 64;
 
-/// A font file of `tables`: each a tag, its checksum, and its bytes.
-pub(crate) fn assemble(
+/// A table as a directory lists it: its tag, its checksum and its length.
+type TableRecord = (Tag, u32, usize);
+
+/// A font file of `tables`, whose bytes are all still 0, and where in it
+/// those of each table go.
+fn laid_out(
     version: u32,
-    tables: &[([u8; 4], u32, Vec<u8>)],
-) -> Result<Vec<u8>, FontError> {
-    let count = tables.len();
-    let count_u16 = u16::try_from(count).map_err(|_| FontError::BadTable)?;
+    tables: &[TableRecord],
+) -> Result<(Vec<u8>, Vec<Range<usize>>), FontError> {
+    let count = u16::try_from(tables.len()).map_err(|_| FontError::BadTable)?;
     if count == 0 {
         return Err(FontError::EmptyTable);
     }
     let selector = count.ilog2();
     let search = 16_u16 << selector;
-    let shift = count_u16 * 16 - search;
+    let shift = count * 16 - search;
     let mut out = Vec::new();
     out.extend_from_slice(&version.to_be_bytes());
-    out.extend_from_slice(&count_u16.to_be_bytes());
+    out.extend_from_slice(&count.to_be_bytes());
     out.extend_from_slice(&search.to_be_bytes());
     out.extend_from_slice(&u16::try_from(selector).unwrap_or(0).to_be_bytes());
     out.extend_from_slice(&shift.to_be_bytes());
-    let records = out.len();
-    out.resize(records + count * 16, 0);
-    for (slot, (tag, checksum, data)) in tables.iter().enumerate() {
-        while out.len() % 4 != 0 {
-            out.push(0);
-        }
-        let offset = u32::try_from(out.len()).map_err(|_| FontError::BadTable)?;
-        let length = u32::try_from(data.len()).map_err(|_| FontError::BadTable)?;
-        out.extend_from_slice(data);
-        let record = records + slot * 16;
-        out[record..record + 4].copy_from_slice(tag);
-        out[record + 4..record + 8].copy_from_slice(&checksum.to_be_bytes());
-        out[record + 8..record + 12].copy_from_slice(&offset.to_be_bytes());
-        out[record + 12..record + 16].copy_from_slice(&length.to_be_bytes());
+    let mut at = out.len() + tables.len() * 16;
+    let mut places = Vec::with_capacity(tables.len());
+    for (tag, checksum, length) in tables {
+        let offset = u32::try_from(at).map_err(|_| FontError::BadTable)?;
+        let listed = u32::try_from(*length).map_err(|_| FontError::BadTable)?;
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&checksum.to_be_bytes());
+        out.extend_from_slice(&offset.to_be_bytes());
+        out.extend_from_slice(&listed.to_be_bytes());
+        places.push(at..at + length);
+        at = (at + length).next_multiple_of(4);
     }
-    while out.len() % 4 != 0 {
-        out.push(0);
+    // Asked for at its full size and already 0: growing a face of tens of
+    // megabytes leaves as much again behind for the process to hold.
+    let mut file = vec![0; at];
+    file[..out.len()].copy_from_slice(&out);
+    Ok((file, places))
+}
+
+/// A font file of `tables`: each a tag, its checksum, and its bytes.
+pub(crate) fn assemble(
+    version: u32,
+    tables: &[(Tag, u32, impl AsRef<[u8]>)],
+) -> Result<Vec<u8>, FontError> {
+    let records: Vec<TableRecord> = tables
+        .iter()
+        .map(|(tag, checksum, data)| (*tag, *checksum, data.as_ref().len()))
+        .collect();
+    let (mut out, places) = laid_out(version, &records)?;
+    for ((.., data), place) in tables.iter().zip(places) {
+        out[place].copy_from_slice(data.as_ref());
     }
     Ok(out)
 }
@@ -293,41 +360,27 @@ pub(crate) fn assemble(
 /// Face `index` of a collection as a standalone font file.
 pub fn single_face(bytes: &[u8], index: u32) -> Result<Vec<u8>, FontError> {
     let at = collection::face_offset(bytes, index)?;
-    let directory = Directory::parse(bytes, at)?;
-    let version = u32_at(bytes, at)?;
-    let count = directory.tables.len();
-    let count_u16 = u16::try_from(count).map_err(|_| FontError::BadTable)?;
-    let selector = count.ilog2();
-    let search = 16_u16 << selector;
-    let shift = count_u16 * 16 - search;
-    let mut out = Vec::new();
-    out.extend_from_slice(&version.to_be_bytes());
-    out.extend_from_slice(&count_u16.to_be_bytes());
-    out.extend_from_slice(&search.to_be_bytes());
-    out.extend_from_slice(&u16::try_from(selector).unwrap_or(0).to_be_bytes());
-    out.extend_from_slice(&shift.to_be_bytes());
-    let records = out.len();
-    out.resize(records + count * 16, 0);
-    for (slot, table) in directory.tables.iter().enumerate() {
-        while out.len() % 4 != 0 {
-            out.push(0);
-        }
-        let offset = u32::try_from(out.len()).map_err(|_| FontError::BadTable)?;
-        let length = usize::try_from(table.length).map_err(|_| FontError::BadTable)?;
-        let start = usize::try_from(table.offset).map_err(|_| FontError::BadTable)?;
-        out.extend_from_slice(bytes_at(bytes, start, length)?);
-        let checksum = u32_at(bytes, at + 12 + slot * 16 + 4)?;
-        let record = records + slot * 16;
-        out[record..record + 4].copy_from_slice(&table.tag);
-        out[record + 4..record + 8].copy_from_slice(&checksum.to_be_bytes());
-        out[record + 8..record + 12].copy_from_slice(&offset.to_be_bytes());
-        out[record + 12..record + 16].copy_from_slice(&table.length.to_be_bytes());
-    }
-    while out.len() % 4 != 0 {
-        out.push(0);
-    }
+    let tables = tables_of(bytes, at)?;
+    let out = assemble(u32_at(bytes, at)?, &tables)?;
     crate::read(&out)?;
     Ok(out)
+}
+
+/// A table's tag, checksum and bytes.
+type Table<'a> = (Tag, u32, &'a [u8]);
+
+/// The tables of the face whose directory is at `at`, in its order.
+fn tables_of(bytes: &[u8], at: usize) -> Result<Vec<Table<'_>>, FontError> {
+    let directory = Directory::parse(bytes, at)?;
+    let tables = directory.tables.iter().enumerate();
+    tables
+        .map(|(slot, table)| {
+            let start = usize::try_from(table.offset).map_err(|_| FontError::BadTable)?;
+            let length = usize::try_from(table.length).map_err(|_| FontError::BadTable)?;
+            let checksum = u32_at(bytes, at + 12 + slot * 16 + 4)?;
+            Ok((table.tag, checksum, bytes_at(bytes, start, length)?))
+        })
+        .collect()
 }
 
 fn sfnt_version(header: &[u8]) -> Result<(), FontError> {
@@ -563,23 +616,11 @@ pub fn pin_instance(bytes: &[u8], coordinates: &[(Tag, f32)]) -> Result<Vec<u8>,
     if bytes.starts_with(b"ttcf") {
         return Err(FontError::Collection);
     }
-    let directory = Directory::parse(bytes, 0)?;
     let version = u32_at(bytes, 0)?;
-    let mut tables = Vec::with_capacity(directory.tables.len() + 1);
-    for (slot, table) in directory.tables.iter().enumerate() {
-        if &table.tag == PIN {
-            continue;
-        }
-        let start = usize::try_from(table.offset).map_err(|_| FontError::BadTable)?;
-        let length = usize::try_from(table.length).map_err(|_| FontError::BadTable)?;
-        tables.push((
-            table.tag,
-            u32_at(bytes, 12 + slot * 16 + 4)?,
-            bytes_at(bytes, start, length)?.to_vec(),
-        ));
-    }
+    let mut tables = tables_of(bytes, 0)?;
+    tables.retain(|(tag, ..)| tag != PIN);
     let pin = pin_table(coordinates);
-    tables.push((*PIN, checksum(&pin), pin));
+    tables.push((*PIN, checksum(&pin), pin.as_slice()));
     // A directory lists its tables in the order of their tags.
     tables.sort_by_key(|table| table.0);
     let out = assemble(version, &tables)?;
@@ -588,18 +629,19 @@ pub fn pin_instance(bytes: &[u8], coordinates: &[(Tag, f32)]) -> Result<Vec<u8>,
 }
 
 /// One face of a font file as a standalone font pinned to the instance at
-/// `coordinates`: [`load_face`], then [`pin_instance`]. The face and its
-/// pin together come to at most `max_bytes`.
+/// `coordinates`: what [`load_face`] and then [`pin_instance`] give, without
+/// a copy between them. The face and its pin together come to at most
+/// `max_bytes`.
 pub fn load_instance(
-    read_at: impl FnMut(u64, usize) -> Option<Vec<u8>>,
+    read_into: impl FnMut(u64, &mut [u8]) -> Option<()>,
     index: Option<u32>,
     coordinates: &[(Tag, f32)],
     max_bytes: usize,
 ) -> Result<Vec<u8>, FontError> {
-    // The pin's record in the directory, and the pin, padded.
-    let pin = 16 + (4 + coordinates.len().min(crate::vary::MAX_AXES) * 8).next_multiple_of(4);
-    let face = load_face(read_at, index, max_bytes.saturating_sub(pin))?;
-    pin_instance(&face, coordinates)
+    let pin = pin_table(coordinates);
+    // Its record in the directory, and itself, padded.
+    let room = 16 + pin.len().next_multiple_of(4);
+    load(read_into, index, Some(pin), max_bytes.saturating_sub(room))
 }
 
 /// One name from a `name` table: English Windows or Unicode first, then
@@ -681,6 +723,14 @@ mod tests {
         }
     }
 
+    fn into(bytes: &[u8]) -> impl FnMut(u64, &mut [u8]) -> Option<()> + '_ {
+        move |offset, wanted| {
+            let start = usize::try_from(offset).ok()?;
+            wanted.copy_from_slice(bytes.get(start..start.checked_add(wanted.len())?)?);
+            Some(())
+        }
+    }
+
     #[test]
     fn a_single_file_lists_one_face_with_its_name() {
         let faces = list_faces(from(SAMPLE_TTF)).expect("faces");
@@ -718,18 +768,18 @@ mod tests {
     #[test]
     fn a_face_is_loaded_a_table_at_a_time() {
         // A single face reads back as itself, table for table.
-        let whole = load_face(from(SAMPLE_TTF), None, 1 << 20).expect("single");
+        let whole = load_face(into(SAMPLE_TTF), None, 1 << 20).expect("single");
         let face = read(&whole).expect("font");
         assert_eq!(face.advance(2).expect("A"), 600);
         // A face of a collection is the same font `single_face` copies out.
-        let second = load_face(from(SAMPLE_TTC), Some(1), 1 << 20).expect("second");
+        let second = load_face(into(SAMPLE_TTC), Some(1), 1 << 20).expect("second");
         assert_eq!(second, single_face(SAMPLE_TTC, 1).expect("copied"));
         // Only that face's tables are read: nothing past them.
         let mut reads = 0;
         let _first = load_face(
-            |offset, len| {
+            |offset, wanted| {
                 reads += 1;
-                from(SAMPLE_TTC)(offset, len)
+                into(SAMPLE_TTC)(offset, wanted)
             },
             Some(0),
             1 << 20,
@@ -738,25 +788,75 @@ mod tests {
         assert!(reads < 40, "{reads}");
         // The wrong kind of index, a face past the end, a face too large.
         assert_eq!(
-            load_face(from(SAMPLE_TTC), None, 1 << 20),
+            load_face(into(SAMPLE_TTC), None, 1 << 20),
             Err(FontError::Collection)
         );
         assert_eq!(
-            load_face(from(SAMPLE_TTF), Some(0), 1 << 20),
+            load_face(into(SAMPLE_TTF), Some(0), 1 << 20),
             Err(FontError::BadTable)
         );
         assert_eq!(
-            load_face(from(SAMPLE_TTC), Some(2), 1 << 20),
+            load_face(into(SAMPLE_TTC), Some(2), 1 << 20),
             Err(FontError::CollectionIndex { index: 2, count: 2 })
         );
         assert_eq!(
-            load_face(from(SAMPLE_TTF), None, 64),
+            load_face(into(SAMPLE_TTF), None, 64),
             Err(FontError::Unsupported)
         );
         assert_eq!(
-            load_face(from(&[]), None, 1 << 20),
+            load_face(into(&[]), None, 1 << 20),
             Err(FontError::Truncated)
         );
+    }
+
+    /// A face can be 55 MB, and a table read to some other place first would
+    /// take that much again, which the process keeps.
+    #[test]
+    fn a_table_is_read_to_where_it_stays() {
+        let pin: [(Tag, f32); 1] = [(*b"wght", 700.0)];
+        for pinned in [false, true] {
+            let mut read_to = Vec::new();
+            let reader = |offset, wanted: &mut [u8]| {
+                read_to.push((wanted.as_ptr() as usize, wanted.len()));
+                into(SAMPLE_TTC)(offset, wanted)
+            };
+            let face = if pinned {
+                load_instance(reader, Some(1), &pin, 1 << 20)
+            } else {
+                load_face(reader, Some(1), 1 << 20)
+            };
+            let face = face.expect("face");
+            let kept = face.as_ptr() as usize..face.as_ptr() as usize + face.len();
+            let (stay, go): (Vec<_>, Vec<_>) =
+                read_to.iter().partition(|(at, _)| kept.contains(at));
+            let count = usize::from(u16_at(&face, 4).expect("count"));
+            assert_eq!(stay.len(), count - usize::from(pinned));
+            assert_eq!(face.capacity(), face.len());
+            // The headers and the directory are all that is read elsewhere.
+            assert_eq!(go.len(), 4);
+            assert!(go.iter().all(|(_, len)| *len <= 16 * MAX_TABLES));
+            if pinned {
+                let whole = single_face(SAMPLE_TTC, 1).expect("copied");
+                assert_eq!(pin_instance(&whole, &pin), Ok(face));
+            }
+        }
+    }
+
+    /// A directory can claim more than the file has.
+    #[test]
+    fn a_face_that_ends_before_its_tables_do_is_refused() {
+        for end in [SAMPLE_TTF.len() - 1, SAMPLE_TTF.len() / 2, 13] {
+            let short = &SAMPLE_TTF[..end];
+            assert_eq!(
+                load_face(into(short), None, 1 << 20),
+                Err(FontError::Truncated)
+            );
+            let pin = [(*b"wght", 700.0)];
+            assert_eq!(
+                load_instance(into(short), None, &pin, 1 << 20),
+                Err(FontError::Truncated)
+            );
+        }
     }
 
     #[test]
@@ -790,7 +890,7 @@ mod tests {
         // The strike kept with `room` bytes for the face: its size in
         // pixels, and the table is that strike alone.
         let kept = |room: usize| {
-            let loaded = load_face(from(&file), None, room)?;
+            let loaded = load_face(into(&file), None, room)?;
             let table = table_of(&loaded, b"sbix");
             assert_eq!(&table[4..12], &[0, 0, 0, 1, 0, 0, 0, 12]);
             let ppem = u16::from_be_bytes([table[12], table[13]]);
@@ -827,7 +927,7 @@ mod tests {
         }
         let glyphs = [crate::fixture::boxed(500); 3];
         let file = crate::fixture::font(&glyphs, &[('A', 2)], &[(b"sbix", sbix)]);
-        let loaded = load_face(from(&file), None, 64 << 20).expect("loaded");
+        let loaded = load_face(into(&file), None, 64 << 20).expect("loaded");
         let table = table_of(&loaded, b"sbix");
         assert_eq!(&table[12..14], &300_u16.to_be_bytes());
     }

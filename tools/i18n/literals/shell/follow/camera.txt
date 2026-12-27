@@ -1,0 +1,7 @@
+Camera tracking
+Tracking
+camera tracking belongs on a video clip
+the clip has no camera tracking
+the clip is not drawn at the playhead
+the clip's camera tracking is unreadable
+the project changed while the clip was tracked

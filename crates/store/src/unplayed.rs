@@ -399,7 +399,7 @@ fn resource_files(folder: &Path, files: &mut Vec<PathBuf>, depth: usize) -> Resu
 /// without the media they do not play or a place on the author's disk, and
 /// of `Resources` only the files they name.
 pub(crate) fn shared_only(target: &Path) -> Result<(), StoreError> {
-    let mut folder = Folder::read(target)?;
+    let mut folder = Folder::read_to_share(target)?;
     let unplayed = leave_out_unplayed(&mut folder, target)?;
     // A template saved before these were left out still names them.
     crate::author_paths::forget_author_paths(&mut folder, &[]);

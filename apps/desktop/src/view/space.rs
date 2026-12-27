@@ -8,8 +8,13 @@
 //! and Start) that a row of cards shares as one ribbon. Depth, Tilt,
 //! Turn, Bend, Wave and Start each key on their own; with the playhead
 //! between two keys of one, a Graphs row eases them.
+//!
+//! A 3D model is always in 3D and has a body of its own: no switch, no
+//! back to hide, no thickness, bend or wave.
 
 use egui::Ui;
+
+use cutlass_i18n::t;
 
 use crate::shell::{ClipSpace, KeyedSetting, Shell};
 
@@ -19,14 +24,20 @@ use super::inspector::{
 
 /// The parts of a clip's 3D pose the Graphs row can ease, and their names
 /// on its chips.
-const EASED: [(KeyedSetting, &str); 6] = [
-    (KeyedSetting::Depth, "Depth"),
-    (KeyedSetting::CameraTilt, "Tilt"),
-    (KeyedSetting::CameraPan, "Turn"),
-    (KeyedSetting::Bend, "Bend"),
-    (KeyedSetting::Wave, "Wave"),
-    (KeyedSetting::WavePhase, "Start"),
-];
+fn eased() -> [(KeyedSetting, &'static str); 6] {
+    [
+        (KeyedSetting::Depth, t!("space-depth")),
+        (KeyedSetting::CameraTilt, t!("space-tilt")),
+        (KeyedSetting::CameraPan, t!("space-turn")),
+        (KeyedSetting::Bend, t!("space-bend")),
+        (KeyedSetting::Wave, t!("space-wave")),
+        (KeyedSetting::WavePhase, t!("space-wave-start")),
+    ]
+}
+
+/// How many of [`eased`], from the first, are the pose: all that a 3D
+/// model has.
+const POSE_PARTS: usize = 3;
 
 /// How far the depth slider reaches either way, in half canvas widths.
 const DEPTH_REACH: f64 = 4.0;
@@ -43,7 +54,9 @@ pub(super) fn space_section(shell: &mut Shell, ui: &mut Ui, state: &mut Inspecto
     let Some(space) = shell.clip_space() else {
         return;
     };
-    let header = section(ui, state, "space", "3D", Some((space.on, true)), true);
+    let model = shell.model_look().is_some();
+    let switch = (!model).then_some((space.on, true));
+    let header = section(ui, state, "space", t!("space-3d"), switch, true);
     if header.toggled {
         send(shell, |shell| shell.set_clip_in_3d(!space.on));
     }
@@ -69,7 +82,7 @@ pub(super) fn space_section(shell: &mut Shell, ui: &mut Ui, state: &mut Inspecto
                     ui,
                     state,
                     "clip-depth",
-                    "Depth",
+                    t!("space-depth"),
                     depth,
                     -reach..=reach,
                     |px| format!("{px:.0}"),
@@ -83,7 +96,7 @@ pub(super) fn space_section(shell: &mut Shell, ui: &mut Ui, state: &mut Inspecto
                     ui,
                     state,
                     "clip-tilt",
-                    "Tilt",
+                    t!("space-tilt"),
                     space.tilt,
                     -180.0..=180.0,
                     degrees,
@@ -97,7 +110,7 @@ pub(super) fn space_section(shell: &mut Shell, ui: &mut Ui, state: &mut Inspecto
                     ui,
                     state,
                     "clip-turn",
-                    "Turn",
+                    t!("space-turn"),
                     space.turn,
                     -180.0..=180.0,
                     degrees,
@@ -113,7 +126,7 @@ pub(super) fn space_section(shell: &mut Shell, ui: &mut Ui, state: &mut Inspecto
                 ui,
                 state,
                 "clip-pivot-depth",
-                "Pivot depth",
+                t!("space-pivot-depth"),
                 pivot,
                 -reach..=reach,
                 |px| format!("{px:.0}"),
@@ -122,12 +135,12 @@ pub(super) fn space_section(shell: &mut Shell, ui: &mut Ui, state: &mut Inspecto
                 send(shell, |shell| shell.set_clip_pivot_depth(px / half_width));
             }
             // Seen from behind: hidden, or its back mirrored.
-            if switch_row(ui, "Hide back", space.hide_back, true).clicked() {
+            if !model && switch_row(ui, t!("space-hide-back"), space.hide_back, true).clicked() {
                 send(shell, |shell| shell.set_clip_hide_back(!space.hide_back));
             }
             // Seen by itself, it curls the same wherever it is put.
             let own = space.own_lens > 0.0;
-            if switch_row(ui, "Own camera", own, true).clicked() {
+            if switch_row(ui, t!("space-own-camera"), own, true).clicked() {
                 let lens = if own { 0.0 } else { OWN_LENS_START };
                 send(shell, |shell| shell.set_clip_own_lens(lens));
             }
@@ -136,7 +149,7 @@ pub(super) fn space_section(shell: &mut Shell, ui: &mut Ui, state: &mut Inspecto
                     ui,
                     state,
                     "clip-own-lens",
-                    "Lens",
+                    t!("space-lens"),
                     space.own_lens.round(),
                     cutlass_model::OWN_LENS.0..=cutlass_model::OWN_LENS.1,
                     |mm| format!("{mm:.0} mm"),
@@ -144,8 +157,12 @@ pub(super) fn space_section(shell: &mut Shell, ui: &mut Ui, state: &mut Inspecto
             {
                 send(shell, |shell| shell.set_clip_own_lens(lens));
             }
-            body_rows(shell, ui, state, &space, half_width);
-            ease_rows(shell, ui, state, &EASED);
+            if model {
+                ease_rows(shell, ui, state, &eased()[..POSE_PARTS]);
+            } else {
+                body_rows(shell, ui, state, &space, half_width);
+                ease_rows(shell, ui, state, &eased());
+            }
         });
     });
 }
@@ -165,7 +182,7 @@ fn body_rows(
         ui,
         state,
         "clip-thickness",
-        "Thickness",
+        t!("space-thickness"),
         (space.thickness * half_width).round(),
         0.0..=THICKNESS_REACH * half_width,
         pixels,
@@ -180,7 +197,7 @@ fn body_rows(
         });
     }
     if space.thickness > 0.0
-        && let Some(next) = color_row(ui, state, "clip-edge", "Edge", &edge)
+        && let Some(next) = color_row(ui, state, "clip-edge", t!("space-edge"), &edge)
     {
         send(shell, |shell| {
             shell.set_clip_thickness(space.thickness, &next)
@@ -191,7 +208,7 @@ fn body_rows(
             ui,
             state,
             "clip-bend",
-            "Bend",
+            t!("space-bend"),
             space.bend,
             -360.0..=360.0,
             degrees,
@@ -205,7 +222,7 @@ fn body_rows(
             ui,
             state,
             "clip-wave",
-            "Wave",
+            t!("space-wave"),
             (space.wave * half_width).round(),
             -half_width..=half_width,
             pixels,
@@ -227,7 +244,7 @@ fn body_rows(
         ui,
         state,
         "clip-wave-length",
-        "Length",
+        t!("space-wave-length"),
         (length * half_width).round(),
         (0.1 * half_width).max(1.0)..=WAVE_LENGTH_REACH * half_width,
         pixels,
@@ -240,7 +257,7 @@ fn body_rows(
             ui,
             state,
             "clip-wave-start",
-            "Start",
+            t!("space-wave-start"),
             space.wave_phase,
             -360.0..=360.0,
             degrees,

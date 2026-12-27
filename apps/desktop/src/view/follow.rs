@@ -19,29 +19,82 @@
 use egui::{RichText, Ui};
 
 use cutlass_eval::TrackSpan;
+use cutlass_i18n::t;
 use cutlass_model::{FollowWith, LockWith};
 use cutlass_vision::Part;
 
 use crate::shell::Shell;
-use crate::ui;
+use crate::{ui, widgets};
 
 use super::inspector::{
     InspectorState, ROW_GAP, body, label_row, later_badge, note, section, send, switch_row,
 };
 
 /// The ways to track, by the reference's names.
-const DIRECTIONS: [(TrackSpan, &str); 3] = [
-    (TrackSpan::Both, "Both"),
-    (TrackSpan::After, "Forward"),
-    (TrackSpan::Before, "Backward"),
-];
+fn directions() -> [(TrackSpan, &'static str); 3] {
+    [
+        (TrackSpan::Both, t!("tracking-both")),
+        (TrackSpan::After, t!("tracking-forward")),
+        (TrackSpan::Before, t!("tracking-backward")),
+    ]
+}
+
+/// A way to track as it is kept among the fields: its own key, which is
+/// never shown.
+fn span_key(span: TrackSpan) -> &'static str {
+    match span {
+        TrackSpan::Both => "both",
+        TrackSpan::After => "after",
+        TrackSpan::Before => "before",
+    }
+}
+
+/// What a detector finds: the name on its tile, the tip over the tile, and
+/// the tip while its detector is not here.
+struct PartWords {
+    name: &'static str,
+    find: &'static str,
+    missing: &'static str,
+}
 
 /// What the detectors find, by the tiles' names.
-const PARTS: [(Part, &str); 3] = [
-    (Part::Face, "Face"),
-    (Part::Body, "Body"),
-    (Part::Hand, "Hand"),
-];
+fn parts() -> [(Part, PartWords); 3] {
+    [
+        (
+            Part::Face,
+            PartWords {
+                name: t!("tracking-face"),
+                find: t!("tracking-find-face"),
+                missing: t!("tracking-no-face-detector"),
+            },
+        ),
+        (
+            Part::Body,
+            PartWords {
+                name: t!("tracking-body"),
+                find: t!("tracking-find-body"),
+                missing: t!("tracking-no-body-detector"),
+            },
+        ),
+        (
+            Part::Hand,
+            PartWords {
+                name: t!("tracking-hand"),
+                find: t!("tracking-find-hand"),
+                missing: t!("tracking-no-hand-detector"),
+            },
+        ),
+    ]
+}
+
+/// What follows the track being set up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Follower {
+    /// A text, caption, sticker, shape or overlay video.
+    Item,
+    /// The clip's own mask.
+    Mask,
+}
 
 /// Where the selected item stands.
 #[derive(Clone, Debug, PartialEq)]
@@ -83,8 +136,8 @@ pub(super) fn follow_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorSt
         if super::inspector::none_tile(ui, !live).clicked() && live {
             leave(shell, &stage);
         }
-        if super::audio::name_tile(ui, "Motion tracking", live)
-            .on_hover_text("Follow what is under the box on the preview")
+        if super::audio::name_tile(ui, t!("tracking-motion"), live)
+            .on_hover_text(t!("tracking-motion-tip"))
             .clicked()
             && !live
         {
@@ -98,21 +151,18 @@ pub(super) fn follow_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorSt
             note(
                 ui,
                 &reason.map_or_else(
-                    || {
-                        "Pick Motion tracking, then drag the box onto what the item follows."
-                            .to_owned()
-                    },
-                    |error| format!("To track, {error}."),
+                    || t!("tracking-motion-how").to_owned(),
+                    |error| t!("tracking-blocked", error = error.to_string()),
                 ),
             );
         }
         Stage::Drawing { boxed, fixing } => {
             follow_switches(shell, ui);
-            drawing(shell, ui, state, boxed, fixing, "item");
+            drawing(shell, ui, state, boxed, fixing, Follower::Item);
         }
         Stage::Following(name) => {
             follow_switches(shell, ui);
-            following(shell, ui, &name, "Stop following");
+            following(shell, ui, &name, t!("tracking-stop-following"));
         }
     }
 }
@@ -122,8 +172,8 @@ pub(super) fn follow_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorSt
 fn follow_switches(shell: &mut Shell, ui: &mut Ui) {
     let with = shell.follow_with();
     let mut changed = None;
-    if switch_row(ui, "Scale", with.scale, true)
-        .on_hover_text("The item grows and shrinks with what it follows")
+    if switch_row(ui, t!("tracking-scale"), with.scale, true)
+        .on_hover_text(t!("tracking-scale-tip"))
         .clicked()
     {
         changed = Some(FollowWith {
@@ -131,8 +181,8 @@ fn follow_switches(shell: &mut Shell, ui: &mut Ui) {
             ..with
         });
     }
-    if switch_row(ui, "Distance", with.distance, true)
-        .on_hover_text("The item's gap to what it follows grows and shrinks with it")
+    if switch_row(ui, t!("tracking-distance"), with.distance, true)
+        .on_hover_text(t!("tracking-distance-tip"))
         .clicked()
     {
         changed = Some(FollowWith {
@@ -154,8 +204,9 @@ pub(super) fn camera_tracking(shell: &mut Shell, ui: &mut Ui, state: &mut Inspec
     let header = section(
         ui,
         state,
+        // i18n: not shown: the section's own key.
         "camera tracking",
-        "Camera tracking",
+        t!("tracking-camera"),
         Some((on, shell.track_enabled() || on)),
         false,
     );
@@ -164,6 +215,7 @@ pub(super) fn camera_tracking(shell: &mut Shell, ui: &mut Ui, state: &mut Inspec
             send(shell, Shell::stop_camera_tracking);
         } else {
             send(shell, Shell::start_camera_tracking);
+            // i18n: not shown: the section's own key.
             state.open.insert("camera tracking".to_owned());
         }
         return;
@@ -173,7 +225,8 @@ pub(super) fn camera_tracking(shell: &mut Shell, ui: &mut Ui, state: &mut Inspec
     }
     body(ui, |ui| {
         if let Some(done) = progress {
-            note(ui, &format!("Tracking {:.0}%", done * 100.0));
+            let percent = (f64::from(done) * 100.0).round() as i64;
+            note(ui, &t!("tracking-progress", percent = percent));
         }
         let found = shell
             .tracking()
@@ -182,18 +235,15 @@ pub(super) fn camera_tracking(shell: &mut Shell, ui: &mut Ui, state: &mut Inspec
         let custom = setting_up && found.is_none();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::splat(6.0);
-            for (part, name) in PARTS {
+            for (part, words) in parts() {
                 let ready = shell.detector_ready(part);
                 let tile = ui
                     .add_enabled_ui(ready, |ui| {
-                        super::audio::name_tile(ui, name, found == Some(part))
+                        super::audio::name_tile(ui, words.name, found == Some(part))
                     })
                     .inner
-                    .on_hover_text(format!("Find the {} at the playhead", name.to_lowercase()))
-                    .on_disabled_hover_text(format!(
-                        "The {} detector is not on this machine",
-                        name.to_lowercase()
-                    ));
+                    .on_hover_text(words.find)
+                    .on_disabled_hover_text(words.missing);
                 if tile.clicked() {
                     send(shell, move |shell| {
                         if !shell.camera_setting_up() {
@@ -203,8 +253,8 @@ pub(super) fn camera_tracking(shell: &mut Shell, ui: &mut Ui, state: &mut Inspec
                     });
                 }
             }
-            if super::audio::name_tile(ui, "Custom", custom)
-                .on_hover_text("Click the subject or draw a box around it")
+            if super::audio::name_tile(ui, t!("tracking-custom"), custom)
+                .on_hover_text(t!("tracking-custom-tip"))
                 .clicked()
                 && !setting_up
             {
@@ -216,8 +266,8 @@ pub(super) fn camera_tracking(shell: &mut Shell, ui: &mut Ui, state: &mut Inspec
         let mut changed = None;
         for (label, tip, value, flipped) in [
             (
-                "Fit to canvas",
-                "Zoom in just enough that the picture's edges never show",
+                t!("tracking-fit"),
+                t!("tracking-fit-tip"),
                 with.fit,
                 LockWith {
                     fit: !with.fit,
@@ -225,8 +275,8 @@ pub(super) fn camera_tracking(shell: &mut Shell, ui: &mut Ui, state: &mut Inspec
                 },
             ),
             (
-                "Lock object size",
-                "Scale the picture so the subject keeps its size",
+                t!("tracking-lock-size"),
+                t!("tracking-lock-size-tip"),
                 with.keep_size,
                 LockWith {
                     keep_size: !with.keep_size,
@@ -234,8 +284,8 @@ pub(super) fn camera_tracking(shell: &mut Shell, ui: &mut Ui, state: &mut Inspec
                 },
             ),
             (
-                "Blur canvas",
-                "Fill what the moving picture uncovers with a blurred copy of it",
+                t!("tracking-blur"),
+                t!("tracking-blur-tip"),
                 with.blur,
                 LockWith {
                     blur: !with.blur,
@@ -258,11 +308,11 @@ pub(super) fn camera_tracking(shell: &mut Shell, ui: &mut Ui, state: &mut Inspec
             note(
                 ui,
                 if boxed {
-                    "Click or drag again to change the box."
+                    t!("tracking-camera-change")
                 } else if shell.track_subject_enabled() {
-                    "Pick Face, Body or Hand, or click the subject on the preview or drag a box around it."
+                    t!("tracking-camera-pick-click")
                 } else {
-                    "Pick Face, Body or Hand, or drag a box around the subject on the preview."
+                    t!("tracking-camera-pick-drag")
                 },
             );
             let current = shell.tracking().map_or(TrackSpan::Both, |t| t.direction);
@@ -270,26 +320,29 @@ pub(super) fn camera_tracking(shell: &mut Shell, ui: &mut Ui, state: &mut Inspec
                 shell.set_track_direction(span);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(ui::Button::new("Cancel").text_size(12.0)).clicked() {
+                if ui
+                    .add(ui::Button::new(t!("common-cancel")).text_size(12.0))
+                    .clicked()
+                {
                     shell.stop_tracking();
                 }
                 let start = ui
                     .add_enabled(
                         shell.track_ready(),
-                        ui::Button::new("Start").text_size(12.0),
+                        ui::Button::new(t!("tracking-start")).text_size(12.0),
                     )
-                    .on_disabled_hover_text("Box the subject on the preview first")
+                    .on_disabled_hover_text(t!("tracking-start-first"))
                     .clicked();
                 if start {
                     send(shell, Shell::run_tracking);
                 }
             });
         } else if locked {
-            note(ui, "The picture moves so the subject holds still.");
+            note(ui, t!("tracking-camera-on"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .add(ui::Button::new("Track again").text_size(12.0))
-                    .on_hover_text("Box the subject again at the playhead")
+                    .add(ui::Button::new(t!("tracking-again")).text_size(12.0))
+                    .on_hover_text(t!("tracking-again-tip"))
                     .clicked()
                 {
                     send(shell, Shell::start_camera_tracking);
@@ -299,8 +352,8 @@ pub(super) fn camera_tracking(shell: &mut Shell, ui: &mut Ui, state: &mut Inspec
             note(
                 ui,
                 &shell.track_enabled_reason().map_or_else(
-                    || "Pick what to hold still: a face, a body, a hand, or Custom.".to_owned(),
-                    |error| format!("To track, {error}."),
+                    || t!("tracking-camera-how").to_owned(),
+                    |error| t!("tracking-blocked", error = error.to_string()),
                 ),
             );
         }
@@ -309,37 +362,46 @@ pub(super) fn camera_tracking(shell: &mut Shell, ui: &mut Ui, state: &mut Inspec
 
 /// The Mask page's Track mask: the clip's own picture is tracked and its
 /// mask follows. `colour` is the Adjust tab's mask, which cannot follow.
+///
+/// A 3D model has no footage to track.
 pub(super) fn track_mask(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, colour: bool) {
+    if shell.model_look().is_some() {
+        return;
+    }
     ui.horizontal(|ui| {
         ui.set_min_height(36.0);
-        ui.label(RichText::new("Track mask").size(13.0));
+        ui.label(RichText::new(t!("tracking-mask")).size(13.0));
         if colour {
             later_badge(ui);
         }
     });
     if colour {
-        note(ui, "A colour mask cannot follow a subject yet.");
+        note(ui, t!("tracking-mask-colour"));
         return;
     }
     match stage(shell) {
         Stage::Free => {
+            // The way is kept by its key, not by its name, which changes
+            // with the language.
             let current = state
                 .fields
+                // i18n: not shown: what the choice is kept under.
                 .get("track direction")
-                .and_then(|name| DIRECTIONS.iter().find(|(_, n)| n == name))
-                .map_or(TrackSpan::Both, |(span, _)| *span);
+                .and_then(|key| {
+                    directions()
+                        .into_iter()
+                        .find(|(span, _)| span_key(*span) == key.as_str())
+                })
+                .map_or(TrackSpan::Both, |(span, _)| span);
             if let Some(span) = direction_row(ui, current) {
-                let name = DIRECTIONS
-                    .iter()
-                    .find(|(s, _)| *s == span)
-                    .map_or("Both", |(_, n)| *n);
                 state
                     .fields
-                    .insert("track direction".into(), name.to_owned());
+                    // i18n: not shown: what the choice is kept under.
+                    .insert("track direction".into(), span_key(span).to_owned());
             }
             if ui
-                .add(ui::Button::new("Track").text_size(12.0))
-                .on_hover_text("Draw a box around what the mask follows")
+                .add(ui::Button::new(t!("tracking-mask-track")).text_size(12.0))
+                .on_hover_text(t!("tracking-mask-track-tip"))
                 .clicked()
             {
                 send(shell, |shell| {
@@ -349,8 +411,10 @@ pub(super) fn track_mask(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorSt
                 });
             }
         }
-        Stage::Drawing { boxed, fixing } => drawing(shell, ui, state, boxed, fixing, "mask"),
-        Stage::Following(name) => following(shell, ui, &name, "Stop tracking"),
+        Stage::Drawing { boxed, fixing } => {
+            drawing(shell, ui, state, boxed, fixing, Follower::Mask);
+        }
+        Stage::Following(name) => following(shell, ui, &name, t!("tracking-stop")),
     }
 }
 
@@ -362,39 +426,41 @@ fn drawing(
     _state: &mut InspectorState,
     boxed: bool,
     fixing: bool,
-    what: &str,
+    what: Follower,
 ) {
     let target = shell.tracking_target_name().unwrap_or_default();
-    let way = if shell.track_subject_enabled() {
-        "Click the subject on the preview, or drag a box around it"
-    } else {
-        "Drag a box around the subject on the preview"
-    };
+    let click = shell.track_subject_enabled();
     let text = match (boxed, fixing) {
-        (false, false) => format!("{way}. The {what} keeps its place against it."),
-        (false, true) => format!("{way} where it is at the playhead."),
-        (true, _) => format!(
-            "Drag the box onto the subject in {target}, or its corners to fit it, then Start tracking."
-        ),
+        (false, false) => match (click, what) {
+            (true, Follower::Item) => t!("tracking-draw-click-item"),
+            (true, Follower::Mask) => t!("tracking-draw-click-mask"),
+            (false, Follower::Item) => t!("tracking-draw-drag-item"),
+            (false, Follower::Mask) => t!("tracking-draw-drag-mask"),
+        }
+        .to_owned(),
+        (false, true) => if click {
+            t!("tracking-fix-click")
+        } else {
+            t!("tracking-fix-drag")
+        }
+        .to_owned(),
+        (true, _) => t!("tracking-box-ready", target = target),
     };
     note(ui, &text);
-    if what == "mask" {
-        label_row(ui, "Find", |ui| {
+    if what == Follower::Mask {
+        label_row(ui, t!("tracking-find"), |ui| {
             let found = shell.tracking().and_then(|t| t.found);
-            for (part, name) in PARTS {
+            for (part, words) in parts() {
                 let ready = shell.detector_ready(part);
                 if ui
                     .add_enabled(
                         ready,
-                        ui::Button::new(name)
+                        ui::Button::new(words.name)
                             .text_size(12.0)
                             .on(found == Some(part)),
                     )
-                    .on_hover_text(format!("Find the {} at the playhead", name.to_lowercase()))
-                    .on_disabled_hover_text(format!(
-                        "The {} detector is not on this machine",
-                        name.to_lowercase()
-                    ))
+                    .on_hover_text(words.find)
+                    .on_disabled_hover_text(words.missing)
                     .clicked()
                 {
                     send(shell, |shell| shell.find_track_part(part));
@@ -412,11 +478,14 @@ fn drawing(
         let start = ui
             .add_enabled(
                 boxed && shell.track_ready(),
-                ui::Button::new("Start tracking").text_size(12.0),
+                ui::Button::new(t!("tracking-start-tracking")).text_size(12.0),
             )
-            .on_disabled_hover_text("Click the subject or draw a box on the preview first")
+            .on_disabled_hover_text(t!("tracking-start-tracking-first"))
             .clicked();
-        if ui.add(ui::Button::new("Cancel").text_size(12.0)).clicked() {
+        if ui
+            .add(ui::Button::new(t!("common-cancel")).text_size(12.0))
+            .clicked()
+        {
             shell.stop_tracking();
         }
         if start {
@@ -427,17 +496,18 @@ fn drawing(
 
 /// Which way to track from the drawn frame, as a choice row.
 fn direction_row(ui: &mut Ui, current: TrackSpan) -> Option<TrackSpan> {
-    let name = DIRECTIONS
+    let directions = directions();
+    let name = directions
         .iter()
         .find(|(span, _)| *span == current)
-        .map_or("Both", |(_, name)| *name);
+        .map_or(t!("tracking-both"), |(_, name)| *name);
     let mut picked = None;
-    label_row(ui, "Direction", |ui| {
-        egui::ComboBox::from_id_salt("track direction")
+    label_row(ui, t!("tracking-direction"), |ui| {
+        let pick = egui::ComboBox::from_id_salt("track direction")
             .width(ui.available_width())
             .selected_text(name)
             .show_ui(ui, |ui| {
-                for (span, name) in DIRECTIONS {
+                for (span, name) in directions {
                     if ui
                         .add(ui::Choice::new(span == current, name).wide())
                         .clicked()
@@ -446,17 +516,18 @@ fn direction_row(ui: &mut Ui, current: TrackSpan) -> Option<TrackSpan> {
                     }
                 }
             });
+        widgets::named_pick(&pick.response, t!("tracking-direction"), name);
     });
     picked
 }
 
 /// An item that follows a track: what it follows, Fix frame and stop.
 fn following(shell: &mut Shell, ui: &mut Ui, target: &str, stop: &str) {
-    note(ui, &format!("Follows {target}."));
+    note(ui, &t!("tracking-follows", target = target));
     ui.horizontal(|ui| {
         if ui
-            .add(ui::Button::new("Fix frame").text_size(12.0))
-            .on_hover_text("Draw the box again at the playhead and track from there")
+            .add(ui::Button::new(t!("tracking-fix-frame")).text_size(12.0))
+            .on_hover_text(t!("tracking-fix-frame-tip"))
             .clicked()
         {
             send(shell, Shell::start_fixing_following);

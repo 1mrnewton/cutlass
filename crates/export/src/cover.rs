@@ -27,9 +27,9 @@ pub fn write_cover(
     destination: &Path,
 ) -> Result<(), ExportError> {
     match cover {
-        Cover::Frame { time } => {
-            write_still(sources, *time, StillFormat::Jpeg, destination).map(|_| ())
-        }
+        Cover::Frame { time } => write_still(sources, *time, StillFormat::Jpeg, destination)
+            .map(|_| ())
+            .map_err(ExportError::without_kept),
         Cover::Image { path } => {
             let canvas = canvas_of(sources)?;
             let picture = cover_image(sources.readers, Path::new(path), canvas, COVER_ROWS)?;

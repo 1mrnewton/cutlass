@@ -5,9 +5,10 @@
 
 use crate::index::Sample;
 use crate::legacy::Error;
-use crate::limits::{MAX_PACKET_BYTES, MAX_SAMPLES};
+use crate::limits::{MAX_FILE_SAMPLES, MAX_PACKET_BYTES, MAX_SAMPLES};
 use crate::movie::Trex;
 use crate::parse::{self, Reader};
+use std::collections::BTreeMap;
 
 const TFHD_BASE_DATA_OFFSET: u32 = 0x01;
 const TFHD_STSD_ID: u32 = 0x02;
@@ -22,6 +23,12 @@ const TRUN_DURATION: u32 = 0x100;
 const TRUN_SIZE: u32 = 0x200;
 const TRUN_FLAGS: u32 = 0x400;
 const TRUN_CTS: u32 = 0x800;
+/// Any of these gives each sample of the run a row of its own.
+const TRUN_ROWS: u32 = TRUN_DURATION | TRUN_SIZE | TRUN_FLAGS | TRUN_CTS;
+
+/// How many times over the runs without rows may claim the bytes of the file.
+/// Runs do not share bytes in an ordinary file; a few tracks may.
+const RUN_PASSES: u64 = 4;
 
 const SAMPLE_NON_SYNC: u32 = 0x0001_0000;
 const SAMPLE_DEPENDS_YES: u32 = 0x0100_0000;
@@ -42,6 +49,48 @@ pub struct Tfra {
 pub struct FragmentSamples {
     pub track_id: u32,
     pub samples: Vec<Sample>,
+}
+
+/// What the runs without rows may still claim, and the samples one `moof` holds.
+///
+/// Such a run states any count of samples in sixteen bytes. Every sample has
+/// at least one byte of media, so the size of the file bounds them.
+pub struct RunAllowance {
+    file_len: u64,
+    left: u64,
+    /// Samples in the `moof` being read.
+    samples: u64,
+}
+
+impl RunAllowance {
+    #[must_use]
+    pub const fn new(file_len: u64) -> Self {
+        Self {
+            file_len,
+            left: file_len.saturating_mul(RUN_PASSES),
+            samples: 0,
+        }
+    }
+
+    /// Count a run's samples before any is stored.
+    fn hold(&mut self, count: u32) -> Result<(), Error> {
+        self.samples = self.samples.saturating_add(u64::from(count));
+        if self.samples > MAX_FILE_SAMPLES {
+            return Err(Error::Limit {
+                what: "samples",
+                value: self.samples,
+            });
+        }
+        Ok(())
+    }
+
+    fn take(&mut self, at: u64, claimed: u64) -> Result<(), Error> {
+        if claimed > self.file_len || claimed > self.left {
+            return Err(Error::HostileSize { at, claimed });
+        }
+        self.left -= claimed;
+        Ok(())
+    }
 }
 
 pub fn parse_sidx(payload: &[u8], after_box: u64) -> Result<Vec<SidxRef>, Error> {
@@ -132,27 +181,35 @@ fn parse_tfra(payload: &[u8]) -> Result<Vec<Tfra>, Error> {
     Ok(rows)
 }
 
+/// The samples of one `moof` for the tracks `next_dts` names. A fragment of
+/// any other track only moves the place the next one's data starts.
 pub fn parse_moof(
     payload: &[u8],
     moof_offset: u64,
-    trex: &[Trex],
+    trex: &BTreeMap<u32, Trex>,
     next_dts: &[(u32, i64)],
+    allowance: &mut RunAllowance,
     budget: &mut u32,
 ) -> Result<Vec<FragmentSamples>, Error> {
     let mut out: Vec<FragmentSamples> = Vec::new();
     let mut implicit = moof_offset;
+    allowance.samples = 0;
     for atom in parse::atoms(payload, 0, budget)? {
         if atom.kind != *b"traf" {
             continue;
         }
-        let parsed = parse_traf(
+        let Some(parsed) = parse_traf(
             atom.payload,
             moof_offset,
             &mut implicit,
             trex,
             next_dts,
+            allowance,
             budget,
-        )?;
+        )?
+        else {
+            continue;
+        };
         if let Some(slot) = out.iter_mut().find(|row| row.track_id == parsed.track_id) {
             if u64::try_from(slot.samples.len()).unwrap_or(u64::MAX)
                 + u64::try_from(parsed.samples.len()).unwrap_or(0)
@@ -165,49 +222,47 @@ pub fn parse_moof(
             }
             slot.samples.extend(parsed.samples);
         } else {
-            out.push(FragmentSamples {
-                track_id: parsed.track_id,
-                samples: parsed.samples,
-            });
+            out.push(parsed);
         }
     }
     Ok(out)
-}
-
-struct Traf {
-    track_id: u32,
-    samples: Vec<Sample>,
 }
 
 fn parse_traf(
     payload: &[u8],
     moof_offset: u64,
     implicit: &mut u64,
-    trex: &[Trex],
+    trex: &BTreeMap<u32, Trex>,
     next_dts: &[(u32, i64)],
+    allowance: &mut RunAllowance,
     budget: &mut u32,
-) -> Result<Traf, Error> {
+) -> Result<Option<FragmentSamples>, Error> {
     let children = parse::atoms(payload, 0, budget)?;
     let Some(tfhd) = children.iter().find(|atom| atom.kind == *b"tfhd") else {
         return Err(Error::Missing { what: "tfhd" });
     };
     let header = parse_tfhd(tfhd.payload, moof_offset, trex)?;
+    let next = next_dts
+        .iter()
+        .find(|(id, _)| *id == header.track_id)
+        .map(|(_, dts)| *dts);
     let base_time = children
         .iter()
         .find(|atom| atom.kind == *b"tfdt")
         .map(|atom| parse_tfdt(atom.payload))
         .transpose()?
-        .or_else(|| {
-            next_dts
-                .iter()
-                .find(|(id, _)| *id == header.track_id)
-                .map(|(_, dts)| *dts)
-        })
+        .or(next)
         .unwrap_or(0);
+    if next.is_none() {
+        for atom in children.iter().filter(|atom| atom.kind == *b"trun") {
+            skip_trun(atom.payload, &header, implicit)?;
+        }
+        return Ok(None);
+    }
     let mut dts = base_time;
     let mut samples = Vec::new();
     for atom in children.iter().filter(|atom| atom.kind == *b"trun") {
-        let run = parse_trun(atom.payload, &header, implicit, &mut dts)?;
+        let run = parse_trun(atom.payload, &header, implicit, &mut dts, allowance)?;
         samples.extend(run);
         if u64::try_from(samples.len()).unwrap_or(u64::MAX) > MAX_SAMPLES {
             return Err(Error::Limit {
@@ -216,10 +271,10 @@ fn parse_traf(
             });
         }
     }
-    Ok(Traf {
+    Ok(Some(FragmentSamples {
         track_id: header.track_id,
         samples,
-    })
+    }))
 }
 
 struct Tfhd {
@@ -231,14 +286,14 @@ struct Tfhd {
     base_is_explicit: bool,
 }
 
-fn parse_tfhd(payload: &[u8], moof_offset: u64, trex: &[Trex]) -> Result<Tfhd, Error> {
+fn parse_tfhd(payload: &[u8], moof_offset: u64, trex: &BTreeMap<u32, Trex>) -> Result<Tfhd, Error> {
     if payload.len() < 8 {
         return Err(Error::Truncated { at: 0, needed: 8 });
     }
     let flags = u32::from_be_bytes([0, payload[1], payload[2], payload[3]]);
     let mut reader = Reader::new(&payload[4..], 0);
     let track_id = reader.u32()?;
-    let defaults = trex.iter().find(|row| row.track_id == track_id);
+    let defaults = trex.get(&track_id);
     let base = if flags & TFHD_BASE_DATA_OFFSET != 0 {
         reader.u64()?
     } else {
@@ -287,12 +342,18 @@ fn parse_tfdt(payload: &[u8]) -> Result<i64, Error> {
     })
 }
 
-fn parse_trun(
-    payload: &[u8],
-    header: &Tfhd,
-    implicit: &mut u64,
-    dts: &mut i64,
-) -> Result<Vec<Sample>, Error> {
+/// The fields before the rows of a `trun`.
+struct Trun<'a> {
+    version: u8,
+    flags: u32,
+    count: u32,
+    first_flags: u32,
+    /// Where the first sample's bytes are.
+    start: u64,
+    rows: Reader<'a>,
+}
+
+fn open_trun<'a>(payload: &'a [u8], header: &Tfhd, implicit: u64) -> Result<Trun<'a>, Error> {
     if payload.len() < 8 {
         return Err(Error::Truncated { at: 0, needed: 8 });
     }
@@ -316,13 +377,90 @@ fn parse_trun(
     } else {
         header.flags
     };
-    let mut cursor = if let Some(delta) = data_offset {
+    let start = if let Some(delta) = data_offset {
         add_delta(header.base, delta)?
     } else if header.base_is_explicit {
         header.base
     } else {
-        *implicit
+        implicit
     };
+    Ok(Trun {
+        version,
+        flags,
+        count,
+        first_flags,
+        start,
+        rows: reader,
+    })
+}
+
+/// Refuse a sample no packet can hold, and one with no bytes.
+fn check_size(size: u32) -> Result<(), Error> {
+    if u64::from(size) > MAX_PACKET_BYTES {
+        return Err(Error::Limit {
+            what: "packet",
+            value: u64::from(size),
+        });
+    }
+    if size == 0 {
+        return Err(Error::Unsupported {
+            what: "empty fragment sample",
+        });
+    }
+    Ok(())
+}
+
+/// Move `implicit` past the data of a run whose samples nothing reads.
+fn skip_trun(payload: &[u8], header: &Tfhd, implicit: &mut u64) -> Result<(), Error> {
+    let mut run = open_trun(payload, header, *implicit)?;
+    let mut bytes = 0u64;
+    if run.flags & TRUN_SIZE == 0 {
+        if run.count > 0 {
+            check_size(header.size)?;
+        }
+        bytes = u64::from(run.count).saturating_mul(u64::from(header.size));
+    } else {
+        let before = if run.flags & TRUN_DURATION != 0 { 4 } else { 0 };
+        let after = [TRUN_FLAGS, TRUN_CTS]
+            .iter()
+            .filter(|flag| run.flags & **flag != 0)
+            .count()
+            * 4;
+        for _ in 0..run.count {
+            run.rows.skip(before)?;
+            let size = run.rows.u32()?;
+            check_size(size)?;
+            run.rows.skip(after)?;
+            bytes = bytes.saturating_add(u64::from(size));
+        }
+    }
+    *implicit = run.start.checked_add(bytes).ok_or(Error::HostileSize {
+        at: run.start,
+        claimed: bytes,
+    })?;
+    Ok(())
+}
+
+fn parse_trun(
+    payload: &[u8],
+    header: &Tfhd,
+    implicit: &mut u64,
+    dts: &mut i64,
+    allowance: &mut RunAllowance,
+) -> Result<Vec<Sample>, Error> {
+    let Trun {
+        version,
+        flags,
+        count,
+        first_flags,
+        start: mut cursor,
+        rows: mut reader,
+    } = open_trun(payload, header, *implicit)?;
+    allowance.hold(count)?;
+    if flags & TRUN_ROWS == 0 {
+        let claimed = u64::from(count).saturating_mul(u64::from(header.size));
+        allowance.take(cursor, claimed)?;
+    }
     let mut samples = Vec::new();
     for index in 0..count {
         let duration = if flags & TRUN_DURATION != 0 {
@@ -351,17 +489,7 @@ fn parse_trun(
         } else {
             0
         };
-        if u64::from(size) > MAX_PACKET_BYTES {
-            return Err(Error::Limit {
-                what: "packet",
-                value: u64::from(size),
-            });
-        }
-        if size == 0 {
-            return Err(Error::Unsupported {
-                what: "empty fragment sample",
-            });
-        }
+        check_size(size)?;
         let Some(pts) = dts.checked_add(cts) else {
             return Err(Error::Limit {
                 what: "presentation time",
@@ -409,8 +537,22 @@ fn add_delta(base: u64, delta: i32) -> Result<u64, Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_sidx;
+    use super::{RunAllowance, parse_sidx};
     use crate::legacy::Error;
+
+    #[test]
+    fn the_tracks_of_one_moof_share_a_sample_limit() {
+        let mut allowance = RunAllowance::new(u64::MAX);
+        allowance.hold(4_000_000).unwrap();
+        allowance.hold(4_000_000).unwrap();
+        assert_eq!(
+            allowance.hold(1),
+            Err(Error::Limit {
+                what: "samples",
+                value: 8_000_001
+            })
+        );
+    }
 
     #[test]
     fn sidx_version_0_locates_the_reference_and_rejects_a_nested_index() {

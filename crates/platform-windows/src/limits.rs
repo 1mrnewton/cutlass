@@ -6,6 +6,8 @@
 // The audio caps are here for the AAC transform, which is not wired yet.
 #![allow(dead_code)]
 
+use std::time::{Duration, Instant};
+
 use cutlass_decode::CodecError;
 
 /// Longest picture edge this crate will decode or encode.
@@ -59,6 +61,61 @@ pub fn even_picture(width: u32, height: u32) -> Result<(), CodecError> {
     Ok(())
 }
 
+/// Widest padding a coded picture carries past what is shown: one HEVC
+/// coding tree unit.
+const PADDING: u32 = 64;
+
+/// The size to show of a decoded picture `coded` wide and high: what the
+/// decoder says is shown, or `before`, the size until now, while the coded
+/// picture is that size and no more than padding. A stream may change its
+/// size as it plays, so the new one is held to the caps like the first.
+pub fn shown_size(
+    before: (u32, u32),
+    coded: (u32, u32),
+    said: Option<(u32, u32)>,
+) -> Result<(u32, u32), CodecError> {
+    let pads = |before: u32, coded: u32| coded.checked_sub(before).is_some_and(|pad| pad < PADDING);
+    let (width, height) = said.unwrap_or(if pads(before.0, coded.0) && pads(before.1, coded.1) {
+        before
+    } else {
+        coded
+    });
+    let shown = (width.min(coded.0), height.min(coded.1));
+    // The last row or column of an odd size is left out of 4:2:0.
+    picture_ok(shown.0 & !1, shown.1 & !1)?;
+    Ok(shown)
+}
+
+/// How long an asynchronous transform has gone without an event, asked each
+/// time its queue is found empty.
+pub struct Quiet {
+    last: Instant,
+    spent: Duration,
+}
+
+impl Quiet {
+    /// The most that one look at the clock adds. Windows' clock goes on
+    /// while the PC sleeps
+    /// (<https://learn.microsoft.com/en-us/windows/win32/sysinfo/acquiring-high-resolution-time-stamps>),
+    /// so a PC that wakes would otherwise find a healthy encoder silent for
+    /// hours, and give up on it before it could go on.
+    const STEP: Duration = Duration::from_secs(1);
+
+    pub fn since(now: Instant) -> Self {
+        Self {
+            last: now,
+            spent: Duration::ZERO,
+        }
+    }
+
+    /// The silence up to `now`.
+    pub fn until(&mut self, now: Instant) -> Duration {
+        self.spent += now.saturating_duration_since(self.last).min(Self::STEP);
+        self.last = now;
+        self.spent
+    }
+}
+
 /// A packet small enough to copy into a framework buffer.
 pub fn packet_ok(len: usize) -> Result<(), CodecError> {
     if len == 0 {
@@ -101,6 +158,52 @@ mod tests {
         assert!(picture_ok(1, 1).is_ok());
         assert!(picture_ok(MAX_EDGE, 1).is_ok());
         assert!(even_picture(2, 2).is_ok());
+    }
+
+    #[test]
+    fn a_stream_that_changes_size_is_shown_at_the_new_one() {
+        // The padding of a 1080-row picture stays hidden.
+        assert_eq!(
+            shown_size((1920, 1080), (1920, 1088), None),
+            Ok((1920, 1080))
+        );
+        // What the decoder says is shown wins.
+        assert_eq!(
+            shown_size((640, 360), (1920, 1088), Some((1920, 1080))),
+            Ok((1920, 1080))
+        );
+        // Larger, smaller and turned: never the old size cut from the new.
+        for coded in [(1280, 720), (320, 180), (360, 640)] {
+            assert_eq!(shown_size((640, 360), coded, None), Ok(coded));
+        }
+        // More than the buffer holds is not shown.
+        assert_eq!(
+            shown_size((640, 360), (640, 368), Some((4096, 4096))),
+            Ok((640, 368))
+        );
+        for coded in [(0, 0), (1, 1), (MAX_EDGE + 2, 16), (MAX_EDGE, MAX_EDGE)] {
+            assert!(shown_size((640, 360), coded, None).is_err(), "{coded:?}");
+        }
+    }
+
+    #[test]
+    fn a_pc_that_slept_does_not_make_an_encoder_look_stalled() {
+        let start = Instant::now();
+        let mut quiet = Quiet::since(start);
+        let mut now = start;
+        for _ in 0..500 {
+            now += Duration::from_millis(10);
+            quiet.until(now);
+        }
+        assert_eq!(quiet.until(now), Duration::from_secs(5));
+        now += Duration::from_secs(8 * 60 * 60);
+        assert_eq!(quiet.until(now), Duration::from_secs(6));
+        // An encoder that stays silent is still given up on.
+        for _ in 0..1500 {
+            now += Duration::from_millis(10);
+            quiet.until(now);
+        }
+        assert!(quiet.until(now) > Duration::from_secs(20));
     }
 
     #[test]

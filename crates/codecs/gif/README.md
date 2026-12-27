@@ -110,6 +110,7 @@ To run it again: `cargo build --release -p media-bench`, then `python3 scripts/b
 
 - The decoder accepts a screen, and each image, of at most 67 108 864 pixels (a quarter of 16 384 x 16 384). The encoder has no pixel limit beyond the 65 535 edge.
 - The decoder allocates the whole RGBA screen when it reads the header, before any image data, and each output is a copy of that screen.
+- The images of one packet take at most 67 108 864 pixels together, each counted as the screen or as itself, whichever is larger; a packet with more is `Limit`. The container puts one image in each packet.
 - The decoder does not read frame delays or the loop count. Timing comes from the packet, so every image inside one packet gets the same `pts`. The container splits a file into one image per packet.
 - The background color index and the pixel aspect ratio are ignored. The screen starts transparent.
 - The encoder writes no loop extension; the `cutlass-still` muxer adds it.

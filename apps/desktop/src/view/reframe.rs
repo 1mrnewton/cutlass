@@ -7,24 +7,37 @@
 
 use egui::{Rect, Stroke, Ui, Vec2};
 
+use cutlass_i18n::{decimal, t};
 use cutlass_model::Reframe;
 
 use crate::shell::Shell;
-use crate::{tokens, ui};
+use crate::{tokens, ui, widgets};
 
 use super::inspector::{InspectorState, body, label_row, note, section, send};
 
 /// What each choice is called.
-const STABILITY: [(i64, &str); 3] = [
-    (Reframe::FLEXIBLE, "Flexible"),
-    (Reframe::DEFAULT, "Default"),
-    (Reframe::STABLE, "Stable"),
-];
-const SPEED: [(i64, &str); 3] = [
-    (Reframe::FAST, "Fast"),
-    (Reframe::DEFAULT, "Default"),
-    (Reframe::SLOW, "Slow"),
-];
+fn stabilities() -> [(i64, &'static str); 3] {
+    [
+        (Reframe::FLEXIBLE, t!("inspector-reframe-flexible")),
+        (Reframe::DEFAULT, t!("inspector-reframe-stability-default")),
+        (Reframe::STABLE, t!("inspector-reframe-stable")),
+    ]
+}
+fn speeds() -> [(i64, &'static str); 3] {
+    [
+        (Reframe::FAST, t!("inspector-reframe-fast")),
+        (Reframe::DEFAULT, t!("inspector-reframe-speed-default")),
+        (Reframe::SLOW, t!("inspector-reframe-slow")),
+    ]
+}
+
+/// What each choice waits under until Apply, among the fields.
+// i18n: not shown: what the choice is kept under.
+const RATIO_KEY: &str = "reframe ratio";
+// i18n: not shown: what the choice is kept under.
+const STABILITY_KEY: &str = "reframe stability";
+// i18n: not shown: what the choice is kept under.
+const SPEED_KEY: &str = "reframe speed";
 
 /// The shape a fresh Auto reframe starts at: upright, for phones.
 const FIRST_RATIO: &str = "9:16";
@@ -32,7 +45,7 @@ const FIRST_RATIO: &str = "9:16";
 /// What a ratio is called.
 fn ratio_name(ratio: &str) -> &str {
     if ratio == Reframe::ORIGINAL {
-        "Original"
+        t!("inspector-reframe-original")
     } else {
         ratio
     }
@@ -42,7 +55,7 @@ fn ratio_name(ratio: &str) -> &str {
 /// the first ones.
 fn shown(state: &InspectorState, worn: Option<&Reframe>) -> (String, i64, i64) {
     let field = |key: &str| state.fields.get(key).filter(|value| !value.is_empty());
-    let ratio = field("reframe ratio")
+    let ratio = field(RATIO_KEY)
         .cloned()
         .or_else(|| worn.map(|cut| cut.ratio.clone()))
         .unwrap_or_else(|| FIRST_RATIO.to_owned());
@@ -54,8 +67,8 @@ fn shown(state: &InspectorState, worn: Option<&Reframe>) -> (String, i64, i64) {
     };
     (
         ratio,
-        number("reframe stability", worn.map(|cut| cut.stability)),
-        number("reframe speed", worn.map(|cut| cut.speed)),
+        number(STABILITY_KEY, worn.map(|cut| cut.stability)),
+        number(SPEED_KEY, worn.map(|cut| cut.speed)),
     )
 }
 
@@ -66,7 +79,7 @@ pub(super) fn auto_reframe(shell: &mut Shell, ui: &mut Ui, state: &mut Inspector
         ui,
         state,
         "reframe",
-        "Auto reframe",
+        t!("inspector-reframe"),
         Some((worn.is_some(), true)),
         false,
     );
@@ -88,11 +101,12 @@ pub(super) fn auto_reframe(shell: &mut Shell, ui: &mut Ui, state: &mut Inspector
     let mut apply = false;
     body(ui, |ui| {
         if let Some(done) = progress {
-            note(ui, &format!("Finding the subject {:.1}%", done * 100.0));
+            let percent = decimal(f64::from(done) * 100.0, 1);
+            note(ui, &t!("inspector-reframe-progress", percent = percent));
         }
         let mut picked_ratio = None;
-        label_row(ui, "Aspect ratio", |ui| {
-            egui::ComboBox::from_id_salt("reframe-ratio")
+        label_row(ui, t!("inspector-reframe-ratio"), |ui| {
+            let pick = egui::ComboBox::from_id_salt("reframe-ratio")
                 .width(ui.available_width())
                 .selected_text(ratio_name(&ratio))
                 .show_ui(ui, |ui| {
@@ -113,28 +127,37 @@ pub(super) fn auto_reframe(shell: &mut Shell, ui: &mut Ui, state: &mut Inspector
                         }
                     }
                 });
+            widgets::named_pick(
+                &pick.response,
+                t!("inspector-reframe-ratio"),
+                ratio_name(&ratio),
+            );
         });
         if let Some(choice) = picked_ratio {
-            state
-                .fields
-                .insert("reframe ratio".into(), choice.to_owned());
+            state.fields.insert(RATIO_KEY.into(), choice.to_owned());
         }
         for (key, label, choices, current) in [
             (
-                "reframe stability",
-                "Image stabilization",
-                STABILITY,
+                STABILITY_KEY,
+                t!("inspector-reframe-stability"),
+                stabilities(),
                 stability,
             ),
-            ("reframe speed", "Camera moving speed", SPEED, speed),
+            (SPEED_KEY, t!("inspector-reframe-speed"), speeds(), speed),
         ] {
             let mut picked = None;
-            let name = choices
-                .iter()
-                .find(|(value, _)| *value == current)
-                .map_or("Default", |(_, name)| *name);
+            let named = |wanted: i64| {
+                choices
+                    .iter()
+                    .find(|(value, _)| *value == wanted)
+                    .map(|(_, name)| *name)
+            };
+            // A level that is not offered shows as the row's Default.
+            let name = named(current)
+                .or_else(|| named(Reframe::DEFAULT))
+                .unwrap_or_default();
             label_row(ui, label, |ui| {
-                egui::ComboBox::from_id_salt(key)
+                let pick = egui::ComboBox::from_id_salt(key)
                     .width(ui.available_width())
                     .selected_text(name)
                     .show_ui(ui, |ui| {
@@ -147,6 +170,7 @@ pub(super) fn auto_reframe(shell: &mut Shell, ui: &mut Ui, state: &mut Inspector
                             }
                         }
                     });
+                widgets::named_pick(&pick.response, label, name);
             });
             if let Some(value) = picked {
                 state.fields.insert(key.into(), value.to_string());
@@ -158,13 +182,16 @@ pub(super) fn auto_reframe(shell: &mut Shell, ui: &mut Ui, state: &mut Inspector
                 (cut.ratio.as_str(), cut.stability, cut.speed) != (ratio.as_str(), stability, speed)
             });
             apply = ui
-                .add_enabled(waiting, ui::Button::new("Apply").text_size(12.0))
-                .on_hover_text("Cut the clip to this shape around its subject")
+                .add_enabled(
+                    waiting,
+                    ui::Button::new(t!("inspector-apply")).text_size(12.0),
+                )
+                .on_hover_text(t!("inspector-reframe-apply-tip"))
                 .clicked();
         });
     });
     if apply {
-        for key in ["reframe ratio", "reframe stability", "reframe speed"] {
+        for key in [RATIO_KEY, STABILITY_KEY, SPEED_KEY] {
             state.fields.remove(key);
         }
         send(shell, move |shell| {

@@ -22,10 +22,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
@@ -44,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -52,6 +55,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.File
@@ -135,15 +139,32 @@ fun CoverSheet(model: EditorModel, close: () -> Unit) {
                     ) { model.clearCover() }
                 }
             }
-            CoverPagePicker(page) { page = it }
-            when (page) {
-                CoverPage.FRAME -> CoverFramePage(model)
-                CoverPage.PICTURE -> CoverPicturePage(model, cover) {
-                    chooser.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            // Where the sheet has less room than the page needs, as on a
+            // phone held sideways, the page scrolls, its button last.
+            Column(
+                Modifier
+                    .weight(1f, fill = false)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                CoverPagePicker(page) { page = it }
+                when (page) {
+                    CoverPage.FRAME -> CoverFramePage(model)
+                    CoverPage.PICTURE -> CoverPicturePage(model, cover) {
+                        chooser.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }
                 }
             }
         }
     }
+}
+
+/** How tall the picture may be: less with the phone sideways, so the bar that slides it shows with it. */
+@Composable
+private fun coverPictureHeight(): Dp {
+    val tall = LocalConfiguration.current.screenHeightDp
+    return if (tall < 480) (tall * 0.35f).dp else 300.dp
 }
 
 /** The preview at the playhead, a bar to slide it, and Save. */
@@ -156,7 +177,7 @@ private fun CoverFramePage(model: EditorModel) {
     ) {
         Box(
             Modifier
-                .heightIn(max = 300.dp)
+                .heightIn(max = coverPictureHeight())
                 .aspectRatio(model.canvasAspect)
                 .clip(RoundedCornerShape(8.dp))
                 .background(Color.Black),
@@ -196,7 +217,7 @@ private fun CoverPicturePage(model: EditorModel, cover: ProjectCover?, choose: (
     ) {
         Box(
             Modifier
-                .heightIn(max = 300.dp)
+                .heightIn(max = coverPictureHeight())
                 .aspectRatio(model.canvasAspect)
                 .clip(RoundedCornerShape(8.dp))
                 .background(Palette.white(0.14)),

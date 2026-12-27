@@ -342,6 +342,31 @@ mod malformed {
     }
 
     #[test]
+    fn a_packet_of_very_many_pictures_is_refused_before_any_is_decoded() {
+        let pictures = |count: usize, width: u64, height: u64| {
+            let mut data = sps(&SpsFields {
+                width,
+                height,
+                ..GOOD
+            });
+            data.extend(pps());
+            for _ in 0..count {
+                data.extend(idr_slice(0, 0));
+            }
+            data
+        };
+        let refused = Err(CodecError::Limit {
+            what: "pictures in one packet",
+        });
+        let mut dec = one_thread_decoder();
+        assert_eq!(push(&mut dec, pictures(65, 64, 64)), refused);
+        // 4 of 4096x4096 are within two of the largest picture.
+        assert_eq!(push(&mut dec, pictures(5, 4096, 4096)), refused);
+        // A few pictures in one packet decode, also after a refusal.
+        assert_eq!(push(&mut dec, pictures(64, 64, 64)), Ok(64));
+    }
+
+    #[test]
     fn a_good_hand_built_sps_and_pps_parse() {
         let mut data = sps(&GOOD);
         data.extend(pps());

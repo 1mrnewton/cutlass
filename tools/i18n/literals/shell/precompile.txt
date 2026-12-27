@@ -1,0 +1,9 @@
+Drawing the compound clip
+Pre-process
+Pre-processed
+Pre-processed
+a multi-camera clip is not pre-processed: each cut shows its own angle, so one file cannot stand in for them all
+only a compound or template clip is pre-processed
+pick a compound clip first
+pick a compound clip first
+the compound clip is empty

@@ -23,6 +23,13 @@ pub const OWN_EXTENSIONS: [&str; 4] = ["png", "gif", "webp", "json"];
 /// The largest file taken, in bytes: the picture reader's own limit.
 pub const MAX_OWN_BYTES: u64 = cutlass_still::MAX_FILE_BYTES;
 
+/// The longest edge and the most pixels of a picture taken: what the PNG
+/// decoder draws, and about what the GIF and WebP ones do. A larger one
+/// could never be placed, and a file of a few hundred kilobytes can name
+/// billions of pixels for a shelf to decode.
+const MAX_EDGE: u32 = 16_384;
+const MAX_PIXELS: u64 = 8192 * 8192;
+
 /// One sticker in the folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnSticker {
@@ -175,6 +182,15 @@ fn read(format: Format, bytes: &[u8]) -> Result<Read, String> {
     };
     if read.size.0 == 0 || read.size.1 == 0 {
         return Err("the picture has no pixels".to_owned());
+    }
+    // A Lottie animation is drawn at the size asked for, whatever its own.
+    let (width, height) = read.size;
+    if format != Format::Lottie
+        && (width.max(height) > MAX_EDGE || u64::from(width) * u64::from(height) > MAX_PIXELS)
+    {
+        return Err(format!(
+            "the picture is too large for a sticker: {width} by {height} pixels"
+        ));
     }
     Ok(read)
 }
@@ -409,6 +425,40 @@ mod tests {
         remove_own(&folder, "My Heart 2.png").unwrap();
         assert_eq!(own_stickers(&folder).len(), 2);
         assert!(remove_own(&folder, "My Heart 2.png").is_err());
+    }
+
+    /// The heart's PNG with its header saying `width` by `height`.
+    fn png_of(width: u32, height: u32) -> Vec<u8> {
+        let mut png = heart_png();
+        png[16..20].copy_from_slice(&width.to_be_bytes());
+        png[20..24].copy_from_slice(&height.to_be_bytes());
+        png
+    }
+
+    #[test]
+    fn a_small_file_that_names_too_many_pixels_is_refused() {
+        let temp = Temp::new("huge");
+        let folder = temp.0.join("Stickers");
+        let source = temp.0.join("huge.png");
+        for (width, height) in [(60_000, 60_000), (8193, 8192), (16_385, 1), (1, u32::MAX)] {
+            std::fs::write(&source, png_of(width, height)).unwrap();
+            let refused = import_own(&folder, &source).unwrap_err();
+            assert_eq!(
+                refused,
+                format!("the picture is too large for a sticker: {width} by {height} pixels")
+            );
+        }
+        assert!(own_stickers(&folder).is_empty());
+        for (width, height) in [(8192, 8192), (16_384, 4096)] {
+            std::fs::write(&source, png_of(width, height)).unwrap();
+            let kept = import_own(&folder, &source).unwrap();
+            assert_eq!(kept.size(), Ok((width, height)));
+        }
+        // One kept before there was a limit is not placed, and can go.
+        std::fs::write(folder.join("old.png"), png_of(60_000, 60_000)).unwrap();
+        let old = own_sticker(&folder, "old.png").unwrap();
+        assert!(old.kind().is_err() && old.size().is_err());
+        remove_own(&folder, "old.png").unwrap();
     }
 
     #[test]

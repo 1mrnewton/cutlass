@@ -15,6 +15,10 @@ pub const MAX_TRACKS: usize = 64;
 /// Samples indexed for one track, including samples appended from fragments.
 pub const MAX_SAMPLES: u64 = 4_000_000;
 
+/// Samples held for all the tracks of one file. It is about 47 hours of AAC
+/// at 48 kHz, and 320 MB of rows. Grouped raw audio has no rows to count.
+pub const MAX_FILE_SAMPLES: u64 = 2 * MAX_SAMPLES;
+
 /// One access unit.
 pub const MAX_PACKET_BYTES: u64 = 64 * 1024 * 1024;
 

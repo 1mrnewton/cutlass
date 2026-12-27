@@ -379,6 +379,29 @@ fn a_photos_matte_is_one_grey_picture_found_however_the_clip_is_trimmed() {
     )
     .unwrap();
     assert_eq!(heard, vec![1.0], "one picture");
+    // The one question comes before the picture is there: a shell that
+    // waits on it, or answers no, has no matte of this job's in the
+    // project.
+    let other = temp.0.join("other");
+    fs::create_dir_all(&other).unwrap();
+    fs::copy(temp.0.join("photo.png"), other.join("photo.png")).unwrap();
+    let mut found = Vec::new();
+    let refused = matte_clip(
+        &readers_with_stills(),
+        &encoders(),
+        &mut LeftHalf { wrong_size: false },
+        &ask,
+        &other,
+        &mut |_| {
+            found.push(find_matte(&other, &ask.key(), &ask.range).is_some());
+            false
+        },
+    );
+    assert_eq!(refused, Err(EnhanceJobError::Stopped));
+    assert_eq!(found, [false], "asked once, with no matte there yet");
+    assert_eq!(find_matte(&other, &ask.key(), &ask.range), None);
+    let left = fs::read_dir(other.join("Resources/video_matte")).map_or(0, Iterator::count);
+    assert_eq!(left, 0, "nothing is left of a refused matte");
     assert_eq!(
         find_matte(&temp.0, &ask.key(), &ask.range).map(|(path, _)| path),
         Some(file.clone())

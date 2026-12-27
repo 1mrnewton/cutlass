@@ -1,4 +1,3 @@
-import QuartzCore
 import SwiftUI
 
 /// The rows under a fixed playhead in the middle of the strip.
@@ -26,68 +25,58 @@ struct TimelineStrip: View {
     var addText: () -> Void = {}
     @State private var dragStart: Int64?
     @State private var pinchStart: Double?
-    /// A clip off main being moved, and how far the finger has gone.
-    @State private var moving: (id: String, offset: CGSize)?
-    /// Where the moved clip would land as Rust last read it, and the spot
-    /// and start it was asked about. A new row it would open shows as a line.
-    @State private var landing: MoveLanding?
-    @State private var landingAsked: (row: Int, between: Bool, startUs: Int64)?
-    /// The edge being trimmed and how far it has gone, in points.
-    @State private var trimming: (id: String, startEdge: Bool, dx: CGFloat)?
+    /// What a finger holds, for as long as SwiftUI says it does: it goes
+    /// back to nil when the finger lifts, and when the system takes the touch
+    /// away, which ends no drag. One for each gesture, as a hold that fails
+    /// clears its own while a grip goes on.
+    @GestureState private var moveTouch: ClipTouch?
+    @GestureState private var gripTouch: ClipTouch?
+    @GestureState private var slipTouch: ClipTouch?
+    /// The touch that took hold, until SwiftUI is done with it, and whether
+    /// it still has its clip.
+    @State private var taken: (touch: ClipTouch, holds: Bool)?
+    @Environment(\.scenePhase) private var scenePhase
     /// The clip whose media a slip is sliding, and how far the finger has gone.
     @State private var slipping: (id: String, dx: CGFloat)?
-    /// A main clip being reordered: where the finger went down and where it is.
-    @State private var reordering: (id: String, pressX: CGFloat, fingerX: CGFloat)?
-    /// How far the squares have scrolled right while a main clip is held
-    /// near a side, in points; the loop that scrolls them.
-    @State private var rowShift: CGFloat = 0
-    @State private var rowScroll: Task<Void, Never>?
-    /// How far the rows are scrolled up, in points: 0 or less.
-    @State private var scrollY: CGFloat = 0
-    /// Where `scrollY` was when a mostly upright drag began.
+    /// Where the rows were scrolled to when a mostly upright drag began.
     @State private var scrollStart: CGFloat?
-    /// The playhead when a clip move or trim began; time slid under the
-    /// finger since then counts toward the drag.
-    @State private var heldAt: Int64?
-    /// The held clip's or edge's snapping, asked on every move; how far it
-    /// pulls the clip from the finger, in points; and where its line goes.
-    @State private var snapper: DragSnap?
-    @State private var snapShift: CGFloat = 0
-    @State private var snapLine: Int64?
-    @State private var stripWidth: CGFloat = 0
+    /// These step from clip to clip, also to one out of sight.
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
 
     private let rulerHeight: CGFloat = 26
-    private let laneGap: CGFloat = 8
     /// Room between the ruler and main, where the lines of the kinds not
     /// open are drawn.
     private let mainTop: CGFloat = 10
-    private let square: CGFloat = 52
+    /// How far under main the strip's own colour goes, over the rows
+    /// scrolled behind it.
+    private let mainFoot: CGFloat = 4
 
     var body: some View {
         GeometryReader { geometry in
+            let _ = Built.strip()
             let middle = geometry.size.width / 2
             let shown = geometry.size.height - rulerHeight - mainTop
+            let scrollY = model.scrollY
             ZStack(alignment: .topLeading) {
                 Color.clear.contentShape(Rectangle())
                 TimelineRuler(model: model, middle: middle, width: geometry.size.width)
                     .frame(height: rulerHeight)
                     .allowsHitTesting(false)
-                VStack(alignment: .leading, spacing: laneGap) {
+                // Each row sits where Rust laid it out.
+                ZStack(alignment: .topLeading) {
                     ForEach(Array(model.rows.enumerated()), id: \.offset) { index, shownRow in
                         let lane = shownRow.lane
                         // The held clip's row stays under the squares: it
                         // owns the gesture, which ends only while it is there.
-                        let folded = lane.main && reordering != nil
+                        let squares = lane.main ? model.held?.squares : nil
                         PlayheadSlide(model: model, middle: middle) {
-                            row(
-                                lane, index: index, group: shownRow.group,
-                                summary: shownRow.summary, stacked: shownRow.stacked
-                            )
+                            row(shownRow, index: index)
                         }
-                            .opacity(folded ? 0 : 1)
+                            .opacity(squares != nil ? 0 : 1)
                             .overlay(alignment: .topLeading) {
-                                if folded, let reordering {
-                                    squares(lane, reordering: reordering)
+                                if let squares {
+                                    folded(lane, height: shownRow.height, into: squares)
                                         .allowsHitTesting(false)
                                 }
                             }
@@ -97,34 +86,34 @@ struct TimelineStrip: View {
                                 if lane.main {
                                     Color(white: 0.09)
                                         .padding(.top, -mainTop)
-                                        .padding(.bottom, -laneGap / 2)
+                                        .padding(.bottom, -mainFoot)
                                         .padding(.horizontal, -geometry.size.width)
                                 }
                             }
-                            .offset(y: lane.main ? 0 : scrollY)
+                            .offset(y: shownRow.top + (lane.main ? 0 : scrollY))
                             // A clip being moved rides over every row, main too.
                             .zIndex(movingIn(lane) ? 3 : lane.main ? 2 : 0)
                     }
-                    if addRows > 0, !focused, !model.lanes.contains(where: { $0.kind == .audio }) {
+                    if let add = model.addAudioRow {
                         PlayheadSlide(model: model, middle: middle) {
-                            addRow("Add audio", icon: "audio", action: addAudio)
+                            addRow("Add audio", icon: "audio", height: add.height, action: addAudio)
                         }
-                        .offset(y: scrollY)
+                        .offset(y: add.top + scrollY)
                     }
-                    if addRows > 0, !focused, !model.lanes.contains(where: { $0.kind == .text }) {
+                    if let add = model.addTextRow {
                         PlayheadSlide(model: model, middle: middle) {
-                            addRow("Add text", icon: "text", action: addText)
+                            addRow("Add text", icon: "text", height: add.height, action: addText)
                         }
-                        .offset(y: scrollY)
+                        .offset(y: add.top + scrollY)
                     }
                 }
                 .overlay(alignment: .topLeading) {
                     // Where a held clip would open a row of its own.
-                    if moving != nil, let landing, landing.opens {
+                    if let opensY = model.held?.opensY {
                         Capsule()
                             .fill(.white)
                             .frame(height: 3)
-                            .offset(y: gapY(Int(landing.row)) - 1.5)
+                            .offset(y: opensY - 1.5)
                             .allowsHitTesting(false)
                     }
                 }
@@ -141,7 +130,10 @@ struct TimelineStrip: View {
                     .frame(width: 2)
                     .offset(x: middle - 1)
                     .allowsHitTesting(false)
-                if let snapLine {
+                PlayheadAccess(model: model)
+                    .frame(width: 60, height: rulerHeight)
+                    .offset(x: middle - 30)
+                if let snapLine = model.held?.look.lineUs {
                     Rectangle()
                         .fill(Palette.accent)
                         .frame(width: 1.5)
@@ -154,7 +146,7 @@ struct TimelineStrip: View {
             }
             .coordinateSpace(.named("strip"))
             .clipped()
-            .sensoryFeedback(.impact(weight: .light), trigger: snapLine) { old, new in
+            .sensoryFeedback(.impact(weight: .light), trigger: model.held?.look.lineUs) { old, new in
                 new != nil && new != old
             }
             .gesture(scrub(shown: shown))
@@ -164,22 +156,24 @@ struct TimelineStrip: View {
                 model.selectedClip = nil
             }
             .onAppear {
-                stripWidth = geometry.size.width
+                model.measureStrip(width: geometry.size.width, shown: shown)
                 model.refreshStrip(halfWidth: middle)
             }
-            .onChange(of: model.pixelSize) { model.refreshStrip(halfWidth: middle) }
-            // Time sliding under a held edge moves the edge too.
-            .onChange(of: model.playheadUs) {
-                updateSnap()
-                if trimming != nil { askTrimFilm() }
-            }
-            .onChange(of: model.rows) {
+            .onChange(of: model.pixelSize) {
+                model.measureStrip(width: geometry.size.width, shown: shown)
                 model.refreshStrip(halfWidth: middle)
-                scrollY = clamped(scrollY, shown: shown)
             }
-            .onChange(of: shown) { scrollY = clamped(scrollY, shown: shown) }
+            .onChange(of: moveTouch) { old, _ in over(old) }
+            .onChange(of: gripTouch) { old, _ in over(old) }
+            .onChange(of: slipTouch) { old, _ in over(old) }
+            // As another app comes forward its picture shrinks, and a finger
+            // still down on it reads as somewhere it is not.
+            .onChange(of: scenePhase) { if scenePhase != .active { takenAway() } }
+            .onDisappear { takenAway() }
+            .onChange(of: model.rows) { model.refreshStrip(halfWidth: middle) }
+            .onChange(of: shown) { model.measureStrip(width: geometry.size.width, shown: shown) }
             .onChange(of: geometry.size.width) {
-                stripWidth = geometry.size.width
+                model.measureStrip(width: geometry.size.width, shown: shown)
                 model.refreshStrip(halfWidth: middle)
             }
         }
@@ -195,198 +189,74 @@ struct TimelineStrip: View {
         Int64(Double(points) / model.pixelSize)
     }
 
-    /// Points a snap reaches, as time at this zoom.
-    private var snapUs: Int64 { micros(10) }
-
-    private func rowHeight(_ lane: Lane) -> CGFloat { lane.main ? 56 : 40 }
-
-    /// The rows' whole height, with a gap below the last.
-    private var rowsHeight: CGFloat {
-        model.rows.reduce(0) { $0 + rowHeight($1.lane) + laneGap }
-            + CGFloat(focused ? 0 : addRows) * (34 + laneGap)
-    }
-
-    /// Whether one kind's own rows are shown, rather than every kind.
-    private var focused: Bool {
-        guard let focus = model.rowFocus else { return false }
-        return model.rows.contains { $0.group == focus }
-    }
-
-    /// How many "+ Add" rows show under the others.
-    private var addRows: Int {
-        guard model.hasClips else { return 0 }
-        return (model.lanes.contains { $0.kind == .audio } ? 0 : 1)
-            + (model.lanes.contains { $0.kind == .text } ? 0 : 1)
-    }
-
-    /// `offset` kept between the rows under main starting right under it
-    /// and the last row at the bottom of `shown` points. Main itself never
-    /// moves.
-    private func clamped(_ offset: CGFloat, shown: CGFloat) -> CGFloat {
-        min(0, max(offset, min(0, shown - rowsHeight)))
-    }
-
-    /// Points time has slid under a held clip or edge since it was taken.
-    private var slid: CGFloat {
-        heldAt.map { x(model.playheadUs - $0) } ?? 0
-    }
-
-    private func heldClip(_ id: String) -> Clip? {
-        model.lanes.lazy.flatMap(\.clips).first { $0.id == id }
-    }
-
-    /// Ask for snapping as a clip move (`edge` nil) or an edge trim begins.
-    private func startSnap(_ clip: String, edge: Bool?) {
-        snapper = nil
-        snapShift = 0
-        snapLine = nil
-        model.dragSnap(clip, edge: edge, snapUs: snapUs) { snap in
-            // Only for the drag still going on.
-            guard trimming?.id == clip || moving?.id == clip else { return }
-            snapper = snap
-            updateSnap()
-        }
-    }
-
-    /// Where Rust would put the held clip or edge with the finger where it
-    /// is: shift it there and show the line it lines up with.
-    private func updateSnap() {
-        guard let snapper else { return }
-        let raw: Int64
-        if let trim = trimming, let clip = heldClip(trim.id) {
-            raw = (trim.startEdge ? clip.startUs : clip.endUs) + micros(trim.dx + slid)
-        } else if let move = moving, let clip = heldClip(move.id) {
-            raw = clip.startUs + micros(move.offset.width + slid)
-        } else {
-            return
-        }
-        let look = snapper.at(timeUs: raw, playheadUs: model.playheadUs)
-        snapShift = x(look.timeUs - raw)
-        snapLine = look.lineUs
-    }
-
-    /// The finger lifted: stop asking and hide the line. The shift stays
-    /// until the clip is read back where it landed.
-    private func liftSnap() {
-        snapper = nil
-        snapLine = nil
-    }
-
-    /// Slide time while a held clip or edge is within `edgeReach` points
-    /// of a side of the strip, faster the nearer the side.
-    ///
-    /// Only once the finger has gone toward that side since it took the
-    /// clip or edge: a clip held where it already sits near a side, as an
-    /// overlay running off the right often does, stays still under the
-    /// finger rather than sliding off while it is only held.
-    private func slideNear(_ fingerX: CGFloat, from startX: CGFloat) {
-        let right = stripWidth - fingerX
-        if right < edgeReach, fingerX > startX + edgeLead {
-            model.edgeSlide(edgePace(right))
-        } else if fingerX < edgeReach, fingerX < startX - edgeLead {
-            model.edgeSlide(-edgePace(fingerX))
-        } else {
-            model.edgeSlide(0)
-        }
-    }
-
-    /// How far a finger goes toward a side before time slides there.
-    private let edgeLead: CGFloat = 12
-
-    /// Narrow, so a clip dragged a little toward a side on a phone does not
-    /// set time sliding.
-    private let edgeReach: CGFloat = 32
-
-    /// 120 points a second at the reach's inner end, rising to 720 at the
-    /// side: 2 to 12 points a frame at 60 frames a second.
-    private func edgePace(_ distance: CGFloat) -> Double {
-        let inside = Double(edgeReach - min(max(distance, 0), edgeReach)) / Double(edgeReach)
-        return 120 + 600 * inside
-    }
-
-    /// While the start of the first main clip is dragged out past the row's
-    /// start, how far left its edge has gone, so Cover and Sound stay beside
-    /// it rather than over the footage it shows.
-    private func leadingPull(in lane: Lane) -> CGFloat {
-        guard lane.main, let trim = trimming, trim.startEdge,
-            trim.id == lane.clips.first?.id
-        else { return 0 }
-        return min(trim.dx + slid + snapShift, 0)
-    }
-
-    /// While the end of a main clip is dragged, how far what sits at `time`
-    /// or later on that row moves with it: the main row stays packed, as it
-    /// will be when the finger lifts.
-    private func pushed(at time: Int64, in lane: Lane) -> CGFloat {
-        guard lane.main, let trim = trimming, !trim.startEdge,
-              let held = lane.clips.first(where: { $0.id == trim.id }),
-              time >= held.endUs
-        else { return 0 }
-        return max(trim.dx + slid + snapShift, 4 - x(held.durationUs))
-    }
-
-    /// Whether `cut` sits on an edge of the selected main clip. Its button
-    /// would cover that edge's grip, so it hides until the clip is let go.
-    private func onSelectedEdge(_ cut: Cut, in lane: Lane) -> Bool {
-        guard let id = model.selectedClip,
-              let clip = lane.clips.first(where: { $0.id == id })
-        else { return false }
-        return cut.outgoingId == id || cut.atUs == clip.startUs
-    }
-
-    /// Ask for the dragged clip's frames at the edge's time now.
-    private func askTrimFilm() {
-        guard let trim = trimming,
-              let clip = model.lanes.lazy.flatMap(\.clips).first(where: { $0.id == trim.id })
-        else { return }
-        let edge = trim.startEdge ? clip.startUs : clip.endUs
-        model.trimPreview(
-            trim.id, startEdge: trim.startEdge, timeUs: edge + micros(trim.dx + slid + snapShift))
+    /// The held clip's trim, when it is on `lane`: main's Cover and Sound go
+    /// with a dragged start, and what comes after it with a dragged end.
+    private func trimmed(in lane: Lane) -> (trim: HeldClip.Trimmed, endUs: Int64)? {
+        guard lane.main, let held = model.held, let trim = held.trimmed,
+            let clip = lane.clips.first(where: { $0.id == held.clip })
+        else { return nil }
+        return (trim, clip.endUs)
     }
 
     private func movingIn(_ lane: Lane) -> Bool {
-        guard let id = moving?.id else { return false }
-        return lane.clips.contains { $0.id == id }
+        guard let held = model.held, held.moves else { return false }
+        return lane.clips.contains { $0.id == held.clip }
     }
 
-    // MARK: Ruler
+    private var movingClip: String? {
+        model.held.flatMap { $0.moves ? $0.clip : nil }
+    }
 
     // MARK: Rows
 
-    private func row(
-        _ lane: Lane, index: Int, group: RowGroup?, summary: Bool = false,
-        stacked: Set<String> = []
-    ) -> some View {
-        let height = rowHeight(lane)
+    private func row(_ shown: ShownRow, index: Int) -> some View {
+        let lane = shown.lane
+        let height = shown.height
+        let mainTrim = trimmed(in: lane)
+        // Main stays packed while an end is dragged, as it will be when the
+        // finger lifts.
+        let push = { (time: Int64) -> CGFloat in
+            mainTrim.flatMap { time >= $0.endUs ? $0.trim.push : nil } ?? 0
+        }
+        let near = nearby(push)
+        let clips = lane.clips.filter { near($0.startUs, $0.endUs) || held($0.id) }
+        let _ = Built.row(lane.id, clips: clips.count)
         return ZStack(alignment: .topLeading) {
             Color.clear.frame(height: height)
-            ForEach(lane.clips, id: \.id) { clip in
+            ForEach(clips, id: \.id) { clip in
                 clipView(
-                    clip, lane: lane, index: index, height: height,
-                    summary: summary, stacked: stacked.contains(clip.id)
+                    clip, lane: lane, height: height,
+                    push: push(clip.startUs), summary: shown.summary,
+                    stacked: shown.stacked.contains(clip.id)
                 )
                 // A row turned off from its icon is faded along its length.
                 .opacity(lane.off ? 0.4 : 1)
                 // The clip being moved, then the selected one, over the rest.
-                .zIndex(moving?.id == clip.id ? 2 : model.selectedClip == clip.id ? 1 : 0)
+                .zIndex(movingClip == clip.id ? 2 : model.selectedClip == clip.id ? 1 : 0)
             }
             if lane.main {
-                ForEach(model.cuts.filter { !onSelectedEdge($0, in: lane) }, id: \.outgoingId) { cut in
+                ForEach(
+                    shownCuts(model.cuts, on: lane.clips, selected: model.selectedClip)
+                        .filter { near($0.atUs, $0.atUs) },
+                    id: \.outgoingId
+                ) { cut in
                     junction(cut)
-                        .offset(x: x(cut.atUs) - 11 + pushed(at: cut.atUs, in: lane), y: (height - 22) / 2)
+                        .offset(x: x(cut.atUs) - 11 + push(cut.atUs), y: (height - 22) / 2)
                 }
             }
             if lane.main {
-                kindLines(height: height)
+                KindLines(
+                    lines: model.lines, window: Built.everyClip ? nil : model.clipWindow,
+                    pixelSize: model.pixelSize, height: height)
             }
             if lane.main && !lane.clips.isEmpty {
-                let lead = leadingPull(in: lane)
+                let lead = mainTrim?.trim.lead ?? 0
                 coverButton
                     .offset(x: -96 + lead, y: (height - 40) / 2)
                 muteButton(lane)
                     .offset(x: -50 + lead, y: (height - 40) / 2)
             }
-            if let group {
+            if let group = shown.group {
                 groupButton(group, off: lane.off, row: index)
                     .offset(x: -48, y: (height - 36) / 2)
             }
@@ -401,63 +271,48 @@ struct TimelineStrip: View {
         .frame(height: height)
     }
 
-    /// The kinds not open while one is, each a thin line by main where its
-    /// clips are, as Rust lays them out: the picture kinds above main, the
-    /// last nearest it, audio below.
-    private func kindLines(height: CGFloat) -> some View {
-        let above = model.lines.filter(\.above)
-        let below = model.lines.filter { !$0.above }
-        return ZStack(alignment: .topLeading) {
-            ForEach(Array(above.enumerated()), id: \.offset) { place, line in
-                let fromMain = CGFloat(above.count - 1 - place)
-                spans(line, y: -KindLine.aboveGap - KindLine.thickness - fromMain * KindLine.step)
-            }
-            ForEach(Array(below.enumerated()), id: \.offset) { place, line in
-                spans(line, y: height + KindLine.belowGap + CGFloat(place) * KindLine.step)
-            }
+    /// Tells whether what plays from one time to another on a row is in
+    /// sight or within a screen or so of it. Only that is built: SwiftUI
+    /// slides every view of a row on each step of the playhead, and a long
+    /// project has hundreds. `push` is how far what plays from a time is
+    /// drawn from its place, as an end before it is dragged.
+    private func nearby(_ push: @escaping (Int64) -> CGFloat) -> (Int64, Int64) -> Bool {
+        guard !voiceOver, !switchControl, !Built.everyClip, let window = model.clipWindow
+        else { return { _, _ in true } }
+        return { from, to in
+            let shift = micros(push(from))
+            return from + shift <= window.upperBound && to + shift >= window.lowerBound
         }
-        .allowsHitTesting(false)
     }
 
-    private func spans(_ line: TimelineLine, y: CGFloat) -> some View {
-        ForEach(Array(line.spans.enumerated()), id: \.offset) { _, span in
-            Capsule()
-                .fill(KindLine.color(line.group))
-                .frame(width: max(x(span.endUs - span.startUs), KindLine.thickness), height: KindLine.thickness)
-                .offset(x: x(span.startUs), y: y)
-        }
+    /// Whether clip `id` is selected or under a finger, and is built
+    /// wherever it is: a gesture ends when its view goes.
+    private func held(_ id: String) -> Bool {
+        id == model.selectedClip || id == model.held?.clip || id == slipping?.id
     }
 
     private func clipView(
-        _ clip: Clip, lane: Lane, index: Int, height: CGFloat, summary: Bool = false,
-        stacked: Bool = false
+        _ clip: Clip, lane: Lane, height: CGFloat, push: CGFloat,
+        summary: Bool, stacked: Bool
     ) -> some View {
         let selected = model.selectedClip == clip.id
         let picked = model.picked?.contains(clip.id) == true
-        var left = x(clip.startUs)
-        var width = x(clip.durationUs)
-        var shown = clip.durationUs
-        if let trim = trimming, trim.id == clip.id {
-            if trim.startEdge {
-                let dx = min(trim.dx + slid + snapShift, width - 4)
-                left += dx
-                width -= dx
-            } else {
-                width = max(width + trim.dx + slid + snapShift, 4)
-            }
-            shown = micros(width)
-        }
-        var moved = moving?.id == clip.id ? moving?.offset ?? .zero : .zero
-        if moving?.id == clip.id { moved.width += slid + snapShift }
-        let cutLeft = left - x(clip.startUs)
+        let held = model.held.flatMap { $0.clip == clip.id ? $0 : nil }
+        let trim = held?.trimmed
+        let lifted = held?.moves == true
+        let cutLeft = trim?.cut ?? 0
+        let left = x(clip.startUs) + cutLeft
+        let width = trim?.width ?? x(clip.durationUs)
+        let shown = trim?.shownUs ?? clip.durationUs
+        let moved = held?.offset ?? .zero
         // While an edge is dragged, the frames the trim would show; until
         // they come, the clip's own, slid along. They are read from the
         // trimmed clip's left edge: where a dragged start lands (`edgeUs`,
         // which stops where the media does), or the clip's own start while
         // its end is dragged.
-        let preview = trimming?.id == clip.id
+        let preview = trim != nil
             ? model.trimFilm.flatMap { $0.id == clip.id ? $0 : nil } : nil
-        let previewStart = trimming?.startEdge == true ? preview?.edgeUs : clip.startUs
+        let previewStart = held?.startEdge == true ? preview?.edgeUs : clip.startUs
         // While a slip is dragged, the frames the slid media would show.
         let slipTiles = slipping?.id == clip.id
             ? model.slipLook.flatMap { $0.id == clip.id && !$0.look.tiles.isEmpty ? $0.look.tiles : nil }
@@ -472,6 +327,7 @@ struct TimelineStrip: View {
             waveLeft: cutLeft
         )
         .frame(width: max(width - 2, 2), height: height)
+        .modifier(ClipAccess(model: model, clip: clip, lane: lane, selected: selected || picked) { tap(clip) })
         // On a row of several lanes a thin ring of the strip's colour sets
         // each clip apart from one it starts over, as the reference does.
         .overlay {
@@ -502,6 +358,8 @@ struct TimelineStrip: View {
                     .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 3))
                     .padding(.leading, lane.locked ? 4 : 16)
                     .padding(.vertical, 4)
+                    // The clip says its length itself.
+                    .accessibilityHidden(true)
             }
         }
         .overlay(alignment: .top) {
@@ -559,20 +417,22 @@ struct TimelineStrip: View {
         }
         // Lifted in height only: grown along time, a long clip's edges
         // would leave their times and the finger.
-        .scaleEffect(x: 1, y: moving?.id == clip.id ? 1.04 : 1)
-        .shadow(radius: moving?.id == clip.id ? 6 : 0)
-        .offset(x: left + 1 + moved.width + (trimming?.id == clip.id ? 0 : pushed(at: clip.startUs, in: lane)), y: moved.height)
-        .onTapGesture {
-            model.stopCoast()
-            if model.picked != nil {
-                model.togglePicked(clip.id)
-            } else {
-                model.selectedClip = clip.id
-            }
-        }
+        .scaleEffect(x: 1, y: lifted ? 1.04 : 1)
+        .shadow(radius: lifted ? 6 : 0)
+        .offset(x: left + 1 + moved.width + push, y: moved.height)
+        .onTapGesture { tap(clip) }
         .highPriorityGesture(slipMode ? slipDrag(clip) : nil)
-        .gesture(lane.locked ? nil : (lane.main ? reorder(clip) : nil))
-        .gesture(lane.locked || lane.main ? nil : move(clip, row: index))
+        .gesture(lane.locked ? nil : hold(clip, lane.main ? .reorder : .move))
+    }
+
+    /// Select `clip`, or pick it while several are being picked.
+    private func tap(_ clip: Clip) {
+        model.stopCoast()
+        if model.picked != nil {
+            model.togglePicked(clip.id)
+        } else {
+            model.selectedClip = clip.id
+        }
     }
 
     /// The button on a cut between two main clips: white, marked when the
@@ -636,7 +496,7 @@ struct TimelineStrip: View {
 
     /// A row with nothing on it yet: a button that adds the first clip of
     /// its kind, from time zero.
-    private func addRow(_ label: String, icon: String, action: @escaping () -> Void) -> some View {
+    private func addRow(_ label: String, icon: String, height: CGFloat, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 6) {
                 HugeIcon(icon, size: 16)
@@ -644,7 +504,7 @@ struct TimelineStrip: View {
             }
             .foregroundStyle(.white.opacity(0.75))
             .padding(.horizontal, 12)
-            .frame(height: 34)
+            .frame(height: height)
             .background(Color(white: 0.15), in: RoundedRectangle(cornerRadius: 6))
         }
         .accessibilityLabel(label)
@@ -672,13 +532,16 @@ struct TimelineStrip: View {
     /// shows earlier footage, left later. Rust shows the frames as the
     /// finger goes and records one slip when it lifts.
     private func slipDrag(_ clip: Clip) -> some Gesture {
-        DragGesture(minimumDistance: 1, coordinateSpace: .named("strip"))
+        let slip = ClipTouch.slip(clip.id)
+        return DragGesture(minimumDistance: 1, coordinateSpace: .named("strip"))
+            .updating($slipTouch) { _, touch, _ in touch = slip }
             .onChanged { drag in
-                if slipping == nil { model.pause() }
+                guard take(slip, { model.pause() }) else { return }
                 slipping = (clip.id, drag.translation.width)
                 model.slipPreview(clip.id, movedUs: micros(drag.translation.width))
             }
             .onEnded { drag in
+                guard letGo(slip) else { return }
                 let ended = slipping
                 model.slip(clip.id, movedUs: micros(drag.translation.width)) {
                     if let now = slipping, let ended, now == ended { slipping = nil }
@@ -690,7 +553,9 @@ struct TimelineStrip: View {
 
     /// A white tab on one end of the selected clip. Dragging it trims that end.
     private func grip(_ clip: Clip, startEdge: Bool) -> some View {
-        UnevenRoundedRectangle(
+        let grab = startEdge ? StripGrab.trimStart : .trimEnd
+        let trim = ClipTouch.hold(clip.id, grab)
+        return UnevenRoundedRectangle(
             topLeadingRadius: startEdge ? 6 : 0, bottomLeadingRadius: startEdge ? 6 : 0,
             bottomTrailingRadius: startEdge ? 0 : 6, topTrailingRadius: startEdge ? 0 : 6
         )
@@ -705,39 +570,19 @@ struct TimelineStrip: View {
         // move back in and shake the edge. Pause once, at the start.
         .highPriorityGesture(
             DragGesture(minimumDistance: 1, coordinateSpace: .named("strip"))
+                .updating($gripTouch) { _, touch, _ in touch = trim }
                 .onChanged { drag in
-                    let starting = trimming == nil
-                    if starting {
+                    let mine = take(trim) {
                         model.pause()
-                        heldAt = model.playheadUs
+                        model.hold(clip.id, grab)
                     }
-                    trimming = (clip.id, startEdge, drag.translation.width)
-                    if starting { startSnap(clip.id, edge: startEdge) }
-                    updateSnap()
-                    slideNear(drag.location.x, from: drag.startLocation.x)
-                    askTrimFilm()
+                    if mine { model.dragHeld(by: drag.translation, x: drag.location.x) }
                 }
                 .onEnded { drag in
-                    model.edgeSlide(0)
-                    liftSnap()
-                    let edge = startEdge ? clip.startUs : clip.endUs
-                    let ended = trimming
-                    // The edge stays where the finger left it until the
-                    // trimmed clip is read back, so it does not jump back.
-                    model.trim(
-                        clip.id, startEdge: startEdge,
-                        timeUs: edge + micros(drag.translation.width + slid), snapUs: snapUs
-                    ) {
-                        if let now = trimming, let ended, now == ended {
-                            trimming = nil
-                            heldAt = nil
-                            snapShift = 0
-                            model.endTrimPreview()
-                        }
-                    }
+                    if letGo(trim) { model.dropHeld(by: drag.translation) }
                 }
         )
-        .accessibilityLabel(startEdge ? "Trim start" : "Trim end")
+        .modifier(GripAccess(model: model, clip: clip, startEdge: startEdge))
     }
 
     /// The pinned add button over the main row.
@@ -753,316 +598,116 @@ struct TimelineStrip: View {
         .accessibilityLabel("Add media")
     }
 
-    // MARK: Move off main
+    // MARK: Hold a whole clip
 
-    /// Hold, then drag a clip to another time or row, or into the gap
-    /// between two rows, where it opens a row of its own. A line shows where
-    /// such a row would open. Held near a side of the strip, time slides
-    /// under it.
-    private func move(_ clip: Clip, row: Int) -> some Gesture {
-        LongPressGesture(minimumDuration: 0.3)
+    /// Hold, then drag a clip. Off main it goes to another time or row, or
+    /// into the gap between two rows, where it opens a row of its own; a line
+    /// shows where such a row would open. Held near a side of the strip, time
+    /// slides under it. On main the row folds into squares: the held one
+    /// follows the finger, and the others make room where it would land.
+    private func hold(_ clip: Clip, _ grab: StripGrab) -> some Gesture {
+        let whole = ClipTouch.hold(clip.id, grab)
+        return LongPressGesture(minimumDuration: 0.3)
             .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("strip")))
+            .updating($moveTouch) { value, touch, _ in
+                if case .second(true, _) = value { touch = whole }
+            }
             .onChanged { value in
+                // The hold ends before the finger moves, so there is no drag
+                // yet at first.
                 guard case .second(true, let drag) = value else { return }
-                let starting = moving == nil
-                if starting {
+                let mine = take(whole) {
                     takeTouch()
                     model.pause()
-                    model.holdingRows = true
+                    model.hold(clip.id, grab)
                     model.selectedClip = clip.id
-                    heldAt = model.playheadUs
-                    landing = nil
-                    landingAsked = nil
                 }
-                moving = (clip.id, drag?.translation ?? .zero)
-                if starting { startSnap(clip.id, edge: nil) }
-                updateSnap()
-                if let drag {
-                    slideNear(drag.location.x, from: drag.startLocation.x)
-                    askLanding(clip, row: row, drag: drag.translation)
-                }
+                if mine, let drag { model.dragHeld(by: drag.translation, x: drag.location.x) }
             }
             .onEnded { value in
-                model.edgeSlide(0)
-                liftSnap()
-                landing = nil
-                landingAsked = nil
-                guard case .second(true, let drag?) = value else {
-                    moving = nil
-                    heldAt = nil
-                    snapShift = 0
-                    model.holdingRows = false
-                    return
-                }
-                let ended = moving
-                let spot = model.laneSpot(
-                    dropped: drawnSpot(from: row, dy: drag.translation.height), from: row, clip: clip.id
-                )
-                // The clip stays where the finger left it until it is read
-                // back in its new place, so it does not jump back.
-                model.moveClip(
-                    clip.id, row: spot.row, between: spot.between,
-                    startUs: clip.startUs + micros(drag.translation.width + slid), snapUs: snapUs
-                ) {
-                    if let now = moving, let ended, now == ended {
-                        moving = nil
-                        heldAt = nil
-                        snapShift = 0
-                    }
-                    model.holdingRows = false
-                }
+                guard letGo(whole) else { return }
+                guard case .second(true, let drag) = value else { return model.cancelHeld() }
+                model.dropHeld(by: drag?.translation ?? .zero)
             }
     }
 
-    /// Ask Rust where the held clip would land, when the spot under it or
-    /// its start has moved by a few points since the last ask.
-    private func askLanding(_ clip: Clip, row: Int, drag: CGSize) {
-        let spot = model.laneSpot(dropped: drawnSpot(from: row, dy: drag.height), from: row, clip: clip.id)
-        let startUs = clip.startUs + micros(drag.width + slid)
-        if let asked = landingAsked, asked.row == spot.row, asked.between == spot.between,
-           abs(x(asked.startUs) - x(startUs)) < 4
-        {
-            return
+    // MARK: The touch on a clip
+
+    /// `touch` moved: take hold with `begin` when no other has, and say
+    /// whether the clip is its own. One that lost its clip does not take hold
+    /// again.
+    ///
+    /// A finger resting on a grip, or on a clip to slip, has held the whole
+    /// clip by the time it moves. Moving is then the grip's, or the slip's.
+    private func take(_ touch: ClipTouch, _ begin: () -> Void) -> Bool {
+        if let holding = taken?.touch, holding.whole, !touch.whole {
+            takenAway()
+            taken = nil
         }
-        landingAsked = (spot.row, spot.between, startUs)
-        model.moveLanding(
-            clip.id, row: spot.row, between: spot.between, startUs: startUs, snapUs: snapUs
-        ) { answer in
-            // A later ask, or a lifted finger, wins over this answer.
-            guard moving?.id == clip.id, let asked = landingAsked, asked.row == spot.row,
-                  asked.between == spot.between, asked.startUs == startUs
-            else { return }
-            landing = answer
+        if taken == nil {
+            taken = (touch, true)
+            begin()
         }
+        return taken?.touch == touch && taken?.holds == true
     }
 
-    /// How far into a row, from its top or bottom, a held clip is between
-    /// rows. With the gap itself, about half of a 40-point row's pitch.
-    private let rowEdge: CGFloat = 8
-
-    /// The tops of the drawn rows, as they show: main where it is pinned,
-    /// the others scrolled by `scrollY`.
-    private func drawnTops() -> [CGFloat] {
-        var tops: [CGFloat] = []
-        var top: CGFloat = 0
-        for shown in model.rows {
-            tops.append(top + (shown.lane.main ? 0 : scrollY))
-            top += rowHeight(shown.lane) + laneGap
-        }
-        return tops
+    /// `touch` lifted: whether it held its clip until now.
+    private func letGo(_ touch: ClipTouch) -> Bool {
+        guard let taken, taken.touch == touch else { return false }
+        self.taken = nil
+        return taken.holds
     }
 
-    /// What the middle of a clip on drawn row `row`, dragged down by `dy`,
-    /// is over: a drawn row, or the gap above drawn row `row` (the row
-    /// count is under the last). Main covers the rows scrolled behind it,
-    /// and the gap under it is the gap above the row after it.
-    private func drawnSpot(from row: Int, dy: CGFloat) -> (row: Int, between: Bool) {
-        let rows = model.rows
-        guard rows.indices.contains(row) else { return (row, false) }
-        let tops = drawnTops()
-        let finger = tops[row] + rowHeight(rows[row].lane) / 2 + dy
-        var below: CGFloat = -.infinity
-        if let main = rows.firstIndex(where: \.lane.main) {
-            let bottom = tops[main] + rowHeight(rows[main].lane)
-            if finger <= bottom - rowEdge { return (main, false) }
-            if finger <= bottom + laneGap { return (main + 1, true) }
-            below = bottom + laneGap
-        }
-        for (index, shown) in rows.enumerated() where !shown.lane.main {
-            let top = tops[index]
-            let bottom = top + rowHeight(shown.lane)
-            // Hidden behind main.
-            if bottom <= below { continue }
-            if finger < top + rowEdge { return (index, true) }
-            if finger <= bottom - rowEdge { return (index, false) }
-            if finger <= bottom + laneGap { return (index + 1, true) }
-        }
-        return (rows.count, true)
+    /// SwiftUI is done with `touch`. A lifted finger has let go by now, so a
+    /// hold still going was taken away.
+    private func over(_ touch: ClipTouch?) {
+        guard let touch, taken?.touch == touch else { return }
+        takenAway()
+        taken = nil
     }
 
-    /// The middle of the drawn gap where a new lane at `lane` for the held
-    /// clip shows, as the rows show.
-    private func gapY(_ lane: Int) -> CGFloat {
-        let rows = model.rows
-        let kind = moving.flatMap { held in
-            model.lanes.first { $0.clips.contains { $0.id == held.id } }
-        }?.group
-        let drawn = model.drawnGap(lane: lane, kind: kind)
-        guard drawn > 0, !rows.isEmpty else { return 0 }
-        let tops = drawnTops()
-        let above = drawn - 1
-        return tops[above] + rowHeight(rows[above].lane) + laneGap / 2
+    /// The system took the touch away: the clip goes back and nothing is
+    /// recorded.
+    private func takenAway() {
+        guard let taken, taken.holds else { return }
+        self.taken?.holds = false
+        switch taken.touch {
+        case .hold:
+            model.cancelHeld()
+        case let .slip(clip):
+            slipping = nil
+            model.slipPreview(clip, movedUs: 0)
+        }
     }
 
     // MARK: Reorder main
 
-    /// Hold a main clip: the row folds into squares, the held one follows the
-    /// finger, and the others make room where it would land.
-    private func reorder(_ clip: Clip) -> some Gesture {
-        LongPressGesture(minimumDuration: 0.3)
-            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("strip")))
-            .onChanged { value in
-                guard case .second(true, let drag) = value else { return }
-                if reordering == nil {
-                    // The hold ends before the finger moves, so there is no
-                    // drag location yet: the squares gather on the middle of
-                    // the held clip's part on screen.
-                    takeTouch()
-                    model.pause()
-                    model.selectedClip = clip.id
-                    #if DEBUG
-                    MoveBench.begin(clips: model.lanes.first(where: \.main)?.clips.count ?? 0)
-                    #endif
-                    let x = shownMiddle(of: clip)
-                    rowShift = 0
-                    withAnimation(.easeOut(duration: 0.18)) {
-                        reordering = (clip.id, x, x)
-                    }
-                    startRowScroll()
-                } else if let current = reordering {
-                    let moved = drag.map { $0.location.x - $0.startLocation.x } ?? 0
-                    reordering = (current.id, current.pressX, current.pressX + moved)
-                }
-            }
-            .onEnded { _ in
-                rowScroll?.cancel()
-                rowScroll = nil
-                guard let current = reordering, let main = model.lanes.first(where: \.main)
-                else {
-                    reordering = nil
-                    return
-                }
-                let place = landing(current, count: main.clips.count, from: main)
-                withAnimation(.easeOut(duration: 0.18)) {
-                    reordering = nil
-                    rowShift = 0
-                }
-                let moved = place != main.clips.firstIndex(where: { $0.id == current.id })
-                let commit = { (read: @escaping () -> Void) in
-                    if moved { model.reorder(current.id, place: place, read: read) }
-                }
-                #if DEBUG
-                MoveBench.end(commit)
-                #else
-                commit {}
-                #endif
-            }
-    }
-
-    /// Where the held square starts: the middle of the part of `clip` inside
-    /// the strip, slid so the whole row of squares stays clear of the edges
-    /// and the add button when it fits.
-    private func shownMiddle(of clip: Clip) -> CGFloat {
-        let origin = stripWidth / 2 - x(model.playheadUs)
-        let left = max(origin + x(clip.startUs), 0)
-        let right = min(origin + x(clip.startUs + clip.durationUs), stripWidth)
-        var middle = right > left ? (left + right) / 2 : stripWidth / 2
-        guard let main = model.lanes.first(where: \.main),
-            let index = main.clips.firstIndex(where: { $0.id == clip.id })
-        else { return middle }
-        let step = square + 6
-        let margin: CGFloat = 8
-        let room = stripWidth - 60
-        // A row too long for the strip is not slid, so the held square starts
-        // where the finger pressed; holding it near a side scrolls the rest in.
-        guard CGFloat(main.clips.count) * step - 6 <= room - 2 * margin else {
-            return min(max(middle, margin + square / 2), room - margin - square / 2)
-        }
-        let rowLeft = middle - CGFloat(index) * step - square / 2
-        let rowRight = rowLeft + CGFloat(main.clips.count) * step - 6
-        if rowRight > room - margin { middle -= rowRight - (room - margin) }
-        if middle - CGFloat(index) * step - square / 2 < margin {
-            middle = margin + CGFloat(index) * step + square / 2
-        }
-        return middle
-    }
-
-    /// The place the held clip lands in the order without it.
-    private func landing(
-        _ held: (id: String, pressX: CGFloat, fingerX: CGFloat), count: Int, from lane: Lane
-    ) -> Int {
-        let start = lane.clips.firstIndex { $0.id == held.id } ?? 0
-        let steps = Int(((heldMiddle(held) - held.pressX - rowShift) / (square + 6)).rounded())
-        return min(max(start + steps, 0), max(count - 1, 0))
-    }
-
-    /// The middle of the held square: it follows the finger but stays on
-    /// screen, clear of the add button.
-    private func heldMiddle(_ held: (id: String, pressX: CGFloat, fingerX: CGFloat)) -> CGFloat {
-        min(max(held.fingerX, square / 2 + 2), stripWidth - 60 - square / 2)
-    }
-
-    /// While a main clip is held, scroll the squares at the screen's pace
-    /// when the held one is near a side and more squares lie past it.
-    private func startRowScroll() {
-        rowScroll?.cancel()
-        rowScroll = Task { @MainActor in
-            var last = CACurrentMediaTime()
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .microseconds(16_667))
-                let now = CACurrentMediaTime()
-                scrollRow(seconds: now - last)
-                last = now
-            }
-        }
-    }
-
-    private func scrollRow(seconds: Double) {
-        guard let held = reordering, let main = model.lanes.first(where: \.main),
-            let start = main.clips.firstIndex(where: { $0.id == held.id })
-        else { return }
-        let step = square + 6
-        let margin: CGFloat = 8
-        let room = stripWidth - 60
-        // The row may slide until its first square reaches the left margin
-        // or its last one the add button's.
-        let first = held.pressX - CGFloat(start) * step - square / 2
-        let end = held.pressX + CGFloat(main.clips.count - 1 - start) * step + square / 2
-        let most = max(margin - first, 0)
-        let least = min(room - margin - end, 0)
-        let middle = heldMiddle(held)
-        let left = middle - square / 2
-        let right = room - (middle + square / 2)
-        var speed: CGFloat = 0
-        if left < edgeReach {
-            speed = CGFloat(edgePace(left)) / 2
-        } else if right < edgeReach {
-            speed = -CGFloat(edgePace(right)) / 2
-        }
-        let shifted = min(max(rowShift + speed * seconds, least), most)
-        if shifted != rowShift { rowShift = shifted }
-    }
-
-    private func squares(
-        _ lane: Lane, reordering held: (id: String, pressX: CGFloat, fingerX: CGFloat)
-    ) -> some View {
-        let start = lane.clips.firstIndex { $0.id == held.id } ?? 0
-        let place = landing(held, count: lane.clips.count, from: lane)
-        let others = lane.clips.filter { $0.id != held.id }
-        let slot = { (index: Int) -> CGFloat in
-            held.pressX + rowShift + CGFloat(index - start) * (square + 6) - square / 2
-        }
+    /// Main folded into squares, as Rust places them: the held one under the
+    /// finger, the others in the places it leaves them.
+    private func folded(_ lane: Lane, height: CGFloat, into squares: HeldClip.Squares) -> some View {
+        let held = model.held?.clip
+        let others = lane.clips.filter { $0.id != held }
         return ZStack(alignment: .topLeading) {
-            Color.clear.frame(height: rowHeight(lane))
+            Color.clear.frame(height: height)
             ForEach(Array(others.enumerated()), id: \.element.id) { index, clip in
                 SquareClip(clip: clip, tile: model.films[clip.id]?.first, thumbs: model.thumbs)
-                    .frame(width: square, height: square)
-                    .offset(x: slot(index < place ? index : index + 1), y: 2)
+                    .frame(width: squares.side, height: squares.side)
+                    .offset(x: squares.left(index < squares.place ? index : index + 1), y: 2)
             }
-            if let clip = lane.clips.first(where: { $0.id == held.id }) {
+            if let clip = lane.clips.first(where: { $0.id == held }) {
                 SquareClip(clip: clip, tile: model.films[clip.id]?.first, thumbs: model.thumbs)
-                    .frame(width: square, height: square)
+                    .frame(width: squares.side, height: squares.side)
                     .overlay {
                         RoundedRectangle(cornerRadius: 6).strokeBorder(.white, lineWidth: 2)
                     }
                     .scaleEffect(1.08)
                     .shadow(radius: 6)
-                    .offset(x: heldMiddle(held) - square / 2, y: 2)
+                    .offset(x: squares.middle - squares.side / 2, y: 2)
                     .zIndex(1)
             }
         }
-        .frame(height: rowHeight(lane))
-        .animation(.easeOut(duration: 0.15), value: place)
+        .frame(height: height)
+        .animation(.easeOut(duration: 0.15), value: squares.place)
     }
 
     // MARK: Scrub and zoom
@@ -1073,11 +718,11 @@ struct TimelineStrip: View {
         DragGesture(minimumDistance: 4)
             .onChanged { drag in
                 // A held clip has the touch.
-                guard reordering == nil, moving == nil else { return }
+                guard taken == nil, movingClip == nil else { return }
                 if dragStart == nil, scrollStart == nil {
                     let upright = abs(drag.translation.height) > abs(drag.translation.width)
-                    if upright, rowsHeight > shown {
-                        scrollStart = scrollY
+                    if upright, model.allRowsHeight > shown {
+                        scrollStart = model.scrollY
                     } else {
                         model.stopCoast()
                         model.pause()
@@ -1086,7 +731,7 @@ struct TimelineStrip: View {
                     }
                 }
                 if let scrollStart {
-                    scrollY = clamped(scrollStart + drag.translation.height, shown: shown)
+                    model.scrollRows(to: scrollStart + drag.translation.height)
                     return
                 }
                 let start = dragStart ?? model.playheadUs
@@ -1115,7 +760,7 @@ struct TimelineStrip: View {
             dragStart = nil
         }
         if let start = scrollStart {
-            scrollY = start
+            model.scrollRows(to: start)
             scrollStart = nil
         }
     }
@@ -1128,6 +773,21 @@ struct TimelineStrip: View {
                 model.zoom(from: start, by: pinch.magnification, width: width)
             }
             .onEnded { _ in pinchStart = nil }
+    }
+}
+
+/// What a finger on a clip of the strip does: hold it, or an edge of it, or
+/// slip its media.
+private enum ClipTouch: Equatable {
+    case hold(String, StripGrab)
+    case slip(String)
+
+    /// Whether it holds a whole clip, to move or reorder it.
+    var whole: Bool {
+        switch self {
+        case .hold(_, .move), .hold(_, .reorder): true
+        default: false
+        }
     }
 }
 
@@ -1250,26 +910,6 @@ struct StrikeThrough: View {
             }
         }
         .allowsHitTesting(false)
-    }
-}
-
-/// How the line of a kind not open is drawn by main.
-enum KindLine {
-    static let thickness: CGFloat = 1
-    /// From one line to the next.
-    static let step: CGFloat = 2.75
-    /// Between main and the line above it nearest it, and the one below.
-    static let aboveGap: CGFloat = 3
-    static let belowGap: CGFloat = 3
-
-    /// Each kind's colour, brighter than its clips' so a thin line shows.
-    static func color(_ group: RowGroup) -> Color {
-        switch group {
-        case .overlays: Color(red: 70 / 255, green: 170 / 255, blue: 180 / 255)
-        case .audio: Color(red: 80 / 255, green: 140 / 255, blue: 230 / 255)
-        case .textAndStickers: Color(red: 215 / 255, green: 140 / 255, blue: 55 / 255)
-        case .effects: Color(white: 0.6)
-        }
     }
 }
 

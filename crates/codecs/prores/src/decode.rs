@@ -99,6 +99,19 @@ impl Reuse {
         }
     }
 
+    /// Frees the planes of no length in `lens`, the lengths of the frame
+    /// about to decode. A plane is reused only at its own length, so without
+    /// this a stream whose frames keep changing size would hold planes that
+    /// no frame takes.
+    fn fit_planes(&self, lens: &[usize]) {
+        lock(&self.spare).retain(|buffer| lens.contains(&buffer.len()));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn spare_planes(&self) -> usize {
+        lock(&self.spare).len()
+    }
+
     /// Takes a buffer back for a later frame of the same size.
     pub(crate) fn keep_plane(&self, buffer: Vec<u8>) {
         let mut spare = lock(&self.spare);
@@ -223,11 +236,15 @@ pub(crate) fn decode_wide(
     let (width, height) = (parsed.width, parsed.height);
     let (chroma_width, band_rows) = (parsed.chroma_width, parsed.band_rows);
     let alpha_bytes = parsed.alpha_bytes;
-    let mut y = reuse.plane(width * 2 * height);
-    let mut u = reuse.plane(chroma_width * 2 * height);
-    let mut v = reuse.plane(chroma_width * 2 * height);
-    let mut a =
-        (parsed.header.alpha != AlphaBits::None).then(|| reuse.plane(width * alpha_bytes * height));
+    let luma_len = width * 2 * height;
+    let chroma_len = chroma_width * 2 * height;
+    let alpha_len =
+        (parsed.header.alpha != AlphaBits::None).then_some(width * alpha_bytes * height);
+    reuse.fit_planes(&[luma_len, chroma_len, alpha_len.unwrap_or(luma_len)]);
+    let mut y = reuse.plane(luma_len);
+    let mut u = reuse.plane(chroma_len);
+    let mut v = reuse.plane(chroma_len);
+    let mut a = alpha_len.map(|len| reuse.plane(len));
     let mut alpha_chunks: Vec<Option<&mut [u8]>> = match a.as_mut() {
         Some(buf) => buf
             .chunks_mut(width * alpha_bytes * band_rows)

@@ -88,11 +88,7 @@ struct EffectSettingsPanel: View {
     }
 
     private func row(_ control: EffectControl) -> some View {
-        HStack(spacing: 12) {
-            Text(control.name)
-                .font(.footnote)
-                .lineLimit(1)
-                .frame(width: 84, alignment: .leading)
+        SliderRow(control.name, width: 84) {
             Slider(
                 value: Binding(
                     get: { moving[control.id] ?? control.value },
@@ -106,9 +102,10 @@ struct EffectSettingsPanel: View {
             .tint(Palette.accent)
             .accessibilityLabel(control.name)
             .accessibilityValue(control.label)
+        } end: {
             Text(moving[control.id] == nil ? control.label : "…")
                 .font(.footnote.monospacedDigit())
-                .frame(width: 52, alignment: .trailing)
+                .frame(minWidth: 52, alignment: .trailing)
         }
         .contextMenu {
             Button("Reset") { model.setEffectControl(clip, control.id, control.default) }

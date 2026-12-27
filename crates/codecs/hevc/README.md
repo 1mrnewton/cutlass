@@ -98,6 +98,7 @@ cargo test -p cutlass-hevc
 - **`tests/packed.rs`.** Six libx265 streams of six pictures each are in `tests/fixtures` (8-bit studio and full swing, 10-bit PQ with a mastering display, light levels and an HDR10+ message on every picture, 10-bit HLG named only by the alternative transfer characteristics message and cropped from 72×48 to 70×46, 12-bit, and fields with `pic_struct`), each with an `.expect` file: a hash of the samples `ffmpeg -f rawvideo` wrote for every picture and the lines `ffprobe -show_frames` printed for it. The engine's pictures must have those hashes and those lines with 1, 2 and 4 threads; this runs with no FFmpeg. When `ffmpeg` and `ffprobe` are installed the streams are decoded by them again and every byte and line is compared. Other tests: HDR10+ stays with its picture through reordering, T.35 in a suffix unit, the description lasting between IDR pictures, the `VideoDecoder` planes equal to the packed bytes, the registered opener, buffers filled again at every depth, 40 rounds of broken SEI units that must not change a sample, an `hvcC` record with parameter sets of layer 1 and a light level, and `reset`. `HEVC_FIXTURES=write` writes the fixtures again.
 - **Threads.** Four 4:2:0 cases, one 4:2:2 and one 4:4:4 are decoded with 1, 2, 5, and 16 workers, and with the rows of each picture on several threads (one picture on three, two on two, two on four), and every picture must be the same.
 - **`tests/malformed.rs`.** Hand-built parameter sets with bad or huge values must be refused, each chroma format and a range extension with every tool off must parse, separate color planes and each range extension tool must be refused, a failed `push` must leave earlier parameter sets in place, and random bytes must not panic. libx265 streams are cut short and have bits flipped, 200 rounds a stream by default (`HEVC_FUZZ_ROUNDS` changes that), and must not panic.
+- **`tests/hostile.rs`.** Streams that hung the wavefront row threads or overflowed a sum: a picture with any one slice lost, or two swapped, a picture with a broken CTB row decoded 1000 times with four row threads, order counts more than 32 bits apart, and a QP delta with a 30-bit prefix. Each must answer within a minute.
 - **`tests/videotoolbox.rs`.** A Main 10 stream of 12 pictures, 128×72 with PQ and BT.2020 tags, written by Apple's VideoToolbox encoder (`hevc_videotoolbox` in FFmpeg 8.1.1), so not every 10-bit case comes from libx265. Through the opener `register_decoders` gives a `DecodeFactory`, each picture must be `Yuv420p10` with those tags and have the hash of the samples `ffmpeg -f rawvideo -pix_fmt yuv420p10le` wrote for it; with `ffmpeg` installed it is also compared byte for byte with a fresh decode. `crates/engine/tests/ten_bit_media.rs` takes a libx265 Main 10 MP4 through the engine's reader the same way.
 - **`tests/mp4`.** Two libx265 clips that FFmpeg wrote as MP4, 4:2:2 at 10 bits and 4:4:4 at 8 bits, each 128×96 with 0x4080C0 above 0xC08040. A test in `apps/desktop` (`cargo test -p cutlass`) opens them with hardware decode off: the pictures must be `Yuv422p10` and `Yuv444p` and come out in those two colors, which chroma rows read as 4:2:0 would not.
 - **`tests/local_media.rs`.** Phone and screen recordings are read through `cutlass-isobmff` and the first 30 pictures are compared with `ffmpeg`. These files are not in the repository.
@@ -198,6 +199,9 @@ To run it again: `cargo build --release -p media-bench`, then `python3 scripts/b
 | Picture area | 35,651,584 luma samples (level 6.2) | the same |
 | Pictures in the buffer | 16 | `CodecError::Malformed` |
 | NAL units in one access unit | 4096 | `Limit { what: "nal units in one access unit" }` |
+| Pictures in one packet | 64, and 71,303,168 luma samples together (`HevcDecoder::set_packet_limit` lowers the samples) | `Limit { what: "pictures in one packet" }` |
+| Bytes of decoded pictures kept | 1,711,276,032: eight of the largest picture in 4:4:4 above 8 bits | `Limit { what: "decoded picture buffer" }` |
+| Bytes of pictures decoding at once, and of those waiting to be handed out | 1 GiB each (`push` waits for pictures past it, and always decodes one) | none: the call takes longer |
 | Parameter set ids | 16 SPS, 64 PPS | `Malformed` |
 | Workers | 16 | |
 
@@ -205,7 +209,7 @@ Threads: several pictures decode at once, each on a thread of its own, a picture
 
 Gaps:
 
-- No error concealment. A damaged access unit is an error and the decoder keeps its earlier state.
+- No error concealment. A damaged access unit is an error and the decoder keeps its earlier state. A slice that never came is not noticed as one: the picture is returned, and the samples of its missing CTBs are whatever the row buffers held.
 - The SEI messages named under "What it supports" are read; every other one is skipped, and the Dolby Vision RPU is not returned.
 - Fields are returned one picture each, with `pic_struct` from `push_pictures`. No code pairs fields into frames.
 - The vector kernels need x86-64 with AVX2; other CPUs use the scalar code, which is several times slower. For samples above 8 bits, interpolation, default weighting, SAO, and the inverse transforms have kernels; deblocking and explicit weighting of those samples are scalar code compiled for AVX2.

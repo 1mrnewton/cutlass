@@ -294,6 +294,7 @@ pub fn template_fill_requests(
         requests.push(Request::ReplaceMedia {
             segment_id,
             material_id: music.id.clone(),
+            keep: cutlass_session::ReplaceKeep::Nothing,
         });
     }
     Ok(requests)
@@ -309,7 +310,8 @@ fn plays_of(segment: &Segment) -> Micros {
 }
 
 /// The requests that put `material`, already in the library, in the slot
-/// `segment_id`: the swap, the framing that keeps the slot's box, the
+/// `segment_id`: the swap, the sample's AI remove taken off, the framing
+/// that keeps the slot's box, the
 /// filled mark with the box's shape kept, and silence when the author
 /// left the slot silent.
 fn slot_fill_requests(
@@ -329,7 +331,11 @@ fn slot_fill_requests(
     let mut requests = vec![Request::ReplaceMedia {
         segment_id: segment_id.clone(),
         material_id: material.id.clone(),
+        // The place is framed for the new media below, not as the sample was.
+        keep: cutlass_session::ReplaceKeep::Nothing,
     }];
+    // What AI remove took out of the sample was picked on the sample.
+    requests.extend(crate::replaced::replaced_media_requests(draft, segment_id));
     let current = match draft.materials.get(segment.material_id.as_str()) {
         Some(MaterialRef::Video(video)) => Some(shown_size(video)),
         _ => None,
@@ -680,6 +686,65 @@ mod tests {
         assert_eq!(session.draft(), &draft);
     }
 
+    /// What AI remove took out of a place's sample was picked on the
+    /// sample: it does not take the same spot out of what fills the place.
+    #[test]
+    fn a_filled_place_loses_the_ai_remove_of_its_sample() {
+        use cutlass_effects::{Pick, PickClick, Removal, segment_removal};
+
+        let mut session = Session::open(template());
+        let removal = Removal {
+            picks: vec![Pick {
+                frame: Micros(0),
+                clicks: vec![PickClick {
+                    x: 0.5,
+                    y: 0.5,
+                    keep: true,
+                }],
+                brushes: Vec::new(),
+            }],
+            ..Removal::default()
+        };
+        let put = |id: &str| Request::SetRemoval {
+            segment_id: SegmentId::new(id),
+            material_id: format!("removal-{id}").into(),
+            removal: Some(removal.clone()),
+        };
+        session.apply(0, &[put("one"), put("two")]).unwrap();
+        let draft = session.draft().clone();
+        let removes =
+            |draft: &Draft, id: &str| segment_removal(draft, segment(draft, id)).is_some();
+        assert!(removes(&draft, "one") && removes(&draft, "two"));
+
+        // A photo in the photo place; the other place keeps its sample.
+        let fill = TemplateFill {
+            media: vec![(
+                SegmentId::new("two"),
+                video("photo", MetaType::Photo, (1080, 1920), 0),
+            )],
+            ..TemplateFill::default()
+        };
+        let requests = template_fill_requests(&draft, &fill).unwrap();
+        session.apply(session.revision(), &requests).unwrap();
+        assert!(!removes(session.draft(), "two"));
+        assert!(removes(session.draft(), "one"));
+        session.undo().unwrap();
+        assert_eq!(session.draft(), &draft);
+
+        // A video in the place that takes either.
+        let fill = TemplateFill {
+            media: vec![(
+                SegmentId::new("one"),
+                video("mine", MetaType::Video, (1080, 1920), 6_000_000),
+            )],
+            ..TemplateFill::default()
+        };
+        let requests = template_fill_requests(&draft, &fill).unwrap();
+        session.apply(session.revision(), &requests).unwrap();
+        assert!(!removes(session.draft(), "one"));
+        assert!(removes(session.draft(), "two"));
+    }
+
     #[test]
     fn a_short_video_or_the_wrong_kind_is_refused_before_anything_is_built() {
         let draft = template();
@@ -830,6 +895,48 @@ mod tests {
         let again = template_fill_requests(session.draft(), &fill("square", (500, 500))).unwrap();
         session.apply(session.revision(), &again).unwrap();
         assert!((segment(session.draft(), "two").clip.scale.x - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_places_new_media_is_not_cropped_or_frozen_as_its_sample_was() {
+        for fit in [SlotFit::Fit, SlotFit::Fill] {
+            let mut draft = template();
+            draft.tracks[0].segments[0].template_mark = Some(TemplateMark::Slot {
+                takes: SlotTakes::Either,
+                filled: false,
+                group: 0,
+                fit,
+                muted: false,
+                cover: None,
+                shape: None,
+            });
+            let sample = &mut draft.materials.videos[0];
+            sample.crop = Crop::window((1.0, 1.0), (1080.0, 1920.0), (0.5, 0.0)).unwrap();
+            sample.stable = Some(cutlass_model::VideoStable {
+                level: 2,
+                ..Default::default()
+            });
+            let square = video("mine", MetaType::Video, (1000, 1000), 6_000_000);
+            let fill = TemplateFill {
+                media: vec![(SegmentId::new("one"), square)],
+                ..TemplateFill::default()
+            };
+            let requests = template_fill_requests(&draft, &fill).unwrap();
+            let mut session = Session::open(draft);
+            session.apply(0, &requests).unwrap();
+            let filled = session.draft();
+            let id = segment(filled, "one").material_id.as_str();
+            let Some(MaterialRef::Video(shown)) = filled.materials.get(id) else {
+                panic!("no media");
+            };
+            // As square as the place, so all of it shows.
+            let whole = [
+                Crop::default(),
+                Crop::window((1.0, 1.0), (1.0, 1.0), (0.5, 0.5)).unwrap(),
+            ];
+            assert!(whole.contains(&shown.crop), "{fit:?}: {:?}", shown.crop);
+            assert_eq!(shown.stable, None);
+        }
     }
 
     #[test]

@@ -401,6 +401,27 @@ fn many_small_compressed_texts_cannot_inflate_without_bound() {
 }
 
 #[test]
+fn a_text_chunk_past_the_count_is_refused() {
+    let most = crate::limits::MAX_TEXTS;
+    let empty = stored_zlib(&[]);
+    for (kind, body) in [
+        (b"tEXt", b"A\0".to_vec()),
+        (b"zTXt", [b"A\0\0", empty.as_slice()].concat()),
+        (b"iTXt", b"A\0\0\0\0\0".to_vec()),
+    ] {
+        let mut extra = chunk(kind, &body).repeat(most);
+        let image = decode_bytes(&png_of(ihdr(1, 1, 8, 0, 0), &[0, 1], &extra));
+        assert_eq!(image.expect("at the count").texts.len(), most);
+        extra.extend(chunk(kind, &body));
+        let past = decode_bytes(&png_of(ihdr(1, 1, 8, 0, 0), &[0, 1], &extra));
+        assert!(matches!(
+            past,
+            Err(cutlass_decode::CodecError::Limit { what: "png texts" })
+        ));
+    }
+}
+
+#[test]
 fn text_after_idat_is_kept() {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&SIGNATURE);

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use cutlass_ffi::{Home, SegmentId};
 
-use crate::{Editor, EditorError, SpeechProgress, SpeechStage, open_home};
+use crate::{Editor, EditorError, SpeechProgress, SpeechStage, open_home, settings_home};
 
 /// A language a model hears.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -87,7 +87,7 @@ pub fn speech_choice(root: String) -> SpeechChoice {
 /// Keep `choice` in the settings in `root`.
 #[uniffi::export]
 pub fn set_speech_choice(root: String, choice: SpeechChoice) -> Result<(), EditorError> {
-    let home = open_home(&root)?;
+    let home = settings_home(&root)?;
     cutlass_ffi::set_speech_choice(&home, &choice.model, &choice.language)?;
     Ok(())
 }
@@ -96,7 +96,7 @@ pub fn set_speech_choice(root: String, choice: SpeechChoice) -> Result<(), Edito
 /// Cutlass folder at `root`: it is not offered again.
 #[uniffi::export]
 pub fn decline_speech_speedup(root: String, model: String) -> Result<(), EditorError> {
-    let home = open_home(&root)?;
+    let home = settings_home(&root)?;
     cutlass_ffi::decline_speech_speedup(&home, &model)?;
     Ok(())
 }

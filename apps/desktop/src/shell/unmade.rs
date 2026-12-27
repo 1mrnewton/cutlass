@@ -1,6 +1,7 @@
 //! What the clips play from that a job makes and the project still lacks:
 //! Remove BG's mattes, AI remove's filled videos, the enhanced copies,
-//! Relight's depth, Retouch's faces and the voice tools' sounds.
+//! Relight's depth, Retouch's faces, Stabilize's camera paths, Auto
+//! reframe's subjects and the voice tools' sounds.
 //!
 //! Each is made in the background once an edit asks for it. An export does
 //! not wait for that: it makes what its range lacks on its own job, before
@@ -12,20 +13,68 @@ use std::path::{Path, PathBuf};
 use cutlass_ai::clean_voice::fits;
 use cutlass_encode::EncodeFactory;
 use cutlass_eval::{
-    EnhanceAsk, FacesAsk, MissingMatte, ReaderFactory, RelightAsk, RemoveAsk, VoiceAsk, kept_faces,
-    made_matte, missing_copies, missing_depths, missing_faces, missing_mattes, missing_removed,
-    missing_voices,
+    EnhanceAsk, FacesAsk, MediaFile, MissingMatte, ModelClip, ReaderFactory, ReframeAsk,
+    RelightAsk, RemoveAsk, StableAsk, VoiceAsk, camera_measured, drawn_files, heard_files,
+    kept_faces, made_matte, missing_cameras, missing_copies, missing_depths, missing_faces,
+    missing_mattes, missing_removed, missing_subjects, missing_voices,
 };
 use cutlass_model::{Draft, SegmentId, TimeRange};
-use cutlass_store::{find_enhanced, find_relight, find_removed};
+use cutlass_store::{find_enhanced, find_relight, find_removed, load_subject_path};
 use cutlass_vision::Part;
 
 use super::matting::NotMade;
-use super::{Shell, clean_voice, enhance, matting, relight, removal, retouch, select};
+use super::{
+    Shell, clean_voice, enhance, matting, reframe, relight, removal, retouch, select, stable,
+};
 use crate::jobs::Progress;
 
 /// Why a clip lacks something nothing says more about.
 const NOT_MADE: &str = "it could not be made";
+
+/// What is wrong with a clip whose file is not there, to read before the
+/// clip's name: it draws nothing and is silent.
+const NOTHING_PLAYS: &str = "nothing plays in";
+/// And with one whose file went or changed while it was read.
+const MAY_BE_BROKEN: &str = "the picture or the sound may be broken in";
+
+/// A file's size and when it was last written, to tell whether it changed.
+type Stamp = (u64, Option<std::time::SystemTime>);
+
+/// `path`'s stamp, or `None` when no file is there.
+fn stamp(path: &Path) -> Option<Stamp> {
+    let meta = std::fs::metadata(path)
+        .ok()
+        .filter(std::fs::Metadata::is_file)?;
+    Some((meta.len(), meta.modified().ok()))
+}
+
+/// The files `draft` draws in the pictures of `pictures` and plays in the
+/// sound of `sounds`, each clip once. What is only heard is no part of a
+/// picture, and what is only seen no part of the sound.
+fn played_files(
+    draft: &Draft,
+    root: Option<&Path>,
+    pictures: &[&TimeRange],
+    sounds: &[&TimeRange],
+) -> Vec<MediaFile> {
+    let drawn = pictures
+        .iter()
+        .flat_map(|range| drawn_files(draft, root, Some(range)));
+    let heard = sounds
+        .iter()
+        .flat_map(|range| heard_files(draft, root, Some(range)));
+    let mut files: Vec<MediaFile> = Vec::new();
+    for file in drawn.chain(heard) {
+        if !files.contains(&file) {
+            files.push(file);
+        }
+    }
+    files
+}
+
+/// How many files an answer names before it counts the rest: a project
+/// moved without its footage lacks every one.
+const FILES_NAMED: usize = 4;
 
 /// One thing a clip lacks, by the clip's id.
 #[derive(Clone, Debug, PartialEq)]
@@ -42,6 +91,8 @@ pub(super) enum Ask {
     Copy(EnhanceAsk),
     Depth(RelightAsk),
     Faces(FacesAsk),
+    Camera(StableAsk),
+    Subject(ReframeAsk),
     Voice(VoiceAsk),
 }
 
@@ -55,6 +106,8 @@ impl Ask {
             Self::Copy(ask) => enhance::copy_job(ask),
             Self::Depth(_) => relight::RELIGHT_JOB,
             Self::Faces(_) => "Retouch",
+            Self::Camera(_) => stable::STABILIZE_JOB,
+            Self::Subject(_) => reframe::REFRAME_JOB,
             Self::Voice(_) => clean_voice::VOICE_JOB,
         }
     }
@@ -78,6 +131,8 @@ impl Ask {
             Self::Copy(ask) => enhance::failure_key(ask),
             Self::Depth(ask) => relight::failure_key(ask),
             Self::Faces(ask) => retouch::failure_key(ask),
+            Self::Camera(ask) => stable::failure_key(ask),
+            Self::Subject(ask) => reframe::failure_key(ask),
             Self::Voice(ask) => cutlass_ai::clean_voice::failure_key(ask),
         }
     }
@@ -90,6 +145,8 @@ impl Ask {
             Self::Copy(ask) => find_enhanced(root, &ask.key(), &ask.range).is_some(),
             Self::Depth(ask) => find_relight(root, &ask.key(), &ask.range).is_some(),
             Self::Faces(ask) => kept_faces(root, ask).is_some(),
+            Self::Camera(ask) => camera_measured(root, ask),
+            Self::Subject(ask) => load_subject_path(root, &ask.key()).is_some(),
             Self::Voice(ask) => ask.made(root),
         }
     }
@@ -140,6 +197,12 @@ fn lacked(
         for missing in missing_faces(draft, root, range) {
             add(missing.segment_id, Ask::Faces(missing.ask));
         }
+        for missing in missing_cameras(draft, root, range) {
+            add(missing.segment_id, Ask::Camera(missing.ask));
+        }
+        for missing in missing_subjects(draft, root, range) {
+            add(missing.segment_id, Ask::Subject(missing.ask));
+        }
     }
     for range in sounds {
         for missing in missing_voices(draft, root, Some(range)) {
@@ -160,6 +223,11 @@ impl Shell {
         sounds: &[&TimeRange],
     ) -> (Vec<Lacked>, Unmade) {
         let (mut wanted, mut unmade) = (Vec::new(), Unmade::default());
+        for file in played_files(draft, self.path.as_deref(), pictures, sounds) {
+            if file.is_missing() {
+                unmade.add_file(&file, NOTHING_PLAYS, "its file is missing");
+            }
+        }
         let Some(root) = self.path.as_deref() else {
             return (wanted, unmade);
         };
@@ -192,6 +260,8 @@ impl Shell {
             Ask::Copy(ask) => enhance::copies_refused(std::slice::from_ref(ask)),
             Ask::Depth(_) => no_model(relight::depth_model_here(), "the Relight model is"),
             Ask::Faces(_) => no_model(retouch::face_detector_here(), "the face detector is"),
+            Ask::Camera(_) => None,
+            Ask::Subject(_) => no_model(relight::depth_model_here(), "the Auto reframe model is"),
             Ask::Voice(ask) => no_model(clean_voice::voice_model_here(), "the voice model is")
                 .or_else(|| fits(ask).err().map(str::to_owned)),
         };
@@ -222,12 +292,23 @@ impl Shell {
         sounds: &[&TimeRange],
     ) -> ExportMakes {
         let (wanted, unmade) = self.wanted(draft, pictures, sounds);
+        // An answer names the first few; the log has every one.
+        for fault in &unmade.files {
+            cutlass_logger::warn!("export: {fault}");
+        }
+        let watched = played_files(draft, self.path.as_deref(), pictures, sounds)
+            .into_iter()
+            .filter_map(|file| Some((stamp(&file.path)?, file)))
+            .collect();
         ExportMakes {
             maker: self.path.clone().map(|root| self.maker(root)),
             wanted,
             unmade,
+            watched,
             made: false,
             failed: Vec::new(),
+            draft: cutlass_eval::has_model(draft).then(|| draft.clone()),
+            pictures: pictures.iter().map(|range| (*range).clone()).collect(),
         }
     }
 }
@@ -263,6 +344,8 @@ impl Maker {
                     select::load_detector(Part::Face).map_err(|error| Some(error.to_string()))?;
                 self.faces(&detector, ask, progress)
             }
+            Ask::Camera(ask) => self.camera(ask, progress),
+            Ask::Subject(ask) => self.subject(ask, progress),
             Ask::Voice(ask) => self.voices(
                 std::slice::from_ref(ask),
                 &clean_voice::voice_models_root(),
@@ -285,8 +368,15 @@ pub(super) struct ExportMakes {
     maker: Option<Maker>,
     pub(super) wanted: Vec<Lacked>,
     pub(super) unmade: Unmade,
+    /// The files the export plays that were there when it started, each as
+    /// it was then.
+    watched: Vec<(Stamp, MediaFile)>,
     made: bool,
     failed: Vec<String>,
+    /// What is drawn, when it has a 3D model: only drawing it tells whether
+    /// each one's file can be read.
+    draft: Option<Draft>,
+    pictures: Vec<TimeRange>,
 }
 
 impl ExportMakes {
@@ -313,20 +403,65 @@ impl ExportMakes {
 
     /// Keep what the export found: what failed is not tried again, and the
     /// preview draws with what was made. The clips it was written without.
-    pub(super) fn land(self, shell: &mut Shell) -> Unmade {
+    pub(super) fn land(mut self, shell: &mut Shell) -> Unmade {
+        if let Some(draft) = &self.draft {
+            let pictures: Vec<&TimeRange> = self.pictures.iter().collect();
+            shell.name_undrawn_models(draft, &pictures, &mut self.unmade);
+        }
         shell.matte_failed.extend(self.failed);
         if self.made {
             shell.redraw_preview();
+        }
+        // A file that went or changed while the export read it: what was
+        // written from it cannot be trusted, and nothing else says so.
+        for (before, file) in &self.watched {
+            let reason = match stamp(&file.path) {
+                None => "its file was moved or deleted during the export",
+                Some(after) if after != *before => "its file changed during the export",
+                Some(_) => continue,
+            };
+            if let Some(fault) = self.unmade.add_file(file, MAY_BE_BROKEN, reason) {
+                cutlass_logger::warn!("export: {fault}");
+            }
         }
         self.unmade
     }
 }
 
 /// The clips a picture or a file was made without something they ask for:
-/// their background still in, not relit, their voice not cleaned.
+/// their background still in, not relit, their voice not cleaned, their 3D
+/// model not there.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Unmade {
     parts: Vec<Without>,
+    /// The files that are gone or changed, each with the clips that play
+    /// it, read after the rest.
+    files: Vec<FileFault>,
+}
+
+/// One file that is gone or changed, and the clips that play it. Each file
+/// is its own entry: two clips with two lost files are two faults, and a
+/// file that went is not said to have changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileFault {
+    /// What is wrong with the clips, to read before their names.
+    what: &'static str,
+    clips: Vec<SegmentId>,
+    /// What happened to the file.
+    reason: &'static str,
+    path: PathBuf,
+}
+
+impl std::fmt::Display for FileFault {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let clips = super::offscreen::named(&self.clips);
+        let (what, reason) = (self.what, self.reason);
+        write!(
+            formatter,
+            "{what} {clips} ({reason}: {})",
+            self.path.display()
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -341,27 +476,82 @@ struct Without {
 impl Unmade {
     /// Name `lacked`'s clip, played without it because of `reason`.
     pub(super) fn add(&mut self, lacked: &Lacked, reason: &str) {
-        let without = lacked.ask.without();
-        match self.parts.iter_mut().find(|part| part.what == without) {
-            Some(part) if part.clips.contains(&lacked.segment_id) => {}
-            Some(part) => part.clips.push(lacked.segment_id.clone()),
-            None => self.parts.push(Without {
-                what: without,
-                clips: vec![lacked.segment_id.clone()],
-                reason: reason.to_owned(),
-            }),
+        name(
+            &mut self.parts,
+            lacked.ask.without(),
+            &lacked.segment_id,
+            reason,
+        );
+    }
+
+    /// Name `clip`, whose 3D model is not in the picture because of
+    /// `reason`.
+    pub(super) fn add_model(&mut self, clip: &ModelClip, reason: &str) {
+        // Said once: a model with no file is not named for the file too.
+        for fault in &mut self.files {
+            if fault.what == NOTHING_PLAYS {
+                fault.clips.retain(|named| *named != clip.id);
+            }
         }
+        self.files.retain(|fault| !fault.clips.is_empty());
+        let what = format!("{} is not shown in", clip.name());
+        name(&mut self.parts, what, &clip.id, reason);
+    }
+
+    /// Name the clip that plays `file`: `what` is wrong with it, because of
+    /// `reason`, which the file's place follows. The fault it is now part
+    /// of, or `None` when the clip was already named for it.
+    fn add_file(
+        &mut self,
+        file: &MediaFile,
+        what: &'static str,
+        reason: &'static str,
+    ) -> Option<&FileFault> {
+        let same = |fault: &FileFault| {
+            fault.what == what && fault.reason == reason && fault.path == file.path
+        };
+        let at = match self.files.iter().position(same) {
+            Some(at) if self.files[at].clips.contains(&file.segment_id) => return None,
+            Some(at) => {
+                self.files[at].clips.push(file.segment_id.clone());
+                at
+            }
+            None => {
+                self.files.push(FileFault {
+                    what,
+                    clips: vec![file.segment_id.clone()],
+                    reason,
+                    path: file.path.clone(),
+                });
+                self.files.len() - 1
+            }
+        };
+        self.files.get(at)
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.parts.is_empty()
+        self.parts.is_empty() && self.files.is_empty()
+    }
+}
+
+/// Put `clip` with the others of `parts` that have `without` wrong with
+/// them, or start that part with `reason`.
+fn name(parts: &mut Vec<Without>, without: String, clip: &SegmentId, reason: &str) {
+    match parts.iter_mut().find(|part| part.what == without) {
+        Some(part) if part.clips.contains(clip) => {}
+        Some(part) => part.clips.push(clip.clone()),
+        None => parts.push(Without {
+            what: without,
+            clips: vec![clip.clone()],
+            reason: reason.to_owned(),
+        }),
     }
 }
 
 impl std::fmt::Display for Unmade {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let parts: Vec<String> = self
+        let mut parts: Vec<String> = self
             .parts
             .iter()
             .map(|part| {
@@ -369,9 +559,17 @@ impl std::fmt::Display for Unmade {
                 format!("{} {clips} ({})", part.what, part.reason)
             })
             .collect();
+        parts.extend(self.files.iter().take(FILES_NAMED).map(ToString::to_string));
+        match self.files.len().saturating_sub(FILES_NAMED) {
+            0 => {}
+            1 => parts.push("1 more file is gone or changed".to_owned()),
+            more => parts.push(format!("{more} more files are gone or changed")),
+        }
         formatter.write_str(&parts.join(" and "))
     }
 }
 
+#[cfg(test)]
+mod media_tests;
 #[cfg(test)]
 mod tests;

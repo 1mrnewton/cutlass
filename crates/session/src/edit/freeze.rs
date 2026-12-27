@@ -17,7 +17,7 @@ fn held_time(
     let segment = &draft.tracks[track_index].segments[segment_index];
     let photo = matches!(
         draft.materials.get(segment.material_id.as_str()),
-        Some(MaterialRef::Video(video)) if video.kind == cutlass_model::MetaType::Photo.as_str()
+        Some(MaterialRef::Video(video)) if video.kind == cutlass_model::MetaType::Photo.as_str() && !video.is_model()
     );
     let Some(source) = segment.source_range.as_ref().filter(|_| !photo) else {
         return Ok(at);
@@ -54,6 +54,15 @@ pub fn set_freeze(
     let material_id = draft.tracks[track_index].segments[segment_index]
         .material_id
         .clone();
+    // Any other material would get a video of its id beside it.
+    if freeze.is_some()
+        && draft
+            .materials
+            .get(material_id.as_str())
+            .is_some_and(|material| !matches!(material, MaterialRef::Video(_)))
+    {
+        return Err(EditError::NotVideo);
+    }
     let material_id = super::own::own(draft, track_index, segment_index, &material_id)?;
     let exists = draft
         .materials

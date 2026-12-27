@@ -12,7 +12,7 @@ pub const SHORTEST: Micros = Micros(100_000);
 /// Set the clip's in or out animation to the preset with `resource_id`, or
 /// clear it with `None`, lasting `duration`. The length is held between a
 /// tenth of a second and what the clip has left beside its other
-/// animation. The row is the reference editor's: one `sticker_animation`
+/// animation; a turntable's round alone may be longer than the clip. The row is the reference editor's: one `sticker_animation`
 /// in `material_animations` that the segment's `extra_material_refs` name,
 /// dropped when it empties. An out animation starts where it must to end
 /// with the clip. A letter animation goes only on a title. A loop plays
@@ -93,13 +93,14 @@ pub fn set_animation(
             .filter(|animation| matches!(animation.anim_type(), Some(AnimType::In | AnimType::Out)))
             .filter_map(|animation| animation.duration.map(|d| d.0))
             .sum();
+        let longest = preset.longest(length).0;
         // A loop's length is one round, and it plays the whole clip.
         let room = if slot == AnimType::Loop {
-            length.0.max(SHORTEST.0)
+            longest.max(SHORTEST.0)
         } else {
-            (length.0 - other).max(SHORTEST.0)
+            (longest - other).max(SHORTEST.0)
         };
-        let duration = duration.0.clamp(SHORTEST.0, room).min(length.0.max(0));
+        let duration = duration.0.clamp(SHORTEST.0, room).min(longest.max(0));
         let start = if kind == AnimType::Out {
             length.0 - duration
         } else {
@@ -249,6 +250,27 @@ mod tests {
             .unwrap()
             .0
             .alpha
+    }
+
+    #[test]
+    fn a_turntable_keeps_its_own_time_on_a_short_clip_and_other_loops_do_not() {
+        let mut session = open();
+        let length = session.draft().tracks[0].segments[0].target.duration.0;
+        assert!(length < 8_000_000);
+        let mut revision = 1;
+        for (id, asked, wanted) in [
+            ("cutlass-anim-loop-turntable", 8_000_000, 8_000_000),
+            ("cutlass-anim-loop-turntable", 90_000_000, 8_000_000),
+            ("cutlass-anim-loop-turntable", 500_000, 500_000),
+            ("cutlass-anim-loop-float", 8_000_000, length),
+        ] {
+            revision = session
+                .apply(revision, &[set(AnimType::Loop, Some(id), asked)])
+                .unwrap();
+            let rows = &session.draft().materials.material_animations[0].animations;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].duration, Some(Micros(wanted)), "{id} for {asked}");
+        }
     }
 
     #[test]

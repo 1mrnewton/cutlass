@@ -38,6 +38,7 @@ use cutlass_still::StillMux;
 use cutlass_codec::CodecId;
 
 use crate::config::DEFAULT_CEILING;
+use crate::place::put_in_place;
 use crate::run::export_sound;
 use crate::{AudioExport, ExportError, ExportRequest, ExportResult, ExportRun, export, file_audio};
 
@@ -176,15 +177,13 @@ pub fn write_movie_with(
         return Err(ExportError::Container);
     }
     let part = part_path(destination).ok_or(ExportError::Path)?;
-    let written = write_part(sources, request, &part, layout, progress).and_then(|result| {
-        fs::rename(&part, destination)
-            .map(|()| result)
-            .map_err(file)
-    });
+    let written = write_part(sources, request, &part, layout, progress);
     if written.is_err() {
         let _ = fs::remove_file(&part);
     }
-    written
+    let result = written?;
+    put_in_place(&part, destination)?;
+    Ok(result)
 }
 
 fn write_part(
@@ -369,13 +368,13 @@ pub fn write_sound(
             }
             _ => return Err(ExportError::Container),
         };
-        finish(out)?;
-        fs::rename(&part, destination).map_err(file)
+        finish(out)
     })();
     if written.is_err() {
         let _ = fs::remove_file(&part);
     }
-    written
+    written?;
+    put_in_place(&part, destination)
 }
 
 /// Write `request` to `destination` as an animated GIF or WebP. `looped`
@@ -421,13 +420,14 @@ pub fn write_animation(
         let mut out = create(&part)?;
         out.write_all(bytes).map_err(file)?;
         finish(out)?;
-        fs::rename(&part, destination).map_err(file)?;
         Ok(result)
     });
     if written.is_err() {
         let _ = fs::remove_file(&part);
     }
-    written
+    let result = written?;
+    put_in_place(&part, destination)?;
+    Ok(result)
 }
 
 fn finish(mut writer: BufWriter<File>) -> Result<(), ExportError> {
@@ -1267,6 +1267,124 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// `ffprobe`'s start of the picture and of the sound of `path`, and
+    /// how long the file plays, in seconds.
+    fn probed_starts(ffprobe: &str, path: &Path) -> (f64, f64, f64) {
+        let out = std::process::Command::new(ffprobe)
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=codec_type,start_time:format=duration",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let of = |kind: &str| -> f64 {
+            text.lines()
+                .find_map(|line| line.strip_prefix(kind)?.trim_end_matches(',').parse().ok())
+                .unwrap_or_else(|| panic!("no {kind} in {text}"))
+        };
+        let length = text
+            .lines()
+            .find_map(|line| line.trim_end_matches(',').parse::<f64>().ok())
+            .unwrap_or_else(|| panic!("no duration in {text}"));
+        (of("video,"), of("audio,"), length)
+    }
+
+    /// A range that starts half a second in is a file that starts at its
+    /// own beginning in every format: the picture is not held back behind
+    /// the sound by that half second, and the file is as long as the range.
+    #[test]
+    fn a_range_past_the_start_writes_a_movie_whose_streams_start_together() {
+        use crate::MovieFormat;
+        use cutlass_container::Demux;
+
+        let dir = std::env::temp_dir().join(format!("cutlass-ranged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let draft = two_colours();
+        let readers = ReaderFactory::new();
+        let mut encoders = EncodeFactory::new();
+        cutlass_mpeg4::register_engine_encoders(&mut encoders);
+        cutlass_vp8::register_engine_encoders(&mut encoders);
+        cutlass_aac::register_encoders(&mut encoders);
+        cutlass_opus::register_encoders(&mut encoders);
+        let ffprobe = oracle("ffprobe");
+        for format in MovieFormat::ALL {
+            let (picture, sound) = if format == MovieFormat::Webm {
+                (CodecId::Vp8, CodecId::Opus)
+            } else {
+                (CodecId::Mpeg4, CodecId::Aac)
+            };
+            let request = ExportRequest {
+                range: TimeRange::new(500_000, 200_000),
+                short_side: 480,
+                codec: picture,
+                bitrate: 400_000,
+                frame_rate: FrameRate::FPS_30,
+                container: format.container(),
+                audio: Some(AudioExport {
+                    codec: sound,
+                    bitrate: 128_000,
+                    sample_rate: 48_000,
+                    channels: 2,
+                    ceiling: None,
+                    loudness: None,
+                }),
+                sidecar: None,
+                late_by: 0,
+                constant_rate: false,
+                prores: crate::ProresProfile::Standard,
+            };
+            let sources = MovieSources {
+                draft: &draft,
+                root: Some(&dir),
+                readers: &readers,
+                fonts: &NoFonts,
+                renderer: None,
+                encoders: &encoders,
+            };
+            let path = dir.join(format!("part.{}", format.extension()));
+            super::write_movie(&sources, &request, &path, &mut |_, _| true).unwrap();
+            if format == MovieFormat::Mp4 {
+                let bytes = std::fs::read(&path).unwrap();
+                let mut movie =
+                    cutlass_isobmff::IsoBmffFile::open(std::io::Cursor::new(bytes)).unwrap();
+                let picture = movie.streams().first().unwrap().id().get();
+                let mut shown = Vec::new();
+                while let Some(packet) = movie.read_packet().unwrap() {
+                    if packet.stream() == picture {
+                        shown.push(packet.timestamp().presentation().unwrap());
+                    }
+                }
+                shown.sort_unstable();
+                assert_eq!(
+                    shown,
+                    [0, 1, 2, 3, 4, 5],
+                    "six frames from the file's start"
+                );
+            }
+            if let Some(ffprobe) = &ffprobe {
+                let (video, audio, length) = probed_starts(ffprobe, &path);
+                assert!(
+                    (video - audio).abs() < 0.1,
+                    "{format:?}: the picture starts at {video} s, the sound at {audio} s"
+                );
+                assert!(length < 0.45, "{format:?} plays for {length} s");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_movie_is_written_to_a_hidden_part_beside_its_destination() {
         assert_eq!(
@@ -1809,6 +1927,90 @@ mod tests {
         )
     }
 
+    /// A folder that holds something stands where each export goes: like a
+    /// file open in a player on Windows, it cannot be replaced.
+    #[test]
+    fn a_finished_export_whose_place_is_held_is_kept_beside_it() {
+        let dir = std::env::temp_dir().join(format!("cutlass-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let draft = two_colours();
+        let readers = ReaderFactory::new();
+        let mut encoders = EncodeFactory::new();
+        cutlass_mpeg4::register_engine_encoders(&mut encoders);
+        cutlass_mp3::register_encoders(&mut encoders);
+        cutlass_gif::register_encoders(&mut encoders);
+        let sources = MovieSources {
+            draft: &draft,
+            root: None,
+            readers: &readers,
+            fonts: &NoFonts,
+            renderer: None,
+            encoders: &encoders,
+        };
+        let movie = ExportRequest {
+            range: TimeRange::new(0, 200_000),
+            short_side: 480,
+            codec: CodecId::Mpeg4,
+            bitrate: 1_000_000,
+            frame_rate: FrameRate::FPS_30,
+            container: ContainerId::Avi,
+            audio: None,
+            sidecar: None,
+            late_by: 0,
+            constant_rate: false,
+            prores: crate::ProresProfile::Standard,
+        };
+        let gif = ExportRequest {
+            short_side: 240,
+            codec: CodecId::Gif,
+            bitrate: 0,
+            frame_rate: FrameRate {
+                numerator: 10,
+                denominator: 1,
+            },
+            container: ContainerId::Still,
+            ..movie.clone()
+        };
+        let sound = sound_request(CodecId::Mp3, ContainerId::Mp3);
+        let export = |name: &str, progress: &mut dyn FnMut(u64, u64) -> bool| {
+            let path = dir.join(name);
+            std::fs::create_dir_all(path.join("held")).unwrap();
+            match name {
+                "cut.avi" => super::write_movie(&sources, &movie, &path, progress).map(|_| ()),
+                "cut.gif" => write_animation(&sources, &gif, true, &path, progress).map(|_| ()),
+                "cut.mp3" => write_sound(&sources, &sound, &path, progress),
+                _ => crate::write_still(
+                    &sources,
+                    cutlass_model::Micros(0),
+                    crate::StillFormat::Png,
+                    &path,
+                )
+                .map(|_| ()),
+            }
+        };
+        for (name, kept) in [
+            ("cut.avi", "cut 2.avi"),
+            ("cut.gif", "cut 2.gif"),
+            ("cut.mp3", "cut 2.mp3"),
+            ("cut.png", "cut 2.png"),
+        ] {
+            let error = export(name, &mut |_, _| true).unwrap_err();
+            let kept = dir.join(kept);
+            assert!(
+                matches!(&error, crate::ExportError::Kept { path, .. } if *path == kept),
+                "{name}: {error:?}"
+            );
+            assert!(std::fs::metadata(&kept).unwrap().len() > 0, "{name}");
+            assert!(!part_path(&dir.join(name)).unwrap().exists(), "{name}");
+        }
+        // One that was stopped is not finished, and leaves nothing.
+        let before = std::fs::read_dir(&dir).unwrap().count();
+        let error = export("cut.avi", &mut |_, _| false).unwrap_err();
+        assert_eq!(error, crate::ExportError::Cancelled);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), before);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// H.264 with AAC, the movie default, and MPEG-4 Visual with MP3, the
     /// classic AVI pair, exported as AVI: this crate's demuxer, ffprobe
     /// and GStreamer each read back every picture, byte for byte where
@@ -2090,9 +2292,13 @@ mod tests {
                 .output()
                 .unwrap();
             assert!(out.status.success() && out.stderr.is_empty());
-            // FFmpeg drops the priming packet the edit skips and decodes
-            // the other 141 whole, as it does for a file of its own.
-            assert_eq!(out.stdout.len(), 141 * 1024 * 2 * 4);
+            // FFmpeg drops the priming packet the edit skips, as it does
+            // for a file of its own. Then it decodes the other 141 whole,
+            // or, as 9.1 does, stops with the edit at the three seconds
+            // asked for.
+            let (whole, cut) = (141 * 1024 * 2 * 4, 144_000 * 2 * 4);
+            let decoded = out.stdout.len();
+            assert!(decoded == whole || decoded == cut, "{decoded}");
         }
         if let Some(ffprobe) = oracle("ffprobe") {
             // And it reports the track as the three seconds asked for.

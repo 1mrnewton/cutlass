@@ -83,6 +83,19 @@ fun EditorModel.setPlace(clip: String, change: PlaceChange) {
     edit { it.setPlace(clip, at, change) }
 }
 
+/**
+ * Put `clip` at a typed X or Y. The other one stays what the project has at
+ * the playhead: the one on screen can be a moment old.
+ */
+fun EditorModel.setPosition(clip: String, x: Double? = null, y: Double? = null) {
+    pause()
+    val at = playheadUs
+    edit {
+        val now = it.place(clip, at)
+        if (now != null) it.setPlace(clip, at, PlaceChange.Position(x ?: now.x, y ?: now.y))
+    }
+}
+
 fun EditorModel.arrange(clip: String, step: LayerStep) {
     pause()
     edit { it.arrange(clip, step) }
@@ -130,10 +143,10 @@ fun BasicPanel(model: EditorModel, clip: String, close: () -> Unit) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 NumberField("X", place.x, Modifier.weight(1f)) { x ->
-                    model.setPlace(clip, PlaceChange.Position(x, place.y))
+                    model.setPosition(clip, x = x)
                 }
                 NumberField("Y", place.y, Modifier.weight(1f)) { y ->
-                    model.setPlace(clip, PlaceChange.Position(place.x, y))
+                    model.setPosition(clip, y = y)
                 }
             }
             val shownScale = scale ?: place.scale

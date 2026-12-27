@@ -11,8 +11,12 @@ fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// The file's text with plain line ends: Git writes Windows ones there.
 fn read(path: PathBuf) -> String {
-    fs::read_to_string(&path).unwrap_or_else(|error| format!("{}: {error}", path.display()))
+    fs::read_to_string(&path).map_or_else(
+        |error| format!("{}: {error}", path.display()),
+        |text| text.replace("\r\n", "\n"),
+    )
 }
 
 #[test]

@@ -13,9 +13,31 @@ pub fn set_keyframes(
     segment_id: &SegmentId,
     keyframes: &[CommonKeyframeGroup],
 ) -> Result<(), EditError> {
+    all_finite(keyframes)?;
     let (track_index, segment_index) = locate(draft, segment_id)?;
     ensure_unlocked(draft.tracks[track_index].attribute)?;
     draft.tracks[track_index].segments[segment_index].common_keyframes = keyframes.to_vec();
+    Ok(())
+}
+
+/// Refuse a key that holds a number JSON cannot: it would be written as
+/// null, and the project would not open again.
+pub(super) fn all_finite(keyframes: &[CommonKeyframeGroup]) -> Result<(), EditError> {
+    for group in keyframes {
+        let finite = group.keyframe_list.iter().all(|key| {
+            let handles = [&key.left_control, &key.right_control];
+            key.values.iter().all(|value| value.is_finite())
+                && handles
+                    .iter()
+                    .all(|point| point.x.is_finite() && point.y.is_finite())
+        });
+        if !finite {
+            return Err(EditError::KeyRange {
+                name: group.property_type.clone(),
+                range: "a finite number",
+            });
+        }
+    }
     Ok(())
 }
 
@@ -218,6 +240,32 @@ pub fn set_keyframe_graph(
         }
     }
     prune(draft, &old);
+    Ok(())
+}
+
+/// Take every key on `properties` off the unlocked clip `segment_id`, and
+/// those a split or trim left outside it too, as they still shape it. A
+/// clip with none is left as it is.
+pub(super) fn drop_keys(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    properties: &[&str],
+) -> Result<(), EditError> {
+    let (track_index, segment_index) = locate(draft, segment_id)?;
+    ensure_unlocked(draft.tracks[track_index].attribute)?;
+    let groups = &mut draft.tracks[track_index].segments[segment_index].common_keyframes;
+    let mut graphs = Vec::new();
+    groups.retain(|group| {
+        let dropped = properties.contains(&group.property_type.as_str());
+        if dropped {
+            graphs.extend(group.keyframe_list.iter().map(|key| key.graph_id.clone()));
+        }
+        !dropped
+    });
+    graphs.retain(|id| !id.is_empty());
+    if !graphs.is_empty() {
+        prune(draft, &graphs);
+    }
     Ok(())
 }
 

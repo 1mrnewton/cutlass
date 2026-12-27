@@ -204,7 +204,13 @@ pub(crate) struct Shared<T: Send + 'static> {
 /// picture that is kept is written before it is read, and one that fails
 /// is dropped, so what a plane held before never shows.
 #[derive(Default)]
-pub(crate) struct Spares(std::sync::Mutex<Vec<Box<dyn std::any::Any + Send>>>);
+pub(crate) struct Spares(std::sync::Mutex<Vec<Spare>>);
+
+/// A kept buffer and the bytes it takes.
+struct Spare {
+    held: Box<dyn std::any::Any + Send>,
+    bytes: usize,
+}
 
 impl std::fmt::Debug for Spares {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -214,27 +220,51 @@ impl std::fmt::Debug for Spares {
 
 /// Planes and record sets [`Spares`] keeps at most, a few pictures' worth.
 const SPARES_KEPT: usize = 16;
+/// Bytes they may take together. Those of 4K pictures take less than half
+/// of this; at the largest size a level allows, sixteen planes took twice
+/// it.
+const SPARES_BYTES: usize = 1 << 28;
 
 impl Spares {
     /// A kept buffer of `len` items, if there is one.
     fn take<T: Send + 'static>(&self, len: usize) -> Option<Vec<T>> {
         let mut held = self.0.lock().ok()?;
         let at = held.iter().rposition(|kept| {
-            kept.downcast_ref::<Vec<T>>()
+            kept.held
+                .downcast_ref::<Vec<T>>()
                 .is_some_and(|plane| plane.len() == len)
         })?;
-        held.swap_remove(at)
+        held.remove(at)
+            .held
             .downcast::<Vec<T>>()
             .ok()
             .map(|plane| *plane)
     }
 
+    /// Keeps `plane`, letting go of the ones kept longest to make room:
+    /// after a change of size those are what no picture will ask for.
     fn keep<T: Send + 'static>(&self, plane: Vec<T>) {
-        if let Ok(mut held) = self.0.lock()
-            && held.len() < SPARES_KEPT
-        {
-            held.push(Box::new(plane));
+        let bytes = plane.capacity().saturating_mul(size_of::<T>());
+        if bytes > SPARES_BYTES {
+            return;
         }
+        let Ok(mut held) = self.0.lock() else {
+            return;
+        };
+        held.push(Spare {
+            held: Box::new(plane),
+            bytes,
+        });
+        let mut total: usize = held.iter().map(|kept| kept.bytes).sum();
+        let mut over = 0;
+        while over + 1 < held.len() && (held.len() - over > SPARES_KEPT || total > SPARES_BYTES) {
+            total -= held[over].bytes;
+            over += 1;
+        }
+        let gone: Vec<Spare> = held.drain(..over).collect();
+        // Their memory goes back once no other thread waits on the lock.
+        drop(held);
+        drop(gone);
     }
 }
 
@@ -984,6 +1014,18 @@ impl H264Decoder {
         Ok(())
     }
 
+    /// The size of each 8-bit picture held as a reference.
+    #[cfg(test)]
+    pub(crate) fn reference_sizes(&self) -> Vec<(usize, usize)> {
+        let Store::Eight(dpb) = &self.dpb else {
+            return Vec::new();
+        };
+        dpb.iter()
+            .filter(|frame| frame.referenced)
+            .map(|frame| (frame.w, frame.h))
+            .collect()
+    }
+
     /// The 8-bit reconstruction for `pts`, including one still held for
     /// reorder, at its coded size before cropping: whole macroblocks, as
     /// later pictures predict from it.
@@ -1462,9 +1504,16 @@ fn decode_au<S: Sample>(
 ) -> Result<Vec<Frame<S>>, CodecError> {
     // A picture goes to another thread only when the unit holds nothing
     // but plain slices; the first slice's headers then have the last word.
+    // A picture in more slices than `SLICES_HELD` stays here, where each is
+    // decoded, or refused, as it is read.
     let plain = nals
         .iter()
-        .all(|nal| !matches!(nal.kind, 2 | 3 | 4 | 14 | 15 | 16 | 20 | 21));
+        .all(|nal| !matches!(nal.kind, 2 | 3 | 4 | 14 | 15 | 16 | 20 | 21))
+        && nals
+            .iter()
+            .filter(|nal| matches!(nal.kind, 1 | 5))
+            .nth(SLICES_HELD)
+            .is_none();
     let mut plan = (pool.is_some() && plain).then(RowPlan::default);
     if plan.is_none() {
         settle(dpb)?;
@@ -1478,11 +1527,13 @@ fn decode_au<S: Sample>(
     let mut messages = Vec::new();
     let mut idr_pic = false;
     let mut extension_pic = false;
+    let mut maps = crate::fmo::Maps::default();
     let mut index = 0usize;
     while index < nals.len() {
         let kind = nals[index].kind;
         match kind {
             7 | 8 | 15 => {
+                maps.forget();
                 if kind == 7 {
                     let sps = set::parse_sps(&nals[index].rbsp)?;
                     let id = usize::from(sps.id);
@@ -1526,6 +1577,7 @@ fn decode_au<S: Sample>(
                                 layer: None,
                                 jobs: &mut None,
                                 spares: None,
+                                maps: &mut maps,
                             },
                         )?;
                         if built {
@@ -1573,6 +1625,7 @@ fn decode_au<S: Sample>(
                                 layer: Some(&base),
                                 jobs: &mut None,
                                 spares: None,
+                                maps: &mut maps,
                             },
                         )?;
                         if built {
@@ -1582,6 +1635,7 @@ fn decode_au<S: Sample>(
                             base.referenced && (base.w != enhancement.w || base.h != enhancement.h)
                         });
                         if keep_base {
+                            mark_base(dpb, &mut base, poc);
                             base.output = false;
                             base.seal();
                             dpb.push(base);
@@ -1614,6 +1668,7 @@ fn decode_au<S: Sample>(
                                 layer: None,
                                 jobs: &mut None,
                                 spares: None,
+                                maps: &mut maps,
                             },
                         )?;
                         if built {
@@ -1659,6 +1714,7 @@ fn decode_au<S: Sample>(
                                 layer: None,
                                 jobs: &mut None,
                                 spares: None,
+                                maps: &mut maps,
                             },
                         )?;
                         if built {
@@ -1695,6 +1751,7 @@ fn decode_au<S: Sample>(
                                 layer: None,
                                 jobs: &mut None,
                                 spares: None,
+                                maps: &mut maps,
                             },
                         )?;
                         if built {
@@ -1743,6 +1800,7 @@ fn decode_au<S: Sample>(
                         layer: None,
                         jobs: &mut plan,
                         spares: Some(spares),
+                        maps: &mut maps,
                     },
                 )?;
                 if built {
@@ -1867,7 +1925,7 @@ fn present<S: Sample>(
     let mut explicit = false;
     let mut chosen = None;
     for message in messages {
-        if message.kind == 1 {
+        if message.kind == crate::sei::PICTURE_TIMING {
             let (pts, duration) = crate::sei::picture_timing(
                 &message.data,
                 &pic.shown.clock,
@@ -1877,7 +1935,7 @@ fn present<S: Sample>(
             )?;
             pic.shown.pts = pts;
             pic.shown.duration = duration;
-        } else if message.kind == 19 {
+        } else if message.kind == crate::sei::FILM_GRAIN {
             match crate::sei::film_grain(&message.data, S::BITS)? {
                 crate::sei::GrainChoice::Cancel => {
                     hold.clear();
@@ -2130,13 +2188,54 @@ fn mark_ref<S: Sample>(dpb: &mut [Frame<S>], pic: &Frame<S>, max_ref: usize) {
     }
 }
 
+/// Marks the references of a base layer for its picture `base`, which
+/// joins them only to be predicted from by later base pictures. Commands it
+/// brings act on its own layer, and on a copy of the marking state, as the
+/// layer above brings its own. Where they do not hold together, as the
+/// layer was damaged, the sliding window keeps the count instead.
+fn mark_base<S: Sample>(dpb: &mut [Frame<S>], base: &mut Frame<S>, poc: &Poc) {
+    if base.adaptive {
+        if apply_mmco(dpb, base, &mut poc.clone()).is_ok() {
+            return;
+        }
+        base.long_term = false;
+    }
+    let max_ref = dpb_max(dpb, base);
+    mark_ref(dpb, base, max_ref);
+}
+
+/// Drops the references no picture of `size` or of the layer beside it can
+/// predict from. A sequence changes size only at an IDR picture, which
+/// drops them all; without one, the sliding window counts each size apart,
+/// so a file that kept changing size kept every reference it ever made.
+/// When there is a subset sequence set, the unit may hold a second picture
+/// of another size, a scalable layer or a depth view, so the size decoded
+/// last keeps its references too.
+fn drop_other_sizes<S: Sample>(dpb: &mut [Frame<S>], size: (usize, usize), layered: bool) {
+    let other = |frame: &Frame<S>| frame.referenced && (frame.w, frame.h) != size;
+    let beside = dpb
+        .iter()
+        .rev()
+        .find(|frame| layered && other(frame))
+        .map(|frame| (frame.w, frame.h));
+    for frame in dpb.iter_mut() {
+        if other(frame) && Some((frame.w, frame.h)) != beside {
+            frame.referenced = false;
+        }
+    }
+}
+
 /// Clause 8.2.5. Adaptive marking replaces the sliding window for this
-/// picture. Returns whether operation 5 reset the memory.
+/// picture. Returns whether operation 5 reset the memory. Only pictures of
+/// this one's size are marked and counted: a scalable stream's layers are
+/// each marked by their own pictures.
 fn apply_mmco<S: Sample>(
     dpb: &mut [Frame<S>],
     pic: &mut Frame<S>,
     poc: &mut Poc,
 ) -> Result<bool, CodecError> {
+    let size = (pic.w, pic.h);
+    let own = |frame: &Frame<S>| (frame.w, frame.h) == size;
     let mut current_long = false;
     let mut reset = false;
     for mark in pic.mmco.clone() {
@@ -2145,7 +2244,9 @@ fn apply_mmco<S: Sample>(
                 let target = i32::try_from(pic.frame_num).unwrap_or(0)
                     - i32::try_from(mark.arg).unwrap_or(0)
                     - 1;
-                let Some(pos) = short_at(dpb, target, pic.frame_num, pic.max_fn, mark.op == 3)
+                let coded_only = mark.op == 3;
+                let Some(pos) =
+                    short_at(dpb, target, (pic.frame_num, pic.max_fn), size, coded_only)
                 else {
                     return Err(CodecError::Malformed {
                         at_bit: 0,
@@ -2161,10 +2262,9 @@ fn apply_mmco<S: Sample>(
             }
             2 => {
                 let idx = i32::try_from(mark.arg).unwrap_or(i32::MAX);
-                if let Some(frame) = dpb
-                    .iter_mut()
-                    .find(|frame| frame.referenced && frame.long_term && frame.long_idx == idx)
-                {
+                if let Some(frame) = dpb.iter_mut().find(|frame| {
+                    own(frame) && frame.referenced && frame.long_term && frame.long_idx == idx
+                }) {
                     frame.referenced = false;
                 }
             }
@@ -2177,13 +2277,13 @@ fn apply_mmco<S: Sample>(
                 }
                 if mark.arg == 0 {
                     poc.max_long = None;
-                    for frame in dpb.iter_mut().filter(|frame| frame.long_term) {
+                    for frame in dpb.iter_mut().filter(|frame| own(frame) && frame.long_term) {
                         frame.referenced = false;
                     }
                 } else {
                     let max = mark.arg - 1;
                     poc.max_long = Some(u8::try_from(max).unwrap_or(0));
-                    for frame in dpb.iter_mut() {
+                    for frame in dpb.iter_mut().filter(|frame| own(frame)) {
                         if frame.long_term && frame.long_idx > i32::try_from(max).unwrap_or(0) {
                             frame.referenced = false;
                         }
@@ -2191,7 +2291,7 @@ fn apply_mmco<S: Sample>(
                 }
             }
             5 => {
-                for frame in dpb.iter_mut() {
+                for frame in dpb.iter_mut().filter(|frame| own(frame)) {
                     frame.referenced = false;
                 }
                 pic.frame_num = 0;
@@ -2211,7 +2311,7 @@ fn apply_mmco<S: Sample>(
                         what: "mmco",
                     });
                 }
-                for frame in dpb.iter_mut() {
+                for frame in dpb.iter_mut().filter(|frame| own(frame)) {
                     if frame.long_term && frame.long_idx == idx {
                         frame.referenced = false;
                     }
@@ -2232,7 +2332,11 @@ fn apply_mmco<S: Sample>(
         pic.long_term = false;
     }
     pic.mmco.clear();
-    let refs = dpb.iter().filter(|frame| frame.referenced).count() + 1;
+    let refs = dpb
+        .iter()
+        .filter(|frame| own(frame) && frame.referenced)
+        .count()
+        + 1;
     if refs > pic.max_ref {
         return Err(CodecError::Limit {
             what: "reference frames",
@@ -2264,13 +2368,14 @@ fn apply_mmco<S: Sample>(
 fn short_at<S: Sample>(
     dpb: &[Frame<S>],
     pic_num: i32,
-    current: u32,
-    max_fn: u32,
+    (current, max_fn): (u32, u32),
+    size: (usize, usize),
     coded_only: bool,
 ) -> Option<usize> {
     dpb.iter().enumerate().find_map(|(index, frame)| {
         if frame.referenced
             && !frame.long_term
+            && (frame.w, frame.h) == size
             && !(coded_only && frame.nonexisting)
             && wrapped(frame, current, max_fn) == pic_num
         {
@@ -2302,8 +2407,10 @@ fn assign_long<S: Sample>(
             what: "mmco",
         });
     }
+    let size = (dpb[pos].w, dpb[pos].h);
     for (index, frame) in dpb.iter_mut().enumerate() {
-        if index != pos && frame.long_term && frame.long_idx == idx {
+        let own = (frame.w, frame.h) == size;
+        if index != pos && own && frame.long_term && frame.long_idx == idx {
             frame.referenced = false;
         }
     }
@@ -2354,18 +2461,33 @@ fn fill_frame_num_gap<S: Sample>(
     let mut repeated = None;
     if lost {
         repeated = latest_short(dpb, sps, state.prev_frame_num).cloned();
-        // As FFmpeg does, only the last `max_num_ref_frames` missing
-        // frames are made: the earlier ones would slide out unused.
-        let missing = frame_num.wrapping_add(max_fn).wrapping_sub(unused) % max_fn;
-        let keep = u32::from(sps.max_num_ref_frames);
-        if missing > keep {
-            let first = frame_num.wrapping_add(max_fn).wrapping_sub(keep) % max_fn;
-            let before = first.wrapping_add(max_fn).wrapping_sub(1) % max_fn;
-            if before < state.prev_frame_num {
-                state.prev_frame_num_offset = state.prev_frame_num_offset.wrapping_add(max_fn);
+    }
+    // As FFmpeg does, only the last `max_num_ref_frames` missing frames
+    // are made: the earlier ones would slide out unused. A gap can be
+    // 65,535 frames long and take nine bytes to ask for.
+    let missing = frame_num.wrapping_add(max_fn).wrapping_sub(unused) % max_fn;
+    let keep = if lost {
+        u32::from(sps.max_num_ref_frames)
+    } else {
+        u32::from(sps.max_num_ref_frames).clamp(1, 16)
+    };
+    if missing > keep {
+        let first = frame_num.wrapping_add(max_fn).wrapping_sub(keep) % max_fn;
+        let before = first.wrapping_add(max_fn).wrapping_sub(1) % max_fn;
+        if before < state.prev_frame_num {
+            state.prev_frame_num_offset = state.prev_frame_num_offset.wrapping_add(max_fn);
+        }
+        state.prev_frame_num = before;
+        unused = first;
+        if !lost {
+            // Those earlier ones would have slid every short-term
+            // reference out on their way.
+            let size = (sps.width as usize, sps.height as usize);
+            for frame in dpb.iter_mut() {
+                if !frame.long_term && (frame.w, frame.h) == size {
+                    frame.referenced = false;
+                }
             }
-            state.prev_frame_num = before;
-            unused = first;
         }
     }
     let mut steps = 0u32;
@@ -2448,8 +2570,7 @@ fn ghost_order(sps: &Sps, state: &Poc, frame_num: u32) -> Result<(i32, u32), Cod
     let poc = if sps.poc_type == 1 {
         poc_type1(sps, offset, frame_num, true, [0, 0])?
     } else if sps.poc_type == 2 {
-        let abs = i32::try_from(offset.saturating_add(frame_num)).unwrap_or(0);
-        2 * abs
+        poc_type2(offset, frame_num, true)?
     } else {
         0
     };
@@ -3002,7 +3123,7 @@ pub(crate) struct Slice<'a> {
     /// Macroblock address where this slice starts.
     origin: usize,
     /// Next address in the same slice group. Empty means the next address is one higher.
-    group_next: Vec<usize>,
+    group_next: std::sync::Arc<[usize]>,
     /// `sp_for_switch_flag`. SI reconstruction always switches.
     sp_switch: bool,
     /// QSY. Zero when the slice is not SP or SI.
@@ -3130,6 +3251,8 @@ struct AuScratch<'a, S: Sample> {
     jobs: &'a mut Option<RowPlan>,
     /// Where a plain picture's planes come from and go back to.
     spares: Option<&'a std::sync::Arc<Spares>>,
+    /// The unit's slice group tables.
+    maps: &'a mut crate::fmo::Maps,
 }
 
 fn decode_slice<S: Sample>(
@@ -3156,6 +3279,7 @@ fn decode_slice<S: Sample>(
         layer,
         jobs,
         spares,
+        maps,
     } = scratch;
     let mut bits = Bits::new(&nal.rbsp);
     let header = read_header(&mut bits, sets, idr, nal.ref_idc != 0, slice_class(nal))?;
@@ -3234,6 +3358,16 @@ fn decode_slice<S: Sample>(
         .is_some_and(|pic| !same_layout(&sps, &header, pic))
     {
         return Err(bits.malformed("picture layout"));
+    }
+    if picture.is_none() {
+        let (w, h) = if header.depth && sps.reduced_depth {
+            let (w, h, ..) = picture_size(&sps, &header);
+            (w, h)
+        } else {
+            (sps.width as usize, sps.height as usize)
+        };
+        let layered = sets.subset.iter().any(|subset| subset.is_some());
+        drop_other_sizes(dpb, (w, h), layered);
     }
     if picture.is_none() && !idr {
         fill_frame_num_gap(&sps, poc_state, dpb, header.frame_num)?;
@@ -3324,7 +3458,7 @@ fn decode_slice<S: Sample>(
             planes.seen |= bit;
         }
     }
-    let mut slice = make_slice(sets, dpb, &header, poc)?;
+    let mut slice = make_slice(sets, dpb, &header, poc, maps)?;
     let Some(pic) = picture.as_mut() else {
         return Err(bits.malformed("picture"));
     };
@@ -3502,6 +3636,11 @@ struct Mod {
     idc: u32,
     arg: u32,
 }
+
+/// The most marking commands a slice may bring, as FFmpeg allows. Sixteen
+/// references leave no use for more, while a command can be four bits long
+/// and each is held at twelve bytes and walks the held pictures.
+const MARKS: usize = 66;
 
 #[derive(Clone)]
 struct Mark {
@@ -3893,6 +4032,9 @@ fn read_header(
                 if op == 6 {
                     arg = arg2;
                     arg2 = 0;
+                }
+                if mmco.len() == MARKS {
+                    return Err(CodecError::Limit { what: "mmco" });
                 }
                 mmco.push(Mark {
                     op: u8::try_from(op).unwrap_or(0),
@@ -4529,10 +4671,7 @@ fn slice_scale(bits: &mut Bits<'_>, sps: &Sps) -> Result<set::SvcScale, CodecErr
         }
         scale.ref_chroma_y = plus1 as i8 - 1;
     }
-    scale.left = bits.se()?;
-    scale.top = bits.se()?;
-    scale.right = bits.se()?;
-    scale.bottom = bits.se()?;
+    set::read_window(bits, &mut scale)?;
     Ok(scale)
 }
 
@@ -4632,8 +4771,7 @@ fn picture_order(
             header.delta_poc,
         )?
     } else if sps.poc_type == 2 {
-        let abs = i32::try_from(offset.saturating_add(header.frame_num)).unwrap_or(0);
-        if header.nal_ref { 2 * abs } else { 2 * abs - 1 }
+        poc_type2(offset, header.frame_num, header.nal_ref)?
     } else if idr {
         header.poc_lsb
     } else {
@@ -4733,6 +4871,16 @@ fn poc_type1(
     })
 }
 
+/// Clause 8.2.1.3. The count follows decoding order, and is refused once it
+/// no longer fits, as [`poc_type1`]'s is.
+fn poc_type2(frame_num_offset: u32, frame_num: u32, nal_ref: bool) -> Result<i32, CodecError> {
+    let twice = 2 * (i64::from(frame_num_offset) + i64::from(frame_num));
+    i32::try_from(twice - i64::from(!nal_ref)).map_err(|_| CodecError::Malformed {
+        at_bit: 0,
+        what: "picture order count",
+    })
+}
+
 fn new_frame<S: Sample>(
     sps: &Sps,
     header: &Header,
@@ -4764,7 +4912,8 @@ fn new_frame<S: Sample>(
     };
     let (unit_x, unit_y) = sps.crop_unit();
     let reorder = if sps.max_reorder > 0 {
-        sps.max_reorder as usize
+        // Clause E.2.1: no more than the level's picture memory holds.
+        (sps.max_reorder as usize).min(sps.dpb_frames())
     } else if sps.max_num_ref_frames > 1 {
         1
     } else {
@@ -5004,6 +5153,7 @@ fn make_slice<'a, S: Sample>(
     dpb: &[Frame<S>],
     header: &Header,
     poc: i32,
+    maps: &mut crate::fmo::Maps,
 ) -> Result<Slice<'a>, CodecError> {
     let Some(sps) = sets.sequence(header.sps_id, header.subset) else {
         return Err(CodecError::Malformed {
@@ -5057,7 +5207,13 @@ fn make_slice<'a, S: Sample>(
     } else {
         header.first_mb
     };
-    let group_next = crate::fmo::links(
+    let group_next = maps.links(
+        crate::fmo::MapKey {
+            pps_id: header.pps_id,
+            subset: header.subset,
+            field: header.field,
+            cycle: header.group_cycle,
+        },
         crate::fmo::Grid {
             mb_w: sps.mb_width,
             frame_mb_h: sps.mb_height,
@@ -5066,7 +5222,6 @@ fn make_slice<'a, S: Sample>(
             field: header.field,
         },
         &pps.groups,
-        header.group_cycle,
     )?;
     let mut weighted = header.weights;
     let mut luma_denom = header.luma_denom;
@@ -5408,6 +5563,13 @@ struct SliceJob {
     /// The CABAC table choice. `None` is a CAVLC slice.
     cabac_init: Option<usize>,
 }
+
+/// The most slices of one picture held for another thread. Each holds its
+/// own copy of its data, parameter sets and weights, about 8 KB, while a
+/// slice in the file can be 7 bytes: a million of them held gigabytes. A
+/// picture 8192 rows high with four slices to a row of macroblocks has
+/// twice this many, and real ones a few to a few hundred.
+const SLICES_HELD: usize = 1024;
 
 /// The slices of the access unit being read, when its picture will be
 /// decoded on another thread.
@@ -6025,6 +6187,39 @@ mod tests {
         assert!(super::poc_type1(&wide, 0, 2, true, [0, 0]).is_err());
     }
 
+    /// `frame_num` wrapping often enough took twice the frame count past
+    /// `i32::MAX`, for a picture and for a missing one alike.
+    #[test]
+    fn picture_order_type2_is_refused_once_it_no_longer_fits() {
+        let mut sps = type1_sps(&[], 0, 0);
+        sps.poc_type = 2;
+        sps.log2_max_frame_num = 16;
+        let mut state = super::Poc::new();
+        state.have_ref = true;
+        state.prev_frame_num = 9;
+        let mut order = |offset, frame_num, nal_ref| {
+            state.prev_frame_num_offset = offset;
+            let mut header = p_header(frame_num, 1, Vec::new());
+            header.nal_ref = nal_ref;
+            let picture = super::picture_order(&header, &sps, &mut state, false);
+            let missing = super::ghost_order(&sps, &state, frame_num);
+            (
+                picture.ok().map(|(poc, _)| poc),
+                missing.ok().map(|(poc, _)| poc),
+            )
+        };
+        assert_eq!(order(0, 10, true), (Some(20), Some(20)));
+        assert_eq!(order(0, 10, false), (Some(19), Some(20)));
+        let last = (1u32 << 30) - (1 << 16);
+        assert_eq!(
+            order(last, 65535, true),
+            (Some(i32::MAX - 1), Some(i32::MAX - 1))
+        );
+        // The wrap to 0 adds 2^16: 2^30 frames, one too many when doubled.
+        assert_eq!(order(last, 0, true), (None, None));
+        assert_eq!(order(last, 0, false), (Some(i32::MAX), None));
+    }
+
     /// Clause 8.2.1: each field of a frame has its own order count. Type 0
     /// sends the bottom field's as a difference from the top's; type 1
     /// places the fields a set distance apart around the smaller count.
@@ -6095,6 +6290,282 @@ mod tests {
             .collect();
         assert_eq!(live, vec![(7, 3), (8, 5)]);
         assert_eq!(poc.prev_frame_num, 8);
+    }
+
+    /// An allowed gap used to make every missing frame, up to 65,535 for a
+    /// picture of nine bytes. What is left must be what making them one at
+    /// a time leaves, whatever the counts, wraps and long-term references.
+    #[test]
+    fn a_long_allowed_gap_makes_only_the_frames_it_keeps() {
+        let mut sps = type1_sps(&[2, 4], 0, 1);
+        sps.gaps_allowed = true;
+        let run = |sps: &super::Sps, long: usize, from: u32, to: u32, stepwise: bool| {
+            let max_fn = 1u32 << sps.log2_max_frame_num;
+            let mut dpb: Vec<_> = (0..u32::from(sps.max_num_ref_frames))
+                .map(|back| {
+                    let mut frame = held(from.wrapping_add(max_fn).wrapping_sub(back) % max_fn);
+                    frame.max_fn = max_fn;
+                    frame
+                })
+                .collect();
+            for (index, frame) in dpb.iter_mut().take(long).enumerate() {
+                frame.long_term = true;
+                frame.long_idx = index as i32;
+            }
+            let mut state = super::Poc::new();
+            state.have_ref = true;
+            state.prev_frame_num = from;
+            if stepwise {
+                // Each call reaches one frame further, so it makes one.
+                let mut next = (from + 1) % max_fn;
+                while next != to {
+                    next = (next + 1) % max_fn;
+                    super::fill_frame_num_gap(sps, &mut state, &mut dpb, next).unwrap();
+                }
+            } else {
+                super::fill_frame_num_gap(sps, &mut state, &mut dpb, to).unwrap();
+            }
+            let mut left: Vec<_> = dpb
+                .iter()
+                .filter(|frame| frame.referenced)
+                .map(|frame| {
+                    (
+                        frame.frame_num,
+                        frame.long_term,
+                        frame.nonexisting,
+                        frame.poc,
+                    )
+                })
+                .collect();
+            left.sort_unstable();
+            (left, state.prev_frame_num, state.prev_frame_num_offset)
+        };
+        for poc_type in [0, 1, 2] {
+            sps.poc_type = poc_type;
+            for (log2, refs, long, from, to) in [
+                (4, 2, 0, 1, 9),
+                (4, 2, 0, 12, 5),
+                (4, 1, 0, 3, 2),
+                (4, 16, 0, 3, 2),
+                (6, 4, 2, 60, 59),
+                (6, 4, 4, 10, 40),
+                (6, 16, 3, 40, 39),
+                (6, 1, 1, 5, 6),
+            ] {
+                sps.log2_max_frame_num = log2;
+                sps.max_num_ref_frames = refs;
+                assert_eq!(
+                    run(&sps, long, from, to, false),
+                    run(&sps, long, from, to, true),
+                    "type {poc_type}, 2^{log2}, {refs} references, {long} long, {from} to {to}"
+                );
+            }
+        }
+        // Every frame made takes a stamp. The other tests running beside
+        // this one take a few; twenty whole gaps would take 1.3 million.
+        sps.log2_max_frame_num = 16;
+        sps.max_num_ref_frames = 16;
+        let before = super::next_stamp();
+        for from in 1..=20 {
+            let (left, ..) = run(&sps, 0, from, from - 1, false);
+            assert_eq!(left.len(), 16);
+        }
+        assert!(super::next_stamp() - before < 400_000);
+    }
+
+    /// The window that slides references out counts one size at a time, so
+    /// a sequence set of a new size in front of each run of pictures, with
+    /// no IDR picture, kept 16 more for good: 3.5 GB from 293 KB.
+    #[test]
+    fn references_of_an_earlier_size_go_when_the_size_changes() {
+        let mut params = CodecParams::video(CodecId::H264, 16, 16);
+        params.nal_length_size = 0;
+        for (threads, layered) in [(1, false), (4, false), (1, true)] {
+            let mut decoder = H264Decoder::open(&params).unwrap().with_threads(threads);
+            if layered {
+                // A subset set lets a second size stay beside the first.
+                decoder
+                    .store_param(
+                        &crate::nal::access_unit(&crate::annex_g::subset_nal(), 0).unwrap()[0],
+                    )
+                    .unwrap();
+            }
+            let mut shown = 0;
+            let mut frame_num = 0;
+            for high in 1..9 {
+                let sets = TinySets {
+                    mbs_high: high,
+                    ..TinySets::default()
+                };
+                for at in 0..6 {
+                    let data = if at > 0 {
+                        tiny_skips(&sets, frame_num, 0, high)
+                    } else if high == 1 {
+                        tiny_idr(&sets)
+                    } else {
+                        // An intra picture that is not an IDR picture.
+                        let mut data = tiny_sets(&sets);
+                        let mut bits = Pack::new();
+                        bits.ue(0);
+                        bits.ue(7);
+                        bits.ue(0);
+                        bits.u(4, frame_num);
+                        tiny_tail(&mut bits, true, false);
+                        for _ in 0..high {
+                            bits.ue(3);
+                            bits.ue(0);
+                            bits.se(0);
+                            bits.bit(true);
+                        }
+                        bits.bit(true);
+                        data.extend(crate::nal::annex_b_nal(3, 1, &bits.finish()));
+                        data
+                    };
+                    let packet = Packet::video(data, i64::from(shown), 1, 30, false);
+                    decoder.push(&packet).unwrap();
+                    shown += 1;
+                    frame_num = (frame_num + 1) % 16;
+                    let held = decoder.reference_sizes();
+                    let now = (16, high as usize * 16);
+                    let of_now = held.iter().filter(|&&size| size == now).count();
+                    assert_eq!(of_now, (at + 1).min(4), "{held:?}");
+                    let most = if layered && high > 1 { 4 } else { 0 };
+                    assert_eq!(held.len() - of_now, most, "{held:?}");
+                }
+            }
+        }
+    }
+
+    /// A P slice of `run` skipped macroblocks from `first`.
+    fn tiny_skips(sets: &TinySets, frame_num: u32, first: u32, run: u32) -> Vec<u8> {
+        let mut bits = Pack::new();
+        bits.ue(first);
+        bits.ue(5);
+        bits.ue(0);
+        bits.u(4, frame_num);
+        bits.bit(false);
+        bits.bit(false);
+        tiny_tail(&mut bits, true, false);
+        bits.ue(run);
+        bits.bit(true);
+        assert_eq!(sets.order_type, 2);
+        crate::nal::annex_b_nal(1, 1, &bits.finish())
+    }
+
+    /// With threads, every slice of a packet was copied and held before any
+    /// was checked: a million copies of one 7-byte slice held 7.9 GB, and
+    /// the call that brought them succeeded.
+    #[test]
+    fn a_picture_in_very_many_slices_is_not_held_for_another_thread() {
+        let sets = TinySets {
+            mbs_wide: 64,
+            mbs_high: 32,
+            ..TinySets::default()
+        };
+        let packet = |data: Vec<u8>, pts| Packet::video(data, pts, 1, 30, false);
+        for threads in [1, 4] {
+            let mut decoder = tiny_decoder(&sets).with_threads(threads);
+            let copies = tiny_skips(&sets, 1, 0, 1).repeat(super::SLICES_HELD + 1);
+            let refused = decoder.push(&packet(copies, 1));
+            assert!(
+                matches!(
+                    refused,
+                    Err(CodecError::Malformed {
+                        what: "first macroblock",
+                        ..
+                    })
+                ),
+                "{threads} threads: {:?}",
+                refused.map(|shown| shown.len())
+            );
+            // A real picture in as many decodes, between ones that do go
+            // to the threads.
+            let mut shown = Vec::new();
+            for frame_num in 1..4 {
+                let data = if frame_num == 2 {
+                    (0..64 * 32)
+                        .flat_map(|first| tiny_skips(&sets, frame_num, first, 1))
+                        .collect()
+                } else {
+                    tiny_skips(&sets, frame_num, 0, 64 * 32)
+                };
+                shown.extend(decoder.push(&packet(data, i64::from(frame_num))).unwrap());
+            }
+            shown.extend(decoder.drain().unwrap());
+            let order: Vec<i64> = shown.iter().map(|frame| frame.pts).collect();
+            assert!(order.ends_with(&[1, 2, 3]), "{order:?}");
+            assert!(
+                shown
+                    .iter()
+                    .all(|frame| frame.picture.y().iter().all(|&sample| sample == 128))
+            );
+        }
+    }
+
+    /// Planes of an earlier size stayed in the store for good, which then
+    /// had no room for those in use, and it kept sixteen of any size.
+    #[test]
+    fn spare_planes_make_room_for_the_ones_in_use() {
+        let spares = super::Spares::default();
+        let held = |spares: &super::Spares| {
+            let held = spares.0.lock().unwrap();
+            (
+                held.len(),
+                held.iter().map(|kept| kept.bytes).sum::<usize>(),
+            )
+        };
+        for len in 1..=40usize {
+            spares.keep(vec![0u8; len * 10]);
+        }
+        assert_eq!(held(&spares).0, super::SPARES_KEPT);
+        assert!(spares.take::<u8>(240).is_none());
+        assert!(spares.take::<u16>(250).is_none());
+        for len in 25..=40usize {
+            assert!(spares.take::<u8>(len * 10).is_some());
+        }
+        assert_eq!(held(&spares), (0, 0));
+        // Large ones count by their bytes. None of this memory is touched.
+        let large = super::SPARES_BYTES / 4;
+        for _ in 0..9 {
+            spares.keep(vec![0u16; large / 2]);
+            assert!(held(&spares).1 <= super::SPARES_BYTES);
+        }
+        assert_eq!(held(&spares), (4, super::SPARES_BYTES));
+        spares.keep(vec![0u8; super::SPARES_BYTES + 1]);
+        assert_eq!(held(&spares).0, 4);
+    }
+
+    /// A marking command can be four bits long, so one slice of the
+    /// largest NAL unit held 16 million of them.
+    #[test]
+    fn a_slice_brings_no_more_marking_commands_than_references_can_use() {
+        let sets = TinySets::default();
+        let push = |commands: usize| {
+            let mut bits = Pack::new();
+            bits.ue(0);
+            bits.ue(5);
+            bits.ue(0);
+            bits.u(4, 1);
+            bits.bit(false);
+            bits.bit(false);
+            bits.bit(true);
+            for _ in 0..commands {
+                // No picture has a long-term index above this one's limit.
+                bits.ue(4);
+                bits.ue(1);
+            }
+            bits.ue(0);
+            bits.se(0);
+            bits.ue(1);
+            bits.ue(sets.mbs_wide * sets.mbs_high);
+            bits.bit(true);
+            tiny_decoder(&sets).push(&tiny_packet(1, 1, &bits.finish()))
+        };
+        assert!(push(super::MARKS).is_ok());
+        assert!(matches!(
+            push(super::MARKS + 1),
+            Err(CodecError::Limit { what: "mmco" })
+        ));
     }
 
     #[test]
@@ -7741,6 +8212,23 @@ mod tests {
         let held = pushed as usize - shown;
         assert!(held <= 16, "{held} pictures are held for reordering");
         assert_eq!(decoder.drain().unwrap().len(), held);
+        // The levels hold five pictures of the largest size, not sixteen.
+        for (mbs, waiting) in [((372, 374), 5), ((256, 135), 16)] {
+            let mut sps = type1_sps(&[], 0, 0);
+            (sps.mb_width, sps.mb_height) = mbs;
+            (sps.width, sps.height) = (mbs.0 as u32 * 16, mbs.1 as u32 * 16);
+            sps.max_reorder = 16;
+            let frame = super::new_frame::<u8>(
+                &sps,
+                &p_header(1, 1, Vec::new()),
+                (0, false),
+                &Packet::video(vec![1], 0, 1, 30, false),
+                (false, false),
+                None,
+            )
+            .unwrap();
+            assert_eq!(frame.reorder, waiting);
+        }
     }
 
     #[test]
@@ -8851,6 +9339,61 @@ mod tests {
         });
         // dcY = (129 041 × 10 + 32) >> 6 = 20 163; (20 163 + 32) >> 6 = 315.
         assert!(luma.iter().all(|&sample| sample == 512 + 315), "{luma:?}");
+    }
+
+    /// The sum of the list's last value and a `delta_scale` near `i32::MAX`
+    /// overflowed. The first delta fits, so the second is added to 9.
+    #[test]
+    fn a_scaling_list_delta_out_of_range_is_malformed() {
+        let refused = |scaling: fn(&mut Pack)| {
+            let sets = TinySets {
+                profile: 100,
+                scaling: Some(scaling),
+                ..TinySets::default()
+            };
+            let mut params = CodecParams::video(CodecId::H264, 16, 16);
+            params.nal_length_size = 0;
+            let pushed = H264Decoder::open(&params).unwrap().push(&Packet::video(
+                tiny_idr(&sets),
+                0,
+                1,
+                30,
+                true,
+            ));
+            matches!(
+                pushed,
+                Err(CodecError::Malformed {
+                    what: "scaling list",
+                    ..
+                })
+            )
+        };
+        assert!(refused(|bits| {
+            bits.bit(true);
+            bits.se(1);
+            bits.se(i32::MAX);
+        }));
+        assert!(refused(|bits| {
+            bits.bit(true);
+            bits.se(1);
+            bits.se(128);
+        }));
+        assert!(refused(|bits| {
+            bits.bit(true);
+            bits.se(-129);
+        }));
+        // Both ends of the range are read: 9 + 127, then to the 0 that
+        // repeats the last value to the end of the list.
+        assert!(!refused(|bits| {
+            bits.bit(true);
+            bits.se(1);
+            bits.se(127);
+            bits.se(-128);
+            bits.se(-8);
+            for _ in 1..8 {
+                bits.bit(false);
+            }
+        }));
     }
 
     /// Levels no conforming stream holds: at QP′Y 63 two AC levels of

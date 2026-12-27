@@ -105,6 +105,20 @@ impl Speech for Hearing<'_> {
             .saying(job_id)
             .map_err(|error| error.to_string())
     }
+
+    fn line_up(&mut self, ask: &cutlass_agent::SyncAsk) -> Result<String, String> {
+        self.window
+            .borrow_mut()
+            .start_lining_up(ask)
+            .map_err(|error| error.to_string())
+    }
+
+    fn lined_up(&mut self, job_id: &str) -> Result<Option<cutlass_agent::Synced>, String> {
+        self.window
+            .borrow()
+            .lined_up(job_id)
+            .map_err(|error| error.to_string())
+    }
 }
 
 /// Tracking: a job the window starts once the call is done, and the
@@ -379,7 +393,7 @@ impl Shell {
     /// while it writes, the file once written, or why it failed.
     pub(crate) fn agent_export_now(&mut self) -> Option<(String, Result<Option<String>, String>)> {
         self.poll_job();
-        let writing = self.job().is_some_and(|job| job.label == "Export");
+        let writing = self.job().is_some_and(|job| job.label == super::EXPORT_JOB);
         let export = self.agent_export.as_mut()?;
         // A job that landed has answered already. One that is neither
         // writing nor landed was stopped, or its project closed under it.
@@ -458,6 +472,7 @@ impl Shell {
         self.open_offscreen();
         let draft = self.session_draft()?;
         let at = TimeRange::new(time.0, 1);
+        self.refuse_undrawn_models(draft, &[&at])?;
         let mut missing = self
             .left_out(draft, &[&at])
             .map(|left_out| {
@@ -473,12 +488,6 @@ impl Shell {
         for lacked in &waiting {
             unmade.add(lacked, "it is still being made; look again in a while");
         }
-        if !unmade.is_empty() {
-            if !missing.is_empty() {
-                missing.push(' ');
-            }
-            missing.push_str(&format!("In it {unmade}."));
-        }
         let (width, height, bytes) = cutlass_export::look_picture(
             &cutlass_export::MovieSources {
                 draft,
@@ -492,6 +501,14 @@ impl Shell {
             short_side,
         )
         .map_err(super::export_failure)?;
+        // Known once the picture has asked for their files.
+        self.name_undrawn_models(draft, &[&at], &mut unmade);
+        if !unmade.is_empty() {
+            if !missing.is_empty() {
+                missing.push(' ');
+            }
+            missing.push_str(&format!("In it {unmade}."));
+        }
         Ok(Frame {
             time_us: time.0,
             width,
@@ -548,6 +565,7 @@ impl Shell {
         let settings = SettingsTool::held(path.clone(), generation, self.settings.clone());
         let jobs = std::mem::take(&mut self.agent_speech_jobs);
         let track_jobs = std::mem::take(&mut self.agent_track_jobs);
+        let sync_jobs = std::mem::take(&mut self.agent_sync_jobs);
         let tracks = Tracks {
             now: tracks_now,
             started: None,
@@ -564,6 +582,7 @@ impl Shell {
             .with_fonts(super::find_font(self.faces()));
         draft.set_remembered(std::mem::take(&mut self.agent_request_ids));
         let next_export = self.agent_export_next();
+        let project = self.project_folder().map(std::path::Path::to_path_buf);
         let window = RefCell::new(&mut *self);
         let exports = Exports {
             next: next_export,
@@ -579,7 +598,7 @@ impl Shell {
                 seek: None,
                 play: None,
             },
-            Probe,
+            Probe::of(project.as_deref()),
             Hearing { window: &window },
             Bundled,
             (
@@ -596,6 +615,7 @@ impl Shell {
         );
         registry.set_speech_jobs(jobs);
         registry.set_track_jobs(track_jobs);
+        registry.set_sync_jobs(sync_jobs);
         let mut outcome = registry.run_tool(call);
         let wants = registry.approver.wanted.take();
         let settings_now = registry.settings.get();
@@ -606,6 +626,7 @@ impl Shell {
         let exported = registry.export.ask.take();
         let jobs = registry.take_speech_jobs();
         let mut track_jobs = registry.take_track_jobs();
+        let sync_jobs = registry.take_sync_jobs();
         let tracks = std::mem::replace(
             &mut registry.tracking,
             Tracks {
@@ -624,8 +645,10 @@ impl Shell {
             );
             self.settings = settings_now.settings;
             self.settings_file = Some((path, settings_now.generation));
+            self.mcp_servers.configure(&self.settings.mcp_servers);
         }
         self.agent_speech_jobs = jobs;
+        self.agent_sync_jobs = sync_jobs;
         self.keep_track_ids(&tracks.now);
         if let Some((id, ask)) = tracks.started
             && let Err(error) = self.start_agent_track(id.clone(), &ask)

@@ -7,6 +7,12 @@
 //! refuses a unit before its first picture, is swapped for the next one and
 //! handed the units again, so a vendor format falls back to software.
 //!
+//! A decoder can die at any time: the system takes a hardware decoder back
+//! for another app, or the media process crashes. Every call on it fails
+//! from then on, and a flush does not bring it back. A decoder that failed
+//! a call is closed and opened again at the next reset or drain, where the
+//! caller starts again from a keyframe.
+//!
 //! H.264 and HEVC units cross as Annex B: a length-prefixed unit is
 //! rewritten with start codes, and the parameter sets go in `csd-0` and
 //! `csd-1` and again in front of the first unit after open, a reset or a new
@@ -22,10 +28,11 @@
 use std::time::{Duration, Instant};
 
 use cutlass_color::nv12::{self, Layout};
+use cutlass_color::{Curve, Depth, Input, Matrix, Outcome, Picture, Request};
 use cutlass_decode::nal::{self, Nal};
 use cutlass_decode::{
-    CodecError, CodecId, CodecParams, ColorMatrix, ColorPrimaries, Decoder, Output, Packet,
-    PictureInfo, PictureOutput, PixelFormat, Transfer,
+    CodecError, CodecId, CodecParams, ColorMatrix, ColorPrimaries, ColorRange, Decoder, Output,
+    Packet, PictureInfo, PictureOutput, PixelFormat, Transfer,
 };
 
 use super::ndk::{
@@ -79,8 +86,13 @@ pub struct VideoDecoder {
     send_sets: bool,
     codec: Codec,
     name: String,
+    /// The candidate running, opened again when its codec dies.
+    running: Candidate,
     /// The candidates after the one running.
     rest: Vec<Candidate>,
+    /// The codec failed a call. It takes nothing more, and the next
+    /// restart opens a new one.
+    dead: bool,
     planes: Option<Planes>,
     color: Color,
     clock: Clock<i64>,
@@ -97,6 +109,10 @@ struct Color {
     primaries: ColorPrimaries,
     transfer: Transfer,
     matrix: ColorMatrix,
+    /// Full when the codec says so. Anything else is unspecified: a codec
+    /// also says limited of a stream that names no range, and there the
+    /// container's word counts.
+    range: ColorRange,
 }
 
 impl Default for Color {
@@ -105,6 +121,7 @@ impl Default for Color {
             primaries: ColorPrimaries::Bt709,
             transfer: Transfer::Bt709,
             matrix: ColorMatrix::Bt709,
+            range: ColorRange::Unspecified,
         }
     }
 }
@@ -143,7 +160,7 @@ pub fn open_decoder_on(params: &CodecParams, hardware: bool) -> Result<VideoDeco
         height,
         deep,
     };
-    let (codec, name) = next_codec(shape, &mut rest, &sets, &extra)?;
+    let (codec, name, running) = next_codec(shape, &mut rest, &sets, &extra)?;
     Ok(VideoDecoder {
         kind,
         width,
@@ -156,7 +173,9 @@ pub fn open_decoder_on(params: &CodecParams, hardware: bool) -> Result<VideoDeco
         deep,
         codec,
         name,
+        running,
         rest,
+        dead: false,
         planes: None,
         color: Color::default(),
         clock: Clock::new(),
@@ -177,6 +196,13 @@ impl VideoDecoder {
     pub fn hardware(&self) -> bool {
         !is_software(&self.name)
     }
+
+    /// Stop the codec under the decoder, as the system does when it takes a
+    /// decoder back: every call on it fails from here on.
+    #[cfg(test)]
+    pub(super) fn kill(&mut self) {
+        self.codec.stop();
+    }
 }
 
 impl Decoder for VideoDecoder {
@@ -194,6 +220,11 @@ impl Decoder for VideoDecoder {
             return Err(CodecError::Limit {
                 what: "packet bytes",
             });
+        }
+        // A dead codec is not asked again: one that hangs would hold every
+        // unit for the whole input wait.
+        if self.dead {
+            return Err(refused(Status(-1)));
         }
         if let Some(config) = config_of(packet)
             && self.kind.uses_nal()
@@ -228,7 +259,10 @@ impl Decoder for VideoDecoder {
                 out.clear();
                 self.replay_all(&mut out)?;
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                self.note(&error);
+                return Err(error);
+            }
         }
         self.send_sets = false;
         self.fed = true;
@@ -253,6 +287,9 @@ impl Decoder for VideoDecoder {
             }
             other => other,
         };
+        if let Err(error) = &result {
+            self.note(error);
+        }
         self.restart();
         result.map(|()| out)
     }
@@ -403,7 +440,7 @@ impl VideoDecoder {
             })??;
         let micros = info.presentation_us;
         let (pixel, bytes) = if self.rgba {
-            (PixelFormat::Rgba8, to_rgba(&planes, &bytes)?)
+            (PixelFormat::Rgba8, to_rgba(&planes, self.color, &bytes)?)
         } else {
             (planes.pixel(), bytes)
         };
@@ -419,6 +456,7 @@ impl VideoDecoder {
             self.color.transfer,
         );
         info.matrix = self.color.matrix;
+        info.range = self.color.range;
         PictureOutput::cpu(info, bytes, pts, self.timescale)
     }
 
@@ -434,12 +472,51 @@ impl VideoDecoder {
             height: self.height,
             deep: self.deep,
         };
-        let (codec, name) =
+        let (codec, name, running) =
             next_codec(shape, &mut self.rest, &self.sets, &self.extra).map_err(|_| error)?;
         self.codec = codec;
         self.name = name;
+        self.running = running;
         self.planes = None;
         Ok(())
+    }
+
+    /// Remember that the codec itself failed, as `error` says.
+    fn note(&mut self, error: &CodecError) {
+        if matches!(error, CodecError::Malformed { what, .. } if *what == REFUSED || *what == STALLED)
+        {
+            self.dead = true;
+        }
+    }
+
+    /// Close the dead codec and open one again: the candidate that was
+    /// running first, then those after it, so a hardware decoder the system
+    /// will not give back falls to software. False when none opens now, as
+    /// while the media process is still coming back; the next restart tries
+    /// again.
+    fn reopen(&mut self) -> bool {
+        let shape = Shape {
+            kind: self.kind,
+            width: self.width,
+            height: self.height,
+            deep: self.deep,
+        };
+        let mut candidates = Vec::with_capacity(self.rest.len().saturating_add(1));
+        candidates.push(self.running);
+        candidates.extend(self.rest.iter().copied());
+        let Ok((codec, name, running)) =
+            next_codec(shape, &mut candidates, &self.sets, &self.extra)
+        else {
+            return false;
+        };
+        // The candidates passed over stay for the next time: one that will
+        // not open now may open later.
+        self.codec = codec;
+        self.name = name;
+        self.running = running;
+        self.planes = None;
+        self.dead = false;
+        true
     }
 
     /// Queue every unit since open again, on a fresh decoder.
@@ -453,8 +530,14 @@ impl VideoDecoder {
     }
 
     /// Flush so the next push starts a new stream with the parameter sets.
+    /// A codec that died, or that will not flush, is opened again instead.
     fn restart(&mut self) {
-        let _ = self.codec.flush();
+        if !self.dead && self.codec.flush().is_err() {
+            self.dead = true;
+        }
+        if self.dead {
+            self.reopen();
+        }
         self.clock.clear();
         self.send_sets = !self.sets.is_empty();
         self.fed = false;
@@ -484,7 +567,7 @@ fn next_codec(
     rest: &mut Vec<Candidate>,
     sets: &[Vec<u8>],
     extra: &[u8],
-) -> Result<(Codec, String), CodecError> {
+) -> Result<(Codec, String, Candidate), CodecError> {
     let Shape {
         kind,
         width,
@@ -522,7 +605,7 @@ fn next_codec(
         if codec.configure(&format, false).is_err() || codec.start().is_err() {
             continue;
         }
-        return Ok((codec, name));
+        return Ok((codec, name, candidate));
     }
     Err(CodecError::Unsupported {
         what: "mediacodec decoder",
@@ -555,8 +638,12 @@ fn video_size(width: u32, height: u32) -> Result<(u32, u32), CodecError> {
     Ok((width, height))
 }
 
-/// Eight-bit planar 4:2:0 to RGBA, through NV12. Ten bits drop two.
-fn to_rgba(planes: &Planes, yuv: &[u8]) -> Result<Vec<u8>, CodecError> {
+/// Planar 4:2:0 to RGBA. Limited range goes through NV12, where ten bits
+/// drop two.
+fn to_rgba(planes: &Planes, color: Color, yuv: &[u8]) -> Result<Vec<u8>, CodecError> {
+    if color.range == ColorRange::Full {
+        return full_to_rgba(planes, color, yuv);
+    }
     let eight;
     let yuv = if planes.depth > 8 {
         eight = yuv
@@ -573,7 +660,47 @@ fn to_rgba(planes: &Planes, yuv: &[u8]) -> Result<Vec<u8>, CodecError> {
     nv12::to_rgba(Layout::packed(planes.width, planes.height), &packed)
 }
 
-/// `color-standard`, `color-transfer`, from the output format.
+/// Full-range planar 4:2:0 to RGBA.
+fn full_to_rgba(planes: &Planes, color: Color, yuv: &[u8]) -> Result<Vec<u8>, CodecError> {
+    let failed = |_| CodecError::Unsupported {
+        what: "full range picture",
+    };
+    let depth = if planes.depth > 8 {
+        Depth::Ten
+    } else {
+        Depth::Eight
+    };
+    let sample = if planes.depth > 8 { 2 } else { 1 };
+    let luma = planes.width as usize * planes.height as usize * sample;
+    let (y, chroma) = yuv.split_at_checked(luma).ok_or(CodecError::Unsupported {
+        what: "full range picture",
+    })?;
+    let (u, v) = chroma.split_at(chroma.len() / 2);
+    let picture = Picture {
+        layout: cutlass_color::Layout::Yuv420,
+        depth,
+        width: planes.width,
+        height: planes.height,
+        y,
+        u,
+        v,
+        y_stride: 0,
+        chroma_stride: 0,
+        range: color.range,
+        matrix: Matrix::from_matrix(color.matrix).map_err(failed)?,
+        primaries: color.primaries,
+        // The samples keep their own curve, as they do through NV12.
+        curve: Curve::Unspecified,
+    };
+    match cutlass_color::convert(Input::Cpu(picture), &Request::default()).map_err(failed)? {
+        Outcome::Working(working) => Ok(working.rgba),
+        Outcome::Platform { .. } => Err(CodecError::Unsupported {
+            what: "full range picture",
+        }),
+    }
+}
+
+/// `color-standard`, `color-transfer`, `color-range`, from the output format.
 fn color_of(format: &Format) -> Color {
     let mut color = Color::default();
     match format.i32(c"color-standard") {
@@ -592,19 +719,28 @@ fn color_of(format: &Format) -> Color {
         Some(7) => color.transfer = Transfer::Hlg,
         _ => {}
     }
+    if format.i32(c"color-range") == Some(1) {
+        color.range = ColorRange::Full;
+    }
     color
 }
+
+/// What a failed MediaCodec call is reported as.
+const REFUSED: &str = "mediacodec refused the unit";
+
+/// What a codec that stopped answering is reported as.
+const STALLED: &str = "mediacodec stopped taking units";
 
 fn refused(_status: Status) -> CodecError {
     CodecError::Malformed {
         at_bit: 0,
-        what: "mediacodec refused the unit",
+        what: REFUSED,
     }
 }
 
 fn stalled() -> CodecError {
     CodecError::Malformed {
         at_bit: 0,
-        what: "mediacodec stopped taking units",
+        what: STALLED,
     }
 }

@@ -3,8 +3,11 @@
 //! Edit lists are stored on the track. They are not applied to packet timestamps.
 
 use cutlass_container::DisplayQuarter;
+use std::collections::BTreeMap;
 
-use crate::index::{self, ChunkMap, CtsRun, Framing, Grouped, Run, Sample, Sizes, Sync, Tables};
+use crate::index::{
+    self, Allowance, ChunkMap, CtsRun, Framing, Grouped, Run, Sample, Sizes, Sync, Tables,
+};
 use crate::legacy::{
     AudioParams, CodecId, Edit, Error, Gapless, MediaKind, Stream, StreamParams, Timescale,
     VideoParams,
@@ -18,7 +21,6 @@ const IDENTITY: [i32; 9] = [FIXED_ONE, 0, 0, 0, FIXED_ONE, 0, 0, 0, 1 << 30];
 
 #[derive(Clone, Copy)]
 pub struct Trex {
-    pub track_id: u32,
     pub duration: u32,
     pub size: u32,
     pub flags: u32,
@@ -35,12 +37,15 @@ pub struct BuiltTrack {
 pub struct Built {
     pub timescale: u32,
     pub duration: u64,
+    /// `mvhd`'s creation time as it is stored.
+    pub created: u64,
     pub matrix: [i32; 9],
     pub tracks: Vec<BuiltTrack>,
     /// Beside `tracks`: the packets of a constant-size audio track, whose
     /// `samples` stay empty.
     pub grouped: Vec<Option<Grouped>>,
-    pub trex: Vec<Trex>,
+    /// Fragment defaults by track id. The first row for a track counts.
+    pub trex: BTreeMap<u32, Trex>,
     pub fragmented: bool,
 }
 
@@ -65,16 +70,22 @@ struct Draft {
     matrix: [i32; 9],
 }
 
-pub fn parse_moov(payload: &[u8], budget: &mut u32, depth: u32) -> Result<Built, Error> {
+pub fn parse_moov(
+    payload: &[u8],
+    allowance: &mut Allowance,
+    budget: &mut u32,
+    depth: u32,
+) -> Result<Built, Error> {
     let depth = parse::enter(depth)?;
     let mut note = None;
     let mut built = Built {
         timescale: 0,
         duration: 0,
+        created: 0,
         matrix: IDENTITY,
         tracks: Vec::new(),
         grouped: Vec::new(),
-        trex: Vec::new(),
+        trex: BTreeMap::new(),
         fragmented: false,
     };
     for atom in parse::atoms(payload, 0, budget)? {
@@ -87,7 +98,7 @@ pub fn parse_moov(payload: &[u8], budget: &mut u32, depth: u32) -> Result<Built,
                         value: u64::try_from(built.tracks.len()).unwrap_or(u64::MAX),
                     });
                 }
-                let (track, grouped) = parse_trak(atom.payload, budget, depth)?;
+                let (track, grouped) = parse_trak(atom.payload, allowance, budget, depth)?;
                 built.tracks.push(track);
                 built.grouped.push(grouped);
             }
@@ -143,11 +154,13 @@ fn parse_mvhd(payload: &[u8], built: &mut Built) -> Result<(), Error> {
     let version = reader.u8()?;
     reader.skip(3)?;
     if version == 0 {
-        reader.skip(8)?;
+        built.created = u64::from(reader.u32()?);
+        reader.skip(4)?;
         built.timescale = reader.u32()?;
         built.duration = u64::from(reader.u32()?);
     } else {
-        reader.skip(16)?;
+        built.created = reader.u64()?;
+        reader.skip(8)?;
         built.timescale = reader.u32()?;
         built.duration = reader.u64()?;
     }
@@ -178,18 +191,19 @@ fn parse_mvex(
         reader.skip(4)?;
         let track_id = reader.u32()?;
         reader.skip(4)?;
-        built.trex.push(Trex {
-            track_id,
+        let row = Trex {
             duration: reader.u32()?,
             size: reader.u32()?,
             flags: reader.u32()?,
-        });
+        };
+        built.trex.entry(track_id).or_insert(row);
     }
     Ok(())
 }
 
 fn parse_trak(
     payload: &[u8],
+    allowance: &mut Allowance,
     budget: &mut u32,
     depth: u32,
 ) -> Result<(BuiltTrack, Option<Grouped>), Error> {
@@ -268,7 +282,8 @@ fn parse_trak(
         (kind, _) => kind,
     };
     let mut grouped = None;
-    let samples = if tables.sizes.count() == 0 {
+    // A movie with a track in another file is refused whole.
+    let samples = if tables.sizes.count() == 0 || !self_contained {
         Vec::new()
     } else if matches!(kind, MediaKind::Audio(_)) && index::groupable(&tables) {
         // One table sample is one audio frame. The entry's frame size wins
@@ -284,7 +299,7 @@ fn parse_trak(
         grouped = Some(index::group(&tables, framing)?);
         Vec::new()
     } else {
-        index::build(&tables)?
+        index::build(&tables, allowance)?
     };
     let duration_ticks = match &grouped {
         Some(grouped) => grouped.frames(),
@@ -467,10 +482,13 @@ fn parse_elst(payload: &[u8], draft: &mut Draft) -> Result<(), Error> {
     let version = reader.u8()?;
     reader.skip(3)?;
     let count = reader.u32()?;
-    if u64::from(count) > u64::try_from(MAX_EDITS).unwrap_or(0) {
+    // A track may split its list over several boxes. The limit is for them all.
+    let held = u64::try_from(draft.edits.len()).unwrap_or(u64::MAX);
+    let total = held.saturating_add(u64::from(count));
+    if total > u64::try_from(MAX_EDITS).unwrap_or(0) {
         return Err(Error::Limit {
             what: "edits",
-            value: u64::from(count),
+            value: total,
         });
     }
     for _ in 0..count {

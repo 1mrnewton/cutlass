@@ -17,9 +17,9 @@ impl Renderer {
         self.draw(canvas, &layers_of(frame)?)
     }
 
-    /// Clear `canvas` and draw `frame` shrunk to fit it: the preview at a
-    /// lower quality, every layer laid out as on the full canvas and
-    /// sampled once per smaller pixel.
+    /// Clear `canvas` and draw `frame` scaled to fit it: the preview at a
+    /// lower quality, or an export larger than the project, every layer
+    /// laid out as on the full canvas and sampled once per canvas pixel.
     pub fn draw_frame_scaled(
         &self,
         canvas: &Canvas,
@@ -42,6 +42,9 @@ fn layers_of(frame: &FrameLayers) -> Result<Vec<Layer<'_>>, RenderError> {
             } => {
                 let planes = match samples {
                     YuvSamples::Bytes(bytes) => Planes::packed(*width, *height, bytes)?,
+                    YuvSamples::Planar { bytes, layout } => {
+                        Planes::planar(*width, *height, bytes, *layout)?
+                    }
                     YuvSamples::Surface(surface) => Planes::surface(surface, *width, *height),
                 }
                 .with_tone(*tone);
@@ -120,6 +123,18 @@ fn layers_of(frame: &FrameLayers) -> Result<Vec<Layer<'_>>, RenderError> {
                 scene,
                 placement: layer.placement,
             },
+            GpuSource::Model(model) => {
+                if model.view.canvas != (frame.width, frame.height) {
+                    return Err(RenderError::Size {
+                        width: model.view.canvas.0,
+                        height: model.view.canvas.1,
+                    });
+                }
+                Layer::Model {
+                    frame: model,
+                    opacity: layer.placement.opacity,
+                }
+            }
             GpuSource::Blend { mode, layers } => {
                 if (layers.width, layers.height) != (frame.width, frame.height) {
                     return Err(RenderError::Size {

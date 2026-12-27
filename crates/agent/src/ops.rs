@@ -238,7 +238,9 @@ mod tests {
 
     #[test]
     fn a_crlf_checkout_reads_every_entry() {
-        let crlf: &'static str = Box::leak(OPS.replace('\n', "\r\n").into_boxed_str());
+        // On Windows Git has often written them already.
+        let plain = OPS.replace("\r\n", "\n");
+        let crlf: &'static str = Box::leak(plain.replace('\n', "\r\n").into_boxed_str());
         assert!(crlf.contains("\r\n\r\n"));
         assert!(ops().len() > 100, "{}", ops().len());
         assert_eq!(parse(crlf), ops());

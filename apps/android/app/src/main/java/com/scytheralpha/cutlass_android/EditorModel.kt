@@ -2239,7 +2239,8 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         if (drawing) return
         val time = waiting ?: return
         waiting = null
-        val onView = toldView != null
+        val view = toldView
+        val onView = view != null
         val still = stillHolds > 0
         if (!onView && !still) {
             // No picture to wait for: the box shows at once.
@@ -2269,8 +2270,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
             presented?.onSuccess { shown ->
                 canvasAspect = shown.width.toFloat() / shown.height.toFloat().coerceAtLeast(1f)
             }?.onFailure {
-                // A surface let go meanwhile has nothing to show on.
-                if (toldView != null) show(it)
+                // A surface let go meanwhile has nothing to show on, and the
+                // one that took its place is drawn on next.
+                if (toldView === view) show(it)
             }
             read?.onSuccess { (image, width, height) ->
                 if (image != null) {

@@ -2358,7 +2358,8 @@ final class EditorModel {
         let shown = fullBox ?? inlineBox
         let resize = shown != toldBox ? shown : nil
         toldBox = shown
-        let onView = toldView != nil
+        let view = toldView
+        let onView = view != nil
         let still = stillHolds > 0
         OffPool.run(on: OffPool.preview, {
             let began = ContinuousClock.now
@@ -2373,8 +2374,9 @@ final class EditorModel {
             case let .success(size):
                 canvasAspect = CGFloat(size.width) / CGFloat(max(size.height, 1))
             case let .failure(error):
-                // A layer let go meanwhile has nothing to show on.
-                if toldView != nil { show(error) }
+                // A layer let go meanwhile has nothing to show on, and the
+                // one that took its place is drawn on next.
+                if view == toldView { show(error) }
             case nil: break
             }
             switch read {

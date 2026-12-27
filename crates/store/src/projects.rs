@@ -327,6 +327,27 @@ const COPYING: &str = ".copying";
 /// The copy inside its [`Aside`], beside the lock file.
 const COPY: &str = "project";
 
+/// The file in [`COPYING`] locked while a copy's folder is made and held,
+/// or found stopped, or removed. The folders' numbers are used again, and a
+/// folder is there for a moment before it is held: without this one copy
+/// could take another that is starting for a stopped one and remove it.
+const TURN: &str = ".turn";
+
+/// Wait for the turn to make or remove a folder in `all`, the [`COPYING`]
+/// folder. It ends when the file is dropped, or with the process, and is
+/// never kept while a project's files are copied or removed.
+fn turn(all: &Path) -> Result<fs::File, StoreError> {
+    let path = all.join(TURN);
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|error| io_error(&path, &error))?;
+    file.lock().map_err(|error| io_error(&path, &error))?;
+    Ok(file)
+}
+
 /// A folder of its own under [`COPYING`] for one copy being made, held
 /// until it is dropped, which removes it with whatever is still in it. The
 /// system lets go of the hold when the process ends, however it ends.
@@ -339,18 +360,13 @@ impl Aside {
     fn new(root: &Path) -> Result<Self, StoreError> {
         let all = root.join(COPYING);
         fs::create_dir_all(&all).map_err(|error| io_error(&all, &error))?;
-        loop {
-            let (_, path) = claim_folder(&all, |index| index.to_string())?;
-            match hold(&path) {
-                Ok(hold) => return Ok(Self { path, _hold: hold }),
-                // Another copy starting now took it for a stopped one, in
-                // the moment before it was held.
-                Err(_) if !path.exists() => {}
-                Err(StoreError::Held { .. }) => {}
-                Err(error) => {
-                    let _ = fs::remove_dir_all(&path);
-                    return Err(error);
-                }
+        let _turn = turn(&all)?;
+        let (_, path) = claim_folder(&all, |index| index.to_string())?;
+        match hold(&path) {
+            Ok(hold) => Ok(Self { path, _hold: hold }),
+            Err(error) => {
+                let _ = fs::remove_dir_all(&path);
+                Err(error)
             }
         }
     }
@@ -362,10 +378,11 @@ impl Drop for Aside {
     }
 }
 
-/// Remove an [`Aside`]'s folder, the copy first: ended part way, the lock
-/// file is still there to know the rest by.
+/// Remove an [`Aside`]'s folder, which the caller holds, the copy first:
+/// ended part way, the lock file is still there to know the rest by.
 fn remove_aside(path: &Path) {
     let _ = fs::remove_dir_all(path.join(COPY));
+    let _turn = path.parent().map(turn);
     let _ = fs::remove_dir_all(path);
 }
 
@@ -384,11 +401,15 @@ pub fn clear_stopped_copies(root: &Path) {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if entry.file_type().is_ok_and(|kind| kind.is_dir())
-            // One without the file is only now being made, or is empty.
-            && path.join(LOCK_FILE).is_file()
-            && let Ok(_hold) = hold(&path)
-        {
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let stopped = {
+            let Ok(_turn) = turn(&all) else { return };
+            // One without the file is empty.
+            path.join(LOCK_FILE).is_file().then(|| hold(&path).ok())
+        };
+        if let Some(Some(_hold)) = stopped {
             remove_aside(&path);
         }
     }
@@ -906,7 +927,10 @@ mod tests {
 
     /// The bodies of the copies being made, or left, in `root`.
     fn aside(root: &std::path::Path) -> usize {
-        fs::read_dir(root.join(super::COPYING)).map_or(0, Iterator::count)
+        fs::read_dir(root.join(super::COPYING)).map_or(0, |inside| {
+            let folder = |entry: &fs::DirEntry| entry.path().is_dir();
+            inside.flatten().filter(folder).count()
+        })
     }
 
     const ENDED_COPY: &str = "CUTLASS_TEST_ENDED_COPY";
@@ -982,6 +1006,33 @@ mod tests {
         assert_eq!(aside(&temp.path), 0);
         assert_eq!(shown(&temp.path), ["Project", "Project copy"]);
         clear_stopped_copies(&temp.path.join("missing"));
+    }
+
+    /// Copies started while others start, end and clear: each keeps the
+    /// folder it was given, to itself, until it lets go of it.
+    #[test]
+    fn a_copy_just_started_is_not_cleared_for_a_stopped_one() {
+        let temp = Temp::new();
+        let until = std::time::Instant::now() + Duration::from_millis(700);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    while std::time::Instant::now() < until {
+                        clear_stopped_copies(&temp.path);
+                    }
+                });
+                scope.spawn(|| {
+                    while std::time::Instant::now() < until {
+                        let aside = super::Aside::new(&temp.path).unwrap();
+                        let whole = aside.path.join(super::COPY);
+                        fs::create_dir(&whole).unwrap();
+                        std::thread::yield_now();
+                        assert!(whole.is_dir());
+                    }
+                });
+            }
+        });
+        assert_eq!(aside(&temp.path), 0);
     }
 
     #[cfg(unix)]

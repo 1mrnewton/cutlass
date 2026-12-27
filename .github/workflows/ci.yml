@@ -345,6 +345,8 @@ jobs:
     # Full runs only.
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.base_ref == 'main') }}
+    # A device test that hangs would hold the machine for GitHub's six hours.
+    timeout-minutes: 150
     runs-on: ubuntu-latest
     env:
       NDK_VERSION: 30.0.16248370

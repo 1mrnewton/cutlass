@@ -94,6 +94,7 @@ class SpeedScrollTest {
         settle(first)
         val movie = File(scratch, "speed.mp4")
         runBlocking(Dispatchers.Main) {
+            first.shorten(1_000_000)
             val editor = first.beginExport()!!
             withContext(Dispatchers.Default) {
                 editor.export(

@@ -24,6 +24,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -160,6 +161,7 @@ class ExportDuringImportTest {
             assertEquals("a picked file was dropped: ${model.notice?.text}", 3, clips())
             assertEquals("a picked copy was left in the cache", before, scratch())
 
+            runBlocking(Dispatchers.Main) { model.shorten() }
             compose.waitUntil(10_000) { !says(EXPORT_WAITS) }
             exportButton().performScrollTo().assertIsEnabled().performClick()
             compose.waitUntil(120_000) { says("Share") }

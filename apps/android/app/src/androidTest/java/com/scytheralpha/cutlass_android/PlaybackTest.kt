@@ -55,6 +55,8 @@ class PlaybackTest {
                 until("the project opens") { !first.isOpening }
                 first.importFile(still.path)
                 first.settled()
+                // Long enough to still play once Android hears it.
+                first.shorten(2_000_000)
                 val editor = first.beginExport()!!
                 val movie = File(scratch, "playback.mp4")
                 withContext(Dispatchers.Default) {

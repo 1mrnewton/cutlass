@@ -57,9 +57,9 @@ class ExportOpenClipsTest {
         compose.waitUntil(60_000) { !model.isOpening }
     }
 
-    /** Put `count` photos on the main row, each `lengthUs` long, so the test's movie is short. */
-    private fun photos(count: Int, lengthUs: Long) {
-        repeat(count) { index -> act { model.importFile(photo(index).path) } }
+    /** Put `count` photos `width` wide on the main row, each `lengthUs` long, so the test's movie is short. */
+    private fun photos(count: Int, lengthUs: Long, width: Int = CAMERA) {
+        repeat(count) { index -> act { model.importFile(photo(index, width).path) } }
         assertEquals(model.notice?.text ?: "no clips", count, model.lanes.sumOf { it.clips.size })
         repeat(count) { index ->
             act {
@@ -78,11 +78,12 @@ class ExportOpenClipsTest {
         runCatching { deleteProject(Places.root, project) }
     }
 
-    /** A photo of 12 megapixels, as a phone's camera takes. */
-    private fun photo(index: Int): File {
-        val bitmap = Bitmap.createBitmap(4000, 3000, Bitmap.Config.ARGB_8888)
+    /** A photo `width` wide and three quarters as high. */
+    private fun photo(index: Int, width: Int): File {
+        val height = width * 3 / 4
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val paint = Paint().apply {
-            shader = LinearGradient(0f, 0f, 4000f, 3000f, Color.rgb(6 * index, 90, 200), Color.YELLOW, Shader.TileMode.CLAMP)
+            shader = LinearGradient(0f, 0f, width.toFloat(), height.toFloat(), Color.rgb(6 * index, 90, 200), Color.YELLOW, Shader.TileMode.CLAMP)
         }
         Canvas(bitmap).drawPaint(paint)
         val file = File(folder, "photo$index.jpg")
@@ -165,13 +166,17 @@ class ExportOpenClipsTest {
         return Held(mostClips, mostCodecs, (mostMemory - memoryBefore) / 1024)
     }
 
+    /**
+     * Small photos: an emulator with no GPU takes most of a second over
+     * each frame of a 12 megapixel one. What the full size takes of memory
+     * is for [a_slideshow_of_forty_photos_holds_no_more].
+     */
     @Test
     fun an_export_of_photos_holds_only_the_ones_near_its_frame() {
-        photos(PHOTOS, LENGTH_US)
+        photos(PHOTOS, LENGTH_US, SMALL)
         val held = export(File(folder, "slides.mp4"), "$PHOTOS photos")
         // The photo on screen and the one the last second showed; never them all.
         assertTrue("${held.clips} photos open at once of $PHOTOS", held.clips <= 3)
-        assertTrue("${held.megabytes} MB more at once for $PHOTOS photos", held.megabytes < PHOTOS * 50L / 2)
     }
 
     /**
@@ -192,7 +197,7 @@ class ExportOpenClipsTest {
     @Test
     fun an_export_of_a_video_in_many_cuts_lets_go_of_the_cuts_behind_it() {
         // Six seconds of movie, as one video cut in twelve.
-        photos(4, LENGTH_US)
+        photos(4, 1_500_000, SMALL)
         val source = File(folder, "source.mp4")
         export(source, "4 photos")
         compose.runOnUiThread { model.close() }
@@ -238,7 +243,11 @@ class ExportOpenClipsTest {
 
     private companion object {
         const val PHOTOS = 10
-        const val LENGTH_US = 1_500_000L
+        const val LENGTH_US = 1_000_000L
+
+        /** How wide a photo of 12 megapixels is, as a phone's camera takes. */
+        const val CAMERA = 4000
+        const val SMALL = 1280
         const val EARLY: ULong = 4u
         const val CUTS = 12
         const val CUT_US = 500_000L

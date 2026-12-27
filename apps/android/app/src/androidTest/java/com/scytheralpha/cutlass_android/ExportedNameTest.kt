@@ -60,6 +60,7 @@ class ExportedNameTest {
                 withTimeout(60_000) { while (model.isOpening) delay(20) }
                 model.importFile(still.path)
                 model.settled()
+                model.shorten()
                 val editor = model.beginExport()!!
                 val mark = System.nanoTime()
                 for (name in listOf("मेरी फिल्म $mark", "งานวันเกิดแม่ $mark", "என் படம் & v1.5 $mark")) {

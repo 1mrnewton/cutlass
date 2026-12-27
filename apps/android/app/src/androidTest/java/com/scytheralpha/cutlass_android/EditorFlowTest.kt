@@ -69,6 +69,7 @@ class EditorFlowTest {
                 model.settled()
                 assertEquals(1, model.lanes.first { it.main }.clips.size)
 
+                model.shorten()
                 val editor = model.beginExport()
                 assertNotNull("the editor is handed to the export", editor)
                 val movie = File(scratch, "flow.mp4")

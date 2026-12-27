@@ -13,6 +13,9 @@ pub struct Canvas {
     /// The buffer the last read copied into. Every read maps and unmaps it
     /// before it returns, so the next read can use it again.
     readback: std::sync::Mutex<Option<wgpu::Buffer>>,
+    /// What the last read as NV12 drew into and copied through, kept for
+    /// the next as the buffer above is. Held for the whole of a read.
+    nv12: std::sync::Mutex<Option<crate::nv12::Target>>,
 }
 
 impl Canvas {
@@ -44,6 +47,7 @@ impl Canvas {
             width,
             height,
             readback: std::sync::Mutex::new(None),
+            nv12: std::sync::Mutex::new(None),
         })
     }
 
@@ -62,11 +66,14 @@ impl Canvas {
         (self.width, self.height)
     }
 
-    pub(crate) fn read(
+    /// The canvas's pixels as straight-row RGBA in `bytes`, whose memory
+    /// is used again when it holds a picture of this size.
+    pub(crate) fn read_into(
         &self,
         device: &wgpu::Device,
         submit: &dyn Fn(wgpu::CommandBuffer),
-    ) -> Result<Vec<u8>, RenderError> {
+        bytes: &mut Vec<u8>,
+    ) -> Result<(), RenderError> {
         let row = self.width as usize * 4;
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
         let padded = row.div_ceil(align) * align;
@@ -86,7 +93,7 @@ impl Canvas {
             })
             .clone();
         drop(kept);
-        let read = self.copy_out(device, submit, &buffer, padded);
+        let read = self.copy_out(device, submit, &buffer, padded, bytes);
         if read.is_err() {
             // A failed read may leave the buffer mapped; the next read
             // starts with a new one.
@@ -98,13 +105,43 @@ impl Canvas {
         read
     }
 
+    /// The canvas as NV12 in `bytes`, as
+    /// [`crate::Renderer::read_nv12_into`] gives it.
+    pub(crate) fn read_nv12_into(
+        &self,
+        device: &wgpu::Device,
+        pass: &crate::nv12::Nv12,
+        submit: &dyn Fn(wgpu::CommandBuffer),
+        bytes: &mut Vec<u8>,
+    ) -> Result<(), RenderError> {
+        let mut kept = self
+            .nv12
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if kept.is_none() {
+            let size = (self.width, self.height);
+            *kept = Some(crate::nv12::Target::new(device, pass, &self.view, size)?);
+        }
+        let read = kept.as_ref().map_or_else(
+            || Err(RenderError::Readback("nothing to read into".to_owned())),
+            |target| target.read(device, pass, submit, bytes),
+        );
+        if read.is_err() {
+            // A failed read may leave the buffer mapped; the next read
+            // starts with a new one.
+            *kept = None;
+        }
+        read
+    }
+
     fn copy_out(
         &self,
         device: &wgpu::Device,
         submit: &dyn Fn(wgpu::CommandBuffer),
         buffer: &wgpu::Buffer,
         padded: usize,
-    ) -> Result<Vec<u8>, RenderError> {
+        bytes: &mut Vec<u8>,
+    ) -> Result<(), RenderError> {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("cutlass-render readback"),
         });
@@ -113,14 +150,13 @@ impl Canvas {
         let mapped = map(device, &[buffer])?;
         mapped.into_iter().next().map_or_else(
             || Err(RenderError::Readback("nothing mapped".to_owned())),
-            |result| result.map(|()| self.take(buffer, padded)),
+            |result| result.map(|()| self.take(buffer, padded, bytes)),
         )
     }
 
     /// The row length a read of this canvas copies, padded as wgpu needs.
     fn padded_row(&self) -> usize {
-        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
-        (self.width as usize * 4).div_ceil(align) * align
+        padded(self.width as usize * 4)
     }
 
     /// Record a copy of the whole canvas into `buffer`, `padded` a row.
@@ -148,24 +184,51 @@ impl Canvas {
         );
     }
 
-    /// The canvas's rows out of `buffer`, mapped, which is unmapped after.
-    fn take(&self, buffer: &wgpu::Buffer, padded: usize) -> Vec<u8> {
+    /// The canvas's rows out of `buffer`, mapped, which is unmapped after,
+    /// in place of what `bytes` held. Its memory is kept when it is large
+    /// enough: a block the size of a picture is new pages from the system
+    /// each time it is taken, and filling those costs more than the copy.
+    fn take(&self, buffer: &wgpu::Buffer, padded: usize, bytes: &mut Vec<u8>) {
         let row = self.width as usize * 4;
-        let rows = self.height as usize;
-        let slice = buffer.slice(..);
-        let mut bytes = Vec::with_capacity(row * rows);
-        if let Ok(mapped) = slice.get_mapped_range() {
-            for line in mapped.chunks(padded).take(rows) {
-                bytes.extend_from_slice(&line[..row]);
-            }
-        }
-        buffer.unmap();
-        bytes
+        rows_out(buffer, padded, row, self.height as usize, bytes);
     }
 }
 
+/// A row of `row` bytes as long as wgpu copies it into a buffer.
+pub(crate) fn padded(row: usize) -> usize {
+    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
+    row.div_ceil(align) * align
+}
+
+/// `rows` rows of `row` bytes out of `buffer`, mapped, where each is
+/// `padded` long, in place of what `bytes` held. Their memory is kept
+/// when it is large enough. The buffer is unmapped after.
+pub(crate) fn rows_out(
+    buffer: &wgpu::Buffer,
+    padded: usize,
+    row: usize,
+    rows: usize,
+    bytes: &mut Vec<u8>,
+) {
+    let slice = buffer.slice(..);
+    bytes.clear();
+    bytes.reserve_exact(row * rows);
+    if let Ok(mapped) = slice.get_mapped_range() {
+        match mapped.get(..row * rows) {
+            // Rows with no padding lie end to end.
+            Some(whole) if padded == row => bytes.extend_from_slice(whole),
+            _ => {
+                for line in mapped.chunks(padded).take(rows) {
+                    bytes.extend_from_slice(&line[..row]);
+                }
+            }
+        }
+    }
+    buffer.unmap();
+}
+
 /// Map every one of `buffers` for reading, after one wait for the GPU.
-fn map(
+pub(crate) fn map(
     device: &wgpu::Device,
     buffers: &[&wgpu::Buffer],
 ) -> Result<Vec<Result<(), RenderError>>, RenderError> {
@@ -242,7 +305,9 @@ pub(crate) fn read_all(
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             return Err(error);
         }
-        out.push(canvas.take(buffer, *padded));
+        let mut bytes = Vec::new();
+        canvas.take(buffer, *padded, &mut bytes);
+        out.push(bytes);
     }
     Ok(out)
 }

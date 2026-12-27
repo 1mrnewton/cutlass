@@ -1165,6 +1165,12 @@ fn local_files_match_an_independent_pcm_dump() {
         "GOOGLE IS BACK! (Gemini 3.8 Flash).wav",
         "Expo - You Don't Need a Mac to Build iOS Apps Anymore.m4a",
     ];
+    // A folder of that name with neither in it is another machine's, kept
+    // for other things.
+    if !names.iter().any(|name| root.join(name).is_file()) {
+        eprintln!("skipped local files: {} holds neither file", root.display());
+        return;
+    }
     let mut exercised = 0;
     for name in names {
         let media = root.join(name);

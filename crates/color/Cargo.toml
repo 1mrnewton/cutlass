@@ -8,6 +8,7 @@ description = "Pixel-format conversion and LUTs."
 
 [dependencies]
 cutlass-codec = { path = "../codec", version = "0.10.0" }
+cutlass-simd = { path = "../simd", version = "0.10.0" }
 
 [lints]
 workspace = true

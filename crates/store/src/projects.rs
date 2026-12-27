@@ -270,16 +270,54 @@ pub fn duplicate_project(path: &Path) -> Result<PathBuf, StoreError> {
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(io_error(&copy, &error)),
         }
-        // Windows does not move a folder over one that is there.
-        #[cfg(windows)]
-        let _ = fs::remove_dir(&copy);
-        if let Err(error) = fs::rename(&whole, &copy) {
-            let _ = fs::remove_dir(&copy);
-            return Err(io_error(&copy, &error));
+        match move_over_claim(&whole, &copy) {
+            Ok(true) => return Ok(copy),
+            // Another copy has the name: on to the next.
+            Ok(false) => {}
+            Err(error) => return Err(io_error(&copy, &error)),
         }
-        return Ok(copy);
     }
     Err(no_free_name(root))
+}
+
+/// Move the finished copy `whole` over `claim`, the empty folder made to
+/// claim its name, so the name is never free for another copy to take.
+/// `false` when another copy has the name after all, as can happen only
+/// where Windows has the claim removed first: `whole` is then still where
+/// it was.
+fn move_over_claim(whole: &Path, claim: &Path) -> std::io::Result<bool> {
+    match fs::rename(whole, claim) {
+        Ok(()) => Ok(true),
+        #[cfg(windows)]
+        Err(error) => move_to_freed(whole, claim, error),
+        #[cfg(not(windows))]
+        Err(error) => {
+            let _ = fs::remove_dir(claim);
+            Err(error)
+        }
+    }
+}
+
+/// [`move_over_claim`] where Windows does not move a folder over one that
+/// is there, as on a FAT drive, and failed with `error`: the claim is
+/// removed first. The name is free for that moment, so another copy may
+/// claim it, and this one then goes on to the next name.
+#[cfg(windows)]
+fn move_to_freed(whole: &Path, claim: &Path, error: std::io::Error) -> std::io::Result<bool> {
+    if fs::remove_dir(claim).is_err() {
+        // Another copy moved over the claim is told from the claim by the
+        // files in it, as Windows may say only that access is denied. A
+        // claim that is still there ends the copy: going on would leave
+        // one at every name.
+        let taken = fs::read_dir(claim).is_ok_and(|mut inside| inside.next().is_some());
+        return if taken { Ok(false) } else { Err(error) };
+    }
+    match fs::rename(whole, claim) {
+        Ok(()) => Ok(true),
+        // The claim was removed, so what is there now is another copy's.
+        Err(_) if claim.symlink_metadata().is_ok() => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// The folder in the projects folder that copies are made in. It holds no
@@ -456,6 +494,10 @@ pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<(), StoreError> {
             copy_tree(&entry.path(), &target)?;
         } else if kind.is_file() {
             fs::copy(entry.path(), &target).map_err(|error| io(&target, error))?;
+            // What is made for a file (a matte, a camera path) is named for
+            // the file's size and time, and not every system's copy keeps
+            // the time.
+            crate::matte::keep_time(&entry.path(), &target);
         }
     }
     Ok(())
@@ -531,6 +573,46 @@ mod tests {
                 .collect();
         assert_eq!(copies.len(), 8);
         assert_eq!(list_projects(&temp.path).len(), 72);
+    }
+
+    /// Where Windows does not move a folder over one that is there, the
+    /// claim is removed before the move and the name is free for a moment:
+    /// a copy that loses it there goes on to the next name.
+    #[cfg(windows)]
+    #[test]
+    fn copies_moved_to_names_freed_at_once_each_get_their_own_folder() {
+        let temp = Temp::new();
+        let refused = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let next = AtomicU64::new(0);
+        let copy = || {
+            let mark = next.fetch_add(1, Ordering::Relaxed);
+            let whole = temp.path.join(format!(".whole {mark}"));
+            fs::create_dir(&whole).unwrap();
+            fs::write(whole.join("draft_info.json"), mark.to_string()).unwrap();
+            (1..1_000)
+                .find_map(|index| {
+                    let claim = temp.path.join(format!("copy {index}"));
+                    fs::create_dir(&claim).ok()?;
+                    super::move_to_freed(&whole, &claim, refused())
+                        .unwrap()
+                        .then_some(claim)
+                })
+                .unwrap()
+        };
+        let made: Vec<PathBuf> = (0..8).flat_map(|_| at_once(copy)).collect();
+        let marks: std::collections::BTreeSet<_> = made
+            .iter()
+            .map(|copy| fs::read_to_string(copy.join("draft_info.json")).unwrap())
+            .collect();
+        assert_eq!(marks.len(), 64, "a copy was moved over another");
+        assert_eq!(shown(&temp.path).len(), 64, "a claim was left behind");
+
+        // A name another copy has whole is left to it.
+        let whole = temp.path.join(".whole late");
+        fs::create_dir(&whole).unwrap();
+        assert!(!super::move_to_freed(&whole, &made[0], refused()).unwrap());
+        assert!(whole.is_dir());
+        assert!(made[0].join("draft_info.json").is_file());
     }
 
     struct Temp {
@@ -622,11 +704,15 @@ mod tests {
     #[test]
     fn the_newest_project_is_listed_first() {
         let temp = Temp::new();
-        let older = create_project(&temp.path).unwrap();
         let newer = create_project(&temp.path).unwrap();
+        let older = create_project(&temp.path).unwrap();
+        // Made last and saved an hour ago: a project is listed by the time
+        // of its draft file, not by its folder's or by when it was made.
         let past = SystemTime::now() - Duration::from_secs(3_600);
-        fs::File::open(&older)
-            .and_then(|folder| folder.set_modified(past))
+        fs::File::options()
+            .append(true)
+            .open(older.join(crate::folder::DRAFT_FILE))
+            .and_then(|draft| draft.set_modified(past))
             .unwrap();
         let listed = list_projects(&temp.path);
         assert_eq!(listed[0].path, newer);
@@ -723,6 +809,24 @@ mod tests {
             .unwrap();
         rename_project(&project, "Later").unwrap();
         assert_eq!(open(&project).unwrap().folder.draft.fps, 24.0);
+    }
+
+    #[test]
+    fn a_copied_projects_files_keep_their_times() {
+        let temp = Temp::new();
+        let first = create_project(&temp.path).unwrap();
+        fs::create_dir_all(first.join("Resources")).unwrap();
+        let clip = first.join("Resources/clip.mp4");
+        fs::write(&clip, b"movie").unwrap();
+        // Long enough ago that a copy given the time it was made at shows.
+        fs::File::options()
+            .write(true)
+            .open(&clip)
+            .and_then(|file| file.set_modified(SystemTime::now() - Duration::from_secs(3_600)))
+            .unwrap();
+        let changed = |file: &std::path::Path| fs::metadata(file).unwrap().modified().unwrap();
+        let copy = duplicate_project(&first).unwrap();
+        assert_eq!(changed(&copy.join("Resources/clip.mp4")), changed(&clip));
     }
 
     #[test]

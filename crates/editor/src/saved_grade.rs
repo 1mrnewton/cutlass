@@ -5,10 +5,14 @@
 //! HSL, curves, wheels and LUT). Putting one on clips is one
 //! `SetGrade` request, so every shell does it the same way.
 
+use std::path::PathBuf;
+
 use cutlass_model::{Draft, MaterialId, SegmentId};
 use cutlass_session::{GradePart, Request, grade_parts};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use crate::preset_shelf::{Preset, PresetShelf};
 
 /// One colour preset.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -68,6 +72,72 @@ pub fn write_grades(grades: &[SavedGrade]) -> Vec<u8> {
     serde_json::to_vec_pretty(&file).unwrap_or_default()
 }
 
+impl Preset for SavedGrade {
+    fn read(bytes: &[u8]) -> Vec<Self> {
+        read_grades(bytes)
+    }
+
+    fn write(grades: &[Self]) -> Vec<u8> {
+        write_grades(grades)
+    }
+}
+
+/// The colour presets kept with "Save as preset", oldest first, and the
+/// file they are kept in under the Cutlass folder. Every shell keeps them
+/// here, so a preset saved on one is on the shelf of every other on that
+/// machine.
+///
+/// Another Cutlass may keep or forget a preset in the same file at any
+/// time. So the file is read again before each change made here, and the
+/// change is that one preset: none another kept since is written over, and
+/// none it forgot comes back.
+#[derive(Clone, Debug, Default)]
+pub struct GradeShelf(PresetShelf<SavedGrade>);
+
+impl GradeShelf {
+    /// The presets in `file`, kept there from now on. A file that is not
+    /// there yet holds none. One that is there and cannot be read shows
+    /// none either. Whatever it shows, the file is read again before
+    /// anything is written to it.
+    #[must_use]
+    pub fn open(file: PathBuf) -> Self {
+        Self(PresetShelf::open(file))
+    }
+
+    /// Whether the file was there and could not be read, so the shelf
+    /// shows no presets though the file may hold some.
+    #[must_use]
+    pub fn unread(&self) -> bool {
+        self.0.unread()
+    }
+
+    /// The presets, oldest first: what the file held when it was last read
+    /// or written here.
+    #[must_use]
+    pub fn grades(&self) -> &[SavedGrade] {
+        self.0.kept()
+    }
+
+    /// Keep the colour work of clip `segment_id` with the presets the file
+    /// holds now, named after how many those are, and return its name.
+    /// `Err` names why: the clip has no colour work, or the file was not
+    /// read or not written.
+    pub fn keep(&mut self, draft: &Draft, segment_id: &SegmentId) -> Result<String, String> {
+        self.0.keep(|name| {
+            saved_grade(draft, segment_id, name)
+                .ok_or_else(|| "the clip has no colour work to keep".to_owned())
+        })
+    }
+
+    /// Forget preset `index` of the presets shown. It is taken from what
+    /// the file holds now, so the presets another Cutlass kept since stay.
+    /// One another has forgotten already is gone, which is all that was
+    /// asked.
+    pub fn forget(&mut self, index: usize) -> Result<(), String> {
+        self.0.forget(index)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use cutlass_model::{Segment, TimeRange};
@@ -112,5 +182,230 @@ mod tests {
         session.apply(revision, &[request]).unwrap();
         let draft = session.draft();
         assert_eq!(grade_parts(draft, &SegmentId::new("b")).len(), 1);
+    }
+
+    /// A draft with two clips: `a`, its contrast at `contrast`, and `b`
+    /// with no colour work.
+    fn graded(contrast: f64) -> Draft {
+        let mut draft = Draft::empty("d");
+        for (id, start) in [("a", 0), ("b", 1_000_000)] {
+            draft.tracks[0]
+                .segments
+                .push(Segment::new(id, "m", TimeRange::new(start, 1_000_000)));
+        }
+        let mut session = Session::open(draft);
+        let revision = session.revision();
+        session
+            .apply(
+                revision,
+                &[Request::SetAdjust {
+                    segment_id: "a".into(),
+                    material_id: MaterialId::new("e"),
+                    key: "contrast".to_owned(),
+                    value: contrast,
+                }],
+            )
+            .unwrap();
+        session.draft().clone()
+    }
+
+    /// An empty folder of this test's own.
+    fn folder(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("cutlass-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    /// The names of the presets `file` holds, oldest first.
+    fn names_in(file: &std::path::Path) -> Vec<String> {
+        GradeShelf::open(file.to_path_buf())
+            .grades()
+            .iter()
+            .map(|grade| grade.name.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_shelf_keeps_its_presets_in_its_file() {
+        let folder = folder("grade-shelf");
+        let file = folder.join("Presets").join("colour.json");
+        let draft = graded(0.4);
+        let (a, b) = (SegmentId::new("a"), SegmentId::new("b"));
+        let mut shelf = GradeShelf::open(file.clone());
+        assert!(shelf.grades().is_empty() && !shelf.unread());
+        // A clip with no colour work has none to keep, and neither has a
+        // clip that is not there. Nothing is written for them.
+        let refused = shelf.keep(&draft, &b).unwrap_err();
+        assert!(refused.contains("no colour work"), "{refused}");
+        assert!(shelf.keep(&draft, &"nope".into()).is_err());
+        assert!(!file.exists());
+
+        assert_eq!(shelf.keep(&draft, &a).as_deref(), Ok("Preset 1"));
+        let again = GradeShelf::open(file.clone());
+        assert_eq!(again.grades(), shelf.grades());
+        assert_eq!(again.grades()[0].name, "Preset 1");
+        assert_eq!(again.grades()[0].parts, grade_parts(&draft, &a));
+        // The file is replaced, never written over, so a full disk cannot
+        // cut it short: a second name still has the preset.
+        let old = folder.join("old");
+        std::fs::hard_link(&file, &old).unwrap();
+        shelf.forget(0).unwrap();
+        assert_eq!(GradeShelf::open(old).grades().len(), 1);
+        assert!(shelf.forget(0).is_err());
+        assert!(GradeShelf::open(file.clone()).grades().is_empty());
+        // One cut short reads as empty, and the next save keeps it beside.
+        std::fs::write(&file, b"{\"presets\": [{").unwrap();
+        let mut cut = GradeShelf::open(file.clone());
+        cut.keep(&draft, &a).unwrap();
+        assert!(file.with_file_name("colour.json.damaged").exists());
+        // A shelf with no file keeps its presets while it lasts.
+        let mut loose = GradeShelf::default();
+        assert_eq!(loose.keep(&draft, &a).as_deref(), Ok("Preset 1"));
+        assert_eq!(loose.keep(&draft, &a).as_deref(), Ok("Preset 2"));
+        loose.forget(0).unwrap();
+        assert_eq!(loose.grades().len(), 1);
+        assert_eq!(loose.grades()[0].name, "Preset 2");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_shelf_whose_file_did_not_read_writes_nothing_over_it() {
+        let folder = folder("grade-unread");
+        let draft = graded(0.4);
+        let a = SegmentId::new("a");
+        // Two presets the user has, kept aside while the file does not read.
+        let held = folder.join("held.json");
+        let mut two = GradeShelf::open(held.clone());
+        two.keep(&draft, &a).unwrap();
+        two.keep(&draft, &a).unwrap();
+        assert!(!two.unread());
+
+        // Something is there under the name that does not read: the shelf
+        // shows none, and neither a save nor a delete goes through.
+        let file = folder.join("colour.json");
+        std::fs::create_dir_all(&file).unwrap();
+        let mut shelf = GradeShelf::open(file.clone());
+        assert!(shelf.unread() && shelf.grades().is_empty());
+        let refused = shelf.keep(&draft, &a).unwrap_err();
+        assert!(refused.contains("could not be read"), "{refused}");
+        assert!(shelf.forget(0).is_err());
+        assert!(file.is_dir() && shelf.grades().is_empty());
+
+        // The fault passes, as a lock or a bad read does: the file is read
+        // before the next change, and the new preset joins the two it held.
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(&held, &file).unwrap();
+        assert_eq!(shelf.keep(&draft, &a).as_deref(), Ok("Preset 3"));
+        assert!(!shelf.unread());
+        assert_eq!(names_in(&file), ["Preset 1", "Preset 2", "Preset 3"]);
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_change_that_was_not_written_is_not_on_the_shelf() {
+        let folder = folder("grade-unkept");
+        let draft = graded(0.4);
+        let a = SegmentId::new("a");
+        let file = folder.join("colour.json");
+        let mut shelf = GradeShelf::open(file.clone());
+        shelf.keep(&draft, &a).unwrap();
+        let held = std::fs::read(&file).unwrap();
+
+        // The file reads, and nothing can be written beside it: the name
+        // the new file is written under is taken by a folder.
+        let taken = folder.join(".colour.json.saving");
+        std::fs::create_dir_all(&taken).unwrap();
+        let refused = shelf.keep(&draft, &a).unwrap_err();
+        assert!(refused.contains("were not saved"), "{refused}");
+        assert_eq!(shelf.grades().len(), 1, "a preset not saved is shown");
+        assert!(shelf.forget(0).is_err());
+        assert_eq!(shelf.grades().len(), 1, "a preset still kept is hidden");
+        assert_eq!(std::fs::read(&file).unwrap(), held);
+
+        // The next save is named for what the file holds.
+        std::fs::remove_dir(&taken).unwrap();
+        assert_eq!(shelf.keep(&draft, &a).as_deref(), Ok("Preset 2"));
+        assert_eq!(names_in(&file), ["Preset 1", "Preset 2"]);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn two_shelves_on_one_file_keep_the_presets_of_both() {
+        let folder = folder("grade-two-keep");
+        // A contrast no short decimal holds, so the file must hand every
+        // digit of it back.
+        let draft = graded(0.1 + 0.2);
+        let a = SegmentId::new("a");
+        let file = folder.join("Presets").join("colour.json");
+        // Two Cutlass windows, each a program of its own, start on one
+        // file that holds nothing yet.
+        let mut first = GradeShelf::open(file.clone());
+        let mut second = GradeShelf::open(file.clone());
+        for _ in 0..3 {
+            first.keep(&draft, &a).unwrap();
+        }
+        assert_eq!(names_in(&file).len(), 3);
+
+        // The other keeps one: it joins the three, under a name none has.
+        let name = second.keep(&draft, &a).unwrap();
+        let mut names = names_in(&file);
+        assert_eq!(
+            names.len(),
+            4,
+            "the presets the other window kept were written over, leaving {names:?}"
+        );
+        assert_eq!(name, "Preset 4");
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 4, "two presets have one name");
+        assert_eq!(second.grades().len(), 4, "the shelf shows what is kept");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_shelf_forgets_its_one_preset_from_what_the_file_holds_now() {
+        let folder = folder("grade-two-forget");
+        let draft = graded(0.1 + 0.2);
+        let a = SegmentId::new("a");
+        let file = folder.join("Presets").join("colour.json");
+        let mut first = GradeShelf::open(file.clone());
+        first.keep(&draft, &a).unwrap();
+        first.keep(&draft, &a).unwrap();
+        // A second window starts with the two, and the first keeps a third.
+        let mut second = GradeShelf::open(file.clone());
+        first.keep(&draft, &a).unwrap();
+
+        // The second forgets its oldest: the third, which it never showed,
+        // stays.
+        second.forget(0).unwrap();
+        assert_eq!(names_in(&file), ["Preset 2", "Preset 3"]);
+        assert_eq!(second.grades().len(), 2, "the shelf shows what is kept");
+
+        // The first still shows all three. Its last is the one that goes,
+        // though the file holds it one place earlier now, and the preset
+        // the second forgot does not come back.
+        first.forget(2).unwrap();
+        assert_eq!(names_in(&file), ["Preset 2"]);
+
+        // The second still shows the preset the first forgot. It is gone,
+        // as was asked, and no other preset goes in its place.
+        second.forget(1).unwrap();
+        assert_eq!(names_in(&file), ["Preset 2"]);
+        assert_eq!(second.grades().len(), 1);
+
+        // The second forgets the last one and keeps two more, the later of
+        // another contrast under the name the first still shows. The first
+        // forgets the preset it shows: that one is gone, and the new preset
+        // of its name is another preset, and stays.
+        second.forget(0).unwrap();
+        assert_eq!(second.keep(&draft, &a).as_deref(), Ok("Preset 1"));
+        assert_eq!(second.keep(&graded(0.25), &a).as_deref(), Ok("Preset 2"));
+        assert_eq!(first.grades().len(), 1);
+        first.forget(0).unwrap();
+        assert_eq!(names_in(&file), ["Preset 1", "Preset 2"]);
+        assert_eq!(first.grades().len(), 2, "the shelf shows what is kept");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

@@ -339,7 +339,11 @@ impl Shell {
             Some(Ok(found)) => Ok(Some(found.clone())),
             Some(Err(error)) => miss(error.clone()),
             None => match self.job() {
-                Some(job) if job.label == LABEL && job.stage != "Stopping" => Ok(None),
+                Some(job)
+                    if job.label == LABEL && job.stage != cutlass_i18n::t!("job-stopping") =>
+                {
+                    Ok(None)
+                }
                 _ => miss("the sync was stopped".to_owned()),
             },
         }

@@ -8,6 +8,7 @@
 use egui::{Align2, Color32, FontId, Rect, Sense, Ui, Vec2};
 
 use cutlass_eval::{ModelRig, ModelRoom};
+use cutlass_i18n::t;
 use cutlass_model::{MODEL_LIGHTS, ModelAnimation, ModelLook};
 
 use crate::shell::Shell;
@@ -23,8 +24,6 @@ use super::inspector::{
 const TILE_PIXELS: usize = 128;
 /// How often a model being read is looked at again.
 const READING: std::time::Duration = std::time::Duration::from_millis(100);
-/// In place of the light's dials, for a light they do nothing to.
-const EVEN: &str = "This light is the same from every side, so it has no angle or height.";
 
 /// The Model section: the light's preset, how far it is turned round the
 /// model and raised, the animation the file plays, and the ground shadow.
@@ -32,7 +31,7 @@ pub(super) fn model_section(shell: &mut Shell, ui: &mut Ui, state: &mut Inspecto
     let Some(look) = shell.model_look() else {
         return;
     };
-    let header = section(ui, state, "model", "Model", None, true);
+    let header = section(ui, state, "model", t!("model-section"), None, true);
     if header.reset {
         send(shell, |shell| shell.set_model_look(&ModelLook::default()));
         return;
@@ -47,32 +46,41 @@ pub(super) fn model_section(shell: &mut Shell, ui: &mut Ui, state: &mut Inspecto
         let key = room.key;
         // They keep their values for the other lights.
         if room.is_even() {
-            note(ui, EVEN);
+            // In place of the light's dials, for a light they do nothing to.
+            note(ui, t!("model-light-even"));
         } else {
-            for (name, face, rest, stored, value) in [
+            for (names, face, rest, stored, value) in [
                 (
-                    "Light angle",
+                    [
+                        t!("model-light-angle"),
+                        t!("model-light-angle-degrees"),
+                        t!("model-light-angle-reset"),
+                    ],
                     DialFace::Round,
                     f64::from(key.round),
                     look.light_angle,
                     &mut wanted.light_angle,
                 ),
                 (
-                    "Light height",
+                    [
+                        t!("model-light-height"),
+                        t!("model-light-height-degrees"),
+                        t!("model-light-height-reset"),
+                    ],
                     DialFace::Rise,
                     f64::from(key.up),
                     look.light_height,
                     &mut wanted.light_height,
                 ),
             ] {
-                if let Some(next) = dial_row(ui, state, (name, face, rest), stored) {
+                if let Some(next) = dial_row(ui, state, (names, face, rest), stored) {
                     *value = next;
                 }
             }
         }
         animation_rows(shell, ui, &look, &mut wanted);
-        if switch_row(ui, "Ground shadow", look.shadow, true)
-            .on_hover_text("A shadow on the ground under the model")
+        if switch_row(ui, t!("model-shadow"), look.shadow, true)
+            .on_hover_text(t!("model-shadow-tip"))
             .clicked()
         {
             wanted.shadow = !look.shadow;
@@ -107,9 +115,14 @@ fn light_tile(
     on: bool,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(CATALOG_TILE), Sense::click());
-    let response = response.on_hover_text(format!("{name} light"));
+    let response = response.on_hover_text(t!("model-light-tip", name = name));
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, true, on, format!("{name} light"))
+        egui::WidgetInfo::selected(
+            egui::Role::Button,
+            true,
+            on,
+            t!("model-light-tip", name = name),
+        )
     });
     tile_frame(ui, rect, &response, on);
     if !ui.is_rect_visible(rect) {
@@ -118,6 +131,7 @@ fn light_tile(
     let inner = rect.shrink(2.0);
     let texture = state
         .tiles
+        // i18n: not shown: what the ball's picture is kept under.
         .entry(format!("model-light {id}"))
         .or_insert_with(|| {
             let ball = lit_ball(ModelRoom::named(id));
@@ -188,15 +202,16 @@ fn lit_ball(room: &'static ModelRoom) -> egui::ColorImage {
 }
 
 /// A light's dial with its number, to type or drag too, and a button that
-/// puts it back at 0. The value to send, when it changes.
+/// puts it back at 0. `names` are the row's, its number's and its
+/// button's. The value to send, when it changes.
 fn dial_row(
     ui: &mut Ui,
     state: &mut InspectorState,
-    (name, face, rest): (&str, DialFace, f64),
+    (names, face, rest): ([&str; 3], DialFace, f64),
     stored: f64,
 ) -> Option<f64> {
     let (least, most) = face.reach(rest);
-    let number = format!("{name} in degrees");
+    let [name, number, tip] = names;
     // One that another light left past this one's reach shows where it is.
     let mut value = stored.clamp(least, most);
     let mut next = None;
@@ -210,19 +225,12 @@ fn dial_row(
             next = Some(value);
         }
         ui.add_space(6.0);
-        if let Some(typed) = number_box(ui, state, &number, ("°", value), 72.0) {
+        if let Some(typed) = number_box(ui, state, number, ("°", value), 72.0) {
             next = Some(typed.clamp(least, most));
         }
         let moved = stored != 0.0;
         let reset = ui
-            .add_enabled_ui(moved, |ui| {
-                icon_toggle(
-                    ui,
-                    "reset",
-                    &format!("Reset {}", name.to_lowercase()),
-                    false,
-                )
-            })
+            .add_enabled_ui(moved, |ui| icon_toggle(ui, "reset", tip, false))
             .inner;
         if reset.clicked() {
             next = Some(0.0);
@@ -236,16 +244,16 @@ fn dial_row(
 /// for a file that has one.
 fn animation_rows(shell: &Shell, ui: &mut Ui, look: &ModelLook, wanted: &mut ModelLook) {
     if let Some(problem) = shell.model_problem() {
-        note(ui, &format!("The file cannot be shown: {problem}."));
+        note(ui, &t!("model-file-problem", problem = problem));
         return;
     }
     let Some(motions) = shell.model_motions() else {
-        note(ui, "Reading the model\u{2026}");
+        note(ui, t!("model-reading"));
         ui.ctx().request_repaint_after(READING);
         return;
     };
     let Some(first) = motions.first() else {
-        note(ui, "This model has no animation.");
+        note(ui, t!("model-no-animation"));
         return;
     };
     // A number the file lacks plays the first.
@@ -257,15 +265,15 @@ fn animation_rows(shell: &Shell, ui: &mut Ui, look: &ModelLook, wanted: &mut Mod
             .find(|motion| motion.index == number)
             .or(Some(first)),
     };
-    label_row(ui, "Animation", |ui| {
-        let shown = playing.map_or("None", |motion| motion.name.as_str());
+    label_row(ui, t!("model-animation"), |ui| {
+        let shown = playing.map_or(t!("model-animation-none"), |motion| motion.name.as_str());
         let picker = egui::ComboBox::from_id_salt("model-animation")
             .width(ui.available_width().min(200.0))
             .truncate()
             .selected_text(shown)
             .show_ui(ui, |ui| {
                 if ui
-                    .add(ui::Choice::new(playing.is_none(), "None").wide())
+                    .add(ui::Choice::new(playing.is_none(), t!("model-animation-none")).wide())
                     .clicked()
                 {
                     wanted.animation = ModelAnimation::Still;
@@ -279,14 +287,15 @@ fn animation_rows(shell: &Shell, ui: &mut Ui, look: &ModelLook, wanted: &mut Mod
                 }
             });
         picker.response.widget_info(|| {
-            let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Animation");
+            let mut info =
+                egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t!("model-animation"));
             info.current_text_value = Some(shown.to_owned());
             info
         });
     });
     if playing.is_some()
-        && switch_row(ui, "Loop", look.repeats, true)
-            .on_hover_text("Start the animation over when it ends; off, its last pose holds")
+        && switch_row(ui, t!("model-loop"), look.repeats, true)
+            .on_hover_text(t!("model-loop-tip"))
             .clicked()
     {
         wanted.repeats = !look.repeats;

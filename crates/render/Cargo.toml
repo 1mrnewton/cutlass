@@ -28,6 +28,7 @@ cutlass-compositor = { path = "../compositor", version = "0.10.0" }
 cutlass-png = { path = "../codecs/png", version = "0.10.0" }
 cutlass-still = { path = "../containers/still", version = "0.10.0" }
 cutlass-codec = { path = "../codec", version = "0.10.0" }
+cutlass-color = { path = "../color", version = "0.10.0" }
 cutlass-container = { path = "../container", version = "0.10.0" }
 cutlass-picture = { path = "../picture", version = "0.10.0" }
 cutlass-renderer-software = { path = "../renderer-software", version = "0.10.0" }

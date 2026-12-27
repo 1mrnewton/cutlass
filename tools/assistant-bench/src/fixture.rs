@@ -81,8 +81,28 @@ pub const TALK_WORDS: &str = "\
 18800000 19000000 it
 19000000 19600000 aside";
 
-/// A clip the user can name that is not in the project yet.
-pub const DANCE: &str = "/Users/ama/Movies/trip/dance.mp4";
+/// What a full path starts with on this system, before its first `/`: the
+/// drive on Windows, and nothing elsewhere.
+#[cfg(windows)]
+macro_rules! drive {
+    () => {
+        "C:"
+    };
+}
+
+#[cfg(not(windows))]
+macro_rules! drive {
+    () => {
+        ""
+    };
+}
+
+pub(crate) use drive;
+
+/// A clip the user can name that is not in the project yet. Its path goes
+/// through the assistant's tools, which take full paths only, and one that
+/// names no drive is not full on Windows.
+pub const DANCE: &str = concat!(drive!(), "/Users/ama/Movies/trip/dance.mp4");
 
 /// The edit undo can take back in [`Project::TripAfterRemove`].
 const REMOVE_SUNSET: &str = r#"[{"op":"remove","segment_id":"seg-3"}]"#;

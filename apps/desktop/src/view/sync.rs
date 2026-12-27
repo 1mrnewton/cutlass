@@ -3,6 +3,8 @@
 
 use egui::Ui;
 
+use cutlass_i18n::t;
+
 use crate::shell::{Shell, ShellError};
 use crate::ui;
 use crate::widgets::{self, SheetEnd};
@@ -25,14 +27,17 @@ pub(super) fn dialog(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
     let Some(mut mute) = view.sync_mute else {
         return;
     };
-    let ((), end) = widgets::sheet(ui, "Sync video and audio", 420.0, "Sync", |ui| {
-        ui.label(
-            "The clips move so the same sound plays at the same time in each. \
-             The video stays where it is.",
-        );
-        ui.add_space(12.0);
-        ui.add(ui::Check::new(&mut mute, "Mute the video's own sound"));
-    });
+    let ((), end) = widgets::sheet(
+        ui,
+        t!("inspector-sync-title"),
+        420.0,
+        t!("inspector-sync-confirm"),
+        |ui| {
+            ui.label(t!("inspector-sync-about"));
+            ui.add_space(12.0);
+            ui.add(ui::Check::new(&mut mute, t!("inspector-sync-mute")));
+        },
+    );
     view.sync_mute = match end {
         SheetEnd::Open => Some(mute),
         SheetEnd::Cancel => None,

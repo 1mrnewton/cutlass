@@ -191,8 +191,9 @@ const SOUNDS: [CodecId; 9] = [
     CodecId::Vorbis,
 ];
 
-/// The name a refusal gives a codec.
-fn codec_name(codec: CodecId) -> &'static str {
+/// What a codec is called, the same in every language.
+#[must_use]
+pub fn codec_name(codec: CodecId) -> &'static str {
     match codec {
         CodecId::H264 => "H.264",
         CodecId::Hevc => "HEVC",

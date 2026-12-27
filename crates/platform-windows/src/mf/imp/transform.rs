@@ -11,6 +11,7 @@
 //! A transform that changes its output type mid-stream calls the codec's
 //! `choose` back to pick the new type before more output is read.
 
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -30,6 +31,37 @@ const QUIET: Duration = Duration::from_secs(5);
 /// file: longer, as giving up fails the export.
 const DRAIN_QUIET: Duration = Duration::from_secs(20);
 
+/// How long a hardware encoder that was let go is kept before it is freed.
+const KEPT: Duration = Duration::from_secs(10);
+
+/// The hardware encoders that were let go, each with when.
+///
+/// NVIDIA's (`nvEncMFTH264x.dll` 32.0.16.1088 on an RTX PRO 6000) still has
+/// a callback on a work queue as it closes and holds no reference for it.
+/// Freed at once, as it was, the callback ran on the freed encoder now and
+/// then, within a fifth of a second, and that access violation ended the
+/// program: so did one run in five of a test that stops four exports, on a
+/// busy PC. Shut down and never freed, none did. So a closed encoder is
+/// shut down at once, which gives the card its encoder session back, and
+/// freed when another closes [`KEPT`] or more later. Those still here as
+/// the program ends are never freed.
+static LET_GO: Mutex<Vec<(Instant, Com)>> = Mutex::new(Vec::new());
+
+/// Keep an encoder that is being let go, and free those kept long enough.
+fn keep(mft: Com) {
+    let now = Instant::now();
+    let old: Vec<(Instant, Com)> = {
+        let mut kept = LET_GO.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.push((now, mft));
+        kept.extract_if(.., |(since, _)| {
+            now.saturating_duration_since(*since) >= KEPT
+        })
+        .collect()
+    };
+    // Freed with the list unlocked, as freeing calls the driver.
+    drop(old);
+}
+
 /// Picks the output type again after a stream change.
 pub type Choose<'a> = &'a mut dyn FnMut(&Com) -> Result<(), Hresult>;
 
@@ -39,6 +71,17 @@ pub struct Taken {
     /// How many times `choose` had run in this call when it came out, so a
     /// sample from before a stream change is read by the type it has.
     pub changes: usize,
+}
+
+impl Taken {
+    /// The same sample, as one that came out `before` stream changes later:
+    /// for a call that goes on from where an earlier call stopped.
+    pub fn after(self, before: usize) -> Self {
+        Self {
+            changes: self.changes + before,
+            ..self
+        }
+    }
 }
 
 pub struct Transform {
@@ -54,7 +97,7 @@ pub struct Transform {
     /// Shuts the transform down, for one an `IMFActivate` made.
     _activated: Option<Activated>,
     /// Dropped after the transform that holds it.
-    _device: Option<DeviceManager>,
+    device: Option<DeviceManager>,
     /// Taken as a hardware encoder is let go and given up last, after the
     /// driver has closed it.
     closing: Option<Turn>,
@@ -63,6 +106,9 @@ pub struct Transform {
 impl Drop for Transform {
     fn drop(&mut self) {
         self.closing = self.turn();
+        if self.events.is_some() {
+            keep(self.mft.share());
+        }
     }
 }
 
@@ -83,7 +129,7 @@ impl Transform {
             size: 0,
             hardware,
             _activated: None,
-            _device: device,
+            device,
             closing: None,
         })
     }
@@ -108,6 +154,12 @@ impl Transform {
     /// that is asynchronous.
     fn turn(&self) -> Option<Turn> {
         self.events.is_some().then(Turn::take)
+    }
+
+    /// The Direct3D device a decoder was handed, whose textures hold its
+    /// pictures.
+    pub fn device(&self) -> Option<&Com> {
+        self.device.as_ref().map(DeviceManager::device)
     }
 
     /// Read the output stream's sample rules after its type is set.

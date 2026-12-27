@@ -11,6 +11,7 @@ use cutlass_editor::{
     EVEN_CURVE as EVEN, add_curve_point, curve_height as height_of, curve_line,
     curve_speed_of_height, drag_curve_point, remove_curve_point,
 };
+use cutlass_i18n::{decimal, t};
 use cutlass_model::{SpeedPoint, SpeedPreset};
 
 use crate::shell::{Inspection, Shell};
@@ -28,7 +29,14 @@ pub(super) fn speed_tab(
     state: &mut InspectorState,
     inspection: &Inspection,
 ) {
-    pages(ui, &["Normal", "Curve"], &mut state.page);
+    pages(
+        ui,
+        &[
+            t!("inspector-speed-page-normal"),
+            t!("inspector-speed-page-curve"),
+        ],
+        &mut state.page,
+    );
     if state.page == 1 {
         curve_page(shell, ui, state, inspection);
     } else {
@@ -39,9 +47,14 @@ pub(super) fn speed_tab(
         return;
     }
     body(ui, |ui| {
-        if switch_row(ui, "Change pitch", inspection.change_pitch, true)
-            .on_hover_text("Let the voice go higher when faster and lower when slower")
-            .clicked()
+        if switch_row(
+            ui,
+            t!("inspector-speed-pitch"),
+            inspection.change_pitch,
+            true,
+        )
+        .on_hover_text(t!("inspector-speed-pitch-tip"))
+        .clicked()
         {
             let on = !inspection.change_pitch;
             send(shell, |shell| shell.set_change_pitch(on));
@@ -60,17 +73,22 @@ pub(super) fn audio_speed_tab(
     normal_page(shell, ui, state, inspection);
     body(ui, |ui| {
         ui.horizontal(|ui| {
-            super::inspector::row_label(ui, "Duration");
+            super::inspector::row_label(ui, t!("inspector-duration"));
             let seconds = inspection.duration.0 as f64 / 1_000_000.0;
             super::inspector::value_box(ui, &format!("{seconds:.1}s"));
             super::inspector::later_badge(ui);
         })
         .response
-        .on_hover_text("Typing a length comes later; set the speed instead");
+        .on_hover_text(t!("inspector-speed-duration-later"));
         ui.add_space(super::inspector::ROW_GAP);
-        if switch_row(ui, "Change pitch", inspection.change_pitch, true)
-            .on_hover_text("Let the voice go higher when faster and lower when slower")
-            .clicked()
+        if switch_row(
+            ui,
+            t!("inspector-speed-pitch"),
+            inspection.change_pitch,
+            true,
+        )
+        .on_hover_text(t!("inspector-speed-pitch-tip"))
+        .clicked()
         {
             let on = !inspection.change_pitch;
             send(shell, |shell| shell.set_change_pitch(on));
@@ -79,8 +97,11 @@ pub(super) fn audio_speed_tab(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let normal = inspection.speed == 1.0 && inspection.speed_curve.is_none();
                 if ui
-                    .add_enabled(!normal, ui::Button::new("Reset").text_size(12.0))
-                    .on_hover_text("Back to normal speed")
+                    .add_enabled(
+                        !normal,
+                        ui::Button::new(t!("inspector-speed-reset")).text_size(12.0),
+                    )
+                    .on_hover_text(t!("inspector-speed-reset-tip"))
                     .clicked()
                 {
                     send(shell, |shell| shell.set_speed(1.0));
@@ -98,12 +119,18 @@ fn normal_page(
 ) {
     body(ui, |ui| {
         if inspection.speed_curve.is_some() {
-            note(ui, "The clip runs on a curve; a speed here replaces it.");
+            note(ui, t!("inspector-speed-on-curve"));
         }
         let speed = (inspection.speed * 10.0).round() / 10.0;
-        if let Some(value) = slider(ui, state, "speed", "Speed", speed, 0.1..=4.0, |v| {
-            format!("{v:.1}×")
-        }) {
+        if let Some(value) = slider(
+            ui,
+            state,
+            "speed",
+            t!("inspector-speed"),
+            speed,
+            0.1..=4.0,
+            |v| format!("{v:.1}×"),
+        ) {
             send(shell, |shell| shell.set_speed(value));
         }
     });
@@ -135,9 +162,9 @@ fn curve_page(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspec
                 .chain(std::iter::once(Pick::Custom));
             for pick in tiles {
                 let label = match pick {
-                    Pick::None => "None",
+                    Pick::None => t!("inspector-speed-curve-none"),
                     Pick::Preset(preset) => preset.label(),
-                    Pick::Custom => "Custom",
+                    Pick::Custom => t!("inspector-speed-curve-custom"),
                 };
                 if ui
                     .add(ui::Choice::new(
@@ -172,10 +199,7 @@ fn curve_page(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspec
         }
         let Some(curve) = curve else {
             ui.add_space(6.0);
-            note(
-                ui,
-                "Pick a curve to speed the clip up and slow it down as it plays.",
-            );
+            note(ui, t!("inspector-speed-curve-pick"));
             return;
         };
         ui.add_space(8.0);
@@ -188,9 +212,7 @@ fn curve_page(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspec
         let seconds = inspection.duration.0 as f64 / 1_000_000.0;
         note(
             ui,
-            &format!(
-                "Length {seconds:.1}s. Drag a point; click to add one, double-click to take one away."
-            ),
+            &t!("inspector-speed-curve-help", seconds = decimal(seconds, 1)),
         );
     });
 }

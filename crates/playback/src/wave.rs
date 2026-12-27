@@ -162,25 +162,25 @@ mod tests {
         let mut draft = crate::color_session(4_000_000, 4_000_000).draft().clone();
         draft.materials.videos.push(MaterialVideo {
             id: "movie".into(),
-            path: "/movie.mp4".to_owned(),
+            path: crate::rooted("movie.mp4"),
             ..MaterialVideo::default()
         });
         draft.materials.videos.push(MaterialVideo {
             id: "held".into(),
-            path: "/movie.mp4".to_owned(),
+            path: crate::rooted("movie.mp4"),
             freeze: Some(FreezeInfo::default()),
             ..MaterialVideo::default()
         });
         // A movie whose sound was extracted, on the same file.
         draft.materials.videos.push(MaterialVideo {
             id: "quiet".into(),
-            path: "/movie.mp4".to_owned(),
+            path: crate::rooted("movie.mp4"),
             has_sound_separated: true,
             ..MaterialVideo::default()
         });
         draft.materials.videos.push(MaterialVideo {
             id: "car".into(),
-            path: "/car.glb".to_owned(),
+            path: crate::rooted("car.glb"),
             ..MaterialVideo::default()
         });
         for (id, material) in [

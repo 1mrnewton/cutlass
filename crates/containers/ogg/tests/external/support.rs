@@ -3,7 +3,8 @@
 //! Fixtures are encoded from `../local-files` into a temporary folder on
 //! every run and never committed. `CUTLASS_LOCAL_FILES` names that folder
 //! when the checkout is not next to it. A test skips, with a message, when
-//! ffmpeg, ffprobe, or the folder is missing.
+//! ffmpeg, ffprobe, or the folder is missing, and when the folder holds no
+//! file, as on a machine that keeps other things under that name.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -35,6 +36,13 @@ pub fn environment(test: &str) -> Option<PathBuf> {
         eprintln!("skipped {test}: ../local-files is missing (set CUTLASS_LOCAL_FILES)");
         return None;
     };
+    let holds_a_file = std::fs::read_dir(&root).is_ok_and(|mut entries| {
+        entries.any(|entry| entry.is_ok_and(|entry| entry.path().is_file()))
+    });
+    if !holds_a_file {
+        eprintln!("skipped {test}: ../local-files holds no file (set CUTLASS_LOCAL_FILES)");
+        return None;
+    }
     Some(root)
 }
 

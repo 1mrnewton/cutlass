@@ -60,6 +60,12 @@ pub(crate) use preroll::NestKey;
 /// [`OpenClips::set_read_ahead`] says another number.
 const READ_AHEAD: usize = 8;
 
+/// How much of the movie before a title or a caption comes on, and after it
+/// goes, its picture is still kept: a drag to and fro over the cut between
+/// two of them draws neither again. Each picture is as large as its text,
+/// a title's up to 32 MB, so those the movie has passed are let go.
+const TEXT_LINGER: i64 = 1_000_000;
+
 /// How a set of open clips reads its files.
 #[derive(Clone, Copy)]
 struct Reading {
@@ -770,13 +776,42 @@ impl OpenClips {
         (&mut self.shapes, self.shown_scale)
     }
 
-    /// Title and caption rasters kept for this revision.
-    pub(crate) fn texts(&mut self) -> crate::text::KeptText<'_> {
+    /// Title and caption rasters kept for this revision, for a frame of
+    /// `draft` at `time`. Only the clips on screen then, and those that end
+    /// or start within [`TEXT_LINGER`] of it, keep theirs. The others'
+    /// are let go first, as the files of clips that have played are closed,
+    /// and are drawn again if a later frame shows them: a movie exported
+    /// or looked through held every title and caption it had passed until
+    /// its end or the next edit.
+    pub(crate) fn texts(&mut self, draft: &Draft, time: Micros) -> crate::text::KeptText<'_> {
+        self.drop_passed_texts(draft, time);
         crate::text::KeptText {
             titles: &mut self.texts,
             captions: &mut self.captions,
             shown_scale: self.shown_scale,
         }
+    }
+
+    /// Let go of the title and caption pictures of every clip of `draft`
+    /// that is not within [`TEXT_LINGER`] of `time`, and of clips it no
+    /// longer has. A clip that covers `time` always keeps its own.
+    fn drop_passed_texts(&mut self, draft: &Draft, time: Micros) {
+        if self.texts.is_empty() && self.captions.is_empty() {
+            return;
+        }
+        let near: HashSet<&SegmentId> = draft
+            .tracks
+            .iter()
+            .flat_map(|row| &row.segments)
+            .filter(|clip| {
+                let from = clip.target.start.0.saturating_sub(TEXT_LINGER);
+                let until = clip.target.end().0.saturating_add(TEXT_LINGER);
+                from <= time.0 && time.0 < until
+            })
+            .map(|clip| &clip.id)
+            .collect();
+        self.texts.retain(|id, _| near.contains(id));
+        self.captions.retain(|id, _| near.contains(id));
     }
 
     /// A new frame of the whole project: its compounds are counted anew.
@@ -4418,6 +4453,9 @@ fn stamp(canvas_w: u32, canvas_h: u32, draw_w: u32, draw_h: u32, pixels: &[u8]) 
 
 #[cfg(test)]
 mod model_tests;
+
+#[cfg(test)]
+mod text_tests;
 
 #[cfg(test)]
 mod tests {

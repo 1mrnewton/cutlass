@@ -821,6 +821,7 @@ name = "cutlass-color"
 version = "0.10.0"
 dependencies = [
  "cutlass-codec",
+ "cutlass-simd",
 ]
 
 [[package]]
@@ -977,6 +978,7 @@ dependencies = [
  "cutlass-avi",
  "cutlass-caf",
  "cutlass-codec",
+ "cutlass-color",
  "cutlass-container",
  "cutlass-decode",
  "cutlass-encode",
@@ -1361,6 +1363,7 @@ dependencies = [
  "cutlass-decode",
  "cutlass-encode",
  "cutlass-isobmff",
+ "memory-stats",
 ]
 
 [[package]]
@@ -1563,6 +1566,7 @@ name = "cutlass-render"
 version = "0.10.0"
 dependencies = [
  "cutlass-codec",
+ "cutlass-color",
  "cutlass-compositor",
  "cutlass-container",
  "cutlass-decode",

@@ -3780,6 +3780,38 @@ mod tests {
         TOOL_NAMES, ToolError, TrackAsk, Tracking, tool_definitions,
     };
 
+    /// The drive a full path names on Windows, and nothing elsewhere.
+    #[cfg(windows)]
+    macro_rules! drive {
+        () => {
+            "C:"
+        };
+    }
+
+    #[cfg(not(windows))]
+    macro_rules! drive {
+        () => {
+            ""
+        };
+    }
+
+    /// A full path as this system writes one, alone or in the words of a
+    /// tool's input: `full!("/tmp/a.mp4")`, `full!("new ", "/tmp/a.mp4")`,
+    /// `full!("new ", "/tmp/a.mp4", " size=720")`. A full path names its
+    /// drive on Windows, so `/tmp/a.mp4` is not one there, and the tools
+    /// refuse any other.
+    macro_rules! full {
+        ($path:literal) => {
+            concat!(drive!(), $path)
+        };
+        ($before:literal, $path:literal) => {
+            concat!($before, drive!(), $path)
+        };
+        ($before:literal, $path:literal, $after:literal) => {
+            concat!($before, drive!(), $path, $after)
+        };
+    }
+
     struct Temp {
         dir: PathBuf,
     }
@@ -4309,13 +4341,21 @@ mod tests {
         let temp = Temp::new();
         let registry = open(&temp, Gate::refuse());
         // The forms the description names are the ones the parser takes.
-        assert!(registry.parse("export.start", "new /tmp/frame.png").is_ok());
         assert!(
             registry
-                .parse("export.start", "replace /tmp/cut.mp4")
+                .parse("export.start", full!("new ", "/tmp/frame.png"))
                 .is_ok()
         );
-        assert!(registry.parse("export.start", "/tmp/cut.mp4").is_err());
+        assert!(
+            registry
+                .parse("export.start", full!("replace ", "/tmp/cut.mp4"))
+                .is_ok()
+        );
+        assert!(
+            registry
+                .parse("export.start", full!("/tmp/cut.mp4"))
+                .is_err()
+        );
     }
 
     #[test]
@@ -4328,38 +4368,45 @@ mod tests {
             Err(error) => Err(error.to_string()),
         };
         // Left out, or canvas, the host takes the canvas's own size.
-        for input in ["new /tmp/cut.mp4", "new /tmp/cut.mp4 size=canvas"] {
+        for input in [
+            full!("new ", "/tmp/cut.mp4"),
+            full!("new ", "/tmp/cut.mp4", " size=canvas"),
+        ] {
             let (ask, _) = asked(input).unwrap();
-            assert_eq!(ask.path, "/tmp/cut.mp4");
+            assert_eq!(ask.path, full!("/tmp/cut.mp4"));
             assert_eq!(ask.short_side, None, "{input}");
         }
         for side in super::EXPORT_SIDES {
-            let (ask, replace) = asked(&format!("replace /tmp/cut.mov size={side}")).unwrap();
+            let (ask, replace) = asked(&format!(
+                full!("replace ", "/tmp/cut.mov", " size={}"),
+                side
+            ))
+            .unwrap();
             assert_eq!((ask.short_side, replace), (Some(side), true));
         }
         // A quoted path with spaces keeps them, and a still takes a size.
-        let (ask, _) = asked("new '/a b/c d.png' size=720").unwrap();
+        let (ask, _) = asked(full!("new '", "/a b/c d.png", "' size=720")).unwrap();
         assert_eq!(
             (ask.path.as_str(), ask.short_side),
-            ("/a b/c d.png", Some(720))
+            (full!("/a b/c d.png"), Some(720))
         );
         // Not a step, twice, or a word: refused, naming the steps.
         for input in [
-            "new /tmp/cut.mp4 size=1000",
-            "new /tmp/cut.mp4 size=big",
-            "new /tmp/cut.mp4 size=720 size=1080",
+            full!("new ", "/tmp/cut.mp4", " size=1000"),
+            full!("new ", "/tmp/cut.mp4", " size=big"),
+            full!("new ", "/tmp/cut.mp4", " size=720 size=1080"),
         ] {
             let refused = asked(input).unwrap_err();
             assert!(refused.contains("size="), "{input}: {refused}");
         }
         assert!(
-            asked("new /tmp/cut.mp4 size=1000")
+            asked(full!("new ", "/tmp/cut.mp4", " size=1000"))
                 .unwrap_err()
                 .contains("480, 720, 1080")
         );
         // An option the tool does not know stays part of the path, whose
         // ending is then refused.
-        assert!(asked("new /tmp/cut.mp4 speed=2").is_err());
+        assert!(asked(full!("new ", "/tmp/cut.mp4", " speed=2")).is_err());
     }
 
     #[test]
@@ -4379,16 +4426,16 @@ mod tests {
             ceiling: None,
         };
         assert_eq!(SoundAsk::default(), project);
-        assert_eq!(sound("new /tmp/a.mp4"), Ok(project));
+        assert_eq!(sound(full!("new ", "/tmp/a.mp4")), Ok(project));
         assert_eq!(
-            sound("new /tmp/a.mp4 lufs=-14 size=720 ceiling=-2"),
+            sound(full!("new ", "/tmp/a.mp4", " lufs=-14 size=720 ceiling=-2")),
             Ok(SoundAsk {
                 loudness: Some(Some(-14.0)),
                 ceiling: Some(Some(-2.0))
             })
         );
         assert_eq!(
-            sound("replace /tmp/a.mp4 ceiling=off lufs=off"),
+            sound(full!("replace ", "/tmp/a.mp4", " ceiling=off lufs=off")),
             Ok(SoundAsk {
                 loudness: Some(None),
                 ceiling: Some(None)
@@ -4422,20 +4469,20 @@ mod tests {
         };
         assert_eq!(asked.over(&stored), (None, Some(-14.0)));
         for refused in [
-            "new /tmp/a.mp4 lufs=-3",
-            "new /tmp/a.mp4 lufs=-41",
-            "new /tmp/a.mp4 lufs=loud",
-            "new /tmp/a.mp4 ceiling=0.5",
-            "new /tmp/a.mp4 ceiling=-25",
-            "new /tmp/a.mp4 ceiling=NaN",
-            "new /tmp/a.mp4 lufs=-14 lufs=-16",
+            full!("new ", "/tmp/a.mp4", " lufs=-3"),
+            full!("new ", "/tmp/a.mp4", " lufs=-41"),
+            full!("new ", "/tmp/a.mp4", " lufs=loud"),
+            full!("new ", "/tmp/a.mp4", " ceiling=0.5"),
+            full!("new ", "/tmp/a.mp4", " ceiling=-25"),
+            full!("new ", "/tmp/a.mp4", " ceiling=NaN"),
+            full!("new ", "/tmp/a.mp4", " lufs=-14 lufs=-16"),
             "loudness size=720",
             "loudness lufs=-14 lufs=-14",
         ] {
             assert!(sound(refused).is_err(), "{refused}");
         }
         assert!(
-            sound("new /tmp/a.mp4 ceiling=3")
+            sound(full!("new ", "/tmp/a.mp4", " ceiling=3"))
                 .unwrap_err()
                 .contains("-24 to 0, or off")
         );
@@ -4453,7 +4500,7 @@ mod tests {
             })
         };
         // Still writing: the start names the job, and a poll says pending.
-        let started = run(&mut registry, "export.start", "new /tmp/cut.mp4");
+        let started = run(&mut registry, "export.start", full!("new ", "/tmp/cut.mp4"));
         assert_eq!(started.content, "job=export-1");
         assert_eq!(
             run(&mut registry, "export.poll", "export-1").content,
@@ -4465,7 +4512,11 @@ mod tests {
             "finished: wrote /tmp/cut.mp4"
         );
         // A host that writes before it answers says so in the start.
-        let at_once = run(&mut registry, "export.start", "new /tmp/again.mov");
+        let at_once = run(
+            &mut registry,
+            "export.start",
+            full!("new ", "/tmp/again.mov"),
+        );
         assert_eq!(at_once.content, "job=export-1 finished: wrote /tmp/cut.mp4");
         registry.export.done = Some(Err("the disk is full".to_owned()));
         let failed = run(&mut registry, "export.poll", "export-1");
@@ -4476,10 +4527,10 @@ mod tests {
         // before anything starts.
         let calls = registry.export.calls;
         for path in [
-            "/tmp/still.jpg",
-            "/tmp/clip.gif",
-            "/tmp/noending",
-            "/tmp/a.webm",
+            full!("/tmp/still.jpg"),
+            full!("/tmp/clip.gif"),
+            full!("/tmp/noending"),
+            full!("/tmp/a.webm"),
         ] {
             let refused = run(&mut registry, "export.start", &format!("new {path}"));
             assert!(refused.is_error, "{path}");
@@ -4487,9 +4538,13 @@ mod tests {
         }
         assert_eq!(registry.export.calls, calls);
         assert!(
-            run(&mut registry, "export.start", "new /tmp/FRAME.PNG")
-                .content
-                .starts_with("job=")
+            run(
+                &mut registry,
+                "export.start",
+                full!("new ", "/tmp/FRAME.PNG")
+            )
+            .content
+            .starts_with("job=")
         );
     }
 
@@ -4896,20 +4951,26 @@ mod tests {
         assert!(text("speech.start", "0 10 fr").contains("model=<id>"));
         assert!(text("speech.start", "0 10 language=fr language=de").contains("language=<code>"));
         assert!(text("speech.start", "0 10 model=").contains("model=<id>"));
-        assert!(text("export.start", "/tmp/a.mp4").contains("new <path> [size=<short side>]"));
+        assert!(
+            text("export.start", full!("/tmp/a.mp4")).contains("new <path> [size=<short side>]")
+        );
         assert!(text("draft.undo", "now").contains("<revision>"));
         assert!(text("player.play", "now").contains("takes no input"));
         assert_eq!(
-            registry.parse("media.probe", "\"/a b/c.mp4\"").unwrap(),
+            registry
+                .parse("media.probe", full!("\"", "/a b/c.mp4", "\""))
+                .unwrap(),
             Invocation::MediaProbe {
-                path: "/a b/c.mp4".to_owned()
+                path: full!("/a b/c.mp4").to_owned()
             }
         );
         assert_eq!(
-            registry.parse("export.start", "new '/a b/c.mp4'").unwrap(),
+            registry
+                .parse("export.start", full!("new '", "/a b/c.mp4", "'"))
+                .unwrap(),
             Invocation::ExportStart {
                 ask: super::ExportAsk {
-                    path: "/a b/c.mp4".to_owned(),
+                    path: full!("/a b/c.mp4").to_owned(),
                     ..super::ExportAsk::default()
                 },
                 replace: false
@@ -5022,11 +5083,11 @@ mod tests {
                 medium: cutlass_session::ImportedMedium::Video(video),
             },
             wrote,
-        ) = import("/media/robot.GLB").unwrap()
+        ) = import(full!("/media/robot.GLB")).unwrap()
         else {
             panic!("the import became another request");
         };
-        assert_eq!(video.path, "/media/robot.GLB");
+        assert_eq!(video.path, full!("/media/robot.GLB"));
         assert!(wrote.is_empty());
         assert_eq!(video.kind, "model");
         assert_eq!((video.width, video.height), (500, 1000));
@@ -5038,13 +5099,18 @@ mod tests {
                 "width": 1920, "height": 1080, "duration": 9_000_000}),
             )
         };
-        let (Request::LinkMedia { width, height, .. }, _) = link("/media/robot.glb").unwrap()
+        let (Request::LinkMedia { width, height, .. }, _) =
+            link(full!("/media/robot.glb")).unwrap()
         else {
             panic!("the link became another request");
         };
         assert_eq!((width, height), (500, 1000));
         // Any other file is put in the project as one.
-        for path in ["/media/robot.gltf", "/media/robot", "/media/robot.mp4"] {
+        for path in [
+            full!("/media/robot.gltf"),
+            full!("/media/robot"),
+            full!("/media/robot.mp4"),
+        ] {
             for taken in [import(path), link(path)] {
                 let (request, wrote) = taken.unwrap();
                 let request = serde_json::to_string(&request).unwrap();
@@ -5055,15 +5121,18 @@ mod tests {
                 assert_eq!(wrote, ["Resources/robot.glb"]);
             }
         }
-        for refused in [import("/media/broken.gltf"), link("/media/broken.gltf")] {
+        for refused in [
+            import(full!("/media/broken.gltf")),
+            link(full!("/media/broken.gltf")),
+        ] {
             let why = refused.unwrap_err().to_string();
             assert!(why.contains("request 0"), "{why}");
             assert!(why.contains("a file it names is missing"), "{why}");
         }
         let sound = check(serde_json::json!({"op": "import", "medium": {"audio": {
-            "id": "a", "path": "/media/robot.glb"}}}));
+            "id": "a", "path": full!("/media/robot.glb")}}}));
         let reverse = check(serde_json::json!({"op": "set_reverse", "segment_id": "c",
-            "reverse": true, "path": "/media/robot.glb"}));
+            "reverse": true, "path": full!("/media/robot.glb")}));
         for refused in [sound, reverse] {
             let why = refused.unwrap_err().to_string();
             assert!(why.contains("no sound or footage"), "{why}");
@@ -5112,13 +5181,13 @@ mod tests {
         let temp = Temp::new();
         let mut registry = models(&temp);
         let import = serde_json::json!({"op": "import",
-            "medium": {"video": {"id": "m", "path": "/media/robot.gltf"}}});
+            "medium": {"video": {"id": "m", "path": full!("/media/robot.gltf")}}});
         let gone = serde_json::json!({"op": "remove", "segment_id": "nobody"});
         send(&mut registry, false, serde_json::json!([import, gone])).unwrap_err();
         assert_eq!(registry.media.let_go, ["Resources/robot.glb"]);
         // One that fails its own check takes the ones before it along.
         let broken = serde_json::json!({"op": "import",
-            "medium": {"video": {"id": "n", "path": "/media/broken.gltf"}}});
+            "medium": {"video": {"id": "n", "path": full!("/media/broken.gltf")}}});
         send(&mut registry, false, serde_json::json!([import, broken])).unwrap_err();
         assert_eq!(registry.media.let_go.len(), 2);
         // Trying it out writes nothing, so nothing goes.
@@ -5139,7 +5208,7 @@ mod tests {
         // In the same call as the import, and in one after it.
         let bring = |last: serde_json::Value| {
             serde_json::json!([
-                {"op": "import", "medium": {"video": {"id": "m", "path": "/media/robot.glb"}}},
+                {"op": "import", "medium": {"video": {"id": "m", "path": full!("/media/robot.glb")}}},
                 {"op": "place", "track_id": "main", "segment": {"id": "a", "material_id": "m",
                     "target_timerange": {"start": 0, "duration": 3_000_000}}},
                 last,
@@ -5187,10 +5256,10 @@ mod tests {
             let mut registry = models(&temp);
             let mut films = models(&temp);
             let (few, many) = (
-                bring("few", "/media/few.glb"),
-                bring("many", "/media/many.glb"),
+                bring("few", full!("/media/few.glb")),
+                bring("many", full!("/media/many.glb")),
             );
-            let film = bring("film", "/media/film.mp4");
+            let film = bring("film", full!("/media/film.mp4"));
             let start = serde_json::json!([few, many, put("few")]);
             send(&mut registry, false, start).unwrap();
             let start = serde_json::json!([few, film, put("film")]);
@@ -5218,7 +5287,7 @@ mod tests {
     fn an_animation_is_looked_for_behind_a_cut_and_a_new_link_of_the_same_call() {
         let temp = Temp::new();
         let mut registry = models(&temp);
-        let start = serde_json::json!([bring("few", "/media/few.glb"), put("few")]);
+        let start = serde_json::json!([bring("few", full!("/media/few.glb")), put("few")]);
         send(&mut registry, false, start).unwrap();
         let split = serde_json::json!({
             "op": "split", "segment_id": "few", "at": 1_000_000, "right_id": "late"});
@@ -5227,7 +5296,7 @@ mod tests {
         assert!(why.contains("few.glb has no animation 2"), "{why}");
         send(&mut registry, true, cut(1)).unwrap();
         let link = serde_json::json!({"op": "link_media", "material_id": "few",
-            "path": "/media/many.glb", "width": 0, "height": 0, "duration": 3_000_000});
+            "path": full!("/media/many.glb"), "width": 0, "height": 0, "duration": 3_000_000});
         let linked = serde_json::json!([link, split, play("late", 2)]);
         send(&mut registry, false, linked).unwrap();
         // A clip that is not there is the session's to refuse.
@@ -5244,8 +5313,8 @@ mod tests {
             let mut later = put("many");
             later["segment"]["target_timerange"]["start"] = 3_000_000.into();
             serde_json::json!([
-                bring("few", "/media/few/robot.gltf"),
-                bring("many", "/media/many/robot.gltf"),
+                bring("few", full!("/media/few/robot.gltf")),
+                bring("many", full!("/media/many/robot.gltf")),
                 put("few"),
                 later,
                 play("few", first),
@@ -5263,7 +5332,9 @@ mod tests {
     fn a_probed_model_lists_its_animations_by_number_name_and_length() {
         let temp = Temp::new();
         let mut registry = models(&temp);
-        let call = registry.parse("media.probe", "/media/robot.glb").unwrap();
+        let call = registry
+            .parse("media.probe", full!("/media/robot.glb"))
+            .unwrap();
         assert_eq!(
             registry.invoke(call).unwrap(),
             "type=model duration=3000000 width=500 height=1000 2 animations: \
@@ -5292,7 +5363,7 @@ mod tests {
             DraftTools::new(Session::open(draft)),
             SettingsTool::open(temp.file()).unwrap(),
             CountPlayer::default(),
-            Files(vec![("/media/real.mp4", 8_000_000)]),
+            Files(vec![(full!("/media/real.mp4"), 8_000_000)]),
             Talk::scripted(),
             Search::fixed(),
             (
@@ -5321,7 +5392,7 @@ mod tests {
                 .to_string(),
             })
         };
-        let ghost = import("/media/ghost.mp4", 8_000_000, false);
+        let ghost = import(full!("/media/ghost.mp4"), 8_000_000, false);
         assert!(ghost.is_error);
         assert!(
             ghost.content.contains("request 1 import"),
@@ -5330,15 +5401,15 @@ mod tests {
         );
         assert!(ghost.content.contains("media.probe"), "{}", ghost.content);
         // A dry run is checked the same way.
-        assert!(import("/media/ghost.mp4", 8_000_000, true).is_error);
-        let long = import("/media/real.mp4", 60_000_000, false);
+        assert!(import(full!("/media/ghost.mp4"), 8_000_000, true).is_error);
+        let long = import(full!("/media/real.mp4"), 60_000_000, false);
         assert!(long.is_error);
         assert!(long.content.contains("8000000 long"), "{}", long.content);
         // The file's own length, a frame of rounding, and a material with
         // no file at all are taken.
-        assert!(!import("/media/real.mp4", 8_050_000, true).is_error);
+        assert!(!import(full!("/media/real.mp4"), 8_050_000, true).is_error);
         assert!(!import("", 5_000_000, true).is_error);
-        let real = import("/media/real.mp4", 8_000_000, false);
+        let real = import(full!("/media/real.mp4"), 8_000_000, false);
         assert_eq!(real.content, "revision=1 committed=true");
         // A material linked to a file again is held to the same, and so is
         // a reversed copy named for a clip.
@@ -5358,7 +5429,7 @@ mod tests {
             serde_json::json!({"op": "link_media", "material_id": "m", "path": path,
                 "width": 1920, "height": 1080, "duration": duration})
         };
-        let ghost = dry(link("/media/ghost.mp4", 8_000_000));
+        let ghost = dry(link(full!("/media/ghost.mp4"), 8_000_000));
         assert!(ghost.is_error);
         assert!(
             ghost
@@ -5367,18 +5438,18 @@ mod tests {
             "{}",
             ghost.content
         );
-        let long = dry(link("/media/real.mp4", 60_000_000));
+        let long = dry(link(full!("/media/real.mp4"), 60_000_000));
         assert!(long.is_error);
         assert!(long.content.contains("8000000 long"), "{}", long.content);
         let near = dry(link("real.mp4", 8_000_000));
         assert!(near.content.contains("not a full path"), "{}", near.content);
-        let linked = dry(link("/media/real.mp4", 8_000_000));
+        let linked = dry(link(full!("/media/real.mp4"), 8_000_000));
         assert!(!linked.is_error, "{}", linked.content);
         let reverse = |path: &str| {
             serde_json::json!({"op": "set_reverse", "segment_id": "no clip", "reverse": true,
                 "path": path})
         };
-        let ghost = dry(reverse("/media/ghost.mp4"));
+        let ghost = dry(reverse(full!("/media/ghost.mp4")));
         assert!(
             ghost
                 .content
@@ -5391,7 +5462,7 @@ mod tests {
         let own = dry(reverse(""));
         assert!(own.is_error);
         assert!(!own.content.contains("cannot be read"), "{}", own.content);
-        let copy = dry(reverse("/media/real.mp4"));
+        let copy = dry(reverse(full!("/media/real.mp4")));
         assert!(!copy.content.contains("cannot be read"), "{}", copy.content);
     }
 
@@ -5409,7 +5480,7 @@ mod tests {
             DraftTools::new(Session::open(draft)),
             SettingsTool::open(temp.file()).unwrap(),
             CountPlayer::default(),
-            Files(vec![("/media/real.mp4", 5_833_333)]),
+            Files(vec![(full!("/media/real.mp4"), 5_833_333)]),
             Talk::scripted(),
             Search::fixed(),
             (
@@ -5434,13 +5505,13 @@ mod tests {
         };
         let bare = apply(
             0,
-            serde_json::json!({"video": {"id": "m-bare", "path": "/media/real.mp4"}}),
+            serde_json::json!({"video": {"id": "m-bare", "path": full!("/media/real.mp4")}}),
         );
         assert_eq!(bare.content, "revision=1 committed=true");
         let stated = apply(
             1,
             serde_json::json!({"video": {"id": "m-own", "type": "photo",
-                "path": "/media/real.mp4", "width": 640, "height": 360,
+                "path": full!("/media/real.mp4"), "width": 640, "height": 360,
                 "duration": 2_000_000}}),
         );
         assert_eq!(stated.content, "revision=2 committed=true");
@@ -5448,7 +5519,7 @@ mod tests {
         // to take the file's instead.
         let long = apply(
             2,
-            serde_json::json!({"video": {"id": "m-long", "path": "/media/real.mp4",
+            serde_json::json!({"video": {"id": "m-long", "path": full!("/media/real.mp4"),
                 "duration": 5_943_000}}),
         );
         assert!(long.is_error);
@@ -5460,7 +5531,7 @@ mod tests {
         // One with a length stated, and sound it does not have.
         let claimed = apply(
             2,
-            serde_json::json!({"video": {"id": "m-claimed", "path": "/media/real.mp4",
+            serde_json::json!({"video": {"id": "m-claimed", "path": full!("/media/real.mp4"),
                 "duration": 2_000_000, "has_audio": true}}),
         );
         assert!(!claimed.is_error, "{}", claimed.content);
@@ -5741,14 +5812,16 @@ mod tests {
     fn media_probe_uses_the_injected_trait() {
         let temp = Temp::new();
         let mut registry = open(&temp, Gate::refuse());
-        let call = registry.parse("media.probe", "/m/my clip.mov").unwrap();
+        let call = registry
+            .parse("media.probe", full!("/m/my clip.mov"))
+            .unwrap();
         let text = registry.invoke(call).unwrap();
         assert_eq!(
             text,
             "type=video duration=1500000 width=1280 height=720 streams=video,audio"
         );
         assert_eq!(registry.media.calls, 1);
-        assert_eq!(registry.media.path, "/m/my clip.mov");
+        assert_eq!(registry.media.path, full!("/m/my clip.mov"));
         assert_eq!(registry.draft.session().revision(), 0);
     }
 
@@ -5757,7 +5830,7 @@ mod tests {
         let temp = Temp::new();
         let mut registry = open(&temp, Gate::refuse());
         registry.media.info.kind = String::new();
-        let call = registry.parse("media.probe", "/m/clip.mov").unwrap();
+        let call = registry.parse("media.probe", full!("/m/clip.mov")).unwrap();
         assert_eq!(
             registry.invoke(call).unwrap(),
             "duration=1500000 width=1280 height=720 streams=video,audio"
@@ -6120,20 +6193,20 @@ mod tests {
         let temp = Temp::new();
         let mut registry = open(&temp, Gate::refuse());
         let call = registry
-            .parse("export.start", "replace /m/out file.mp4")
+            .parse("export.start", full!("replace ", "/m/out file.mp4"))
             .unwrap();
         let error = registry.invoke(call).unwrap_err();
         assert!(error.to_string().contains("refused"));
         assert!(matches!(
             error,
-            ToolError::Approval(refused) if refused.action == ApprovalAction::ExportReplace { path: "/m/out file.mp4".to_owned() }
+            ToolError::Approval(refused) if refused.action == ApprovalAction::ExportReplace { path: full!("/m/out file.mp4").to_owned() }
         ));
         assert_eq!(registry.export.calls, 0);
         assert_eq!(registry.draft.session().revision(), 0);
         assert_eq!(
             registry.approver.actions,
             vec![ApprovalAction::ExportReplace {
-                path: "/m/out file.mp4".to_owned(),
+                path: full!("/m/out file.mp4").to_owned(),
             }]
         );
     }
@@ -6143,27 +6216,31 @@ mod tests {
         let temp = Temp::new();
         let mut registry = open(&temp, Gate::allow());
         let created = registry
-            .invoke(registry.parse("export.start", "new /m/fresh.mp4").unwrap())
+            .invoke(
+                registry
+                    .parse("export.start", full!("new ", "/m/fresh.mp4"))
+                    .unwrap(),
+            )
             .unwrap();
         assert_eq!(created, "job=export-1");
         assert!(registry.approver.actions.is_empty());
         assert_eq!(registry.export.calls, 1);
-        assert_eq!(registry.export.path, "/m/fresh.mp4");
+        assert_eq!(registry.export.path, full!("/m/fresh.mp4"));
         let replaced = registry
             .invoke(
                 registry
-                    .parse("export.start", "replace /m/final cut.mp4")
+                    .parse("export.start", full!("replace ", "/m/final cut.mp4"))
                     .unwrap(),
             )
             .unwrap();
         assert_eq!(replaced, "job=export-1");
         assert_eq!(registry.export.calls, 2);
-        assert_eq!(registry.export.path, "/m/final cut.mp4");
+        assert_eq!(registry.export.path, full!("/m/final cut.mp4"));
         assert_eq!(registry.draft.session().revision(), 0);
         assert_eq!(
             registry.approver.actions,
             vec![ApprovalAction::ExportReplace {
-                path: "/m/final cut.mp4".to_owned(),
+                path: full!("/m/final cut.mp4").to_owned(),
             }]
         );
     }

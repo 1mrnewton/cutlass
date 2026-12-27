@@ -303,7 +303,8 @@ fn a_model_by_another_name_is_kept_as_a_glb_and_a_linked_one_stays_where_it_is()
         land_job(&mut desktop);
     }
     assert_eq!(copies(&desktop), ["download.glb"]);
-    let whole = whole.canonicalize().unwrap();
+    // A linked file is stored by its plain path, without the Windows prefix.
+    let whole = crate::plain_path::full_path(&whole).unwrap();
     assert_eq!(videos(&desktop)[0].path, whole.to_string_lossy());
     assert_eq!(videos(&desktop)[1].path, "Resources/download.glb");
     assert!(videos(&desktop).iter().all(MaterialVideo::is_model));

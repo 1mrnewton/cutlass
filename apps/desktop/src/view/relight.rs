@@ -10,6 +10,7 @@
 use egui::{Align2, Color32, FontId, Rect, Sense, Ui, Vec2};
 
 use cutlass_effects::{RELIGHT_PRESETS, RelightGroup, lighting, relight_preset, relight_tile};
+use cutlass_i18n::{decimal, t};
 use cutlass_model::Relight;
 
 use crate::shell::{KeyedSetting, Shell};
@@ -21,7 +22,17 @@ use super::inspector::{
 };
 
 /// The tabs: each group, then Custom.
-const TABS: [&str; 4] = ["Facial", "Ambient", "Creative", "Custom"];
+fn tabs() -> [&'static str; 4] {
+    [
+        t!("inspector-relight-facial"),
+        t!("inspector-relight-ambient"),
+        t!("inspector-relight-creative"),
+        t!("inspector-relight-custom"),
+    ]
+}
+
+/// Where the Custom tab is among [`tabs`]: the last.
+const CUSTOM_TAB: usize = 3;
 
 /// The pixels each tile's picture is drawn at, twice its side for a sharp
 /// tile.
@@ -36,7 +47,7 @@ fn tab_of(relight: Option<&Relight>) -> usize {
         return 0;
     };
     if relight.preset == Relight::CUSTOM {
-        return TABS.len() - 1;
+        return CUSTOM_TAB;
     }
     relight_preset(&relight.preset)
         .and_then(|preset| RelightGroup::ALL.iter().position(|g| *g == preset.group))
@@ -50,7 +61,7 @@ pub(super) fn relight(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState
         ui,
         state,
         "relight",
-        "Relight",
+        t!("inspector-relight"),
         Some((worn.is_some(), true)),
         false,
     );
@@ -75,13 +86,14 @@ pub(super) fn relight(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState
         .or_insert_with(|| tab_of(worn.as_ref()));
     body(ui, |ui| {
         if let Some(done) = progress {
-            note(ui, &format!("Reading depth {:.1}%", done * 100.0));
+            let percent = decimal(f64::from(done) * 100.0, 1);
+            note(ui, &t!("inspector-relight-reading", percent = percent));
         }
         let mut picked_tab = tab;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            for (index, name) in TABS.iter().enumerate() {
-                let chip = ui::Button::new(*name)
+            for (index, name) in tabs().into_iter().enumerate() {
+                let chip = ui::Button::new(name)
                     .on(index == tab)
                     .text_size(12.0)
                     .radius(12);
@@ -106,7 +118,7 @@ pub(super) fn relight(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState
             if none_tile(ui, worn.is_none()).clicked() && worn.is_some() {
                 picked = Some("");
             }
-            if picked_tab == TABS.len() - 1 {
+            if picked_tab == CUSTOM_TAB {
                 let custom = Relight {
                     preset: Relight::CUSTOM.into(),
                     strength: 1.0,
@@ -116,8 +128,10 @@ pub(super) fn relight(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState
                 let on = worn
                     .as_ref()
                     .is_some_and(|lit| lit.preset == Relight::CUSTOM);
+                // i18n: not shown: what the tile's picture is kept under.
                 let key = format!("relight custom {color} {angle:.0}");
-                if light_tile(ui, state, &key, "Custom", &custom, on).clicked() && !on {
+                let name = t!("inspector-relight-custom");
+                if light_tile(ui, state, &key, name, &custom, on).clicked() && !on {
                     picked = Some(Relight::CUSTOM);
                 }
                 return;
@@ -131,6 +145,7 @@ pub(super) fn relight(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState
                     angle: Relight::DEFAULT_ANGLE,
                 };
                 let on = worn.as_ref().is_some_and(|lit| lit.preset == preset.id);
+                // i18n: not shown: what the tile's picture is kept under.
                 let key = format!("relight {}", preset.id);
                 if light_tile(ui, state, &key, preset.name, &light, on).clicked() && !on {
                     picked = Some(preset.id);
@@ -156,8 +171,9 @@ pub(super) fn relight(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState
             slider(
                 ui,
                 state,
+                // i18n: not shown: what the dragged value is kept under.
                 "relight strength",
-                "Strength",
+                t!("inspector-relight-strength"),
                 (lit.strength * 100.0).round(),
                 0.0..=100.0,
                 |v| format!("{v:.0}%"),
@@ -180,7 +196,8 @@ pub(super) fn relight(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState
             lit.color.clone()
         };
         let picked = setting_row(shell, ui, KeyedSetting::RelightColor, true, |ui| {
-            color_row(ui, state, "relight color", "Color", &shown)
+            // i18n: not shown: what the color being picked is kept under.
+            color_row(ui, state, "relight color", t!("inspector-color"), &shown)
         });
         if let Some(hex) = picked {
             let preset = lit.preset.clone();
@@ -192,8 +209,9 @@ pub(super) fn relight(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState
             slider(
                 ui,
                 state,
+                // i18n: not shown: what the dragged value is kept under.
                 "relight angle",
-                "Angle",
+                t!("inspector-angle"),
                 lit.angle.round(),
                 0.0..=360.0,
                 |v| format!("{v:.0}°"),

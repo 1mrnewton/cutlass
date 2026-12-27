@@ -94,6 +94,17 @@ pub(crate) fn carry_mattes(from: &Path, to: &Path) -> Result<Vec<PathBuf>, Store
 /// reads and the next sweep removes, and renamed when it is whole. When
 /// one cannot be copied, the copies made so far are removed with it.
 pub(crate) fn carry_made(from: &Path, to: &Path, made: &str) -> Result<Vec<PathBuf>, StoreError> {
+    carry_made_as(from, to, made, "mp4")
+}
+
+/// [`carry_made`] for the files of `made` with the extension `extension`:
+/// what else is kept for a clip's file under a name made as a matte's is.
+pub(crate) fn carry_made_as(
+    from: &Path,
+    to: &Path,
+    made: &str,
+    extension: &str,
+) -> Result<Vec<PathBuf>, StoreError> {
     let source = from.join(RESOURCES_DIR).join(made);
     let entries = match std::fs::read_dir(&source) {
         Ok(entries) => entries,
@@ -105,7 +116,7 @@ pub(crate) fn carry_made(from: &Path, to: &Path, made: &str) -> Result<Vec<PathB
     let mut copied = Vec::new();
     for entry in entries.take(MAX_CARRIED).flatten() {
         let path = entry.path();
-        let finished = path.extension().and_then(|ext| ext.to_str()) == Some("mp4");
+        let finished = path.extension().and_then(|ext| ext.to_str()) == Some(extension);
         if !finished || !entry.file_type().is_ok_and(|kind| kind.is_file()) {
             continue;
         }

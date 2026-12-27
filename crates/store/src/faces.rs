@@ -185,6 +185,13 @@ pub fn load_faces(project: &Path, key: &FacesKey) -> Option<ClipFaces> {
         .find_map(|file| load_from(&project, file))
 }
 
+/// Copy the faces kept in the project or template at `from` into the
+/// project at `to`, as mattes are copied (`matte.rs`), and return the
+/// copies.
+pub(crate) fn carry_faces(from: &Path, to: &Path) -> Result<Vec<PathBuf>, StoreError> {
+    crate::matte::carry_made_as(from, to, FACES_DIR, "json")
+}
+
 /// The faces kept in `file`, as [`load_faces`] reads them.
 fn load_from(project: &Path, file: &Path) -> Option<ClipFaces> {
     stay_inside(project, file).ok()?;

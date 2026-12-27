@@ -47,6 +47,7 @@ mod multicam;
 mod other_names;
 mod pen;
 mod preset_file;
+mod preset_shelf;
 mod project_choices;
 mod reorder;
 mod replaced;
@@ -201,7 +202,9 @@ pub use row_group::{
     merge_spans, off_bits, row_group, row_off, row_rank, stack_clips,
 };
 pub use ruler::{RulerStep, Tick, clock, ruler_step, ruler_ticks, zoom_ceiling};
-pub use saved_grade::{SavedGrade, grade_request, read_grades, saved_grade, write_grades};
+pub use saved_grade::{
+    GradeShelf, SavedGrade, grade_request, read_grades, saved_grade, write_grades,
+};
 pub use saved_look::{
     LookShelf, SavedBox, SavedGlow, SavedLook, look_glow_request, look_line_width, look_requests,
     read_looks, saved_look, write_looks,

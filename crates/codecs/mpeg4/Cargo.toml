@@ -15,5 +15,9 @@ cutlass-codec = { path = "../../codec", version = "0.10.0" }
 cutlass-container = { path = "../../container", version = "0.10.0" }
 cutlass-isobmff = { path = "../../containers/isobmff", version = "0.10.0" }
 
+# How much memory a fuzz run holds on Windows, which has no `ps` to ask.
+[target.'cfg(windows)'.dev-dependencies]
+memory-stats = "=1.2.0"
+
 [lints]
 workspace = true

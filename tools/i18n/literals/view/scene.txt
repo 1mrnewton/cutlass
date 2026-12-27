@@ -1,6 +1,0 @@
-Drag to move it. Hold Shift for a fine move.
-Fold the map
-Pinch or Cmd-scroll to zoom. Double-click to fit.
-Side
-Top
-{name} view

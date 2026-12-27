@@ -28,6 +28,7 @@ use cutlass_encode::EncodeFactory;
 use cutlass_engine::{Thumb, ThumbKey, Thumbnails, Waveforms};
 use cutlass_eval::{ReaderFactory, SceneError, scene_cuts};
 use cutlass_export::{ProresProfile, SidecarKind};
+use cutlass_i18n::t;
 use cutlass_model::{
     Crop, Draft, FrameRate, FreezeInfo, KindSwitches, MaterialAudio, MaterialId, MaterialRef,
     MaterialVideo, MetaType, Micros, Segment, SegmentId, TimeRange, TimecodeLabel, TrackAttribute,
@@ -151,8 +152,27 @@ pub const SHORT_SIDES: [i32; 6] = [480, 720, 1080, 1440, 2160, 4320];
 
 pub use cutlass_editor::{TransitionOffer, transition_offers};
 
-/// What a job that writes a movie, a sound or a GIF is called.
+/// The label of a job that writes a movie, a sound or a GIF.
+// i18n: not shown: `job_name` has the words for it.
 pub const EXPORT_JOB: &str = "Export";
+
+/// What the job labelled `label` is called in the window's language. The
+/// label is the same in every language: the code tells jobs apart by it,
+/// also when the language changes while one runs, and the log names them so.
+#[must_use]
+pub fn job_name(label: &str) -> &str {
+    match label {
+        EXPORT_JOB => t!("job-export"),
+        "Link" => t!("job-link"),
+        "Replace" => t!("job-replace"),
+        "Import" => t!("job-import"),
+        "Transcribe" => t!("job-transcribe"),
+        "Re-run captions" => t!("job-rerun-captions"),
+        "Split scenes" => t!("job-split-scenes"),
+        "Still" => t!("job-still"),
+        _ => label,
+    }
+}
 
 /// How long a notice of a few words shows, its fade in and out included.
 /// One with more to read shows longer: see [`notice_shown`].
@@ -194,168 +214,120 @@ pub enum ShellError {
     CodecDeclined(String),
     ExportUnavailable,
     Unavailable(String),
+    /// The command has nothing to work on at this moment. A key pressed for
+    /// it says nothing: see [`Self::is_quiet`].
+    NotNow(String),
     Eval(String),
     Zoom,
     Locked,
     Io(String),
 }
 
+impl ShellError {
+    /// A shortcut that ends in this one shows no notice: its keys do
+    /// nothing at this moment, as a greyed row of a menu does nothing.
+    #[must_use]
+    pub fn is_quiet(&self) -> bool {
+        matches!(self, Self::NotNow(_) | Self::ExportUnavailable)
+    }
+}
+
 impl std::fmt::Display for ShellError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NoProject => formatter.write_str("no project is open"),
-            Self::Store(StoreError::Held { holder, .. }) => write!(
-                formatter,
-                "this project is open in another Cutlass: it is held by {holder}"
-            ),
+            Self::NoProject => formatter.write_str(t!("refusal-no-project")),
+            Self::Store(StoreError::Held { holder, .. }) => {
+                formatter.write_str(&t!("refusal-project-held", holder = holder.to_string()))
+            }
             Self::Store(error) => write!(formatter, "{error}"),
-            Self::Edit(EditError::EmptyUndo) => formatter.write_str("the undo stack is empty"),
-            Self::Edit(EditError::EmptyRedo) => formatter.write_str("the redo stack is empty"),
-            Self::Edit(EditError::LockedTrack) => formatter.write_str("the track is locked"),
+            Self::Edit(EditError::EmptyUndo) => formatter.write_str(t!("refusal-undo-empty")),
+            Self::Edit(EditError::EmptyRedo) => formatter.write_str(t!("refusal-redo-empty")),
+            Self::Edit(EditError::LockedTrack) => formatter.write_str(t!("refusal-track-locked")),
             Self::Edit(EditError::TransitionWindow) => {
-                formatter.write_str("a transition cannot be split")
+                formatter.write_str(t!("refusal-transition-split"))
             }
-            Self::Edit(EditError::Overlap { .. }) => formatter.write_str("the clips overlap"),
-            Self::Edit(EditError::DuplicateMark) => {
-                formatter.write_str("a marker is already there")
-            }
-            Self::Edit(EditError::DuplicateBeat) => formatter.write_str("a beat is already there"),
-            Self::Edit(EditError::NotAudio) => formatter.write_str("a beat belongs on audio"),
-            Self::Edit(EditError::NotVideo) => formatter.write_str("an extract belongs on video"),
-            Self::Edit(EditError::NoSound) => formatter.write_str("the clip has no sound"),
+            Self::Edit(EditError::Overlap { .. }) => formatter.write_str(t!("refusal-overlap")),
+            Self::Edit(EditError::DuplicateMark) => formatter.write_str(t!("refusal-marker-there")),
+            Self::Edit(EditError::DuplicateBeat) => formatter.write_str(t!("refusal-beat-there")),
+            Self::Edit(EditError::NotAudio) => formatter.write_str(t!("refusal-beat-audio")),
+            Self::Edit(EditError::NotVideo) => formatter.write_str(t!("refusal-extract-video")),
+            Self::Edit(EditError::NoSound) => formatter.write_str(t!("refusal-no-sound")),
             Self::Edit(EditError::SoundNotSeparate) => {
-                formatter.write_str("the clip still has its sound")
+                formatter.write_str(t!("refusal-sound-joined"))
             }
-            Self::Edit(EditError::TemplateMark) => {
-                formatter.write_str("that template mark does not fit this clip")
-            }
+            Self::Edit(EditError::TemplateMark) => formatter.write_str(t!("refusal-template-mark")),
             Self::Edit(EditError::CompoundDepth) => {
-                formatter.write_str("compound clips nest at most 16 deep")
+                formatter.write_str(t!("refusal-compound-depth"))
             }
             Self::Edit(EditError::ClosedTemplate) => {
-                formatter.write_str("a template stays one clip")
+                formatter.write_str(t!("refusal-template-closed"))
             }
             Self::Edit(EditError::AlreadyExtracted) => {
-                formatter.write_str("the sound is already on its own clip")
+                formatter.write_str(t!("refusal-sound-apart"))
             }
             Self::Edit(EditError::AlreadyLinked) => {
-                formatter.write_str("the clip is already linked")
+                formatter.write_str(t!("refusal-already-linked"))
             }
-            Self::Edit(EditError::Angle) => {
-                formatter.write_str("the rotation is not a finite number of degrees")
-            }
-            Self::Edit(EditError::Pivot) => formatter
-                .write_str("the pivot is not a finite number, or is too far from the picture"),
-            Self::Edit(EditError::Position) => {
-                formatter.write_str("the position is not a finite number")
-            }
-            Self::Edit(EditError::Scale) => {
-                formatter.write_str("the scale must be greater than zero")
-            }
-            Self::Edit(EditError::Fade) => formatter.write_str("a fade cannot be negative"),
-            Self::Edit(EditError::Volume) => formatter.write_str("the volume must be zero or more"),
-            Self::Edit(EditError::Opacity) => {
-                formatter.write_str("the opacity must be from zero to one")
-            }
-            Self::Edit(EditError::MoveBlur) => {
-                formatter.write_str("the move blur must be from zero to four frames")
-            }
-            Self::Edit(EditError::Matte) => {
-                formatter.write_str("a matte must be another picture clip on this timeline")
-            }
+            Self::Edit(EditError::Angle) => formatter.write_str(t!("refusal-angle")),
+            Self::Edit(EditError::Pivot) => formatter.write_str(t!("refusal-pivot")),
+            Self::Edit(EditError::Position) => formatter.write_str(t!("refusal-position")),
+            Self::Edit(EditError::Scale) => formatter.write_str(t!("refusal-scale")),
+            Self::Edit(EditError::Fade) => formatter.write_str(t!("refusal-fade-negative")),
+            Self::Edit(EditError::Volume) => formatter.write_str(t!("refusal-volume")),
+            Self::Edit(EditError::Opacity) => formatter.write_str(t!("refusal-opacity")),
+            Self::Edit(EditError::MoveBlur) => formatter.write_str(t!("refusal-move-blur")),
+            Self::Edit(EditError::Matte) => formatter.write_str(t!("refusal-matte")),
             Self::Edit(EditError::Frameless) => {
-                formatter.write_str("only a compound clip can be drawn frameless")
+                formatter.write_str(t!("refusal-frameless-compound"))
             }
-            Self::Edit(EditError::NotText) => formatter.write_str("a text style belongs on text"),
-            Self::Edit(EditError::TextSize) => {
-                formatter.write_str("the text size must be greater than zero and at most 512")
-            }
-            Self::Edit(EditError::TextColor) => {
-                formatter.write_str("the text color is not a hex color")
-            }
-            Self::Edit(EditError::TextAlign) => {
-                formatter.write_str("text alignment is not left, center, or right")
-            }
-            Self::Edit(EditError::Relight) => {
-                formatter.write_str("that light is not one Relight offers")
-            }
-            Self::Edit(EditError::Reframe) => {
-                formatter.write_str("that shape or setting is not one Auto reframe offers")
-            }
-            Self::Edit(EditError::MotionBlur) => {
-                formatter.write_str("that blur is not one Motion blur offers")
-            }
-            Self::Edit(EditError::FlowRate) => {
-                formatter.write_str("Optical flow fills a clip to 30, 50 or 60 frames a second")
-            }
-            Self::Edit(EditError::TextRange) => {
-                formatter.write_str("Those letters are not in the text")
-            }
+            Self::Edit(EditError::NotText) => formatter.write_str(t!("refusal-text-kind")),
+            Self::Edit(EditError::TextSize) => formatter.write_str(t!("refusal-text-size")),
+            Self::Edit(EditError::TextColor) => formatter.write_str(t!("refusal-text-color")),
+            Self::Edit(EditError::TextAlign) => formatter.write_str(t!("refusal-text-align")),
+            Self::Edit(EditError::Relight) => formatter.write_str(t!("refusal-relight")),
+            Self::Edit(EditError::Reframe) => formatter.write_str(t!("refusal-reframe")),
+            Self::Edit(EditError::MotionBlur) => formatter.write_str(t!("refusal-motion-blur")),
+            Self::Edit(EditError::FlowRate) => formatter.write_str(t!("refusal-flow-rate")),
+            Self::Edit(EditError::TextRange) => formatter.write_str(t!("refusal-text-range")),
             Self::Edit(EditError::LetterSpacing) => {
-                formatter.write_str("letter spacing must be from -1 to 4")
+                formatter.write_str(t!("refusal-letter-spacing"))
             }
-            Self::Edit(EditError::LineSpacing) => {
-                formatter.write_str("line spacing must be greater than -1 and at most 4")
-            }
-            Self::Edit(EditError::LineWidth) => {
-                formatter.write_str("the line width must be from zero through 8192")
-            }
-            Self::Edit(EditError::TextFont) => formatter.write_str("the face is not a file name"),
-            Self::Edit(EditError::TextFontAxes) => {
-                formatter.write_str("the face's axes are not written as tags and numbers")
-            }
+            Self::Edit(EditError::LineSpacing) => formatter.write_str(t!("refusal-line-spacing")),
+            Self::Edit(EditError::LineWidth) => formatter.write_str(t!("refusal-line-width")),
+            Self::Edit(EditError::TextFont) => formatter.write_str(t!("refusal-face-name")),
+            Self::Edit(EditError::TextFontAxes) => formatter.write_str(t!("refusal-face-axes")),
             Self::Edit(EditError::TextFontFeatures) => {
-                formatter.write_str("the font features are not written as tags with 1 or 0")
+                formatter.write_str(t!("refusal-face-features"))
             }
-            Self::Edit(EditError::TextGradient) => formatter
-                .write_str("a gradient takes 2 to 8 stops, each #rrggbb at 0 to 1, and an angle"),
-            Self::Edit(EditError::TextEmpty) => formatter.write_str("type something to add text"),
+            Self::Edit(EditError::TextGradient) => formatter.write_str(t!("refusal-gradient")),
+            Self::Edit(EditError::TextEmpty) => formatter.write_str(t!("refusal-text-empty")),
             Self::Edit(EditError::UnknownEffect) => {
-                formatter.write_str("that effect is not in this version")
+                formatter.write_str(t!("refusal-effect-version"))
             }
-            Self::Edit(EditError::Lut) => formatter.write_str("that file is not a 3D .cube table"),
-            Self::Edit(EditError::Mask) => formatter.write_str("a mask number is out of its range"),
-            Self::Edit(EditError::Track) => {
-                formatter.write_str("the track or its followers do not fit the clip")
-            }
-            Self::Edit(EditError::Compound) => {
-                formatter.write_str("that is not a compound clip played at its own speed")
-            }
+            Self::Edit(EditError::Lut) => formatter.write_str(t!("refusal-lut-kind")),
+            Self::Edit(EditError::Mask) => formatter.write_str(t!("refusal-mask-range")),
+            Self::Edit(EditError::Track) => formatter.write_str(t!("refusal-track-fit")),
+            Self::Edit(EditError::Compound) => formatter.write_str(t!("refusal-not-compound")),
             Self::Edit(EditError::InsideProtocol) => {
-                formatter.write_str("the draft inside names a format this version does not read")
+                formatter.write_str(t!("refusal-inside-format"))
             }
-            Self::Edit(EditError::NotEffect) => {
-                formatter.write_str("a strength belongs on an effect, filter, or adjustment")
-            }
-            Self::Edit(EditError::EffectTarget) => {
-                formatter.write_str("an effect goes on a picture clip")
-            }
+            Self::Edit(EditError::NotEffect) => formatter.write_str(t!("refusal-strength-kind")),
+            Self::Edit(EditError::EffectTarget) => formatter.write_str(t!("refusal-effect-target")),
             Self::Edit(EditError::EffectStrength) => {
-                formatter.write_str("the strength must be from zero to one")
+                formatter.write_str(t!("refusal-effect-strength"))
             }
             Self::Edit(EditError::RecipeStrength) => {
-                formatter.write_str("this effect's controls set how strong it is")
+                formatter.write_str(t!("refusal-recipe-strength"))
             }
-            Self::Edit(EditError::CanvasColor) => {
-                formatter.write_str("the canvas color is not a hex color")
-            }
-            Self::Edit(EditError::CanvasSize) => {
-                formatter.write_str("the canvas side must be from 1 to 7680")
-            }
-            Self::Edit(EditError::CanvasRatio) => {
-                formatter.write_str("the canvas ratio is not a project ratio")
-            }
+            Self::Edit(EditError::CanvasColor) => formatter.write_str(t!("refusal-canvas-color")),
+            Self::Edit(EditError::CanvasSize) => formatter.write_str(t!("refusal-canvas-size")),
+            Self::Edit(EditError::CanvasRatio) => formatter.write_str(t!("refusal-canvas-ratio")),
             Self::Edit(EditError::Letterbox) => {
-                formatter.write_str("a letterbox belongs on a picture")
+                formatter.write_str(t!("refusal-letterbox-picture"))
             }
-            Self::Edit(EditError::FrameRate) => {
-                formatter.write_str("the frame rate is not a project rate")
-            }
-            Self::Edit(EditError::ColorSpace) => {
-                formatter.write_str("the color space is not a project color space")
-            }
-            Self::Edit(EditError::Mastering) => formatter
-                .write_str("the ceiling is -24 to 0 dBTP and the loudness target -40 to -5 LUFS"),
+            Self::Edit(EditError::FrameRate) => formatter.write_str(t!("refusal-frame-rate")),
+            Self::Edit(EditError::ColorSpace) => formatter.write_str(t!("refusal-color-space")),
+            Self::Edit(EditError::Mastering) => formatter.write_str(t!("refusal-mastering")),
             Self::Edit(EditError::Multicam(error)) => {
                 formatter.write_str(multicam::multicam_words(error))
             }
@@ -363,24 +335,30 @@ impl std::fmt::Display for ShellError {
             Self::Edit(EditError::Flatten(error)) => {
                 formatter.write_str(multicam::flatten_words(error))
             }
-            Self::Edit(error) => write!(formatter, "the edit was refused ({error:?})"),
-            Self::Probe(message) | Self::Unavailable(message) | Self::Eval(message) => {
-                formatter.write_str(message)
+            Self::Edit(error) => {
+                formatter.write_str(&t!("refusal-edit", error = format!("{error:?}")))
             }
-            Self::MissingFolder(path) => {
-                write!(formatter, "the folder {} is missing", path.display())
-            }
+            Self::Probe(message)
+            | Self::Unavailable(message)
+            | Self::NotNow(message)
+            | Self::Eval(message) => formatter.write_str(message),
+            Self::MissingFolder(path) => formatter.write_str(&t!(
+                "refusal-folder-missing",
+                path = path.display().to_string()
+            )),
             Self::Overwrite(taken) => {
                 let names: Vec<String> = taken
                     .iter()
                     .map(|path| path.display().to_string())
                     .collect();
-                write!(formatter, "replace {} before writing", names.join(", "))
+                formatter.write_str(&t!("refusal-overwrite", names = names.join(", ")))
             }
-            Self::CodecDeclined(message) => write!(formatter, "the encoder declined: {message}"),
-            Self::ExportUnavailable => formatter.write_str("export is not available"),
-            Self::Zoom => formatter.write_str("the timeline has no duration to fit"),
-            Self::Locked => formatter.write_str("the track is locked"),
+            Self::CodecDeclined(message) => {
+                formatter.write_str(&t!("refusal-encoder", error = message.as_str()))
+            }
+            Self::ExportUnavailable => formatter.write_str(t!("refusal-export-now")),
+            Self::Zoom => formatter.write_str(t!("refusal-nothing-to-fit")),
+            Self::Locked => formatter.write_str(t!("refusal-track-locked")),
             Self::Io(message) => formatter.write_str(message),
         }
     }
@@ -746,8 +724,10 @@ pub const GIF_RATES: [u32; 3] = [10, 15, 24];
 pub const MAX_BITRATE: u32 = 400_000_000;
 
 /// Said when a project opens that the last app holding it did not close.
-pub const RECOVERED_NOTICE: &str =
-    "Cutlass did not close last time; this is the project as it was last saved";
+#[must_use]
+pub fn recovered_notice() -> &'static str {
+    t!("notice-recovered")
+}
 
 /// The damaged files a project's opening found, each with what became of it.
 fn damaged_files(
@@ -1692,9 +1672,7 @@ impl Shell {
             return Ok(());
         };
         let bytes = cutlass_editor::read_preset_file(path).map_err(|error| {
-            ShellError::Unavailable(format!(
-                "the presets were not saved: the file they are kept in could not be read: {error}"
-            ))
+            ShellError::Unavailable(t!("refusal-presets-unread", error = error.to_string()))
         })?;
         self.saved_grades = bytes
             .map(|bytes| cutlass_editor::read_grades(&bytes))
@@ -1723,18 +1701,16 @@ impl Shell {
     pub fn save_grade_preset(&mut self) -> Result<(), ShellError> {
         let segment_id = self.adjust_segment()?;
         self.read_grades_again()?;
-        let name = format!("Preset {}", self.saved_grades.len() + 1);
+        let name = t!("name-preset", number = self.saved_grades.len() + 1);
         let grade = cutlass_editor::saved_grade(self.session_draft()?, &segment_id, &name)
-            .ok_or_else(|| {
-                ShellError::Unavailable("the clip has no colour work to keep".to_owned())
-            })?;
+            .ok_or_else(|| ShellError::Unavailable(t!("refusal-no-grade").to_owned()))?;
         self.saved_grades.push(grade);
         // A preset that was not written is not in the list either.
         if let Err(error) = self.write_grades() {
             self.saved_grades.pop();
             return Err(error);
         }
-        self.set_notice(format!("Saved {name}"));
+        self.set_notice(t!("notice-saved", name = name));
         Ok(())
     }
 
@@ -1756,7 +1732,7 @@ impl Shell {
                 .last()
                 .map(|look| look.name.clone())
                 .unwrap_or_default();
-            self.set_notice(format!("Saved {name}"));
+            self.set_notice(t!("notice-saved", name = name));
             return Ok(());
         }
         self.save_grade_preset()
@@ -1766,7 +1742,7 @@ impl Shell {
     pub fn delete_grade_preset(&mut self, index: usize) -> Result<(), ShellError> {
         self.read_grades_again()?;
         if index >= self.saved_grades.len() {
-            return Err(ShellError::Unavailable("no such preset".to_owned()));
+            return Err(ShellError::Unavailable(t!("refusal-no-preset").to_owned()));
         }
         let grade = self.saved_grades.remove(index);
         // One that is still in the file stays in the list.
@@ -1783,7 +1759,7 @@ impl Shell {
         let segment_id = self.adjust_segment()?;
         self.refuse_locked(&segment_id)?;
         let Some(grade) = self.saved_grades.get(index).cloned() else {
-            return Err(ShellError::Unavailable("no such preset".to_owned()));
+            return Err(ShellError::Unavailable(t!("refusal-no-preset").to_owned()));
         };
         let request =
             cutlass_editor::grade_request(&grade, &[segment_id], &mut |prefix| self.fresh(prefix));
@@ -1796,7 +1772,7 @@ impl Shell {
         };
         let bytes = cutlass_editor::write_grades(&self.saved_grades);
         cutlass_editor::write_preset_file(path, &bytes).map_err(|error| {
-            ShellError::Unavailable(format!("the presets were not saved: {error}"))
+            ShellError::Unavailable(t!("refusal-presets-unsaved", error = error.to_string()))
         })
     }
 
@@ -1854,12 +1830,10 @@ impl Shell {
     /// Write the assistant's notes; empty notes delete the file.
     pub fn set_assistant_notes(&mut self, notes: &str) -> Result<(), ShellError> {
         let Some(path) = &self.notes_file else {
-            return Err(ShellError::Unavailable(
-                "this window keeps no notes".to_owned(),
-            ));
+            return Err(ShellError::Unavailable(t!("refusal-no-notes").to_owned()));
         };
         let failed = |error: std::io::Error| {
-            ShellError::Unavailable(format!("the notes were not saved: {error}"))
+            ShellError::Unavailable(t!("refusal-notes-unsaved", error = error.to_string()))
         };
         if notes.trim().is_empty() {
             return match std::fs::remove_file(path) {
@@ -1909,7 +1883,7 @@ impl Shell {
         let segment_id = self.text_segment()?;
         self.refuse_locked(&segment_id)?;
         let Some(look) = self.saved_looks.looks().get(index).cloned() else {
-            return Err(ShellError::Unavailable("no such preset".to_owned()));
+            return Err(ShellError::Unavailable(t!("refusal-no-preset").to_owned()));
         };
         let face = self.face.name().to_owned();
         let line_width = self
@@ -1996,7 +1970,7 @@ impl Shell {
             .as_ref()
             .map(|session| session.draft().name.clone())
             .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| "Untitled".to_owned())
+            .unwrap_or_else(|| t!("name-untitled").to_owned())
     }
 
     /// The one folder everything Cutlass writes lives under.
@@ -2346,7 +2320,7 @@ impl Shell {
         // line each.
         let mut said = Vec::new();
         if unclean {
-            said.push(RECOVERED_NOTICE.to_owned());
+            said.push(recovered_notice().to_owned());
         }
         for note in [self.damaged_note(), self.missing_fonts_note()]
             .into_iter()
@@ -2460,7 +2434,7 @@ impl Shell {
                 return;
             }
             Ok(Err(error)) => ShellError::Store(error),
-            Err(_) => ShellError::Io("the save stopped unexpectedly".to_owned()),
+            Err(_) => ShellError::Io(t!("refusal-damaged-save").to_owned()),
         };
         self.autosave_failed(&error);
     }
@@ -2473,7 +2447,7 @@ impl Shell {
         if let Some((saved, _)) = self.saved {
             self.saved = Some((saved, Instant::now()));
         }
-        self.set_notice(format!("Could not save: {error}"));
+        self.set_notice(t!("notice-save-failed", error = error.to_string()));
     }
 
     /// Write the project when an edit has landed since the last write, at
@@ -2505,6 +2479,7 @@ impl Shell {
         };
         let project = path.clone();
         let spawned = std::thread::Builder::new()
+            // i18n: not shown: the thread's name.
             .name("cutlass autosave".to_owned())
             .spawn(move || cutlass_editor::write_with_history(&folder, &path, &history));
         match spawned {
@@ -2635,7 +2610,7 @@ impl Shell {
         let name = self.library_folder_name(id);
         let parent = self.edit_library(|store| cutlass_editor::delete_folder(store, id))?;
         if parent.is_some() {
-            self.set_notice(format!("Deleted {name}"));
+            self.set_notice(t!("notice-deleted", name = name));
         }
         Ok(parent)
     }
@@ -2645,12 +2620,12 @@ impl Shell {
         let moved = self.edit_library(|store| cutlass_editor::place(store, child, parent))?;
         if moved {
             let name = self.library_item_name(child);
-            let place = if parent.is_empty() {
-                "All".to_owned()
+            self.set_notice(if parent.is_empty() {
+                t!("notice-moved-top", name = name)
             } else {
-                self.library_folder_name(parent)
-            };
-            self.set_notice(format!("Moved {name} to {place}"));
+                let place = self.library_folder_name(parent);
+                t!("notice-moved", name = name, place = place)
+            });
         }
         Ok(moved)
     }
@@ -2661,9 +2636,9 @@ impl Shell {
             .iter()
             .filter_map(|id| Some((id.clone(), self.library_path(id)?)))
             .collect();
-        let name = match ids {
-            [one] => self.library_item_name(one),
-            many => format!("{} items", many.len()),
+        let deleted = match ids {
+            [one] => t!("notice-deleted", name = self.library_item_name(one)),
+            many => t!("notice-deleted-items", count = many.len()),
         };
         self.edit_library(|store| {
             for (id, path) in &paths {
@@ -2671,7 +2646,7 @@ impl Shell {
             }
         })?;
         if !paths.is_empty() {
-            self.set_notice(format!("Deleted {name}"));
+            self.set_notice(deleted);
         }
         Ok(())
     }
@@ -2685,7 +2660,7 @@ impl Shell {
             return Err(if self.session.is_none() {
                 ShellError::NoProject
             } else {
-                ShellError::Unavailable("nothing is selected".to_owned())
+                ShellError::Unavailable(t!("refusal-nothing-selected").to_owned())
             });
         }
         let draft = self.session_draft()?;
@@ -2725,7 +2700,7 @@ impl Shell {
     pub fn reveal_selected_file(&self) -> Result<(), ShellError> {
         let segment = self
             .selected_segment()
-            .ok_or_else(|| ShellError::Unavailable("nothing is selected".to_owned()))?;
+            .ok_or_else(|| ShellError::Unavailable(t!("refusal-nothing-selected").to_owned()))?;
         self.reveal_library_file(segment.material_id.as_str())
     }
 
@@ -2755,7 +2730,7 @@ impl Shell {
     /// The span the selected clips cover together: the earliest start, and
     /// the length up to the latest end.
     fn selected_span(&self) -> Result<(Micros, Micros), ShellError> {
-        let nothing = || ShellError::Unavailable("nothing is selected".to_owned());
+        let nothing = || ShellError::Unavailable(t!("refusal-nothing-selected").to_owned());
         let draft = self.draft().ok_or_else(nothing)?;
         let (start, end) = draft
             .tracks
@@ -2776,9 +2751,9 @@ impl Shell {
         let path = self
             .library_path(id)
             .filter(|path| !path.is_empty())
-            .ok_or_else(|| ShellError::Io("this item has no file".to_owned()))?;
+            .ok_or_else(|| ShellError::Io(t!("refusal-item-no-file").to_owned()))?;
         let file = media_file(self.path.as_deref(), Some(&path))
-            .ok_or_else(|| ShellError::Io(format!("{path} is not in the project")))?;
+            .ok_or_else(|| ShellError::Io(t!("refusal-not-in-project", path = path)))?;
         reveal(&file)
     }
 
@@ -2803,7 +2778,10 @@ impl Shell {
             .folders
             .iter()
             .find(|folder| folder.id == id)
-            .map_or_else(|| "Folder".to_owned(), |folder| folder.display_name.clone())
+            .map_or_else(
+                || t!("name-folder").to_owned(),
+                |folder| folder.display_name.clone(),
+            )
     }
 
     fn library_item_name(&self, id: &str) -> String {
@@ -2819,7 +2797,7 @@ impl Shell {
             Some(path) if !path.is_empty() => Path::new(&path)
                 .file_name()
                 .map_or(path.clone(), |name| name.to_string_lossy().into_owned()),
-            _ => "Clip".to_owned(),
+            _ => t!("name-clip").to_owned(),
         }
     }
 
@@ -2867,35 +2845,37 @@ impl Shell {
         let project = self.path.clone().ok_or(ShellError::NoProject)?;
         let segment = self
             .selected_segment()
-            .ok_or_else(|| ShellError::Unavailable("nothing is selected".to_owned()))?;
+            .ok_or_else(|| ShellError::Unavailable(t!("refusal-nothing-selected").to_owned()))?;
         let missing = self
             .library_path(segment.material_id.as_str())
             .filter(|stored| !stored.is_empty())
-            .ok_or_else(|| ShellError::Unavailable("the clip has no file".to_owned()))?;
+            .ok_or_else(|| ShellError::Unavailable(t!("refusal-clip-no-file").to_owned()))?;
         self.refuse_busy()?;
         let source = path.to_path_buf();
         let name = source
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
-            .ok_or_else(|| ShellError::Io("the file has no name".to_owned()))?;
+            .ok_or_else(|| ShellError::Io(t!("refusal-file-no-name").to_owned()))?;
         let link = self.settings.import.link;
+        // i18n: not shown: the job's label; `job_name` has the words for it.
         self.start_job("Link", move |progress| {
             let placed = bring_in(&project, &source, Some(progress), link);
             Box::new(move |shell: &mut Shell| {
                 let (probed, stored, mut copy) = placed?;
                 let requests = link_requests(shell.session_draft()?, &missing, &probed, &stored);
                 if requests.is_empty() {
-                    return Err(ShellError::Unavailable(format!(
-                        "{name} is not the kind of file the clip plays"
+                    return Err(ShellError::Unavailable(t!(
+                        "refusal-other-kind",
+                        name = name
                     )));
                 }
                 let count = requests.len();
                 shell
                     .apply_requests(&requests)
                     .map_err(|error| match error {
-                        ShellError::Edit(EditError::SourceBounds) => ShellError::Unavailable(
-                            format!("{name} is shorter than the part the clip plays"),
-                        ),
+                        ShellError::Edit(EditError::SourceBounds) => {
+                            ShellError::Unavailable(t!("refusal-too-short", name = name.as_str()))
+                        }
                         other => other,
                     })?;
                 copy.keep();
@@ -2903,8 +2883,8 @@ impl Shell {
                 shell.forget_drawn();
                 shell.transport.forget_files();
                 shell.set_notice(match count {
-                    1 => format!("Linked to {name}"),
-                    n => format!("Linked {n} materials to {name}"),
+                    1 => t!("notice-linked", name = name),
+                    count => t!("notice-linked-many", count = count, name = name),
                 });
                 Ok(())
             })
@@ -2926,8 +2906,9 @@ impl Shell {
         let name = source
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
-            .ok_or_else(|| ShellError::Io("the file has no name".to_owned()))?;
+            .ok_or_else(|| ShellError::Io(t!("refusal-file-no-name").to_owned()))?;
         let link = self.settings.import.link;
+        // i18n: not shown: the job's label; `job_name` has the words for it.
         self.start_job("Replace", move |progress| {
             let placed = bring_in(&project, &source, Some(progress), link);
             Box::new(move |shell: &mut Shell| {
@@ -2951,7 +2932,7 @@ impl Shell {
                     },
                 ])?;
                 copy.keep();
-                shell.set_notice(format!("Replaced with {name}"));
+                shell.set_notice(t!("notice-replaced", name = name));
                 Ok(())
             })
         })
@@ -2968,8 +2949,9 @@ impl Shell {
         let name = source
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
-            .ok_or_else(|| ShellError::Io("the file has no name".to_owned()))?;
+            .ok_or_else(|| ShellError::Io(t!("refusal-file-no-name").to_owned()))?;
         let link = self.settings.import.link;
+        // i18n: not shown: the job's label; `job_name` has the words for it.
         self.start_job("Import", move |progress| {
             let placed = bring_in(&project, &source, Some(progress), link);
             let parts = model_import::parts(&source);
@@ -2991,7 +2973,7 @@ impl Shell {
                 } else {
                     ImportedKind::Audio
                 });
-                shell.set_notice(format!("Imported {name}"));
+                shell.set_notice(t!("notice-imported", name = name));
                 Ok(())
             })
         })
@@ -3027,7 +3009,7 @@ impl Shell {
             hit_test(draft, self.scale(), Pointer { x, y: 0.0 }).map_err(|_| ShellError::Zoom)?;
         let Some(hit) = hit else {
             return Err(ShellError::Unavailable(
-                "the ruler click missed the timeline".to_owned(),
+                t!("refusal-ruler-missed").to_owned(),
             ));
         };
         // The playhead lands on the frame nearest the pointer, never between
@@ -3418,6 +3400,13 @@ impl Shell {
             .is_some_and(|lost| lost.load(std::sync::atomic::Ordering::Relaxed))
     }
 
+    /// What [`Self::graphics_lost`] reads, for what cannot ask the shell,
+    /// such as a panic hook. `None` before [`Self::draw_without_waiting`].
+    #[must_use]
+    pub fn graphics_lost_flag(&self) -> Option<Arc<std::sync::atomic::AtomicBool>> {
+        self.graphics_lost.clone()
+    }
+
     /// The preview as a GPU texture and its size, or `None` before
     /// [`Self::attach_gpu`]. A frame already on the canvas is not drawn again.
     pub fn preview_texture(&mut self) -> Result<Option<(egui::TextureId, [u32; 2])>, ShellError> {
@@ -3707,7 +3696,7 @@ impl Shell {
         let action = self.settings.action_for(keys).map(str::to_owned);
         match action {
             Some(action) => self.run_action(&action),
-            None => Err(ShellError::Unavailable(format!("{keys} is not available"))),
+            None => Err(ShellError::NotNow(t!("refusal-not-now", name = keys))),
         }
     }
 
@@ -3783,9 +3772,7 @@ impl Shell {
             Some("angle_viewer") => self.toggle_angle_viewer(),
             _ => match action.strip_prefix("angle_").map(str::parse) {
                 Some(Ok(key)) => self.show_angle_key(key),
-                _ => Err(ShellError::Unavailable(format!(
-                    "{action} is not available"
-                ))),
+                _ => Err(ShellError::NotNow(t!("refusal-not-now", name = action))),
             },
         }
     }
@@ -4305,10 +4292,10 @@ impl Shell {
         let draft = self.session_draft()?;
         trim_gesture(draft, &gesture).map_err(|error| match error {
             GestureError::UnknownSegment => {
-                ShellError::Unavailable("the clip is not on the timeline".to_owned())
+                ShellError::Unavailable(t!("refusal-clip-gone").to_owned())
             }
             GestureError::BadScale | GestureError::EmptyDuration => {
-                ShellError::Unavailable("the drag could not be read".to_owned())
+                ShellError::Unavailable(t!("refusal-drag-unread").to_owned())
             }
         })
     }
@@ -4348,14 +4335,14 @@ impl Shell {
         };
         match plan {
             Ok(MovePlan::Miss) => Err(ShellError::Unavailable(
-                "the drag missed the lanes".to_owned(),
+                t!("refusal-drag-missed").to_owned(),
             )),
             Ok(plan) => Ok(plan.into_moves(&segment_id, new_track)),
-            Err(GestureError::UnknownSegment) => Err(ShellError::Unavailable(
-                "the clip is not on the timeline".to_owned(),
-            )),
+            Err(GestureError::UnknownSegment) => {
+                Err(ShellError::Unavailable(t!("refusal-clip-gone").to_owned()))
+            }
             Err(_) => Err(ShellError::Unavailable(
-                "the drag could not be read".to_owned(),
+                t!("refusal-drag-unread").to_owned(),
             )),
         }
     }
@@ -4514,7 +4501,7 @@ impl Shell {
             }) = self.library_landing(material_id, x, y, gap)
             else {
                 return Err(ShellError::Unavailable(
-                    "the drag missed the lanes".to_owned(),
+                    t!("refusal-drag-missed").to_owned(),
                 ));
             };
             let track_id = TrackId::new(self.fresh("track"));
@@ -4631,15 +4618,14 @@ impl Shell {
         let x = self.time_zero_x(x);
         let (kind, duration, first_clip) = {
             let draft = self.session_draft()?;
-            let span = material_span(draft, material_id).ok_or_else(|| {
-                ShellError::Unavailable("the media is not in the library".to_owned())
-            })?;
+            let span = material_span(draft, material_id)
+                .ok_or_else(|| ShellError::Unavailable(t!("refusal-media-gone").to_owned()))?;
             let first_clip = draft.tracks.iter().all(|track| track.segments.is_empty());
             (span.0, span.1, first_clip)
         };
         if duration.0 <= 0 {
             return Err(ShellError::Unavailable(
-                "the media has no duration".to_owned(),
+                t!("refusal-media-no-duration").to_owned(),
             ));
         }
         let outcome = {
@@ -4653,12 +4639,12 @@ impl Shell {
             };
             let draft = self.session_draft()?;
             drop_gesture(draft, &gesture)
-                .map_err(|_| ShellError::Unavailable("the drag could not be read".to_owned()))?
+                .map_err(|_| ShellError::Unavailable(t!("refusal-drag-unread").to_owned()))?
         };
         let (track_id, start, lane) = match outcome {
             DropOutcome::Miss => {
                 return Err(ShellError::Unavailable(
-                    "the drag missed the lanes".to_owned(),
+                    t!("refusal-drag-missed").to_owned(),
                 ));
             }
             DropOutcome::Place { track_id, start } => (track_id, start, None),
@@ -4677,9 +4663,8 @@ impl Shell {
     pub fn add_medium(&mut self, material_id: &str) -> Result<(), ShellError> {
         let (track_id, start, lane, duration, first_clip) = {
             let draft = self.session_draft()?;
-            let (kind, duration) = material_span(draft, material_id).ok_or_else(|| {
-                ShellError::Unavailable("the media is not in the library".to_owned())
-            })?;
+            let (kind, duration) = material_span(draft, material_id)
+                .ok_or_else(|| ShellError::Unavailable(t!("refusal-media-gone").to_owned()))?;
             let first_clip = draft.tracks.iter().all(|track| track.segments.is_empty());
             let Append { lane, start } = append_placement(draft, kind);
             match lane {
@@ -4695,7 +4680,7 @@ impl Shell {
         };
         if duration.0 <= 0 {
             return Err(ShellError::Unavailable(
-                "the media has no duration".to_owned(),
+                t!("refusal-media-no-duration").to_owned(),
             ));
         }
         let track_id = if lane.is_some() {
@@ -4876,7 +4861,7 @@ impl Shell {
         if let [one] = material_ids {
             return self.drop_library(one, x, y, gap);
         }
-        let missed = || ShellError::Unavailable("the drag missed the lanes".to_owned());
+        let missed = || ShellError::Unavailable(t!("refusal-drag-missed").to_owned());
         let landing = self
             .media_landing(material_ids, x, y, gap)
             .ok_or_else(missed)?;
@@ -4952,9 +4937,8 @@ impl Shell {
         let draft = self.session_draft()?;
         let mut runs: Vec<(TrackType, Vec<(String, Micros)>)> = Vec::new();
         for id in material_ids {
-            let (kind, duration) = material_span(draft, id).ok_or_else(|| {
-                ShellError::Unavailable("the media is not in the library".to_owned())
-            })?;
+            let (kind, duration) = material_span(draft, id)
+                .ok_or_else(|| ShellError::Unavailable(t!("refusal-media-gone").to_owned()))?;
             if duration.0 <= 0 {
                 continue;
             }
@@ -4965,7 +4949,7 @@ impl Shell {
         }
         if runs.is_empty() {
             return Err(ShellError::Unavailable(
-                "the media has no duration".to_owned(),
+                t!("refusal-media-no-duration").to_owned(),
             ));
         }
         let first_clip = draft.tracks.iter().all(|track| track.segments.is_empty());
@@ -5044,12 +5028,12 @@ impl Shell {
                 snap_threshold: self.snap_threshold(),
             };
             drop_gesture(self.session_draft()?, &gesture)
-                .map_err(|_| ShellError::Unavailable("the drag could not be read".to_owned()))?
+                .map_err(|_| ShellError::Unavailable(t!("refusal-drag-unread").to_owned()))?
         };
         let (track_id, start) = match outcome {
             DropOutcome::Miss => {
                 return Err(ShellError::Unavailable(
-                    "the drag missed the lanes".to_owned(),
+                    t!("refusal-drag-missed").to_owned(),
                 ));
             }
             DropOutcome::Place { track_id, start } => (track_id, start),
@@ -5064,9 +5048,8 @@ impl Shell {
         track_id: TrackId,
         start: Micros,
     ) -> Result<(), ShellError> {
-        let style = title_style(card_id).ok_or_else(|| {
-            ShellError::Unavailable("the title is not on the text shelf".to_owned())
-        })?;
+        let style = title_style(card_id)
+            .ok_or_else(|| ShellError::Unavailable(t!("refusal-title-gone").to_owned()))?;
         let place = TitlePlace {
             track_id,
             segment_id: SegmentId::new(self.fresh("seg")),
@@ -5104,11 +5087,11 @@ impl Shell {
                 snap_threshold: self.snap_threshold(),
             };
             drop_gesture(self.session_draft()?, &gesture)
-                .map_err(|_| ShellError::Unavailable("the drag could not be read".to_owned()))?
+                .map_err(|_| ShellError::Unavailable(t!("refusal-drag-unread").to_owned()))?
         };
         match outcome {
             DropOutcome::Miss => Err(ShellError::Unavailable(
-                "the drag missed the lanes".to_owned(),
+                t!("refusal-drag-missed").to_owned(),
             )),
             DropOutcome::Place { track_id, start } => {
                 self.place_sticker(&sticker, length, Some(track_id), start)
@@ -5169,9 +5152,7 @@ impl Shell {
                 cutlass_stickers::own_sticker(self.stickers_folder.as_deref()?, file_name)
             })
             .map(ShelfSticker::Own)
-            .ok_or_else(|| {
-                ShellError::Unavailable("the sticker is not on the sticker shelf".to_owned())
-            })
+            .ok_or_else(|| ShellError::Unavailable(t!("refusal-sticker-gone").to_owned()))
     }
 
     /// Keep your own stickers in `folder` from now on. A folder that is
@@ -5194,7 +5175,7 @@ impl Shell {
         let folder = self
             .stickers_folder
             .clone()
-            .ok_or_else(|| ShellError::Unavailable("there is no stickers folder".to_owned()))?;
+            .ok_or_else(|| ShellError::Unavailable(t!("refusal-no-stickers-folder").to_owned()))?;
         let mut added = 0_usize;
         let mut refused = None;
         for path in paths {
@@ -5204,7 +5185,8 @@ impl Shell {
                     let name = path
                         .file_name()
                         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-                    refused.get_or_insert(format!("{name} was not added: {why}"));
+                    let why = why.to_string();
+                    refused.get_or_insert(t!("refusal-sticker-failed", name = name, why = why));
                 }
             }
         }
@@ -5212,8 +5194,7 @@ impl Shell {
         match (added, refused) {
             (0, Some(why)) => return Err(ShellError::Unavailable(why)),
             (_, Some(why)) => self.set_notice(why),
-            (1, None) => self.set_notice("Added 1 sticker to Yours".to_owned()),
-            (count, None) => self.set_notice(format!("Added {count} stickers to Yours")),
+            (count, None) => self.set_notice(t!("notice-stickers-added", count = count)),
         }
         Ok(())
     }
@@ -5224,10 +5205,10 @@ impl Shell {
         let folder = self
             .stickers_folder
             .clone()
-            .ok_or_else(|| ShellError::Unavailable("there is no stickers folder".to_owned()))?;
+            .ok_or_else(|| ShellError::Unavailable(t!("refusal-no-stickers-folder").to_owned()))?;
         let file_name = card_id
             .strip_prefix(OWN_STICKER_CARD_PREFIX)
-            .ok_or_else(|| ShellError::Unavailable("the card is not your sticker".to_owned()))?;
+            .ok_or_else(|| ShellError::Unavailable(t!("refusal-sticker-not-own").to_owned()))?;
         let removed = cutlass_stickers::remove_own(&folder, file_name);
         self.own_stickers = cutlass_stickers::own_stickers(&folder);
         removed.map_err(ShellError::Unavailable)
@@ -5259,9 +5240,8 @@ impl Shell {
         track_id: TrackId,
         start: Micros,
     ) -> Result<(), ShellError> {
-        let kind = cutlass_editor::shape_of_card(card_id).ok_or_else(|| {
-            ShellError::Unavailable("the shape is not on the shape shelf".to_owned())
-        })?;
+        let kind = cutlass_editor::shape_of_card(card_id)
+            .ok_or_else(|| ShellError::Unavailable(t!("refusal-shape-gone").to_owned()))?;
         let segment_id = SegmentId::new(self.fresh("seg"));
         let material_id = MaterialId::new(self.fresh("shape"));
         self.apply(Request::AddShape {
@@ -5332,7 +5312,7 @@ impl Shell {
         let on_clip = {
             let draft = self.session_draft()?;
             hit_test(draft, self.scale(), Pointer { x, y })
-                .map_err(|_| ShellError::Unavailable("the drag could not be read".to_owned()))?
+                .map_err(|_| ShellError::Unavailable(t!("refusal-drag-unread").to_owned()))?
                 .and_then(|hit| hit.segment_id)
                 .and_then(|clip| {
                     let (start, duration) = effect_target(draft, &clip)?;
@@ -5352,12 +5332,12 @@ impl Shell {
                 snap_threshold: self.snap_threshold(),
             };
             drop_gesture(self.session_draft()?, &gesture)
-                .map_err(|_| ShellError::Unavailable("the drag could not be read".to_owned()))?
+                .map_err(|_| ShellError::Unavailable(t!("refusal-drag-unread").to_owned()))?
         };
         let (track_id, start) = match outcome {
             DropOutcome::Miss => {
                 return Err(ShellError::Unavailable(
-                    "the drag missed the lanes".to_owned(),
+                    t!("refusal-drag-missed").to_owned(),
                 ));
             }
             DropOutcome::Place { track_id, start } => (track_id, start),
@@ -5580,12 +5560,12 @@ impl Shell {
                 snap_threshold: self.snap_threshold(),
             };
             drop_gesture(self.session_draft()?, &gesture)
-                .map_err(|_| ShellError::Unavailable("the drag could not be read".to_owned()))?
+                .map_err(|_| ShellError::Unavailable(t!("refusal-drag-unread").to_owned()))?
         };
         let (track_id, start) = match outcome {
             DropOutcome::Miss => {
                 return Err(ShellError::Unavailable(
-                    "the drag missed the lanes".to_owned(),
+                    t!("refusal-drag-missed").to_owned(),
                 ));
             }
             DropOutcome::Place { track_id, start } => (track_id, start),
@@ -5849,7 +5829,7 @@ impl Shell {
     /// A locked main lane refuses the switch. One undo restores the clips and the switch.
     pub fn toggle_magnet(&mut self) -> Result<(), ShellError> {
         let request = cutlass_editor::magnet_request(self.session_draft()?)
-            .ok_or_else(|| ShellError::Unavailable("the main track is locked".to_owned()))?;
+            .ok_or_else(|| ShellError::Unavailable(t!("refusal-main-locked").to_owned()))?;
         self.apply(request)
     }
 
@@ -6265,18 +6245,18 @@ impl Shell {
             return Err(if self.session.is_none() {
                 ShellError::NoProject
             } else {
-                ShellError::Unavailable("nothing is selected".to_owned())
+                ShellError::Unavailable(t!("refusal-nothing-selected").to_owned())
             });
         };
         let point = cutlass_eval::freeze_point(self.session_draft()?, &segment_id, self.playhead)
             .map_err(|miss| {
             ShellError::Unavailable(
                 match miss {
-                    cutlass_eval::FreezeMiss::UnknownSegment => "the clip is not on the timeline",
-                    cutlass_eval::FreezeMiss::NotVideo => "a freeze belongs on video",
-                    cutlass_eval::FreezeMiss::NoFrame => "the clip has no frame to hold",
-                    cutlass_eval::FreezeMiss::Outside => "move the playhead onto the clip",
-                    cutlass_eval::FreezeMiss::AlreadyHeld => "the clip is already a still",
+                    cutlass_eval::FreezeMiss::UnknownSegment => t!("refusal-clip-gone"),
+                    cutlass_eval::FreezeMiss::NotVideo => t!("refusal-freeze-video"),
+                    cutlass_eval::FreezeMiss::NoFrame => t!("refusal-freeze-none"),
+                    cutlass_eval::FreezeMiss::Outside => t!("refusal-freeze-outside"),
+                    cutlass_eval::FreezeMiss::AlreadyHeld => t!("refusal-freeze-held"),
                 }
                 .to_owned(),
             )
@@ -6303,8 +6283,8 @@ impl Shell {
         let next_id = ids.next;
         self.next_id = next_id;
         let mut written = CopyGuard(written);
-        let requests = requests
-            .ok_or_else(|| ShellError::Unavailable("the clip is not on the timeline".to_owned()))?;
+        let requests =
+            requests.ok_or_else(|| ShellError::Unavailable(t!("refusal-clip-gone").to_owned()))?;
         let still = requests.iter().rev().find_map(|request| match request {
             Request::Place { segment, .. } => Some(segment.id.clone()),
             _ => None,
@@ -6325,14 +6305,14 @@ impl Shell {
         freeze: &FreezeInfo,
     ) -> Result<(cutlass_editor::FreezeImage, PathBuf), ShellError> {
         let project = self.path.clone().ok_or(ShellError::NoProject)?;
-        let unreadable =
-            || ShellError::Unavailable("the clip's frame could not be read".to_owned());
+        let unreadable = || ShellError::Unavailable(t!("refusal-frame-unread").to_owned());
         let source = self
             .media_file(Some(&freeze.source_material_path))
             .ok_or_else(unreadable)?;
         let image =
             cutlass_eval::freeze_image(&self.readers, &self.encoders, &source, freeze.timestamp)
                 .ok_or_else(unreadable)?;
+        // i18n: not shown: the folder's name on the disk.
         let resources = cutlass_files::folder_inside(&project, "Resources")
             .map_err(|error| ShellError::Io(error.to_string()))?;
         let name = freeze_file_name(segment_id, freeze.timestamp);
@@ -6342,7 +6322,7 @@ impl Shell {
         let stored = destination
             .file_name()
             .map(|file| format!("Resources/{}", file.to_string_lossy()))
-            .ok_or_else(|| ShellError::Io("the still has no name".to_owned()))?;
+            .ok_or_else(|| ShellError::Io(t!("refusal-still-no-name").to_owned()))?;
         let size = |side: u32| i32::try_from(side).unwrap_or(i32::MAX);
         Ok((
             cutlass_editor::FreezeImage {
@@ -6387,21 +6367,20 @@ impl Shell {
             return Err(if self.session.is_none() {
                 ShellError::NoProject
             } else {
-                ShellError::Unavailable("nothing is selected".to_owned())
+                ShellError::Unavailable(t!("refusal-nothing-selected").to_owned())
             });
         };
         let reverse = {
             let draft = self.session_draft()?;
-            let (segment, _) = locate(draft, &segment_id).ok_or_else(|| {
-                ShellError::Unavailable("the clip is not on the timeline".to_owned())
-            })?;
+            let (segment, _) = locate(draft, &segment_id)
+                .ok_or_else(|| ShellError::Unavailable(t!("refusal-clip-gone").to_owned()))?;
             let reversible = matches!(
                 draft.materials.get(segment.material_id.as_str()),
                 Some(MaterialRef::Video(_) | MaterialRef::Audio(_) | MaterialRef::Draft(_))
             );
             if !reversible {
                 return Err(ShellError::Unavailable(
-                    "reverse belongs on a picture or a sound".to_owned(),
+                    t!("refusal-reverse-kind").to_owned(),
                 ));
             }
             !segment.reverse
@@ -6436,19 +6415,17 @@ impl Shell {
             return Err(if self.session.is_none() {
                 ShellError::NoProject
             } else {
-                ShellError::Unavailable("nothing is selected".to_owned())
+                ShellError::Unavailable(t!("refusal-nothing-selected").to_owned())
             });
         };
         let horizontal = {
             let draft = self.session_draft()?;
             let Some((segment, kind)) = placed(draft, &segment_id) else {
-                return Err(ShellError::Unavailable(
-                    "the clip is not on the timeline".to_owned(),
-                ));
+                return Err(ShellError::Unavailable(t!("refusal-clip-gone").to_owned()));
             };
             if !cutlass_editor::can_turn(draft, segment, kind) {
                 return Err(ShellError::Unavailable(
-                    "a mirror belongs on a picture".to_owned(),
+                    t!("refusal-mirror-picture").to_owned(),
                 ));
             }
             !segment.clip.flip.horizontal
@@ -6472,11 +6449,11 @@ impl Shell {
     /// Flip the selected picture top to bottom. A second click restores it.
     /// The clip stays where it is. One undo restores the previous direction.
     pub fn toggle_vertical_flip(&mut self) -> Result<(), ShellError> {
-        let segment_id = self.picture_segment("a flip belongs on a picture")?;
+        let segment_id = self.picture_segment(t!("refusal-flip-picture"))?;
         let vertical = self
             .selected_segment()
             .map(|segment| !segment.clip.flip.vertical)
-            .ok_or_else(|| ShellError::Unavailable("the clip is not on the timeline".to_owned()))?;
+            .ok_or_else(|| ShellError::Unavailable(t!("refusal-clip-gone").to_owned()))?;
         self.refuse_locked(&segment_id)?;
         self.apply(Request::SetVerticalFlip {
             segment_id,
@@ -6506,19 +6483,17 @@ impl Shell {
             return Err(if self.session.is_none() {
                 ShellError::NoProject
             } else {
-                ShellError::Unavailable("nothing is selected".to_owned())
+                ShellError::Unavailable(t!("refusal-nothing-selected").to_owned())
             });
         };
         let degrees = {
             let draft = self.session_draft()?;
             let Some((segment, kind)) = placed(draft, &segment_id) else {
-                return Err(ShellError::Unavailable(
-                    "the clip is not on the timeline".to_owned(),
-                ));
+                return Err(ShellError::Unavailable(t!("refusal-clip-gone").to_owned()));
             };
             if !cutlass_editor::can_turn(draft, segment, kind) {
                 return Err(ShellError::Unavailable(
-                    "a rotate belongs on a picture".to_owned(),
+                    t!("refusal-rotate-picture").to_owned(),
                 ));
             }
             clockwise_quarter(segment.clip.rotation)
@@ -6565,19 +6540,17 @@ impl Shell {
             return Err(if self.session.is_none() {
                 ShellError::NoProject
             } else {
-                ShellError::Unavailable("nothing is selected".to_owned())
+                ShellError::Unavailable(t!("refusal-nothing-selected").to_owned())
             });
         };
         let crop = {
             let draft = self.session_draft()?;
             let Some((segment, _)) = placed(draft, &segment_id) else {
-                return Err(ShellError::Unavailable(
-                    "the clip is not on the timeline".to_owned(),
-                ));
+                return Err(ShellError::Unavailable(t!("refusal-clip-gone").to_owned()));
             };
             let Some(current) = stored_crop(draft, segment) else {
                 return Err(ShellError::Unavailable(
-                    "a crop belongs on a picture".to_owned(),
+                    t!("refusal-crop-picture").to_owned(),
                 ));
             };
             if current == Crop::default() {
@@ -6633,8 +6606,9 @@ impl Shell {
             .iter()
             .find(|preset| preset.name == name)
         else {
-            return Err(ShellError::Unavailable(format!(
-                "there is no background named {name}"
+            return Err(ShellError::Unavailable(t!(
+                "refusal-background-name",
+                name = name
             )));
         };
         let canvas_id = MaterialId::new(self.fresh("canvas"));
@@ -6687,12 +6661,11 @@ impl Shell {
             }
         }
         self.apply_requests(&requests)?;
-        let what = if pattern.is_some() {
-            "the background"
+        self.set_notice(if pattern.is_some() {
+            t!("notice-background-given", count = count)
         } else {
-            "the canvas colour"
-        };
-        self.set_notice(clips_took(count, what));
+            t!("notice-canvas-given", count = count)
+        });
         Ok(())
     }
 
@@ -6701,18 +6674,16 @@ impl Shell {
             return Err(if self.session.is_none() {
                 ShellError::NoProject
             } else {
-                ShellError::Unavailable("nothing is selected".to_owned())
+                ShellError::Unavailable(t!("refusal-nothing-selected").to_owned())
             });
         };
         let draft = self.session_draft()?;
         let Some((segment, _)) = placed(draft, &segment_id) else {
-            return Err(ShellError::Unavailable(
-                "the clip is not on the timeline".to_owned(),
-            ));
+            return Err(ShellError::Unavailable(t!("refusal-clip-gone").to_owned()));
         };
         if stored_crop(draft, segment).is_none() {
             return Err(ShellError::Unavailable(
-                "a letterbox belongs on a picture".to_owned(),
+                t!("refusal-letterbox-picture").to_owned(),
             ));
         }
         Ok(segment_id)
@@ -6791,6 +6762,7 @@ impl Shell {
         }
         let clip = self.selected_speech()?;
         self.hear_job(
+            // i18n: not shown: the job's label; `job_name` has the words for it.
             "Transcribe",
             clip,
             (model, language),
@@ -6823,6 +6795,7 @@ impl Shell {
         let choice = self.rerun_choice(&caption);
         let Some(language) = self.translated_lane(&caption) else {
             return self.hear_job(
+                // i18n: not shown: the job's label; `job_name` has the words for it.
                 "Re-run captions",
                 clip,
                 choice,
@@ -6832,12 +6805,13 @@ impl Shell {
         let settings = self.settings().clone();
         crate::assistant::translator_note(&settings).map_err(ShellError::Unavailable)?;
         self.hear_job_then(
+            // i18n: not shown: the job's label; `job_name` has the words for it.
             "Re-run captions",
             clip,
             choice,
             Self::still_heard,
             move |progress, clip, words, _heard| {
-                progress.stage(&format!("Translating into {language}"));
+                progress.stage(&t!("job-translating", language = language.to_string()));
                 #[expect(
                     clippy::cast_precision_loss,
                     reason = "a count of caption lines is far below 2^24"
@@ -6932,7 +6906,7 @@ impl Shell {
             let recognizer = load_speech(loaded, model, language.as_deref(), progress);
             let (recognizer, words) = match recognizer {
                 Ok(recognizer) => {
-                    progress.stage("Listening");
+                    progress.stage(t!("job-listening"));
                     let stop = || progress.cancelled();
                     let words = heard_words(
                         &recognizer,
@@ -7038,7 +7012,7 @@ impl Shell {
         let now = self.heard_sound(&heard.clip.source_id)?;
         if !cutlass_speech::same_sounds(heard, &now) {
             return Err(ShellError::Unavailable(
-                "the clip changed while it was heard".to_owned(),
+                t!("refusal-heard-changed").to_owned(),
             ));
         }
         Ok(())
@@ -7047,9 +7021,9 @@ impl Shell {
     /// Refuse a second job while one runs, or is still stopping.
     fn refuse_busy(&self) -> Result<(), ShellError> {
         match &self.job {
-            Some(running) => Err(ShellError::Unavailable(format!(
-                "{} is still running",
-                running.job.view().label
+            Some(running) => Err(ShellError::Unavailable(t!(
+                "refusal-still-running",
+                job = job_name(&running.job.view().label)
             ))),
             None => Ok(()),
         }
@@ -7084,8 +7058,9 @@ impl Shell {
         work: impl FnOnce(&crate::jobs::Progress) -> Landing + Send + 'static,
     ) -> Result<(), ShellError> {
         self.refuse_busy()?;
-        let job = crate::jobs::Job::start(label, work)
-            .map_err(|_| ShellError::Unavailable(format!("{label} could not start")))?;
+        let job = crate::jobs::Job::start(label, work).map_err(|_| {
+            ShellError::Unavailable(t!("refusal-job-not-started", job = job_name(label)))
+        })?;
         // Another try takes the place of the last one's failure.
         self.failed_jobs.retain(|failed| failed.label != label);
         self.job = Some(RunningJob {
@@ -7103,7 +7078,7 @@ impl Shell {
         self.job.as_ref().map(|running| {
             let mut view = running.job.view();
             if running.stopping {
-                "Stopping".clone_into(&mut view.stage);
+                t!("job-stopping").clone_into(&mut view.stage);
                 view.fraction = None;
                 view.left = None;
             }
@@ -7177,12 +7152,14 @@ impl Shell {
         self.matte_swept = self.revision().filter(|_| held);
         let result = match landing {
             _ if stopping => Ok(()),
-            Some(_) if !lands_here => Err(ShellError::Unavailable(format!(
-                "{label} finished after its project closed"
+            Some(_) if !lands_here => Err(ShellError::Unavailable(t!(
+                "refusal-job-late",
+                job = job_name(&label)
             ))),
             Some(landing) => landing(self),
-            None => Err(ShellError::Unavailable(format!(
-                "{label} stopped unexpectedly"
+            None => Err(ShellError::Unavailable(t!(
+                "refusal-job-lost",
+                job = job_name(&label)
             ))),
         };
         match &result {
@@ -7236,7 +7213,7 @@ impl Shell {
         }
         if self.path.is_none() {
             return Err(ShellError::Unavailable(
-                "open a project to import into first".to_owned(),
+                t!("refusal-drop-project").to_owned(),
             ));
         }
         let mut files: Vec<PathBuf> = paths
@@ -7247,9 +7224,7 @@ impl Shell {
         // First, as its import takes the files it is made of off the queue.
         files.sort_by_key(|path| !model_import::named_gltf(path));
         if files.is_empty() {
-            return Err(ShellError::Unavailable(
-                "only files and project folders can be dropped".to_owned(),
-            ));
+            return Err(ShellError::Unavailable(t!("refusal-drop-files").to_owned()));
         }
         self.waiting_imports.extend(files);
         if self.job.is_none()
@@ -7322,7 +7297,7 @@ impl Shell {
             return Err(if self.session.is_none() {
                 ShellError::NoProject
             } else {
-                ShellError::Unavailable("nothing is selected".to_owned())
+                ShellError::Unavailable(t!("refusal-nothing-selected").to_owned())
             });
         };
         self.refuse_locked(&segment_id)?;
@@ -7438,10 +7413,10 @@ impl Shell {
         let segment_id = self
             .selected()
             .cloned()
-            .ok_or_else(|| ShellError::Unavailable("nothing is selected".to_owned()))?;
+            .ok_or_else(|| ShellError::Unavailable(t!("refusal-nothing-selected").to_owned()))?;
         self.refuse_locked(&segment_id)?;
         self.apply(Request::RecoverAudio { segment_id })?;
-        self.set_notice("The clip has its sound again".to_owned());
+        self.set_notice(t!("notice-sound-back").to_owned());
         Ok(())
     }
 
@@ -7451,13 +7426,12 @@ impl Shell {
         let segment_id = self.extract_segment()?;
         let path = {
             let draft = self.session_draft()?;
-            let (segment, _) = locate(draft, &segment_id).ok_or_else(|| {
-                ShellError::Unavailable("the clip is not on the timeline".to_owned())
-            })?;
+            let (segment, _) = locate(draft, &segment_id)
+                .ok_or_else(|| ShellError::Unavailable(t!("refusal-clip-gone").to_owned()))?;
             let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str())
             else {
                 return Err(ShellError::Unavailable(
-                    "an extract belongs on video".to_owned(),
+                    t!("refusal-extract-video").to_owned(),
                 ));
             };
             if segment.reverse && !video.reverse_path.is_empty() {
@@ -7467,11 +7441,12 @@ impl Shell {
             }
         };
         let file = self.sound_file(&path)?;
-        let heard = self.readers.carries_sound(&file).map_err(|_| {
-            ShellError::Unavailable("the clip's sound could not be read".to_owned())
-        })?;
+        let heard = self
+            .readers
+            .carries_sound(&file)
+            .map_err(|_| ShellError::Unavailable(t!("refusal-sound-unread").to_owned()))?;
         if !heard {
-            return Err(ShellError::Unavailable("the clip has no sound".to_owned()));
+            return Err(ShellError::Unavailable(t!("refusal-no-sound").to_owned()));
         }
         self.place_extracted(&segment_id)
     }
@@ -7489,21 +7464,19 @@ impl Shell {
             return Err(if self.session.is_none() {
                 ShellError::NoProject
             } else {
-                ShellError::Unavailable("nothing is selected".to_owned())
+                ShellError::Unavailable(t!("refusal-nothing-selected").to_owned())
             });
         };
         let draft = self.session_draft()?;
         let Some((segment, _)) = locate(draft, &segment_id) else {
-            return Err(ShellError::Unavailable(
-                "the clip is not on the timeline".to_owned(),
-            ));
+            return Err(ShellError::Unavailable(t!("refusal-clip-gone").to_owned()));
         };
         if !matches!(
             draft.materials.get(segment.material_id.as_str()),
             Some(MaterialRef::Video(_))
         ) {
             return Err(ShellError::Unavailable(
-                "an extract belongs on video".to_owned(),
+                t!("refusal-extract-video").to_owned(),
             ));
         }
         self.refuse_locked(&segment_id)?;
@@ -7513,7 +7486,7 @@ impl Shell {
     fn sound_file(&self, stored: &str) -> Result<PathBuf, ShellError> {
         let path = Path::new(stored);
         if stored.is_empty() {
-            return Err(ShellError::Unavailable("the clip has no sound".to_owned()));
+            return Err(ShellError::Unavailable(t!("refusal-no-sound").to_owned()));
         }
         if path.is_absolute() {
             return Ok(path.to_path_buf());
@@ -7523,7 +7496,7 @@ impl Shell {
             .components()
             .any(|component| matches!(component, std::path::Component::ParentDir))
         {
-            return Err(ShellError::Unavailable("the clip has no sound".to_owned()));
+            return Err(ShellError::Unavailable(t!("refusal-no-sound").to_owned()));
         }
         Ok(match &self.path {
             Some(root) => root.join(path),
@@ -7537,8 +7510,8 @@ impl Shell {
         let request = cutlass_editor::extract_request(self.session_draft()?, source_id, &mut fresh);
         let next_id = ids.next;
         self.next_id = next_id;
-        let request = request
-            .ok_or_else(|| ShellError::Unavailable("the clip is not on the timeline".to_owned()))?;
+        let request =
+            request.ok_or_else(|| ShellError::Unavailable(t!("refusal-clip-gone").to_owned()))?;
         self.apply(request)
     }
 
@@ -7557,8 +7530,9 @@ impl Shell {
         let (file, range) = self.scene_source(&segment_id)?;
         self.refuse_busy()?;
         let readers = self.readers.clone();
+        // i18n: not shown: the job's label; `job_name` has the words for it.
         self.start_job("Split scenes", move |progress| {
-            progress.stage("Looking for cuts");
+            progress.stage(t!("job-looking-for-cuts"));
             let cuts = scene_cuts(&readers, &file, &range, &mut |done| {
                 #[allow(clippy::cast_possible_truncation)]
                 progress.fraction(done as f32);
@@ -7579,7 +7553,7 @@ impl Shell {
                     });
                     if !still {
                         return Err(ShellError::Unavailable(
-                            "the clip changed while its scenes were found".to_owned(),
+                            t!("refusal-scenes-changed").to_owned(),
                         ));
                     }
                     cutlass_eval::scene_split_times(draft, &segment_id, &range, &cuts)
@@ -7594,27 +7568,25 @@ impl Shell {
     fn scene_source(&self, segment_id: &SegmentId) -> Result<(PathBuf, TimeRange), ShellError> {
         let draft = self.session_draft()?;
         let (segment, _) = locate(draft, segment_id)
-            .ok_or_else(|| ShellError::Unavailable("the clip is not on the timeline".to_owned()))?;
+            .ok_or_else(|| ShellError::Unavailable(t!("refusal-clip-gone").to_owned()))?;
         let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str())
         else {
             return Err(ShellError::Unavailable(
-                "a scene split belongs on video".to_owned(),
+                t!("refusal-scenes-video").to_owned(),
             ));
         };
         if video.is_model() {
             return Err(ShellError::Unavailable(
-                "a scene split belongs on video".to_owned(),
+                t!("refusal-scenes-video").to_owned(),
             ));
         }
         if video.freeze.is_some() {
             return Err(ShellError::Unavailable(
-                "a held frame has one scene".to_owned(),
+                t!("refusal-scenes-still").to_owned(),
             ));
         }
         if video.path.is_empty() {
-            return Err(ShellError::Unavailable(
-                "the clip has no picture".to_owned(),
-            ));
+            return Err(ShellError::Unavailable(t!("refusal-no-picture").to_owned()));
         }
         let range = segment
             .source_range
@@ -7657,22 +7629,20 @@ impl Shell {
             return Err(if self.session.is_none() {
                 ShellError::NoProject
             } else {
-                ShellError::Unavailable("nothing is selected".to_owned())
+                ShellError::Unavailable(t!("refusal-nothing-selected").to_owned())
             });
         };
         self.refuse_locked(&segment_id)?;
         let draft = self.session_draft()?;
         let Some((segment, _)) = locate(draft, &segment_id) else {
-            return Err(ShellError::Unavailable(
-                "the clip is not on the timeline".to_owned(),
-            ));
+            return Err(ShellError::Unavailable(t!("refusal-clip-gone").to_owned()));
         };
         if !matches!(
             draft.materials.get(segment.material_id.as_str()),
             Some(MaterialRef::Video(_))
         ) {
             return Err(ShellError::Unavailable(
-                "a scene split belongs on video".to_owned(),
+                t!("refusal-scenes-video").to_owned(),
             ));
         }
         Ok(segment_id)
@@ -7684,9 +7654,7 @@ impl Shell {
             .components()
             .any(|component| matches!(component, std::path::Component::ParentDir))
         {
-            return Err(ShellError::Unavailable(
-                "the clip has no picture".to_owned(),
-            ));
+            return Err(ShellError::Unavailable(t!("refusal-no-picture").to_owned()));
         }
         if path.is_absolute() {
             return Ok(path.to_path_buf());
@@ -7704,14 +7672,13 @@ impl Shell {
     ) -> Result<(), ShellError> {
         let kept = {
             let draft = self.session_draft()?;
-            let (segment, _) = locate(draft, segment_id).ok_or_else(|| {
-                ShellError::Unavailable("the clip is not on the timeline".to_owned())
-            })?;
+            let (segment, _) = locate(draft, segment_id)
+                .ok_or_else(|| ShellError::Unavailable(t!("refusal-clip-gone").to_owned()))?;
             cutlass_eval::kept_cuts(draft, segment, times)
         };
         if kept.is_empty() {
             return Err(ShellError::Unavailable(
-                "no scene change was found".to_owned(),
+                t!("refusal-scenes-none").to_owned(),
             ));
         }
         let mut requests = Vec::with_capacity(kept.len());
@@ -7775,7 +7742,7 @@ impl Shell {
     /// Move the selected picture. `x` and `y` are fractions of half the canvas,
     /// and positive `y` is up. One undo restores the previous position.
     pub fn set_position(&mut self, x: f64, y: f64) -> Result<(), ShellError> {
-        let segment_id = self.picture_segment("a placement belongs on a picture")?;
+        let segment_id = self.picture_segment(t!("refusal-placement-picture"))?;
         self.refuse_locked(&segment_id)?;
         let request = self.keyed_request(&segment_id, |pose| (pose.x, pose.y) = (x, y));
         self.apply(request.unwrap_or(Request::SetPosition { segment_id, x, y }))
@@ -7785,7 +7752,7 @@ impl Shell {
     /// edge on the canvas edge, or its centre on a centre line, as it sits
     /// at the playhead. One undo restores the previous place.
     pub fn align_selected(&mut self, align: cutlass_editor::StageAlign) -> Result<(), ShellError> {
-        let segment_id = self.picture_segment("a placement belongs on a picture")?;
+        let segment_id = self.picture_segment(t!("refusal-placement-picture"))?;
         self.refuse_locked(&segment_id)?;
         let draft = self.session_draft()?;
         let sizes = FaceSizes {
@@ -7794,7 +7761,7 @@ impl Shell {
             root: self.path.as_deref(),
         };
         let (x, y) = cutlass_editor::stage_align(draft, &segment_id, self.playhead, &sizes, align)
-            .ok_or_else(|| ShellError::Unavailable("the clip has no size to align".to_owned()))?;
+            .ok_or_else(|| ShellError::Unavailable(t!("refusal-no-size").to_owned()))?;
         let request = self.keyed_request(&segment_id, |pose| (pose.x, pose.y) = (x, y));
         self.apply(request.unwrap_or(Request::SetPosition { segment_id, x, y }))
     }
@@ -7855,22 +7822,17 @@ impl Shell {
                 .collect();
             (!files.is_empty()).then(|| files.join(", "))
         };
-        let mut said = vec!["Part of this project was damaged.".to_owned()];
+        let mut said = vec![t!("notice-damaged").to_owned()];
         if let Some(files) = named(DamagedPart::FromCopy) {
-            said.push(format!("Read from the last good copy: {files}."));
+            said.push(t!("notice-damaged-copy", files = files));
         }
         if let Some(files) = named(DamagedPart::Lost) {
-            said.push(format!(
-                "Lost, and started empty: {files}. What was left is kept beside each, \
-                 ending in .damaged."
-            ));
+            said.push(t!("notice-damaged-lost", files = files));
         }
         if let Some(files) = named(DamagedPart::LeftOut) {
-            said.push(format!(
-                "Left out of the project, and left as it is on disk: {files}."
-            ));
+            said.push(t!("notice-damaged-left-out", files = files));
         }
-        said.push("Check the project before you go on.".to_owned());
+        said.push(t!("notice-damaged-check").to_owned());
         Some(said.join(" "))
     }
 
@@ -7940,9 +7902,7 @@ impl Shell {
             root: self.path.as_deref(),
         };
         let gesture = cutlass_editor::stage_gesture(draft, segment_id, self.playhead, &sizes)
-            .ok_or_else(|| {
-                ShellError::Unavailable("only a picture or title moves on the preview".to_owned())
-            })?;
+            .ok_or_else(|| ShellError::Unavailable(t!("refusal-stage-kind").to_owned()))?;
         if !self.is_selected(segment_id) || self.selection.len() > 1 {
             self.select(Some(segment_id.clone()));
         }
@@ -7969,7 +7929,7 @@ impl Shell {
         let live = self
             .stage
             .as_ref()
-            .ok_or_else(|| ShellError::Unavailable("no preview gesture is open".to_owned()))?;
+            .ok_or_else(|| ShellError::Unavailable(t!("refusal-stage-closed").to_owned()))?;
         let step = live
             .gesture
             .step_held(shift_x, shift_y, pinch, turn, self.drag_keys);
@@ -8041,12 +8001,12 @@ impl Shell {
             return Err(if self.session.is_none() {
                 ShellError::NoProject
             } else {
-                ShellError::Unavailable("nothing is selected".to_owned())
+                ShellError::Unavailable(t!("refusal-nothing-selected").to_owned())
             });
         };
         if self.animations().is_none() {
             return Err(ShellError::Unavailable(
-                "only a picture or title takes animations".to_owned(),
+                t!("refusal-animation-kind").to_owned(),
             ));
         }
         self.refuse_locked(&segment_id)?;
@@ -8060,7 +8020,7 @@ impl Shell {
 
     /// Scale the selected picture. One undo restores the previous scale.
     pub fn set_scale(&mut self, scale: f64) -> Result<(), ShellError> {
-        let segment_id = self.picture_segment("a placement belongs on a picture")?;
+        let segment_id = self.picture_segment(t!("refusal-placement-picture"))?;
         self.refuse_locked(&segment_id)?;
         let request = self.keyed_request(&segment_id, |pose| pose.scale = scale);
         self.apply(request.unwrap_or(Request::SetScale { segment_id, scale }))
@@ -8069,7 +8029,7 @@ impl Shell {
     /// Turn the selected picture's uniform scale on or off. It keeps its
     /// size either way. One undo step.
     pub fn set_uniform_scale(&mut self, on: bool) -> Result<(), ShellError> {
-        let segment_id = self.picture_segment("a placement belongs on a picture")?;
+        let segment_id = self.picture_segment(t!("refusal-placement-picture"))?;
         self.refuse_locked(&segment_id)?;
         self.apply(Request::SetUniformScale { segment_id, on })
     }
@@ -8078,12 +8038,10 @@ impl Shell {
     /// drawn with uniform scale off; a negative one flips that axis. On a keyed clip with the playhead on
     /// it, the two axes are keyed there. One undo step.
     pub fn set_scale_axes(&mut self, x: f64, y: f64) -> Result<(), ShellError> {
-        let segment_id = self.picture_segment("a placement belongs on a picture")?;
+        let segment_id = self.picture_segment(t!("refusal-placement-picture"))?;
         self.refuse_locked(&segment_id)?;
         if !(x.is_finite() && y.is_finite() && x != 0.0 && y != 0.0) {
-            return Err(ShellError::Unavailable(
-                "a scale is more than nothing".to_owned(),
-            ));
+            return Err(ShellError::Unavailable(t!("refusal-scale-zero").to_owned()));
         }
         let mut values = vec![x, y];
         // The name that drives both is keyed too when the clip keys it.
@@ -8121,7 +8079,7 @@ impl Shell {
     /// Mix the selected picture with what is below it by `mode`. Normal
     /// takes the blend off. One undo step.
     pub fn set_blend(&mut self, mode: cutlass_effects::BlendMode) -> Result<(), ShellError> {
-        let segment_id = self.picture_segment("a blend belongs on a picture")?;
+        let segment_id = self.picture_segment(t!("refusal-blend-picture"))?;
         self.refuse_locked(&segment_id)?;
         let request =
             cutlass_editor::blend_request(&segment_id, mode, || MaterialId::new(self.fresh("mix")));
@@ -8131,7 +8089,7 @@ impl Shell {
     /// Turn the selected picture's Blend switch on or off. Off, it is drawn
     /// solid and mixed normally; its opacity and mode stay. One undo step.
     pub fn set_blend_on(&mut self, on: bool) -> Result<(), ShellError> {
-        let segment_id = self.picture_segment("a blend belongs on a picture")?;
+        let segment_id = self.picture_segment(t!("refusal-blend-picture"))?;
         self.refuse_locked(&segment_id)?;
         self.apply(Request::SetBlendOn { segment_id, on })
     }
@@ -8196,19 +8154,18 @@ impl Shell {
         const LARGEST: u64 = 16 * 1024 * 1024;
         let segment_id = self.adjust_segment()?;
         self.refuse_locked(&segment_id)?;
-        let unreadable = |reason: String| {
-            ShellError::Unavailable(format!("the LUT could not be read: {reason}"))
-        };
+        let unreadable =
+            |reason: String| ShellError::Unavailable(t!("refusal-lut-unread", reason = reason));
         let size = std::fs::metadata(path)
             .map_err(|error| unreadable(error.to_string()))?
             .len();
         if size > LARGEST {
-            return Err(unreadable("it is larger than 16 MB".to_owned()));
+            return Err(unreadable(t!("refusal-lut-large").to_owned()));
         }
         let text = std::fs::read_to_string(path).map_err(|error| unreadable(error.to_string()))?;
         cutlass_effects::Lut::parse_cube(&text).map_err(|error| unreadable(error.to_string()))?;
         let name = path.file_stem().map_or_else(
-            || "LUT".to_owned(),
+            || t!("name-lut").to_owned(),
             |stem| stem.to_string_lossy().into_owned(),
         );
         let material_id = MaterialId::new(self.fresh("lut"));
@@ -8228,19 +8185,19 @@ impl Shell {
     pub fn import_captions(&mut self, path: &Path) -> Result<(), ShellError> {
         const LARGEST: u64 = 8 * 1024 * 1024;
         let unreadable = |reason: String| {
-            ShellError::Unavailable(format!("the captions could not be read: {reason}"))
+            ShellError::Unavailable(t!("refusal-captions-unread", reason = reason))
         };
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         let format = cutlass_editor::SubtitleFormat::of_file(&name)
-            .ok_or_else(|| unreadable(format!("{name} is not an SRT or LRC file")))?;
+            .ok_or_else(|| unreadable(t!("refusal-captions-format", name = name.as_str())))?;
         let size = std::fs::metadata(path)
             .map_err(|error| unreadable(error.to_string()))?
             .len();
         if size > LARGEST {
-            return Err(unreadable("it is larger than 8 MB".to_owned()));
+            return Err(unreadable(t!("refusal-captions-large").to_owned()));
         }
         let bytes = std::fs::read(path).map_err(|error| unreadable(error.to_string()))?;
         // Subtitle files are often saved with a byte order mark.
@@ -8255,10 +8212,7 @@ impl Shell {
             _ => 0,
         };
         self.apply(request)?;
-        self.set_notice(format!(
-            "Added {count} caption{} from {name}",
-            if count == 1 { "" } else { "s" }
-        ));
+        self.set_notice(t!("notice-captions-added", count = count, name = name));
         Ok(())
     }
 
@@ -8266,9 +8220,7 @@ impl Shell {
     /// by `clean_up`, each 0 to 1. Refused with no key on.
     pub fn set_chroma_edge(&mut self, feather: f64, clean_up: f64) -> Result<(), ShellError> {
         let Some(was) = self.inspection().and_then(|inspection| inspection.chroma) else {
-            return Err(ShellError::Unavailable(
-                "turn Chroma key on first".to_owned(),
-            ));
+            return Err(ShellError::Unavailable(t!("refusal-chroma-off").to_owned()));
         };
         self.put_chroma(
             &was.hex(),
@@ -8306,7 +8258,7 @@ impl Shell {
         color: &str,
         [strength, shadow, feather, clean_up]: [f64; 4],
     ) -> Result<(), ShellError> {
-        let segment_id = self.picture_segment("a chroma key belongs on a picture")?;
+        let segment_id = self.picture_segment(t!("refusal-chroma-picture"))?;
         self.refuse_locked(&segment_id)?;
         let material_id = MaterialId::new(self.fresh("chroma"));
         let draft = self.draft().ok_or(ShellError::NoProject)?;
@@ -8411,9 +8363,7 @@ impl Shell {
         let from = self.adjust_segment()?;
         let draft = self.session_draft()?;
         let Some(track) = row_of(draft, &from) else {
-            return Err(ShellError::Unavailable(
-                "the clip is not on the timeline".to_owned(),
-            ));
+            return Err(ShellError::Unavailable(t!("refusal-clip-gone").to_owned()));
         };
         if bit(track.attribute, TrackAttribute::LOCK) {
             return Err(ShellError::Locked);
@@ -8425,9 +8375,7 @@ impl Shell {
             .filter(|id| id != &from)
             .collect();
         if to.is_empty() {
-            return Err(ShellError::Unavailable(
-                "no other clip is on this row".to_owned(),
-            ));
+            return Err(ShellError::Unavailable(t!("refusal-same-row").to_owned()));
         }
         // One name a part a clip; the clip lists no more parts than this.
         let parts =
@@ -8441,7 +8389,7 @@ impl Shell {
             to,
             material_ids,
         })?;
-        self.set_notice(clips_took(count, "this clip's colour"));
+        self.set_notice(t!("notice-colour-given", count = count));
         Ok(())
     }
 
@@ -8489,7 +8437,7 @@ impl Shell {
     /// without its colour work, and set exposure, contrast, temperature,
     /// tint and saturation to even it out. One undo step.
     pub fn auto_adjust(&mut self) -> Result<(), ShellError> {
-        let segment_id = self.picture_segment("auto adjust looks at a picture")?;
+        let segment_id = self.picture_segment(t!("refusal-auto-adjust"))?;
         self.refuse_locked(&segment_id)?;
         let own = self.drawn_alone(&segment_id)?;
         let adjust = cutlass_effects::auto_adjust(&own);
@@ -8501,7 +8449,7 @@ impl Shell {
     /// its colour cast and exposure, and the correction plays at 80%; off,
     /// it comes away. The Adjust sliders stay. One undo step.
     pub fn toggle_color_correction(&mut self) -> Result<(), ShellError> {
-        let segment_id = self.picture_segment("color correction looks at a picture")?;
+        let segment_id = self.picture_segment(t!("refusal-correction-picture"))?;
         self.refuse_locked(&segment_id)?;
         let on = self
             .inspection()
@@ -8529,7 +8477,7 @@ impl Shell {
             intensity: cutlass_effects::CORRECTION_START,
         })?;
         if adjust.is_identity() {
-            self.set_notice("The picture needs no correction");
+            self.set_notice(t!("notice-no-correction"));
         }
         Ok(())
     }
@@ -8537,7 +8485,7 @@ impl Shell {
     /// Play the selected picture's colour correction at `intensity`, from
     /// 0 to 1, keeping what it measured.
     pub fn set_correction_intensity(&mut self, intensity: f64) -> Result<(), ShellError> {
-        let segment_id = self.picture_segment("color correction looks at a picture")?;
+        let segment_id = self.picture_segment(t!("refusal-correction-picture"))?;
         self.refuse_locked(&segment_id)?;
         let material_id = MaterialId::new(self.fresh("correction"));
         // Zero would take it off; the switch does that.
@@ -8552,12 +8500,10 @@ impl Shell {
     /// Bring the selected picture's look toward `reference`'s, each drawn
     /// alone and without its colour work at the playhead. One undo step.
     pub fn match_colour(&mut self, reference: &SegmentId) -> Result<(), ShellError> {
-        let segment_id = self.picture_segment("colour match looks at a picture")?;
+        let segment_id = self.picture_segment(t!("refusal-match-picture"))?;
         self.refuse_locked(&segment_id)?;
         if *reference == segment_id {
-            return Err(ShellError::Unavailable(
-                "pick another clip to match".to_owned(),
-            ));
+            return Err(ShellError::Unavailable(t!("refusal-match-same").to_owned()));
         }
         let own = self.drawn_alone(&segment_id)?;
         let goal = self.drawn_alone(reference)?;
@@ -8653,9 +8599,7 @@ impl Shell {
             }
         }
         let Some(span) = span else {
-            return Err(ShellError::Unavailable(
-                "the clip is not on the timeline".to_owned(),
-            ));
+            return Err(ShellError::Unavailable(t!("refusal-clip-gone").to_owned()));
         };
         let colour: Vec<MaterialId> = draft
             .tracks
@@ -8704,7 +8648,7 @@ impl Shell {
     /// Set how solid the selected picture is, keyed at the playhead when
     /// its opacity has keys. One undo restores the previous opacity.
     pub fn set_opacity(&mut self, opacity: f64) -> Result<(), ShellError> {
-        let segment_id = self.picture_segment("an opacity belongs on a picture")?;
+        let segment_id = self.picture_segment(t!("refusal-opacity-picture"))?;
         self.refuse_locked(&segment_id)?;
         if let Some(key) = self.key_setting_here(KeyedSetting::Opacity, vec![opacity]) {
             return self.apply(key);
@@ -8718,7 +8662,7 @@ impl Shell {
     /// Blur the selected picture along its own movement, `frames` of
     /// travel at each frame; 0 takes it off. One undo step.
     pub fn set_move_blur(&mut self, frames: f64) -> Result<(), ShellError> {
-        let segment_id = self.picture_segment("a move blur belongs on a picture")?;
+        let segment_id = self.picture_segment(t!("refusal-move-blur-picture"))?;
         self.refuse_locked(&segment_id)?;
         self.apply(Request::SetMoveBlur { segment_id, frames })
     }
@@ -8774,7 +8718,7 @@ impl Shell {
         mode: cutlass_model::MatteMode,
         invert: bool,
     ) -> Result<(), ShellError> {
-        let segment_id = self.picture_segment("a matte belongs on a picture")?;
+        let segment_id = self.picture_segment(t!("refusal-matte-picture"))?;
         self.refuse_locked(&segment_id)?;
         self.apply(Request::SetMatte {
             segment_id,
@@ -8809,9 +8753,7 @@ impl Shell {
         self.refuse_locked(&segment_id)?;
         let draft = self.session_draft()?;
         let Some((segment, _)) = placed(draft, &segment_id) else {
-            return Err(ShellError::Unavailable(
-                "the clip is not on the timeline".to_owned(),
-            ));
+            return Err(ShellError::Unavailable(t!("refusal-clip-gone").to_owned()));
         };
         let (fade_in, fade_out) = fade_durations(draft, segment);
         Ok((Micros(fade_in), Micros(fade_out)))
@@ -8834,23 +8776,19 @@ impl Shell {
             return Err(if self.session.is_none() {
                 ShellError::NoProject
             } else {
-                ShellError::Unavailable("nothing is selected".to_owned())
+                ShellError::Unavailable(t!("refusal-nothing-selected").to_owned())
             });
         };
         let draft = self.session_draft()?;
         let Some((segment, _)) = placed(draft, &segment_id) else {
-            return Err(ShellError::Unavailable(
-                "the clip is not on the timeline".to_owned(),
-            ));
+            return Err(ShellError::Unavailable(t!("refusal-clip-gone").to_owned()));
         };
         let sound = matches!(
             draft.materials.get(segment.material_id.as_str()),
             Some(MaterialRef::Video(_) | MaterialRef::Audio(_))
         );
         if !sound {
-            return Err(ShellError::Unavailable(
-                "a fade belongs on a picture or a sound".to_owned(),
-            ));
+            return Err(ShellError::Unavailable(t!("refusal-fade-kind").to_owned()));
         }
         Ok(segment_id)
     }
@@ -8864,7 +8802,7 @@ impl Shell {
         {
             return Ok(segment_id.clone());
         }
-        self.picture_segment("adjustments belong on a picture")
+        self.picture_segment(t!("refusal-adjust-picture"))
     }
 
     fn picture_segment(&self, refusal: &str) -> Result<SegmentId, ShellError> {
@@ -8872,14 +8810,12 @@ impl Shell {
             return Err(if self.session.is_none() {
                 ShellError::NoProject
             } else {
-                ShellError::Unavailable("nothing is selected".to_owned())
+                ShellError::Unavailable(t!("refusal-nothing-selected").to_owned())
             });
         };
         let draft = self.session_draft()?;
         let Some((segment, kind)) = placed(draft, &segment_id) else {
-            return Err(ShellError::Unavailable(
-                "the clip is not on the timeline".to_owned(),
-            ));
+            return Err(ShellError::Unavailable(t!("refusal-clip-gone").to_owned()));
         };
         if !cutlass_editor::can_turn(draft, segment, kind) {
             return Err(ShellError::Unavailable(refusal.to_owned()));
@@ -8980,7 +8916,7 @@ impl Shell {
         let segment_id = self.text_segment()?;
         self.refuse_locked(&segment_id)?;
         let Some(preset) = cutlass_editor::TEXT_PRESETS.get(index) else {
-            return Err(ShellError::Unavailable("no such preset".to_owned()));
+            return Err(ShellError::Unavailable(t!("refusal-no-preset").to_owned()));
         };
         let face = self.face.name().to_owned();
         let requests = cutlass_editor::preset_requests(&segment_id, preset, &face);
@@ -8998,7 +8934,7 @@ impl Shell {
         };
         let names = self.face.names();
         let Some(next) = next_face(&names, &current) else {
-            return Err(ShellError::Unavailable("no face is installed".to_owned()));
+            return Err(ShellError::Unavailable(t!("refusal-no-face").to_owned()));
         };
         if next == current {
             return Ok(());
@@ -9038,22 +8974,18 @@ impl Shell {
             return Err(if self.session.is_none() {
                 ShellError::NoProject
             } else {
-                ShellError::Unavailable("nothing is selected".to_owned())
+                ShellError::Unavailable(t!("refusal-nothing-selected").to_owned())
             });
         };
         let draft = self.session_draft()?;
         let Some((segment, _)) = placed(draft, &segment_id) else {
-            return Err(ShellError::Unavailable(
-                "the clip is not on the timeline".to_owned(),
-            ));
+            return Err(ShellError::Unavailable(t!("refusal-clip-gone").to_owned()));
         };
         if !matches!(
             draft.materials.get(segment.material_id.as_str()),
             Some(MaterialRef::Text(_))
         ) {
-            return Err(ShellError::Unavailable(
-                "a text style belongs on text".to_owned(),
-            ));
+            return Err(ShellError::Unavailable(t!("refusal-text-kind").to_owned()));
         }
         Ok(segment_id)
     }
@@ -9115,7 +9047,9 @@ impl Shell {
                 .collect()
         };
         if ids.is_empty() {
-            return Err(ShellError::Unavailable("nothing is selected".to_owned()));
+            return Err(ShellError::Unavailable(
+                t!("refusal-nothing-selected").to_owned(),
+            ));
         }
         for id in &ids {
             self.refuse_locked(id)?;
@@ -9142,7 +9076,7 @@ impl Shell {
         }
         let requests = cutlass_editor::close_gap(draft, session.linkage(), track_id, time);
         if requests.is_empty() {
-            return Err(ShellError::Unavailable("there is no gap there".to_owned()));
+            return Err(ShellError::Unavailable(t!("refusal-no-gap").to_owned()));
         }
         self.apply_requests(&requests)
     }
@@ -9174,12 +9108,14 @@ impl Shell {
     /// Remember the selection for paste. The draft stays as it is.
     pub fn copy_selected(&mut self) -> Result<(), ShellError> {
         if self.selection.is_empty() {
-            return Err(ShellError::Unavailable("nothing is selected".to_owned()));
+            return Err(ShellError::Unavailable(
+                t!("refusal-nothing-selected").to_owned(),
+            ));
         }
         let copies =
             copy_clips(self.session_draft()?, &self.selection).map_err(|miss| match miss {
                 ClipboardMiss::Locked => ShellError::Locked,
-                _ => ShellError::Unavailable("nothing is selected".to_owned()),
+                _ => ShellError::Unavailable(t!("refusal-nothing-selected").to_owned()),
             })?;
         self.clipboard = copies;
         Ok(())
@@ -9348,9 +9284,7 @@ impl Shell {
     /// must cover that time, or else on the ruler.
     fn mark_at(&mut self, segment_id: Option<SegmentId>, at: Micros) -> Result<(), ShellError> {
         if !self.has_clip() {
-            return Err(ShellError::Unavailable(
-                "marker is not available".to_owned(),
-            ));
+            return Err(ShellError::NotNow(t!("refusal-marker-now").to_owned()));
         }
         if let Some(id) = &segment_id {
             let covers = self
@@ -9366,7 +9300,7 @@ impl Shell {
                 });
             if !covers {
                 return Err(ShellError::Unavailable(
-                    "the marker missed the clip".to_owned(),
+                    t!("refusal-marker-missed").to_owned(),
                 ));
             }
         }
@@ -9460,33 +9394,31 @@ impl Shell {
     /// later move carries the mark.
     pub fn drop_beat(&mut self, segment_id: SegmentId, x: f64, y: f64) -> Result<(), ShellError> {
         if !self.has_clip() {
-            return Err(ShellError::Unavailable("beat is not available".to_owned()));
+            return Err(ShellError::NotNow(t!("refusal-beat-now").to_owned()));
         }
         let x = self.time_zero_x(x);
         let scale = self.scale();
         let source = {
             let draft = self.session_draft()?;
             let hit = hit_test(draft, scale, Pointer { x, y })
-                .map_err(|_| ShellError::Unavailable("the beat missed the clip".to_owned()))?;
+                .map_err(|_| ShellError::Unavailable(t!("refusal-beat-missed").to_owned()))?;
             let Some(hit) = hit else {
                 return Err(ShellError::Unavailable(
-                    "the beat missed the clip".to_owned(),
+                    t!("refusal-beat-missed").to_owned(),
                 ));
             };
             if hit.segment_id.as_ref() != Some(&segment_id) {
                 return Err(ShellError::Unavailable(
-                    "the beat missed the clip".to_owned(),
+                    t!("refusal-beat-missed").to_owned(),
                 ));
             }
             if !track_holds_beats(&hit.lane.kind) {
-                return Err(ShellError::Unavailable(
-                    "a beat belongs on audio".to_owned(),
-                ));
+                return Err(ShellError::Unavailable(t!("refusal-beat-audio").to_owned()));
             }
             let (segment, _) = locate(draft, &segment_id)
-                .ok_or_else(|| ShellError::Unavailable("the beat missed the clip".to_owned()))?;
+                .ok_or_else(|| ShellError::Unavailable(t!("refusal-beat-missed").to_owned()))?;
             source_time_at(segment, Micros(hit.time.0.max(0)))
-                .ok_or_else(|| ShellError::Unavailable("the beat missed the clip".to_owned()))?
+                .ok_or_else(|| ShellError::Unavailable(t!("refusal-beat-missed").to_owned()))?
         };
         let material_id = MaterialId::new(self.fresh("beats"));
         self.apply(Request::AddBeat {
@@ -9538,7 +9470,7 @@ impl Shell {
         let at = self.playhead;
         let segment_id = self
             .clip_under(at)
-            .ok_or_else(|| ShellError::Unavailable("split is not available".to_owned()))?;
+            .ok_or_else(|| ShellError::NotNow(t!("refusal-split-now").to_owned()))?;
         self.split_clip(segment_id, at)
     }
 
@@ -9550,11 +9482,9 @@ impl Shell {
     pub fn delete_side(&mut self, edge: TrimEdge) -> Result<(), ShellError> {
         let at = self.playhead;
         let request = cutlass_editor::delete_side(self.session_draft()?, &self.selection, at, edge)
-            .ok_or_else(|| ShellError::Unavailable("delete is not available".to_owned()))?;
+            .ok_or_else(|| ShellError::NotNow(t!("refusal-delete-now").to_owned()))?;
         let Request::Trim { segment_id, .. } = &request else {
-            return Err(ShellError::Unavailable(
-                "delete is not available".to_owned(),
-            ));
+            return Err(ShellError::NotNow(t!("refusal-delete-now").to_owned()));
         };
         let segment_id = segment_id.clone();
         self.refuse_locked(&segment_id)?;
@@ -9581,7 +9511,7 @@ impl Shell {
         let time = match hit_test(draft, self.scale(), Pointer { x, y }) {
             Ok(Some(hit)) => hit.time,
             Ok(None) | Err(_) => {
-                return Err(ShellError::Unavailable("split is not available".to_owned()));
+                return Err(ShellError::NotNow(t!("refusal-split-now").to_owned()));
             }
         };
         self.split_clip(segment_id, time)
@@ -9596,12 +9526,10 @@ impl Shell {
         self.refuse_locked(&segment_id)?;
         let draft = self.session_draft()?;
         if locate(draft, &segment_id).is_none() {
-            return Err(ShellError::Unavailable(
-                "the clip is not on the timeline".to_owned(),
-            ));
+            return Err(ShellError::Unavailable(t!("refusal-clip-gone").to_owned()));
         }
         if !cutlass_editor::can_cut_at(draft, &segment_id, at) {
-            return Err(ShellError::Unavailable("split is not available".to_owned()));
+            return Err(ShellError::NotNow(t!("refusal-split-now").to_owned()));
         }
         let right_id = SegmentId::new(self.fresh("seg"));
         self.apply(Request::Split {
@@ -9647,7 +9575,7 @@ impl Shell {
     }
 
     pub fn unavailable(&mut self, control: &str) {
-        self.set_notice(format!("{control} is not available"));
+        self.set_notice(t!("refusal-not-now", name = control));
     }
 
     /// How long the notice has shown.
@@ -9751,9 +9679,7 @@ impl Shell {
 
     fn export_png(&mut self, request: ExportRequest) -> Result<(), ShellError> {
         if !SHORT_SIDES.contains(&request.short_side) {
-            return Err(ShellError::Unavailable(
-                "the short side is not one of the steps".to_owned(),
-            ));
+            return Err(ShellError::Unavailable(t!("refusal-short-side").to_owned()));
         }
         if request.path.exists() && !request.replace {
             return Err(ShellError::Overwrite(vec![request.path]));
@@ -9766,9 +9692,7 @@ impl Shell {
             return Err(ShellError::CodecDeclined(error.to_string()));
         }
         let Ok(short_side) = u32::try_from(request.short_side) else {
-            return Err(ShellError::Unavailable(
-                "the short side is not one of the steps".to_owned(),
-            ));
+            return Err(ShellError::Unavailable(t!("refusal-short-side").to_owned()));
         };
         let rate = draft.frame_rate().unwrap_or(FrameRate::FPS_30);
         let range = playhead_frame(rate, self.playhead)?;
@@ -9797,8 +9721,9 @@ impl Shell {
             let waiting = lacked.waiting();
             // Look for it again: its job may have been stopped.
             self.matte_swept = None;
-            return Err(ShellError::Unavailable(format!(
-                "{waiting}; export the frame again once it is"
+            return Err(ShellError::Unavailable(t!(
+                "refusal-export-waits",
+                waiting = waiting.to_string()
             )));
         }
         cutlass_export::export(
@@ -9821,7 +9746,7 @@ impl Shell {
         .map_err(export_failure)?;
         let Some(bytes) = mux.bytes() else {
             return Err(ShellError::Unavailable(
-                "export did not finish a file".to_owned(),
+                t!("refusal-export-unfinished").to_owned(),
             ));
         };
         write_replaced(&request.path, bytes)?;
@@ -9835,16 +9760,16 @@ impl Shell {
     fn export_plan(&mut self, request: &ExportRequest) -> Result<ExportPlan, ShellError> {
         if !request.picture && !request.sound && request.gif.is_none() {
             return Err(ShellError::Unavailable(
-                "turn on the video, the audio or the GIF".to_owned(),
+                t!("refusal-export-kinds").to_owned(),
             ));
         }
         if request.path.is_dir() {
-            return Err(ShellError::Io("the export path is a folder".to_owned()));
+            return Err(ShellError::Io(t!("refusal-export-folder").to_owned()));
         }
         if request.path.file_stem().is_none_or(|stem| stem.is_empty())
             || cutlass_export::part_path(&request.path).is_none()
         {
-            return Err(ShellError::Io("the export has no file name".to_owned()));
+            return Err(ShellError::Io(t!("refusal-export-no-name").to_owned()));
         }
         let draft = match request.span {
             ExportSpan::Library => self.library_cut()?,
@@ -9939,20 +9864,14 @@ impl Shell {
         captions: Option<cutlass_export::SidecarRequest>,
     ) -> Result<ExportOutput, ShellError> {
         let Ok(short_side) = u32::try_from(request.short_side) else {
-            return Err(ShellError::Unavailable(
-                "the short side is not one of the steps".to_owned(),
-            ));
+            return Err(ShellError::Unavailable(t!("refusal-short-side").to_owned()));
         };
         if !SHORT_SIDES.contains(&request.short_side) {
-            return Err(ShellError::Unavailable(
-                "the short side is not one of the steps".to_owned(),
-            ));
+            return Err(ShellError::Unavailable(t!("refusal-short-side").to_owned()));
         }
         let bitrate = match request.bitrate {
             Some(0) => {
-                return Err(ShellError::Unavailable(
-                    "the bitrate is not a number of bits a second".to_owned(),
-                ));
+                return Err(ShellError::Unavailable(t!("refusal-bitrate").to_owned()));
             }
             Some(rate) => rate.min(MAX_BITRATE),
             None => request.quality.bitrate(short_side, request.codec),
@@ -9995,11 +9914,8 @@ impl Shell {
         }
         // The destination's extension names the file; each holds its own
         // codecs, by the table every shell shares.
-        let format = cutlass_export::MovieFormat::of_path(&request.path).ok_or_else(|| {
-            ShellError::Unavailable(
-                "a movie is written as MP4, MOV, MKV, WebM, AVI or TS".to_owned(),
-            )
-        })?;
+        let format = cutlass_export::MovieFormat::of_path(&request.path)
+            .ok_or_else(|| ShellError::Unavailable(t!("refusal-movie-format").to_owned()))?;
         if let Some(why) =
             format.refusal(request.codec, request.sound.then_some(request.audio.codec))
         {
@@ -10083,7 +9999,7 @@ impl Shell {
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                progress.stage(&format!("Writing {file}"));
+                progress.stage(&t!("job-writing", file = file));
                 let mut report = |done: u64, total: u64| {
                     if total > 0 {
                         let part = done as f32 / total as f32;
@@ -10162,7 +10078,7 @@ impl Shell {
                 // when the assistant next asks.
                 shell.agent_export_landed(&first, written.as_ref(), left_out.as_ref(), &unmade);
                 written?;
-                shell.set_notice(done_notice(&format!("Exported {name}"), &unmade));
+                shell.set_notice(done_notice(t!("notice-exported", name = name), &unmade));
                 shell.exported = Some(first);
                 shell.export_left_out = left_out;
                 shell.export_unmade = unmade;
@@ -10180,7 +10096,7 @@ impl Shell {
         let files = cutlass_editor::picked_files(draft, self.library_store(), picked);
         if cutlass_editor::library_cut(draft, &files).is_none() {
             return Err(ShellError::Unavailable(
-                "there is no file to export there".to_owned(),
+                t!("refusal-no-export-file").to_owned(),
             ));
         }
         self.library_export = files;
@@ -10202,7 +10118,7 @@ impl Shell {
     /// The cut of the library files asked for export.
     fn library_cut(&self) -> Result<Draft, ShellError> {
         cutlass_editor::library_cut(self.session_draft()?, &self.library_export)
-            .ok_or_else(|| ShellError::Unavailable("there is no file to export there".to_owned()))
+            .ok_or_else(|| ShellError::Unavailable(t!("refusal-no-export-file").to_owned()))
     }
 
     /// The stretch of the timeline `span` names.
@@ -10225,7 +10141,9 @@ impl Shell {
                     })
                     .reduce(|(start, end), (from, to)| (start.min(from), end.max(to)));
                 let Some((start, end)) = picked else {
-                    return Err(ShellError::Unavailable("no clip is selected".to_owned()));
+                    return Err(ShellError::Unavailable(
+                        t!("refusal-no-clip-selected").to_owned(),
+                    ));
                 };
                 TimeRange::new(start, end - start)
             }
@@ -10233,15 +10151,15 @@ impl Shell {
             // last clip.
             ExportSpan::Library => TimeRange::new(0, draft.duration.0),
             ExportSpan::Marked => {
-                let (start, end) = self.marked_span().ok_or_else(|| {
-                    ShellError::Unavailable("mark an in or an out first".to_owned())
-                })?;
+                let (start, end) = self
+                    .marked_span()
+                    .ok_or_else(|| ShellError::Unavailable(t!("refusal-mark-first").to_owned()))?;
                 TimeRange::new(start.0, end.0 - start.0)
             }
         };
         if range.duration.0 <= 0 {
             return Err(ShellError::Unavailable(
-                "there is nothing to export".to_owned(),
+                t!("refusal-nothing-to-export").to_owned(),
             ));
         }
         Ok(range)
@@ -10269,11 +10187,14 @@ impl Shell {
         let fps = f64::from(rate.numerator) / f64::from(rate.denominator.max(1));
         match cutlass_mpeg2::main_profile_level(width, height, fps, bitrate) {
             Ok(_) => None,
-            Err(cutlass_decode::CodecError::Unsupported { what }) => Some(format!(
-                "MPEG-2 cannot carry {width}×{height} at {}: {what}",
-                cutlass_editor::rate_label(rate)
+            Err(cutlass_decode::CodecError::Unsupported { what }) => Some(t!(
+                "refusal-mpeg2-size",
+                width = width,
+                height = height,
+                rate = cutlass_editor::rate_label(rate),
+                what = what.to_string()
             )),
-            Err(error) => Some(format!("MPEG-2 cannot carry this export: {error}")),
+            Err(error) => Some(t!("refusal-mpeg2", error = error.to_string())),
         }
     }
 
@@ -10350,11 +10271,11 @@ impl Shell {
     /// `path`. Before the log opened, it is the Cutlass root's logs folder.
     pub fn export_log(path: &Path) -> Result<(), ShellError> {
         if path.is_dir() {
-            return Err(ShellError::Io("the log path is a folder".to_owned()));
+            return Err(ShellError::Io(t!("refusal-log-folder").to_owned()));
         }
         let directory = cutlass_logger::directory().unwrap_or_else(|| Self::home().logs());
         cutlass_logger::export(&directory, path)
-            .map_err(|error| ShellError::Io(format!("the log was not saved: {error}")))
+            .map_err(|error| ShellError::Io(t!("refusal-log-unsaved", error = error.to_string())))
     }
 
     pub fn export_still(&mut self, path: &Path) -> Result<(), ShellError> {
@@ -10375,9 +10296,9 @@ impl Shell {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .filter(|_| cutlass_export::part_path(path).is_some())
-            .ok_or_else(|| ShellError::Io("the still has no file name".to_owned()))?;
+            .ok_or_else(|| ShellError::Io(t!("refusal-still-no-file").to_owned()))?;
         if path.is_dir() {
-            return Err(ShellError::Io("the still path is a folder".to_owned()));
+            return Err(ShellError::Io(t!("refusal-still-folder").to_owned()));
         }
         let time = self.playhead;
         let root = self.path.clone();
@@ -10394,9 +10315,10 @@ impl Shell {
         let makes = self.export_makes(&draft, &[&at], &[]);
         let destination = path.to_path_buf();
         self.exported = None;
+        // i18n: not shown: the job's label; `job_name` has the words for it.
         self.start_app_job("Still", move |progress| {
             let (makes, ready) = makes.make(progress);
-            progress.stage(&format!("Writing {name}"));
+            progress.stage(&t!("job-writing", file = name.as_str()));
             let renderer = gpu.map(|(device, queue)| cutlass_render::Renderer::new(device, queue));
             let written = ready.and_then(|()| {
                 cutlass_export::write_still(
@@ -10416,7 +10338,7 @@ impl Shell {
             Box::new(move |shell: &mut Shell| {
                 let unmade = makes.land(shell);
                 written.map_err(export_failure)?;
-                shell.set_notice(done_notice(&format!("Saved {name}"), &unmade));
+                shell.set_notice(done_notice(t!("notice-saved", name = name), &unmade));
                 shell.exported = Some(destination);
                 shell.export_left_out = left_out;
                 shell.export_unmade = unmade;
@@ -10871,7 +10793,7 @@ impl Shell {
             })
             .map(|track| track.id.clone())
             .ok_or(ShellError::Unavailable(
-                "the segment is not on a lane".to_owned(),
+                t!("refusal-segment-gone").to_owned(),
             ))
     }
 
@@ -10960,30 +10882,30 @@ impl ExportOutput {
 fn playhead_frame(rate: FrameRate, playhead: Micros) -> Result<TimeRange, ShellError> {
     let index = rate
         .frame_index(Micros(playhead.0.max(0)))
-        .ok_or_else(|| ShellError::Unavailable("the playhead is not a frame".to_owned()))?;
+        .ok_or_else(|| ShellError::Unavailable(t!("refusal-playhead-frame").to_owned()))?;
     let start = rate
         .frame_start(index)
-        .ok_or_else(|| ShellError::Unavailable("the playhead is not a frame".to_owned()))?;
+        .ok_or_else(|| ShellError::Unavailable(t!("refusal-playhead-frame").to_owned()))?;
     let next = index
         .checked_add(1)
-        .ok_or_else(|| ShellError::Unavailable("the playhead is not a frame".to_owned()))?;
+        .ok_or_else(|| ShellError::Unavailable(t!("refusal-playhead-frame").to_owned()))?;
     let end = rate
         .frame_start(next)
-        .ok_or_else(|| ShellError::Unavailable("the playhead is not a frame".to_owned()))?;
+        .ok_or_else(|| ShellError::Unavailable(t!("refusal-playhead-frame").to_owned()))?;
     let duration = end
         .0
         .checked_sub(start.0)
         .filter(|span| *span > 0)
-        .ok_or_else(|| ShellError::Unavailable("the playhead is not a frame".to_owned()))?;
+        .ok_or_else(|| ShellError::Unavailable(t!("refusal-playhead-frame").to_owned()))?;
     Ok(TimeRange::new(start.0, duration))
 }
 
 /// `done`, and what the file was written without when it was.
-fn done_notice(done: &str, unmade: &Unmade) -> String {
+fn done_notice(done: String, unmade: &Unmade) -> String {
     if unmade.is_empty() {
-        done.to_owned()
+        done
     } else {
-        format!("{done}, but {unmade}")
+        t!("notice-done-but", done = done, unmade = unmade.to_string())
     }
 }
 
@@ -11009,10 +10931,7 @@ fn place_new(staged: &Path, path: &Path) -> std::io::Result<()> {
     let taken = || {
         std::io::Error::new(
             std::io::ErrorKind::AlreadyExists,
-            format!(
-                "a file appeared at {} while the export was written, and was left as it is",
-                path.display()
-            ),
+            t!("refusal-file-appeared", path = path.display().to_string()),
         )
     };
     match std::fs::hard_link(staged, path) {
@@ -11069,13 +10988,13 @@ fn write_or_remove(
 
 fn write_replaced(path: &Path, bytes: &[u8]) -> Result<(), ShellError> {
     if path.is_dir() {
-        return Err(ShellError::Io("the export path is a folder".to_owned()));
+        return Err(ShellError::Io(t!("refusal-export-folder").to_owned()));
     }
     let parent = match path.parent() {
         Some(parent) if parent.as_os_str().is_empty() => Path::new("."),
         Some(parent) => parent,
         None => {
-            return Err(ShellError::Io("the export path has no folder".to_owned()));
+            return Err(ShellError::Io(t!("refusal-path-no-folder").to_owned()));
         }
     };
     if !parent.is_dir() {
@@ -11083,7 +11002,7 @@ fn write_replaced(path: &Path, bytes: &[u8]) -> Result<(), ShellError> {
     }
     let file_name = path
         .file_name()
-        .ok_or_else(|| ShellError::Io("the export path has no name".to_owned()))?;
+        .ok_or_else(|| ShellError::Io(t!("refusal-path-no-name").to_owned()))?;
     let mut temp_name = std::ffi::OsString::from(".");
     temp_name.push(file_name);
     temp_name.push(".part");
@@ -11159,7 +11078,7 @@ fn heard_error(miss: HeardMiss) -> ShellError {
 
 fn clipboard_error(miss: ClipboardMiss) -> ShellError {
     match miss {
-        ClipboardMiss::Empty => ShellError::Unavailable("nothing to paste".to_owned()),
+        ClipboardMiss::Empty => ShellError::Unavailable(t!("refusal-nothing-to-paste").to_owned()),
         ClipboardMiss::Locked => ShellError::Locked,
     }
 }
@@ -11206,20 +11125,24 @@ fn trim_is_current(draft: &Draft, plan: &TrimPlan) -> bool {
 
 fn scene_message(error: SceneError) -> ShellError {
     let message = match error {
-        SceneError::Missing | SceneError::NoPicture => "the clip has no picture",
-        SceneError::Decode => "the clip's picture could not be read",
-        SceneError::Stopped => "the search was cancelled",
+        SceneError::Missing | SceneError::NoPicture => t!("refusal-no-picture"),
+        SceneError::Decode => t!("refusal-picture-unread"),
+        SceneError::Stopped => t!("refusal-search-cancelled"),
     };
     ShellError::Unavailable(message.to_owned())
 }
 
 /// What the button that opens a file's folder says on this system.
-#[cfg(target_os = "macos")]
-pub const REVEAL_LABEL: &str = "Show in Finder";
-#[cfg(target_os = "windows")]
-pub const REVEAL_LABEL: &str = "Show in Explorer";
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub const REVEAL_LABEL: &str = "Show in folder";
+#[must_use]
+pub fn reveal_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        t!("common-show-finder")
+    } else if cfg!(target_os = "windows") {
+        t!("common-show-explorer")
+    } else {
+        t!("common-show-folder")
+    }
+}
 
 /// Open `path`'s folder in the system's file manager, with the file picked
 /// where the system can do that.
@@ -11248,7 +11171,7 @@ pub fn reveal(path: &Path) -> Result<(), ShellError> {
     command
         .spawn()
         .map(drop)
-        .map_err(|error| ShellError::Io(format!("the folder could not be shown: {error}")))
+        .map_err(|error| ShellError::Io(t!("refusal-folder-unshown", error = error.to_string())))
 }
 
 /// The most failed jobs kept on screen at once.
@@ -11352,11 +11275,6 @@ pub struct SelectionMix {
 /// What a finished job does on the window thread.
 pub(crate) type Landing = Box<dyn FnOnce(&mut Shell) -> Result<(), ShellError> + Send>;
 
-/// What a job shows while this machine readies the speech model for
-/// itself before its first use, 15 to 50 s, in its first launch only.
-pub(crate) const FIRST_SPEECH_LOAD: &str =
-    "Getting the speech model ready on this device, the first time only";
-
 /// Load `model` and tell it `language`; slow, so a job does it.
 fn load_speech(
     loaded: Option<cutlass_speech::model::Speech>,
@@ -11367,10 +11285,12 @@ fn load_speech(
     let mut speech = match loaded {
         Some(speech) => speech,
         None => {
-            progress.stage("Loading the speech model");
-            speech_model::load_speech_model(model, &|| progress.stage(FIRST_SPEECH_LOAD)).map_err(
-                |_| ShellError::Unavailable("the speech model could not be loaded".to_owned()),
-            )?
+            progress.stage(t!("job-speech-loading"));
+            // Shown while this machine readies the model for itself before its
+            // first use, 15 to 50 s, in its first launch only.
+            let readying = || progress.stage(t!("job-speech-first"));
+            speech_model::load_speech_model(model, &readying)
+                .map_err(|_| ShellError::Unavailable(t!("refusal-speech-model").to_owned()))?
         }
     };
     speech.set_language(language);
@@ -11549,12 +11469,12 @@ fn fade_durations(draft: &Draft, segment: &Segment) -> (i64, i64) {
 fn fade_micros(seconds: f64) -> Result<Micros, ShellError> {
     if !seconds.is_finite() || seconds < 0.0 {
         return Err(ShellError::Unavailable(
-            "a fade cannot be negative".to_owned(),
+            t!("refusal-fade-negative").to_owned(),
         ));
     }
     let microseconds = (seconds * 1_000_000.0).round();
     if microseconds > i64::MAX as f64 {
-        return Err(ShellError::Unavailable("a fade is too long".to_owned()));
+        return Err(ShellError::Unavailable(t!("refusal-fade-long").to_owned()));
     }
     Ok(Micros(microseconds as i64))
 }
@@ -11587,12 +11507,6 @@ fn clockwise_quarter(degrees: f64) -> f64 {
     (current - 90.0).rem_euclid(360.0)
 }
 
-/// "3 clips took this clip's colour", for an Apply to all.
-fn clips_took(count: usize, what: &str) -> String {
-    let clips = if count == 1 { "clip" } else { "clips" };
-    format!("{count} {clips} took {what}")
-}
-
 /// The row clip `id` is on.
 fn row_of<'a>(draft: &'a Draft, id: &SegmentId) -> Option<&'a cutlass_model::Track> {
     draft
@@ -11618,7 +11532,7 @@ fn lane_name(draft: &Draft, segment: &Segment) -> String {
 
 fn clip_name(draft: &Draft, segment: &Segment) -> String {
     match draft.materials.get(segment.material_id.as_str()) {
-        Some(MaterialRef::Video(video)) if video.freeze.is_some() => "Freeze".to_owned(),
+        Some(MaterialRef::Video(video)) if video.freeze.is_some() => t!("name-freeze").to_owned(),
         Some(MaterialRef::Video(video)) if !video.path.is_empty() => file_name(&video.path),
         Some(MaterialRef::Audio(audio)) if let Some(name) = audio.name() => name.to_owned(),
         Some(MaterialRef::Audio(audio)) if !audio.path.is_empty() => file_name(&audio.path),
@@ -11627,13 +11541,13 @@ fn clip_name(draft: &Draft, segment: &Segment) -> String {
         Some(MaterialRef::Shape(shape)) if !shape.name.is_empty() => shape.name.clone(),
         // A camera is named for its move.
         Some(MaterialRef::Camera(camera)) => cutlass_model::camera_preset(&camera.preset)
-            .map_or("Camera", |preset| preset.name)
+            .map_or(t!("name-camera"), |preset| preset.name)
             .to_owned(),
         Some(MaterialRef::VideoEffect(effect)) if !effect.name.is_empty() => effect.name.clone(),
         // A filter carries its name; an adjustment layer has none.
         Some(MaterialRef::Effect(effect)) if !effect.name.is_empty() => effect.name.clone(),
         Some(MaterialRef::Effect(effect)) if effect.kind == cutlass_effects::ADJUSTMENT => {
-            "Adjustment".to_owned()
+            t!("name-adjustment").to_owned()
         }
         _ => segment.id.as_str().to_owned(),
     }
@@ -11651,7 +11565,7 @@ fn material_label(draft: &Draft, id: &MaterialId) -> (String, Option<String>, Wo
         Some(MaterialRef::Color(color)) => (color.solid_color.clone(), None, Default::default()),
         Some(MaterialRef::Camera(camera)) => (
             cutlass_model::camera_preset(&camera.preset)
-                .map_or("Camera", |preset| preset.name)
+                .map_or(t!("name-camera"), |preset| preset.name)
                 .to_owned(),
             None,
             Default::default(),
@@ -11796,7 +11710,9 @@ fn copy_reporting(
         let mut done = 0_u64;
         loop {
             if progress.cancelled() {
-                return Err(ShellError::Unavailable("the import was stopped".to_owned()));
+                return Err(ShellError::Unavailable(
+                    t!("refusal-import-stopped").to_owned(),
+                ));
             }
             let read = from.read(&mut piece).map_err(io)?;
             let Some(bytes) = piece.get(..read).filter(|bytes| !bytes.is_empty()) else {
@@ -11842,7 +11758,7 @@ fn place_in_project(
     }
     let name = source
         .file_name()
-        .ok_or_else(|| ShellError::Io("the file has no name".to_owned()))?;
+        .ok_or_else(|| ShellError::Io(t!("refusal-file-no-name").to_owned()))?;
     let (stored, destination) = resource_file(&project, name)?;
     match progress {
         Some(progress) => copy_reporting(source, &destination, progress)?,
@@ -11858,13 +11774,14 @@ fn place_in_project(
 /// that name or one beside it that is free: as the project stores it, and
 /// in full. Nothing is written there.
 fn resource_file(project: &Path, name: &std::ffi::OsStr) -> Result<(String, PathBuf), ShellError> {
+    // i18n: not shown: the folder's name on the disk.
     let resources = cutlass_files::folder_inside(project, "Resources")
         .map_err(|error| ShellError::Io(error.to_string()))?;
     let destination = unique_file(&resources, name)?;
     let stored = destination
         .file_name()
         .map(|file| format!("Resources/{}", file.to_string_lossy()))
-        .ok_or_else(|| ShellError::Io("the copy has no name".to_owned()))?;
+        .ok_or_else(|| ShellError::Io(t!("refusal-copy-no-name").to_owned()))?;
     Ok((stored, destination))
 }
 
@@ -11921,7 +11838,7 @@ fn unique_file(directory: &Path, name: &std::ffi::OsStr) -> Result<PathBuf, Shel
             return Ok(path);
         }
     }
-    Err(ShellError::Io("the project resources are full".to_owned()))
+    Err(ShellError::Io(t!("refusal-resources-full").to_owned()))
 }
 
 /// `peaks` spread over `columns`: the loudest level in each column's share
@@ -11974,6 +11891,7 @@ fn request_names(requests: &[Request]) -> String {
     let mut names = String::new();
     for (index, request) in requests.iter().enumerate() {
         if index == REQUEST_NAMES_LOGGED {
+            // i18n: not shown: written to the log.
             names.push_str(&format!("+{} more", requests.len() - index));
             break;
         }
@@ -13810,7 +13728,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         desktop.open_folder(&elsewhere).unwrap();
-        assert_eq!(desktop.notice(), super::RECOVERED_NOTICE);
+        assert_eq!(desktop.notice(), super::recovered_notice());
     }
 
     #[test]
@@ -13833,7 +13751,7 @@ pub(crate) mod tests {
         desktop.open_folder(&temp.path).unwrap();
         let font = desktop.missing_fonts_note().unwrap();
         assert!(font.contains("Zz Gone.ttf"), "{font}");
-        let both = format!("{}\n{font}", super::RECOVERED_NOTICE);
+        let both = format!("{}\n{font}", super::recovered_notice());
         assert_eq!(desktop.notice(), both);
         desktop.close_project().unwrap();
 
@@ -13841,7 +13759,7 @@ pub(crate) mod tests {
         unclean();
         desktop.open_folder(&temp.path).unwrap();
         let damaged = desktop.damaged_note().unwrap();
-        let all = format!("{}\n{damaged}\n{font}", super::RECOVERED_NOTICE);
+        let all = format!("{}\n{damaged}\n{font}", super::recovered_notice());
         assert_eq!(desktop.notice(), all);
     }
 
@@ -27266,6 +27184,22 @@ pub(crate) mod tests {
         assert!(desktop.draft().unwrap().tracks[0].segments.is_empty());
         desktop.undo().unwrap();
         assert_eq!(desktop.draft().unwrap().tracks[0].segments.len(), 2);
+    }
+
+    #[test]
+    fn a_key_with_nothing_to_do_is_quiet_in_every_language() {
+        let mut desktop = shell();
+        let error = cutlass_i18n::within(
+            cutlass_i18n::Language::from_tag("de").expect("German is there"),
+            || {
+                let error = desktop.run_shortcut("ctrl+alt+shift+q").unwrap_err();
+                assert_ne!(error.to_string(), "ctrl+alt+shift+q is not available");
+                error
+            },
+        );
+        assert!(error.is_quiet());
+        assert!(ShellError::ExportUnavailable.is_quiet());
+        assert!(!ShellError::Unavailable("no".to_owned()).is_quiet());
     }
 
     #[test]

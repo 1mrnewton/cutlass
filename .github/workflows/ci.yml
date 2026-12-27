@@ -322,12 +322,14 @@ jobs:
       - name: Every transition and effect with this system's shader compiler
         # The Linux job draws on a software Vulkan GPU, which says nothing
         # about Direct3D's compiler. GitHub's own machines have no GPU to
-        # count on.
+        # count on. Eight at once: each test holds a GPU of its own and
+        # about half a gigabyte, and one for each of the Windows runner's 24
+        # threads left its 16 GB none free, which took eight times as long.
         if: ${{ !cancelled() && runner.environment == 'self-hosted' }}
         env:
           CUTLASS_REQUIRE_GPU: '1'
           WGPU_BACKEND: ${{ runner.os == 'Windows' && 'dx12' || 'metal' }}
-        run: cargo nextest run -p cutlass-render --no-fail-fast
+        run: cargo nextest run -p cutlass-render --no-fail-fast --test-threads 8
       - name: Smoke test
         run: |
           cargo build -p cutlass

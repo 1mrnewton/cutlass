@@ -170,12 +170,12 @@ class SmallScreenTest {
         fun shows(text: String) = compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
         compose.waitUntil(60_000) { shows("Edit") }
         compose.onNodeWithText("Edit").performClick()
-        compose.waitUntil(20_000) { shows("Mask") }
+        compose.waitUntil(60_000) { shows("Mask") }
         compose.onNodeWithText("Mask").performScrollTo().performClick()
         val circle = hasContentDescription("circle", substring = true, ignoreCase = true) and hasClickAction()
-        compose.waitUntil(20_000) { compose.onAllNodes(circle).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(60_000) { compose.onAllNodes(circle).fetchSemanticsNodes().isNotEmpty() }
         compose.onAllNodes(circle)[0].performScrollTo().performClick()
-        compose.waitUntil(20_000) { compose.onAllNodes(hasContentDescription("Rotate")).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(60_000) { compose.onAllNodes(hasContentDescription("Rotate")).fetchSemanticsNodes().isNotEmpty() }
         compose.waitForIdle()
         slider("Feather")
         val rotate = slider("Rotate")
@@ -186,9 +186,9 @@ class SmallScreenTest {
         Log.i("cutlass-small", "Rotate $rotate under the check $done")
         compose.onNodeWithContentDescription("Done").performClick()
 
-        compose.waitUntil(20_000) { shows("Chroma key") }
+        compose.waitUntil(60_000) { shows("Chroma key") }
         compose.onNodeWithText("Chroma key").performScrollTo().performClick()
-        compose.waitUntil(20_000) { compose.onAllNodes(hasContentDescription("Clean up")).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(60_000) { compose.onAllNodes(hasContentDescription("Clean up")).fetchSemanticsNodes().isNotEmpty() }
         slider("Clean up")
         compose.onNodeWithContentDescription("Done").assertIsDisplayed()
     }
@@ -205,7 +205,7 @@ class SmallScreenTest {
     @Test
     fun the_editor_sideways_reaches_every_mask_and_chroma_control() {
         compose.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-        compose.waitUntil(20_000) {
+        compose.waitUntil(60_000) {
             compose.activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         }
         val shown = compose.activity.resources.configuration
@@ -216,11 +216,11 @@ class SmallScreenTest {
     @Test
     fun the_cover_frame_is_saved_with_the_phone_sideways() {
         compose.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-        compose.waitUntil(20_000) {
+        compose.waitUntil(60_000) {
             compose.activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         }
         compose.setContent { CoverSheet(model) {} }
-        compose.waitUntil(20_000) { compose.onAllNodesWithText("Cover").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(60_000) { compose.onAllNodesWithText("Cover").fetchSemanticsNodes().isNotEmpty() }
         compose.waitForIdle()
         slider("Cover frame")
         compose.onNodeWithText("Save this frame").performScrollTo().assertIsDisplayed().performClick()

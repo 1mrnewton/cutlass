@@ -1,5 +1,6 @@
 package com.scytheralpha.cutlass_android
 
+import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -7,6 +8,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -28,6 +30,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.cutlass_ffi_bindings.createProject
 import uniffi.cutlass_ffi_bindings.deleteProject
+
+// From the system's <fcntl.h>; OsConstants does not have them.
+private const val F_SETSIG = 10
+private const val F_SETLEASE = 1024
+private const val F_GETLEASE = 1025
 
 /**
  * A save the disk does not take is said without another edit, takes nothing
@@ -161,31 +168,28 @@ class FailedSaveTest {
     }
 
     /**
-     * A pipe where a save writes its first file holds the write until the
-     * pipe is read, as a nearly full phone writes slowly, and then fails
-     * it: a pipe cannot be flushed to the disk.
+     * Holds the save that comes to read `project.json`, as a nearly full
+     * phone holds one, until what this returns is closed. The system makes
+     * whoever opens a file wait while its owner has a lease on it, for 45 s
+     * at most.
      */
-    private fun slowDisk(): File {
-        val main = File(project, "Timelines").listFiles()!!.single()
-        val pipe = File(main, ".draft_info.json.saving")
-        Os.mkfifo(pipe.path, OsConstants.S_IRUSR or OsConstants.S_IWUSR)
-        return pipe
+    private fun slowDisk(): ParcelFileDescriptor {
+        val file = ParcelFileDescriptor.open(File(project, "project.json"), ParcelFileDescriptor.MODE_READ_WRITE)
+        // The lease's holder is told with a signal; the usual one ends the app.
+        Os.fcntlInt(file.fileDescriptor, F_SETSIG, OsConstants.SIGURG)
+        Os.fcntlInt(file.fileDescriptor, F_SETLEASE, OsConstants.F_WRLCK)
+        return file
     }
 
-    /** Let the held write go on; whether it was there to let go. */
-    private fun letGo(pipe: File): Boolean {
-        val read = CountDownLatch(1)
-        Thread {
-            runCatching { pipe.inputStream().use { it.readBytes() } }
-            read.countDown()
-        }.start()
-        return read.await(30, TimeUnit.SECONDS)
-    }
+    /** Whether a save waits for the file held by [slowDisk]. */
+    private fun waited(file: ParcelFileDescriptor): Boolean =
+        Os.fcntlInt(file.fileDescriptor, F_GETLEASE, 0) != OsConstants.F_WRLCK
 
+    @SdkSuppress(minSdkVersion = 30)
     @Test
     fun a_slow_save_holds_no_edit_and_fails_onto_the_project_list_when_the_screen_left() {
         assertTrue(add())
-        val pipe = slowDisk()
+        val held = slowDisk()
         assertTrue(add())
         // The look at the save is out, and waits for the disk.
         Thread.sleep(2_000)
@@ -194,8 +198,12 @@ class FailedSaveTest {
         compose.runOnUiThread { model.rust!!.send({ it.editor.durationUs() }) { answered.countDown() } }
         val free = answered.await(10, TimeUnit.SECONDS)
         compose.runOnUiThread { model.close() }
-        assertTrue("no save was being written", letGo(pipe))
+        val waited = waited(held)
+        // Full by the time the save goes on.
+        fill()
+        held.close()
         doorIdle()
+        assertTrue("no save was being written", waited)
         assertTrue("the editor waited for the disk", free)
         compose.waitUntil("the lost save was not said", 10_000) { LostSave.untold }
         assertNull("said in an editor that is gone", model.notice)

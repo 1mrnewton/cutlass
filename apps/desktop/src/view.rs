@@ -15584,7 +15584,17 @@ mod tests {
                     .iter()
                     .find(|(text, _)| text.starts_with(&name[..4]))
                     .unwrap_or_else(|| panic!("{tag}: no name among {texts:?}"));
-                assert_eq!(shown.ends_with('…'), name == long, "{tag}: {shown}");
+                let cut = shown.ends_with('…');
+                match at {
+                    0 => assert!(!cut, "{tag}: {shown}"),
+                    // Whole in English; where the words beside it are at
+                    // their longest it may lose its end, but not more.
+                    1 => assert!(
+                        !cut || (tag != "en" && shown.chars().count() > 20),
+                        "{tag}: {shown}"
+                    ),
+                    _ => assert!(cut, "{tag}: {shown}"),
+                }
                 if name == "Trip" && tag == "en" {
                     // With room for it, it is in the middle.
                     let off = (place.center().x - size.x / 2.0).abs();

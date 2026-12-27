@@ -681,8 +681,9 @@ mod tests {
     use std::sync::Arc;
     #[cfg(unix)]
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
     #[cfg(unix)]
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     use cutlass_agent::McpTransport;
     use cutlass_settings::{McpServer, Settings};
@@ -798,7 +799,7 @@ done
         let mut process =
             super::Process::start(typed.to_str().unwrap(), &args, &super::Program::default())
                 .unwrap();
-        let line = process.receive(std::time::Duration::from_secs(30)).unwrap();
+        let line = process.receive(Duration::from_secs(30)).unwrap();
         drop(process);
         std::fs::remove_dir_all(&folder).unwrap();
         assert_eq!(line, r#""two words" "a&b %PATH%""#);

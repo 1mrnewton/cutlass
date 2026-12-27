@@ -15,6 +15,7 @@ SYSTEM = "\tlibxkbcommon-x11.so.0 (libc6,x86-64) => /lib/x86_64-linux-gnu/libxkb
 SYSTEM_32 = "\tlibxkbcommon-x11.so.0 (libc6) => /lib/i386-linux-gnu/libxkbcommon-x11.so.0\n"
 
 
+@unittest.skipIf(os.name == "nt", "the launcher is a shell script, which Windows does not run")
 class Launcher(unittest.TestCase):
     def library_path(self, listing, before: str = "") -> tuple[str, str]:
         """The LD_LIBRARY_PATH the app starts with on a system whose

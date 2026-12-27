@@ -42,7 +42,8 @@ done
 home=$(mktemp -d)
 pid=
 finish() {
-	if [ -n "$pid" ]; then
+	# Only while our own is up: once it has gone, its port may be another's.
+	if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
 		"$adb" -s "emulator-$port" emu kill >/dev/null 2>&1 || true
 		for _ in 1 2 3 4 5 6 7 8 9 10; do
 			kill -0 "$pid" 2>/dev/null || break

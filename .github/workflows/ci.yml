@@ -342,36 +342,69 @@ jobs:
     # app and runs its unit tests. On main and on pull requests into main the
     # device tests then run on an API 35 x86_64 emulator, which needs KVM,
     # and the export service's again on API 34, below the change it makes.
+    # Like the macOS desktop job, it runs on the self-hosted runner labelled
+    # cutlass-mac when SELF_HOSTED_MACOS is 'true', where the emulators are
+    # arm64, as nearly every phone is, and is sent to GitHub's machine for a
+    # pull request from a fork; the note on the desktop job says why that
+    # alone does not keep a fork off the runner. That Mac needs a JDK and the
+    # Android SDK in the runner's environment (JAVA_HOME, ANDROID_HOME), with
+    # an NDK r30, the emulator and the two system images installed.
     # Full runs only.
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.base_ref == 'main') }}
     # A device test that hangs would hold the machine for GitHub's six hours.
     timeout-minutes: 150
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ vars.SELF_HOSTED_MACOS == 'true'
+      && (github.event_name != 'pull_request'
+      || github.event.pull_request.head.repo.full_name == github.repository)
+      && fromJSON('["self-hosted", "cutlass-mac"]')
+      || 'ubuntu-latest' }}
     env:
       NDK_VERSION: 30.0.16248370
     steps:
       - uses: actions/checkout@v4
+      - name: Build folder kept between runs
+        # As the desktop job's, but of its own. Past 20 GB it starts again
+        # from empty.
+        if: runner.environment == 'self-hosted'
+        run: |
+          dir="${RUNNER_WORKSPACE}-target-android"
+          if [ -d "$dir" ] && [ "$(du -sk "$dir" | cut -f1)" -gt 20971520 ]; then
+            echo "Build folder is over 20 GB; emptying it."
+            rm -rf "$dir"
+          fi
+          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
       - name: ALSA headers for the host build the bindings generator reads
+        if: runner.environment == 'github-hosted'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
           targets: aarch64-linux-android, x86_64-linux-android
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-ndk@4.1.2
       - uses: actions/setup-java@v4
+        if: runner.environment == 'github-hosted'
         with:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@v4
+        if: runner.environment == 'github-hosted'
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+      - name: NDK r30 already here
+        if: runner.environment == 'self-hosted'
+        run: |
+          ndk=$(ls -d "$ANDROID_HOME"/ndk/30.* | sort -V | tail -1)
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
       - name: NDK r30
+        if: runner.environment == 'github-hosted'
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
@@ -389,13 +422,13 @@ jobs:
         working-directory: apps/android
         run: ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest lintDebug
       - name: KVM for the emulator
-        if: github.event_name != 'pull_request' || github.base_ref == 'main'
+        if: runner.environment == 'github-hosted' && (github.event_name != 'pull_request' || github.base_ref == 'main')
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Device tests on an emulator
-        if: github.event_name != 'pull_request' || github.base_ref == 'main'
+        if: runner.environment == 'github-hosted' && (github.event_name != 'pull_request' || github.base_ref == 'main')
         uses: reactivecircus/android-emulator-runner@v2
         with:
           # The editor draws with compute shaders, which need guest Vulkan.
@@ -410,14 +443,13 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-boot-anim -camera-back none
           disable-animations: true
           working-directory: apps/android
-          # Then the calls, callbacks, edits, playback and exports once more
-          # on code R8 has shrunk by the release's rules.
-          script: |
-            ./gradlew --no-daemon connectedDebugAndroidTest
-            ./gradlew --no-daemon -Pshrunk connectedBenchmarkAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.scytheralpha.cutlass_android.RustBridgeTest,com.scytheralpha.cutlass_android.EditorFlowTest,com.scytheralpha.cutlass_android.ClipEditsTest,com.scytheralpha.cutlass_android.PlaybackTest,com.scytheralpha.cutlass_android.GesturesTest
+          script: ./device-tests.sh
+      - name: Device tests on an emulator of our own
+        if: runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.base_ref == 'main')
+        run: apps/android/on-emulator.sh 35 ./device-tests.sh
       - name: The export service on Android 14
         # Up to Android 14 it asks for another type than from Android 15 on.
-        if: github.event_name != 'pull_request' || github.base_ref == 'main'
+        if: runner.environment == 'github-hosted' && (github.event_name != 'pull_request' || github.base_ref == 'main')
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -427,6 +459,9 @@ jobs:
           disable-animations: true
           working-directory: apps/android
           script: ./gradlew --no-daemon connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.scytheralpha.cutlass_android.ExportServiceTest
+      - name: The export service on Android 14, on an emulator of our own
+        if: runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.base_ref == 'main')
+        run: apps/android/on-emulator.sh 34 ./gradlew --no-daemon connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.scytheralpha.cutlass_android.ExportServiceTest
 
   ios:
     # The iPhone app: the Rust library and its Swift bindings are built as

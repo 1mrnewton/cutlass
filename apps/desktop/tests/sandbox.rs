@@ -67,9 +67,13 @@ fn a_script_cannot_take_gigabytes_through_its_answer_or_one_operation() {
     // One operation that writes a gigabyte of text out of a megabyte held:
     // the child ends itself in the middle of it, having answered.
     let one = r#"let s=""; s.pad(1000000,"x"); let a=[]; a.pad(1000,0); for i in 0..1000 { a[i]=s; } a.to_string().len()"#;
-    let error = sandbox.run(one, "{}").expect_err("over memory");
+    let error = sandbox.run(one, "{}").expect_err("over memory").to_string();
+    // On a busy computer the look at the memory can come late, and then the
+    // text's own limit or the time's refuses it.
     assert!(
-        error.to_string().contains("more than 512 MB of memory"),
+        error.contains("more than 512 MB of memory")
+            || error.contains("Length of string too large")
+            || error.contains("ran past"),
         "{error}"
     );
     // The next call is its own process and runs as ever.

@@ -1460,39 +1460,40 @@ fn project_bar(
     } else {
         menus(shell, ui, view, bar, parent)
     };
-    let export = Rect::from_min_size(
-        bar.right_center() - Vec2::new(caption_width() + 12.0 + 72.0, 13.0),
-        Vec2::new(72.0, 26.0),
+    // The two buttons keep their right ends and grow to the left, as their
+    // words are longer in some languages.
+    let open = view.assistant.open;
+    let buttons = Rect::from_min_max(
+        Pos2::new(taken, bar.center().y - 13.0),
+        Pos2::new(bar.right() - caption_width() - 12.0, bar.center().y + 13.0),
     );
-    let response = ui
-        .scope_builder(egui::UiBuilder::new().max_rect(export), |ui| {
-            widgets::export_button(ui)
-        })
+    let (export, toggle) = ui
+        .scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(buttons)
+                .layout(Layout::right_to_left(Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                let export = widgets::export_button(ui);
+                let toggle = ui.add(
+                    ui::Button::ghost(t!("settings-tab-assistant"))
+                        .text_size(12.0)
+                        .on(open)
+                        .min_size(Vec2::new(84.0, 26.0)),
+                );
+                (export, toggle)
+            },
+        )
         .inner;
-    if response.clicked() {
+    if export.clicked() {
         view.export_open = true;
     }
     shell.chrome.export = true;
-    let toggle = Rect::from_min_size(
-        export.left_center() - Vec2::new(12.0 + 84.0, 13.0),
-        Vec2::new(84.0, 26.0),
-    );
-    project_title(ui, bar, taken..=toggle.left(), shell.project_name());
-    let open = view.assistant.open;
-    let response = ui
-        .scope_builder(egui::UiBuilder::new().max_rect(toggle), |ui| {
-            ui.add(
-                ui::Button::ghost(t!("settings-tab-assistant"))
-                    .text_size(12.0)
-                    .on(open)
-                    .min_size(toggle.size()),
-            )
-        })
-        .inner
-        .on_hover_text(t!(
-            "window-assistant-tip",
-            keys = cutlass_settings::keys_words("primary+j", MAC)
-        ));
+    project_title(ui, bar, taken..=toggle.rect.left(), shell.project_name());
+    let response = toggle.on_hover_text(t!(
+        "window-assistant-tip",
+        keys = cutlass_settings::keys_words("primary+j", MAC)
+    ));
     if response.clicked() {
         view.assistant.open = !open;
     }

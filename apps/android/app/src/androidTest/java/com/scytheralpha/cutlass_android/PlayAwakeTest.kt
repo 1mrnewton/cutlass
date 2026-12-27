@@ -81,17 +81,33 @@ class PlayAwakeTest {
 
     private fun tap(name: String) {
         val button = (hasText(name) or hasContentDescription(name)) and hasClickAction()
-        compose.waitUntil(60_000) { compose.onAllNodes(button).fetchSemanticsNodes().isNotEmpty() }
+        until { compose.onAllNodes(button).fetchSemanticsNodes().isNotEmpty() }
         // The last is the one in the window on top.
         compose.onAllNodes(button).onLast().performClick()
     }
 
+    /** Wait for `met`, drawing a frame before each look while the clock is held. */
+    private fun until(met: () -> Boolean) = compose.waitUntil(60_000) {
+        if (!compose.mainClock.autoAdvance) compose.mainClock.advanceTimeByFrame()
+        met()
+    }
+
+    /**
+     * The clock is held while the project plays: left to itself, the rule
+     * waits before every look and tap for the screen to stop changing, and a
+     * playing one may not until its end, when there is no Pause to tap.
+     */
     private fun playsWithTheScreenOn(where: String) {
-        compose.waitUntil(10_000) { !held() }
-        tap("Play")
-        compose.waitUntil(10_000) { held() }
-        tap("Pause")
-        compose.waitUntil(10_000) { !held() }
+        until { !held() }
+        compose.mainClock.autoAdvance = false
+        try {
+            tap("Play")
+            until { held() }
+            tap("Pause")
+            until { !held() }
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
         assertTrue("the screen may sleep again $where", !held())
     }
 

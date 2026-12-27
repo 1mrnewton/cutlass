@@ -736,12 +736,12 @@ enum ScreenBench {
 
     private static func speechRefused() async {
         let before = speechChoice(root: Places.root)
-        // Saved once, so that there is a settings file to lock.
-        try? setSpeechChoice(root: Places.root, choice: before)
-        let settings = Places.root + "/settings.json"
+        // Settings are written to a new file that takes the old one's name,
+        // so it is their folder that has to refuse, not the file.
         let files = FileManager.default
-        try? files.setAttributes([.posixPermissions: 0o444], ofItemAtPath: settings)
-        defer { try? files.setAttributes([.posixPermissions: 0o644], ofItemAtPath: settings) }
+        let mode = (try? files.attributesOfItem(atPath: Places.root))?[.posixPermissions] ?? 0o755
+        try? files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: Places.root)
+        defer { try? files.setAttributes([.posixPermissions: mode], ofItemAtPath: Places.root) }
         guard let window = top?.window, var shown = window.rootViewController else { return expect(false, "a window") }
         while let next = shown.presentedViewController { shown = next }
         shown.present(UIHostingController(rootView: SpeechModelSheet()), animated: false)

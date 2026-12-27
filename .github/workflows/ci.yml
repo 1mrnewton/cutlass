@@ -434,23 +434,48 @@ jobs:
     # and Xcode builds the app for the simulator, unsigned: Release, which
     # must hold no test code and must name in its privacy manifest what it
     # uses, and Debug, whose own checks are Swift too. Nothing is run in a
-    # simulator. The project needs Xcode 27, so this runs on GitHub's
-    # `xcode-27` machine, as the `ios` job of release.yml does.
+    # simulator. Like the macOS desktop job, it runs on the self-hosted
+    # runner labelled cutlass-mac when SELF_HOSTED_MACOS is 'true', and is
+    # sent to GitHub's machine for a pull request from a fork; the note on
+    # the desktop job says why that alone does not keep a fork off the
+    # runner. That Mac needs Xcode 27 with the iOS platform installed. The
+    # project is in Xcode 27's format, so on GitHub it runs on the `xcode-27`
+    # image, as the `ios` job of release.yml does.
     # Full runs only.
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.base_ref == 'main') }}
     timeout-minutes: 90
-    runs-on: xcode-27
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    runs-on: >-
+      ${{ vars.SELF_HOSTED_MACOS == 'true'
+      && (github.event_name != 'pull_request'
+      || github.event.pull_request.head.repo.full_name == github.repository)
+      && fromJSON('["self-hosted", "cutlass-mac"]')
+      || 'xcode-27' }}
     steps:
       - uses: actions/checkout@v4
+      - name: Build folder kept between runs
+        # As the desktop job's, but of its own and linked in as target/,
+        # where the Xcode project looks for the Rust library. Past 15 GB it
+        # starts again from empty.
+        if: runner.environment == 'self-hosted'
+        run: |
+          dir="${RUNNER_WORKSPACE}-target-ios"
+          if [ -d "$dir" ] && [ "$(du -sk "$dir" | cut -f1)" -gt 15728640 ]; then
+            echo "Build folder is over 15 GB; emptying it."
+            rm -rf "$dir"
+          fi
+          mkdir -p "$dir"
+          ln -sfn "$dir" target
+      - name: Xcode 27.2
+        if: runner.environment == 'github-hosted'
+        run: echo "DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer" >> "$GITHUB_ENV"
       - name: Xcode version
         run: xcodebuild -version
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios, aarch64-apple-ios-sim
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Rust library and bindings

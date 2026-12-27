@@ -217,14 +217,17 @@ enum ScreenBench {
         return listProjects(root: root).first { $0.name == filledName }
     }
 
-    /// Make the project at `path` one that does not open.
+    /// Write over every project file of the folder at `path`, its copies and
+    /// its timelines too: with any one of them whole, the project opens.
     private static func spoil(_ path: String) {
-        let folder = URL(filePath: path)
-        let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
-        for file in files ?? [] where file.pathExtension.hasPrefix("json") {
+        let folder = URL(fileURLWithPath: path)
+        let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)?
+            .compactMap { $0 as? URL }
+            .filter { $0.lastPathComponent.contains(".json") } ?? []
+        for file in files {
             try? Data("not a project".utf8).write(to: file)
         }
-        say("files \((files ?? []).map(\.lastPathComponent))")
+        say("files \(files.map(\.lastPathComponent))")
     }
 
     private static var failures: [String] = []

@@ -326,6 +326,7 @@ impl Ground {
         // Dead once the model's own pass has read the shade.
         let under = pool.passing(device, "cutlass-render model ground under", read);
         let shade = pool.passing(device, "cutlass-render model ground shade", read);
+        crate::model::ready_to_resolve(encoder, &under);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(label),

@@ -264,6 +264,32 @@ pub(crate) fn over_all(
     })
 }
 
+/// Ready `target` for a pass that resolves its samples into it. Direct3D 12
+/// wants a new picture cleared or copied to before anything else is done with
+/// it, and a resolve is neither: a Radeon then reads it back as empty, however
+/// often it is resolved into. Other systems have no such rule.
+pub(crate) fn ready_to_resolve(encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
+    if !cfg!(target_os = "windows") {
+        return;
+    }
+    drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("cutlass-render ready to resolve"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    }));
+}
+
 /// Clear `target` and run `pipeline` over all of it.
 pub(crate) fn fill(
     encoder: &mut wgpu::CommandEncoder,
@@ -824,6 +850,7 @@ impl Meshes {
         let depth = pool.attachment(device, "cutlass-render model depth", depth);
         // Only the last pass below reads it, so every model shares one.
         let light = pool.passing(device, "cutlass-render model light", light);
+        ready_to_resolve(encoder, &light);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cutlass-render model"),

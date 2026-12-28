@@ -14,9 +14,9 @@
     {"id": "colour4", "name": "Colour 4", "default": 14691327, "min": 0, "max": 16777215, "unit": "colour", "set": [[3, "red"], [3, "green"], [3, "blue"]]}
   ],
   "passes": [
-    {"block": "flash", "params": {"amount": {"keys": [[0, 0.55], [0.0833, 0], [0.3333, 0.55]], "repeat": 0.3333, "ease": ["hold", "hold"]}, "red": 1, "green": 0.1765, "blue": 0.2471}},
-    {"block": "flash", "params": {"amount": {"keys": [[0, 0], [0.0833, 0.55], [0.1667, 0], [0.3333, 0]], "repeat": 0.3333, "ease": ["hold", "hold", "hold"]}, "red": 0.1686, "green": 0.4196, "blue": 1}},
-    {"block": "flash", "params": {"amount": {"keys": [[0, 0], [0.1667, 0.55], [0.25, 0], [0.3333, 0]], "repeat": 0.3333, "ease": ["hold", "hold", "hold"]}, "red": 1, "green": 0.7765, "blue": 0.102}},
-    {"block": "flash", "params": {"amount": {"keys": [[0, 0], [0.25, 0.55], [0.3333, 0]], "repeat": 0.3333, "ease": ["hold", "hold"]}, "red": 0.8784, "green": 0.1686, "blue": 1}}
+    {"block": "flash", "params": {"amount": {"keys": [[0, 0.55], [0.5, 0], [2, 0.55]], "repeat": 2, "ease": ["hold", "hold"]}, "red": 1, "green": 0.1765, "blue": 0.2471}},
+    {"block": "flash", "params": {"amount": {"keys": [[0, 0], [0.5, 0.55], [1, 0], [2, 0]], "repeat": 2, "ease": ["hold", "hold", "hold"]}, "red": 0.1686, "green": 0.4196, "blue": 1}},
+    {"block": "flash", "params": {"amount": {"keys": [[0, 0], [1, 0.55], [1.5, 0], [2, 0]], "repeat": 2, "ease": ["hold", "hold", "hold"]}, "red": 1, "green": 0.7765, "blue": 0.102}},
+    {"block": "flash", "params": {"amount": {"keys": [[0, 0], [1.5, 0.55], [2, 0]], "repeat": 2, "ease": ["hold", "hold"]}, "red": 0.8784, "green": 0.1686, "blue": 1}}
   ]
 }

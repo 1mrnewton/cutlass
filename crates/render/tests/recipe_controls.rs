@@ -270,8 +270,8 @@ fn color_flash_tints_with_one_colour_at_a_time() {
         ("colour4", 0.0),
     ];
     for frame in 0..24 {
-        // The middle of each twelfth of a second.
-        let time = i64::from(frame) * 1_000_000 / 12 + 41_000;
+        // The middle of each half second.
+        let time = i64::from(frame) * 500_000 + 250_000;
         let pixel = at(
             &draw(&renderer, &grey, "color-flash", time, &colours),
             80,

@@ -3544,6 +3544,36 @@ mod tests {
         }
     }
 
+    /// More than three flashes in a second can trigger seizures, and two
+    /// changes of colour can make a flash, whatever the colours picked.
+    #[test]
+    fn color_flash_never_flashes_more_than_three_times_a_second() {
+        let recipe = bundled_recipe("recipe/color-flash").unwrap();
+        let speed = recipe.controls.iter().find(|c| c.speed).unwrap();
+        // Which passes tint the picture, 240 times a second for 8 seconds.
+        let changes = |speed: f32| -> Vec<i64> {
+            let controls = std::collections::BTreeMap::from([("speed".to_owned(), speed)]);
+            let lit = |tick: i64| -> Vec<bool> {
+                recipe
+                    .steps_with(Micros(tick * 1_000_000 / 240), &controls)
+                    .iter()
+                    .map(|step| step.values[0] > 0.0)
+                    .collect()
+            };
+            (1..240 * 8)
+                .filter(|tick| lit(*tick) != lit(tick - 1))
+                .collect()
+        };
+        for value in [speed.min, speed.default, speed.max] {
+            let changes = changes(value);
+            assert!(!changes.is_empty(), "speed {value} never changes");
+            // Any seven changes in a row span a second, give or take a tick.
+            for run in changes.windows(7) {
+                assert!(run[6] - run[0] >= 239, "speed {value}: {run:?}");
+            }
+        }
+    }
+
     #[test]
     fn a_left_out_value_is_the_default_and_order_follows_the_block() {
         let recipe =

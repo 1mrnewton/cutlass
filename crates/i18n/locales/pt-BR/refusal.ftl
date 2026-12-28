@@ -424,6 +424,12 @@ refusal-log-unsaved = O registro não foi salvo: { $error }
 # en: 583ebc25
 refusal-still-running = { $job }: operação ainda em andamento
 
+# en: aa7a60b9
+refusal-project-trash = Não foi possível mover o projeto para o Lixo: { $error }
+
+# en: 29bb593b
+refusal-project-bin = Não foi possível mover o projeto para a Lixeira: { $error }
+
 # en: 50b6bdf4
 refusal-job-not-started = { $job }: não foi possível iniciar a operação
 

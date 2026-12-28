@@ -424,6 +424,12 @@ refusal-log-unsaved = لم يُحفظ السجل: { $error }
 # en: 583ebc25
 refusal-still-running = عملية «{ $job }» لا تزال جارية
 
+# en: aa7a60b9
+refusal-project-trash = تعذّر نقل المشروع إلى سلة المهملات: { $error }
+
+# en: 29bb593b
+refusal-project-bin = تعذّر نقل المشروع إلى سلة المحذوفات: { $error }
+
 # en: 50b6bdf4
 refusal-job-not-started = تعذّر بدء عملية «{ $job }»
 

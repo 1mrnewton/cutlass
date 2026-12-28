@@ -31,6 +31,12 @@ notice-deleted-items =
        *[other] { $count }個の項目を削除しました
     }
 
+# en: 46449997
+notice-project-trash = 「{ $name }」をゴミ箱に移動しました
+
+# en: ffeed445
+notice-project-bin = 「{ $name }」をごみ箱に移動しました
+
 # en: ed495820
 notice-moved = 「{ $name }」を「{ $place }」に移動しました
 

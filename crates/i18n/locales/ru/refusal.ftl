@@ -424,6 +424,12 @@ refusal-log-unsaved = Журнал не сохранён: { $error }
 # en: 583ebc25
 refusal-still-running = { $job } ещё выполняется
 
+# en: aa7a60b9
+refusal-project-trash = Не удалось переместить проект в Корзину: { $error }
+
+# en: 29bb593b
+refusal-project-bin = Не удалось переместить проект в Корзину: { $error }
+
 # en: 50b6bdf4
 refusal-job-not-started = { $job }: не удалось запустить
 

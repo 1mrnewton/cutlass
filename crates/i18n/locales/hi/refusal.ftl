@@ -424,6 +424,12 @@ refusal-log-unsaved = लॉग सहेजा नहीं गया: { $error
 # en: 583ebc25
 refusal-still-running = “{ $job }” का काम अभी चल रहा है
 
+# en: aa7a60b9
+refusal-project-trash = प्रोजेक्ट को रद्दी में नहीं ले जाया जा सका: { $error }
+
+# en: 29bb593b
+refusal-project-bin = प्रोजेक्ट को रीसायकल बिन में नहीं ले जाया जा सका: { $error }
+
 # en: 50b6bdf4
 refusal-job-not-started = “{ $job }” का काम शुरू नहीं हो सका
 

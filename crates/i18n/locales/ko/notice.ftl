@@ -31,6 +31,12 @@ notice-deleted-items =
        *[other] 항목 { $count }개를 삭제했습니다
     }
 
+# en: 46449997
+notice-project-trash = ‘{ $name }’ 프로젝트를 휴지통으로 옮겼습니다
+
+# en: ffeed445
+notice-project-bin = ‘{ $name }’ 프로젝트를 휴지통으로 옮겼습니다
+
 # en: ed495820
 notice-moved = ‘{ $name }’ 항목을 ‘{ $place }’ 폴더로 옮겼습니다
 

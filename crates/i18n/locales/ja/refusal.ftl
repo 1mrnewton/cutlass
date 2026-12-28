@@ -424,6 +424,12 @@ refusal-log-unsaved = ログを保存できませんでした: { $error }
 # en: 583ebc25
 refusal-still-running = { $job }はまだ実行中です
 
+# en: aa7a60b9
+refusal-project-trash = プロジェクトをゴミ箱に移動できませんでした: { $error }
+
+# en: 29bb593b
+refusal-project-bin = プロジェクトをごみ箱に移動できませんでした: { $error }
+
 # en: 50b6bdf4
 refusal-job-not-started = { $job }を開始できませんでした
 

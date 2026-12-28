@@ -84,3 +84,12 @@ dialog-transition-note = Potongan ini sudah memakai { $old }. Ganti dengan { $ne
 
 # en: 54738113
 dialog-transition-never = Jangan tanya lagi
+
+# en: e719512c
+dialog-delete-project = Hapus proyek
+
+# en: 17adcd3f
+dialog-delete-project-trash = { $name } dan semua isi foldernya akan dipindahkan ke Tong Sampah. Video, suara, dan gambar asli yang Anda impor tidak akan disentuh.
+
+# en: 92b7c951
+dialog-delete-project-bin = { $name } dan semua isi foldernya akan dipindahkan ke Keranjang Sampah. Video, suara, dan gambar asli yang Anda impor tidak akan disentuh.

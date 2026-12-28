@@ -424,6 +424,12 @@ refusal-log-unsaved = No se guardó el registro: { $error }
 # en: 583ebc25
 refusal-still-running = { $job } sigue en curso
 
+# en: aa7a60b9
+refusal-project-trash = No se pudo mover el proyecto a la Papelera: { $error }
+
+# en: 29bb593b
+refusal-project-bin = No se pudo mover el proyecto a la Papelera de reciclaje: { $error }
+
 # en: 50b6bdf4
 refusal-job-not-started = { $job } no se pudo iniciar
 

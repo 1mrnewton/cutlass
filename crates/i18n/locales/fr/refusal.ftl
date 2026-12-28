@@ -424,6 +424,12 @@ refusal-log-unsaved = Le journal n’a pas été enregistré : { $error }
 # en: 583ebc25
 refusal-still-running = { $job } est toujours en cours
 
+# en: aa7a60b9
+refusal-project-trash = Le projet n’a pas pu être placé dans la corbeille : { $error }
+
+# en: 29bb593b
+refusal-project-bin = Le projet n’a pas pu être placé dans la Corbeille : { $error }
+
 # en: 50b6bdf4
 refusal-job-not-started = { $job } n’a pas pu démarrer
 

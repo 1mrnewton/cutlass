@@ -32,6 +32,12 @@ notice-deleted-items =
        *[other] { $count } Objekte gelöscht
     }
 
+# en: 46449997
+notice-project-trash = { $name } in den Papierkorb bewegt
+
+# en: ffeed445
+notice-project-bin = { $name } in den Papierkorb bewegt
+
 # en: ed495820
 notice-moved = { $name } nach „{ $place }“ bewegt
 

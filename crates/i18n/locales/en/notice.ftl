@@ -28,6 +28,10 @@ notice-deleted-items =
         [one] Deleted { $count } item
        *[other] Deleted { $count } items
     }
+# On a Mac and on Linux. $name is a project. Use the word of dialog-delete-project-trash.
+notice-project-trash = Moved { $name } to the Trash
+# On Windows. $name is a project. Use the name of dialog-delete-project-bin.
+notice-project-bin = Moved { $name } to the Recycle Bin
 # $name is a file or folder of the library, $place the folder it is in now.
 notice-moved = Moved { $name } to { $place }
 # $name is a file or folder of the library. All is the library's first page, which shows

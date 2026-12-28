@@ -34,6 +34,12 @@ notice-deleted-items =
        *[other] Удалено { $count } объекта
     }
 
+# en: 46449997
+notice-project-trash = Перемещено в Корзину: { $name }
+
+# en: ffeed445
+notice-project-bin = Перемещено в Корзину: { $name }
+
 # en: ed495820
 notice-moved = Перемещено в папку «{ $place }»: { $name }
 

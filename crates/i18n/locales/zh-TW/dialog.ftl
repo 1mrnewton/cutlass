@@ -84,3 +84,12 @@ dialog-transition-note = 此切點已有「{ $old }」。要以「{ $new }」取
 
 # en: 54738113
 dialog-transition-never = 不要再詢問
+
+# en: e719512c
+dialog-delete-project = 刪除專案
+
+# en: 17adcd3f
+dialog-delete-project-trash = 「{ $name }」及其檔案夾中的所有內容將移到垃圾桶。你匯入的原始影片、聲音和圖片不受影響。
+
+# en: 92b7c951
+dialog-delete-project-bin = 「{ $name }」及其檔案夾中的所有內容將移到資源回收筒。你匯入的原始影片、聲音和圖片不受影響。

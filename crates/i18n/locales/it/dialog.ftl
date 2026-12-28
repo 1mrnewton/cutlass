@@ -84,3 +84,12 @@ dialog-transition-note = Questo taglio ha già la transizione { $old }. Vuoi sos
 
 # en: 54738113
 dialog-transition-never = Non chiedere più
+
+# en: e719512c
+dialog-delete-project = Elimina progetto
+
+# en: 17adcd3f
+dialog-delete-project-trash = { $name } e tutto il contenuto della sua cartella verranno spostati nel Cestino. I video, i suoni e le immagini originali che hai importato non verranno toccati.
+
+# en: 92b7c951
+dialog-delete-project-bin = { $name } e tutto il contenuto della sua cartella verranno spostati nel Cestino. I video, i suoni e le immagini originali che hai importato non verranno toccati.

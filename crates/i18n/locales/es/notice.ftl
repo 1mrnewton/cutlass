@@ -32,6 +32,12 @@ notice-deleted-items =
        *[other] Se eliminaron { $count } elementos
     }
 
+# en: 46449997
+notice-project-trash = Se movió { $name } a la Papelera
+
+# en: ffeed445
+notice-project-bin = Se movió { $name } a la Papelera de reciclaje
+
 # en: ed495820
 notice-moved = Se movió { $name } a { $place }
 

@@ -84,3 +84,12 @@ dialog-transition-note = Cette coupe a déjà la transition { $old }. La remplac
 
 # en: 54738113
 dialog-transition-never = Ne plus demander
+
+# en: e719512c
+dialog-delete-project = Supprimer le projet
+
+# en: 17adcd3f
+dialog-delete-project-trash = { $name } et tout le contenu de son dossier seront placés dans la corbeille. Les vidéos, sons et images d’origine que vous avez importés ne seront pas touchés.
+
+# en: 92b7c951
+dialog-delete-project-bin = { $name } et tout le contenu de son dossier seront placés dans la Corbeille. Les vidéos, sons et images d’origine que vous avez importés ne seront pas touchés.

@@ -31,6 +31,7 @@ mod clean_voice;
 mod clip_edge;
 mod clip_sound;
 mod cover;
+mod delete_project;
 mod follow;
 mod frameless;
 mod grade;
@@ -373,6 +374,8 @@ pub struct ViewState {
     /// when the list or one of their drafts changes.
     recent: Vec<ListedProject>,
     recent_stamp: String,
+    /// The project the question before a delete is about, while it is up.
+    deleting_project: Option<ListedProject>,
     /// When the projects folder was last looked at.
     listed_checked: Option<std::time::Instant>,
     marquee_press: Option<Pos2>,
@@ -484,6 +487,7 @@ impl Default for ViewState {
             recent: Vec::new(),
             recent_stamp: String::new(),
             listed_stamp: String::new(),
+            deleting_project: None,
             template: template::TemplateView::default(),
             listed_checked: None,
             marquee_press: None,
@@ -595,10 +599,14 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
         }
     } else if shell.draft().is_none() {
         projects_home(shell, ui, view, full, parent);
+        if view.deleting_project.is_some() {
+            delete_project::prompt(shell, ui, view);
+        }
         job_strip(shell, ui, full);
     } else {
         // Home looks at once on the way back, and reads what was saved.
         view.listed_stamp.clear();
+        view.deleting_project = None;
         let sizes = sizes(shell, full.size());
         project_bar(shell, ui, view, full, sizes.head, parent);
         let row = Rect::from_min_size(
@@ -952,11 +960,7 @@ fn projects_home(
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(16.0, 16.0);
                     for project in &recent {
-                        if project_card(ui, shell, project)
-                            && let Err(error) = shell.open_folder(&project.path)
-                        {
-                            shell.notice_error(&error);
-                        }
+                        project_card(ui, shell, view, project);
                     }
                 });
                 ui.add_space(20.0);
@@ -971,11 +975,7 @@ fn projects_home(
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(16.0, 16.0);
                 for project in &projects {
-                    if project_card(ui, shell, project)
-                        && let Err(error) = shell.open_folder(&project.path)
-                    {
-                        shell.notice_error(&error);
-                    }
+                    project_card(ui, shell, view, project);
                 }
             });
         });
@@ -1066,8 +1066,9 @@ fn new_project_button(ui: &mut Ui) -> bool {
 
 /// A project at home: its first frame over its name, length and date,
 /// black when nothing is at the timeline's start. Until the picture is
-/// drawn, a quiet field shows there instead.
-fn project_card(ui: &mut Ui, shell: &mut Shell, project: &ListedProject) -> bool {
+/// drawn, a quiet field shows there instead. A click opens the project, and
+/// a right-click offers to delete it.
+fn project_card(ui: &mut Ui, shell: &mut Shell, view: &mut ViewState, project: &ListedProject) {
     let meta = if project.duration.0 > 0 {
         format!(
             "{}  {}",
@@ -1077,7 +1078,18 @@ fn project_card(ui: &mut Ui, shell: &mut Shell, project: &ListedProject) -> bool
     } else {
         modified_label(project.modified)
     };
-    card(ui, shell, &project.path, &project.name, &meta, &[]).clicked()
+    let card = card(ui, shell, &project.path, &project.name, &meta, &[]);
+    if card.clicked()
+        && let Err(error) = shell.open_folder(&project.path)
+    {
+        shell.notice_error(&error);
+    }
+    card.context_menu(|ui| {
+        if ui.button(t!("action-delete")).clicked() {
+            view.deleting_project = Some(project.clone());
+            ui.close();
+        }
+    });
 }
 
 /// A card at home: the folder's first frame over a name and a line under

@@ -424,6 +424,12 @@ refusal-log-unsaved = Das Protokoll wurde nicht gesichert: { $error }
 # en: 583ebc25
 refusal-still-running = { $job } läuft noch
 
+# en: aa7a60b9
+refusal-project-trash = Das Projekt konnte nicht in den Papierkorb bewegt werden: { $error }
+
+# en: 29bb593b
+refusal-project-bin = Das Projekt konnte nicht in den Papierkorb bewegt werden: { $error }
+
 # en: 50b6bdf4
 refusal-job-not-started = { $job } konnte nicht gestartet werden
 

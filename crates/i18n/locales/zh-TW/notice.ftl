@@ -31,6 +31,12 @@ notice-deleted-items =
        *[other] 已刪除 { $count } 個項目
     }
 
+# en: 46449997
+notice-project-trash = 已將「{ $name }」移到垃圾桶
+
+# en: ffeed445
+notice-project-bin = 已將「{ $name }」移到資源回收筒
+
 # en: ed495820
 notice-moved = 已將「{ $name }」移到「{ $place }」
 

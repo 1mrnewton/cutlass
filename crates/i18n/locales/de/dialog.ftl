@@ -84,3 +84,12 @@ dialog-transition-note = Dieser Schnitt hat bereits den Übergang { $old }. Durc
 
 # en: 54738113
 dialog-transition-never = Nicht mehr fragen
+
+# en: e719512c
+dialog-delete-project = Projekt löschen
+
+# en: 17adcd3f
+dialog-delete-project-trash = { $name } und alles im zugehörigen Ordner wird in den Papierkorb bewegt. Die Originale der importierten Videos, Töne und Bilder bleiben unberührt.
+
+# en: 92b7c951
+dialog-delete-project-bin = { $name } und alles im zugehörigen Ordner wird in den Papierkorb bewegt. Die Originale der importierten Videos, Töne und Bilder bleiben unberührt.

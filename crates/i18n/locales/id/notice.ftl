@@ -31,6 +31,12 @@ notice-deleted-items =
        *[other] { $count } item dihapus
     }
 
+# en: 46449997
+notice-project-trash = { $name } dipindahkan ke Tong Sampah
+
+# en: ffeed445
+notice-project-bin = { $name } dipindahkan ke Keranjang Sampah
+
 # en: ed495820
 notice-moved = { $name } dipindahkan ke { $place }
 

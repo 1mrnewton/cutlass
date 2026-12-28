@@ -84,3 +84,12 @@ dialog-transition-note = 이 컷에는 이미 ‘{ $old }’ 전환이 있습니
 
 # en: 54738113
 dialog-transition-never = 다시 묻지 않기
+
+# en: e719512c
+dialog-delete-project = 프로젝트 삭제
+
+# en: 17adcd3f
+dialog-delete-project-trash = ‘{ $name }’ 프로젝트와 폴더 안의 모든 항목을 휴지통으로 옮깁니다. 가져온 원본 비디오, 사운드, 이미지는 그대로 유지됩니다.
+
+# en: 92b7c951
+dialog-delete-project-bin = ‘{ $name }’ 프로젝트와 폴더 안의 모든 항목을 휴지통으로 옮깁니다. 가져온 원본 비디오, 사운드, 이미지는 그대로 유지됩니다.

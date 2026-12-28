@@ -84,3 +84,12 @@ dialog-transition-note = يوجد عند هذا القطع { $old }. هل تري
 
 # en: 54738113
 dialog-transition-never = عدم السؤال مرة أخرى
+
+# en: e719512c
+dialog-delete-project = حذف المشروع
+
+# en: 17adcd3f
+dialog-delete-project-trash = سيُنقل { $name } وكل ما في مجلده إلى سلة المهملات. لن تُمَس ملفات الفيديو والصوت والصور الأصلية التي استوردتها.
+
+# en: 92b7c951
+dialog-delete-project-bin = سيُنقل { $name } وكل ما في مجلده إلى سلة المحذوفات. لن تُمَس ملفات الفيديو والصوت والصور الأصلية التي استوردتها.

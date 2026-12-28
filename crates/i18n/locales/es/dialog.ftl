@@ -84,3 +84,12 @@ dialog-transition-note = Este corte ya tiene la transición { $old }. ¿Reemplaz
 
 # en: 54738113
 dialog-transition-never = No volver a preguntar
+
+# en: e719512c
+dialog-delete-project = Eliminar proyecto
+
+# en: 17adcd3f
+dialog-delete-project-trash = { $name } y todo lo que hay en su carpeta se moverá a la Papelera. Los vídeos, sonidos e imágenes originales que importaste no se tocarán.
+
+# en: 92b7c951
+dialog-delete-project-bin = { $name } y todo lo que hay en su carpeta se moverá a la Papelera de reciclaje. Los vídeos, sonidos e imágenes originales que importaste no se tocarán.

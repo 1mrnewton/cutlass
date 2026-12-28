@@ -64,6 +64,7 @@ mod clip_sound;
 mod compound;
 mod content;
 mod cover;
+mod delete_project;
 mod effect_preview;
 mod follow;
 mod group;

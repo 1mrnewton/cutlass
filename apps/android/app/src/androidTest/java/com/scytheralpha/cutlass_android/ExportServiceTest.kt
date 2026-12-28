@@ -177,7 +177,11 @@ class ExportServiceTest {
 
             // Another export before the app was in front again: Android
             // refuses the service once it has started, which is no error either.
-            ExportService.begin(context, "Test") {}
+            // On the main thread, as the app calls it: from this one the
+            // refusal could arrive before the lock it lets go was taken.
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                ExportService.begin(context, "Test") {}
+            }
             Thread.sleep(3_000)
             assertFalse("no time is left for a service", foreground())
             assertFalse("nothing is held for it", awake())

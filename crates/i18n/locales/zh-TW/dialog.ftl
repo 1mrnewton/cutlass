@@ -88,8 +88,14 @@ dialog-transition-never = 不要再詢問
 # en: e719512c
 dialog-delete-project = 刪除專案
 
-# en: 17adcd3f
-dialog-delete-project-trash = 「{ $name }」及其檔案夾中的所有內容將移到垃圾桶。你匯入的原始影片、聲音和圖片不受影響。
+# en: 6ea71232
+dialog-delete-project-note = 「{ $name }」將移到垃圾桶，你可以從那裡復原。你匯入的原始影片、聲音和圖片不受影響。
 
-# en: 92b7c951
-dialog-delete-project-bin = 「{ $name }」及其檔案夾中的所有內容將移到資源回收筒。你匯入的原始影片、聲音和圖片不受影響。
+# en: cd14eced
+dialog-delete-for-good-note = 「{ $name }」及其檔案夾中的所有內容將被刪除。此操作無法還原。你匯入的原始影片、聲音和圖片不受影響。
+
+# en: 15f29c42
+dialog-empty-trash-note = { $count } 個專案將被永久刪除。此操作無法還原。你匯入的原始影片、聲音和圖片不受影響。
+
+# en: a617be91
+dialog-rename-project = 重新命名專案

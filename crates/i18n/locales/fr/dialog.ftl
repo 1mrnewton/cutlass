@@ -88,8 +88,18 @@ dialog-transition-never = Ne plus demander
 # en: e719512c
 dialog-delete-project = Supprimer le projet
 
-# en: 17adcd3f
-dialog-delete-project-trash = { $name } et tout le contenu de son dossier seront placés dans la corbeille. Les vidéos, sons et images d’origine que vous avez importés ne seront pas touchés.
+# en: 6ea71232
+dialog-delete-project-note = { $name } sera placé dans la corbeille, d’où vous pourrez le restaurer. Les vidéos, sons et images d’origine que vous avez importés ne seront pas touchés.
 
-# en: 92b7c951
-dialog-delete-project-bin = { $name } et tout le contenu de son dossier seront placés dans la Corbeille. Les vidéos, sons et images d’origine que vous avez importés ne seront pas touchés.
+# en: cd14eced
+dialog-delete-for-good-note = { $name } et tout le contenu de son dossier seront supprimés. Cette action est irréversible. Les vidéos, sons et images d’origine que vous avez importés ne seront pas touchés.
+
+# en: 15f29c42
+dialog-empty-trash-note =
+    { $count ->
+        [one] { $count } projet sera supprimé définitivement. Cette action est irréversible. Les vidéos, sons et images d’origine que vous avez importés ne seront pas touchés.
+       *[other] { $count } projets seront supprimés définitivement. Cette action est irréversible. Les vidéos, sons et images d’origine que vous avez importés ne seront pas touchés.
+    }
+
+# en: a617be91
+dialog-rename-project = Renommer le projet

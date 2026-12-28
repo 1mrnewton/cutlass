@@ -31,11 +31,14 @@ notice-deleted-items =
        *[other] 已删除 { $count } 个项目
     }
 
-# en: 46449997
-notice-project-trash = 已将“{ $name }”移到废纸篓
+# en: 2371cb80
+notice-project-trashed = 已将“{ $name }”移到废纸篓
 
-# en: ffeed445
-notice-project-bin = 已将“{ $name }”移到回收站
+# en: 255a74a4
+notice-project-restored = 已恢复“{ $name }”
+
+# en: bc888185
+notice-trash-emptied = 废纸篓已清空
 
 # en: ed495820
 notice-moved = 已将“{ $name }”移到“{ $place }”

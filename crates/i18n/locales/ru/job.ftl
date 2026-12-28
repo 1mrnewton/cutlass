@@ -22,6 +22,9 @@ job-split-scenes = Разрезание по сценам
 # en: 71900d94
 job-still = Сохранение кадра
 
+# en: 3de19ffa
+job-duplicate = Дублировать проект
+
 # en: 3dca648a
 job-stopping = Остановка
 

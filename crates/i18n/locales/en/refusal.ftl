@@ -320,15 +320,6 @@ refusal-log-unsaved = the log was not saved: { $error }
 
 # One such work runs at a time. $job is its name, such as Export or Split scenes.
 refusal-still-running = { $job } is still running
-
-## Deleting a project
-
-# On a Mac and on Linux. The project is still where it was. $error is the system's reason.
-# Use the word of dialog-delete-project-trash.
-refusal-project-trash = the project could not be moved to the Trash: { $error }
-# On Windows. The project is still where it was. $error is the system's reason. Use the
-# name of dialog-delete-project-bin.
-refusal-project-bin = the project could not be moved to the Recycle Bin: { $error }
 # $job is the name of the work, such as Export.
 refusal-job-not-started = { $job } could not start
 # $job is the name of the work, such as Split scenes. What it made was dropped.

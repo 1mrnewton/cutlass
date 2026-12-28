@@ -22,6 +22,9 @@ job-split-scenes = シーンごとの分割
 # en: 71900d94
 job-still = 静止画の保存
 
+# en: 3de19ffa
+job-duplicate = プロジェクトを複製
+
 # en: 3dca648a
 job-stopping = 停止処理中
 

@@ -88,8 +88,18 @@ dialog-transition-never = No volver a preguntar
 # en: e719512c
 dialog-delete-project = Eliminar proyecto
 
-# en: 17adcd3f
-dialog-delete-project-trash = { $name } y todo lo que hay en su carpeta se moverá a la Papelera. Los vídeos, sonidos e imágenes originales que importaste no se tocarán.
+# en: 6ea71232
+dialog-delete-project-note = { $name } se moverá a la Papelera, desde donde podrás restaurarlo. Los vídeos, sonidos e imágenes originales que importaste no se tocarán.
 
-# en: 92b7c951
-dialog-delete-project-bin = { $name } y todo lo que hay en su carpeta se moverá a la Papelera de reciclaje. Los vídeos, sonidos e imágenes originales que importaste no se tocarán.
+# en: cd14eced
+dialog-delete-for-good-note = Se eliminará { $name } con todo lo que hay en su carpeta. Esto no se puede deshacer. Los vídeos, sonidos e imágenes originales que importaste no se tocarán.
+
+# en: 15f29c42
+dialog-empty-trash-note =
+    { $count ->
+        [one] Se eliminará definitivamente { $count } proyecto. Esto no se puede deshacer. Los vídeos, sonidos e imágenes originales que importaste no se tocarán.
+       *[other] Se eliminarán definitivamente { $count } proyectos. Esto no se puede deshacer. Los vídeos, sonidos e imágenes originales que importaste no se tocarán.
+    }
+
+# en: a617be91
+dialog-rename-project = Cambiar nombre del proyecto

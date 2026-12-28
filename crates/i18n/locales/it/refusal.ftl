@@ -424,12 +424,6 @@ refusal-log-unsaved = Il log non è stato salvato: { $error }
 # en: 583ebc25
 refusal-still-running = { $job }: operazione ancora in corso
 
-# en: aa7a60b9
-refusal-project-trash = Impossibile spostare il progetto nel Cestino: { $error }
-
-# en: 29bb593b
-refusal-project-bin = Impossibile spostare il progetto nel Cestino: { $error }
-
 # en: 50b6bdf4
 refusal-job-not-started = { $job }: impossibile avviare l’operazione
 

@@ -75,13 +75,19 @@ dialog-transition = Replace transition
 dialog-transition-note = This cut has { $old }. Replace it with { $new }?
 # A box to tick under that question.
 dialog-transition-never = Do not ask again
-# The title of a question: the user chose Delete on a project's card. Under it stands
-# dialog-delete-project-trash or dialog-delete-project-bin, and the button is action-delete.
+# The title of a question: the user chose Delete in the menu of a project.
 dialog-delete-project = Delete project
-# Under that title, on a Mac and on Linux. $name is the project. Trash is where the system
-# keeps deleted files: use the word macOS itself uses. The last sentence is about the files
-# the user brought into the project from elsewhere on the computer.
-dialog-delete-project-trash = { $name } and everything in its folder will move to the Trash. The original videos, sounds and pictures you imported will not be touched.
-# The same on Windows. Recycle Bin is where Windows keeps deleted files: use the name
-# Windows itself uses.
-dialog-delete-project-bin = { $name } and everything in its folder will move to the Recycle Bin. The original videos, sounds and pictures you imported will not be touched.
+# Under that title. $name is the project. Trash is Cutlass's own: use the word of
+# home-tab-trash. The last sentence is about the files the user brought into the project
+# from elsewhere on the computer.
+dialog-delete-project-note = { $name } will move to Trash, where you can restore it. The original videos, sounds and pictures you imported will not be touched.
+# Under the title home-delete-for-good. $name is the project.
+dialog-delete-for-good-note = { $name } and everything in its folder will be deleted. This cannot be undone. The original videos, sounds and pictures you imported will not be touched.
+# Under the title home-trash-empty. $count is how many projects are in Trash.
+dialog-empty-trash-note =
+    { $count ->
+        [one] { $count } project will be deleted for good. This cannot be undone. The original videos, sounds and pictures you imported will not be touched.
+       *[other] { $count } projects will be deleted for good. This cannot be undone. The original videos, sounds and pictures you imported will not be touched.
+    }
+# The title of a dialog with one field, the project's name. Its button is menu-rename.
+dialog-rename-project = Rename project

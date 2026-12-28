@@ -64,7 +64,6 @@ mod clip_sound;
 mod compound;
 mod content;
 mod cover;
-mod delete_project;
 mod effect_preview;
 mod follow;
 mod group;
@@ -75,6 +74,7 @@ mod hear;
 mod idle;
 mod inspector;
 mod listen;
+mod manage_projects;
 mod masks;
 mod model3d;
 mod model_import;
@@ -171,6 +171,7 @@ pub fn job_name(label: &str) -> &str {
         "Re-run captions" => t!("job-rerun-captions"),
         "Split scenes" => t!("job-split-scenes"),
         "Still" => t!("job-still"),
+        "Duplicate" => t!("job-duplicate"),
         _ => label,
     }
 }

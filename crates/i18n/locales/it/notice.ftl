@@ -32,11 +32,14 @@ notice-deleted-items =
        *[other] { $count } elementi eliminati
     }
 
-# en: 46449997
-notice-project-trash = Progetto spostato nel Cestino: { $name }
+# en: 2371cb80
+notice-project-trashed = Progetto spostato nel Cestino: { $name }
 
-# en: ffeed445
-notice-project-bin = Progetto spostato nel Cestino: { $name }
+# en: 255a74a4
+notice-project-restored = Progetto ripristinato: { $name }
+
+# en: bc888185
+notice-trash-emptied = Ora il Cestino è vuoto
 
 # en: ed495820
 notice-moved = Elemento spostato in { $place }: { $name }

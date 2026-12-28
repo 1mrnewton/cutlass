@@ -32,11 +32,14 @@ notice-deleted-items =
        *[other] { $count } आइटम मिटाए गए
     }
 
-# en: 46449997
-notice-project-trash = { $name } को रद्दी में ले जाया गया
+# en: 2371cb80
+notice-project-trashed = { $name } को ट्रैश में ले जाया गया
 
-# en: ffeed445
-notice-project-bin = { $name } को रीसायकल बिन में ले जाया गया
+# en: 255a74a4
+notice-project-restored = { $name } को वापस लाया गया
+
+# en: bc888185
+notice-trash-emptied = ट्रैश अब खाली है
 
 # en: ed495820
 notice-moved = { $name } को { $place } में ले जाया गया

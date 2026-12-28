@@ -31,10 +31,10 @@ mod clean_voice;
 mod clip_edge;
 mod clip_sound;
 mod cover;
-mod delete_project;
 mod follow;
 mod frameless;
 mod grade;
+mod home_cards;
 mod inspector;
 mod markdown;
 mod mask;
@@ -374,8 +374,10 @@ pub struct ViewState {
     /// when the list or one of their drafts changes.
     recent: Vec<ListedProject>,
     recent_stamp: String,
-    /// The project the question before a delete is about, while it is up.
-    deleting_project: Option<ListedProject>,
+    /// The question about a project that is up at home.
+    home_ask: Option<home_cards::HomeAsk>,
+    /// The Trash tab.
+    trash: home_cards::TrashView,
     /// When the projects folder was last looked at.
     listed_checked: Option<std::time::Instant>,
     marquee_press: Option<Pos2>,
@@ -487,7 +489,8 @@ impl Default for ViewState {
             recent: Vec::new(),
             recent_stamp: String::new(),
             listed_stamp: String::new(),
-            deleting_project: None,
+            home_ask: None,
+            trash: home_cards::TrashView::default(),
             template: template::TemplateView::default(),
             listed_checked: None,
             marquee_press: None,
@@ -599,14 +602,12 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
         }
     } else if shell.draft().is_none() {
         projects_home(shell, ui, view, full, parent);
-        if view.deleting_project.is_some() {
-            delete_project::prompt(shell, ui, view);
-        }
+        home_cards::prompt(shell, ui, view);
         job_strip(shell, ui, full);
     } else {
         // Home looks at once on the way back, and reads what was saved.
         view.listed_stamp.clear();
-        view.deleting_project = None;
+        view.home_ask = None;
         let sizes = sizes(shell, full.size());
         project_bar(shell, ui, view, full, sizes.head, parent);
         let row = Rect::from_min_size(
@@ -946,6 +947,10 @@ fn projects_home(
                 template::ask_template_files(&mut view.template, &mut view.dialogs, parent);
                 return;
             }
+            if view.template.tab == template::HomeTab::Trash {
+                home_cards::trash_page(shell, ui, view, &root);
+                return;
+            }
             if new_project_button(ui) {
                 open_created(shell, &root);
             }
@@ -1067,7 +1072,7 @@ fn new_project_button(ui: &mut Ui) -> bool {
 /// A project at home: its first frame over its name, length and date,
 /// black when nothing is at the timeline's start. Until the picture is
 /// drawn, a quiet field shows there instead. A click opens the project, and
-/// a right-click offers to delete it.
+/// the "…" on it has the rest.
 fn project_card(ui: &mut Ui, shell: &mut Shell, view: &mut ViewState, project: &ListedProject) {
     let meta = if project.duration.0 > 0 {
         format!(
@@ -1084,12 +1089,7 @@ fn project_card(ui: &mut Ui, shell: &mut Shell, view: &mut ViewState, project: &
     {
         shell.notice_error(&error);
     }
-    card.context_menu(|ui| {
-        if ui.button(t!("action-delete")).clicked() {
-            view.deleting_project = Some(project.clone());
-            ui.close();
-        }
-    });
+    home_cards::project_menu(shell, ui, view, &card, project);
 }
 
 /// A card at home: the folder's first frame over a name and a line under

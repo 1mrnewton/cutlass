@@ -424,12 +424,6 @@ refusal-log-unsaved = Log tidak disimpan: { $error }
 # en: 583ebc25
 refusal-still-running = { $job } masih berjalan
 
-# en: aa7a60b9
-refusal-project-trash = Proyek tidak dapat dipindahkan ke Tong Sampah: { $error }
-
-# en: 29bb593b
-refusal-project-bin = Proyek tidak dapat dipindahkan ke Keranjang Sampah: { $error }
-
 # en: 50b6bdf4
 refusal-job-not-started = { $job } tidak dapat dimulai
 

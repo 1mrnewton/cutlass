@@ -424,12 +424,6 @@ refusal-log-unsaved = 日志未保存：{ $error }
 # en: 583ebc25
 refusal-still-running = “{ $job }”仍在进行
 
-# en: aa7a60b9
-refusal-project-trash = 无法将项目移到废纸篓：{ $error }
-
-# en: 29bb593b
-refusal-project-bin = 无法将项目移到回收站：{ $error }
-
 # en: 50b6bdf4
 refusal-job-not-started = “{ $job }”无法开始
 

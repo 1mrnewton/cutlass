@@ -15,3 +15,30 @@ home-tab-projects = 프로젝트
 
 # en: 4c7cc74d
 home-tab-templates = 템플릿
+
+# en: 9ffe0250
+home-tab-trash = 휴지통
+
+# en: 6b87d125
+home-trash-none = 휴지통이 비어 있습니다.
+
+# en: c43c1661
+home-trash-note = 삭제한 프로젝트는 복원하거나 영구 삭제할 때까지 여기에 남아 저장 공간을 차지합니다.
+
+# en: 6cf7894d
+home-trash-empty = 휴지통 비우기
+
+# en: b2d93d0a
+home-trash-date = { $date } 삭제됨
+
+# en: 3e9a4ef0
+home-restore = 복원
+
+# en: eaf8e2a7
+home-delete-for-good = 영구 삭제
+
+# en: 488522fb
+home-more = ‘{ $name }’ 옵션
+
+# en: 5f99286b
+home-duplicate = 복제

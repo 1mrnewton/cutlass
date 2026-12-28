@@ -32,11 +32,14 @@ notice-deleted-items =
        *[other] { $count } Objekte gelöscht
     }
 
-# en: 46449997
-notice-project-trash = { $name } in den Papierkorb bewegt
+# en: 2371cb80
+notice-project-trashed = { $name } in den Papierkorb bewegt
 
-# en: ffeed445
-notice-project-bin = { $name } in den Papierkorb bewegt
+# en: 255a74a4
+notice-project-restored = { $name } wiederhergestellt
+
+# en: bc888185
+notice-trash-emptied = Der Papierkorb ist jetzt leer
 
 # en: ed495820
 notice-moved = { $name } nach „{ $place }“ bewegt

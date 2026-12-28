@@ -20,7 +20,7 @@ notice-damaged-check = Check the project before you go on.
 notice-save-failed = Could not save: { $error }
 # $name is a preset or a picture file.
 notice-saved = Saved { $name }
-# $name is a file or a folder of the library.
+# $name is a file or a folder of the library, or a project.
 notice-deleted = Deleted { $name }
 # $count files were taken out of the library.
 notice-deleted-items =
@@ -28,10 +28,12 @@ notice-deleted-items =
         [one] Deleted { $count } item
        *[other] Deleted { $count } items
     }
-# On a Mac and on Linux. $name is a project. Use the word of dialog-delete-project-trash.
-notice-project-trash = Moved { $name } to the Trash
-# On Windows. $name is a project. Use the name of dialog-delete-project-bin.
-notice-project-bin = Moved { $name } to the Recycle Bin
+# $name is a project. Trash is Cutlass's own: use the word of home-tab-trash.
+notice-project-trashed = Moved { $name } to Trash
+# $name is a project, brought back from Trash.
+notice-project-restored = Restored { $name }
+# Every project in Trash was deleted for good.
+notice-trash-emptied = Trash is empty now
 # $name is a file or folder of the library, $place the folder it is in now.
 notice-moved = Moved { $name } to { $place }
 # $name is a file or folder of the library. All is the library's first page, which shows

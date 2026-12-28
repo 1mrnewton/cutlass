@@ -22,6 +22,9 @@ job-split-scenes = Pemisahan adegan
 # en: 71900d94
 job-still = Gambar diam
 
+# en: 3de19ffa
+job-duplicate = Duplikat proyek
+
 # en: 3dca648a
 job-stopping = Menghentikan
 

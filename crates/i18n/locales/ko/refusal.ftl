@@ -424,12 +424,6 @@ refusal-log-unsaved = 로그를 저장하지 못했습니다: { $error }
 # en: 583ebc25
 refusal-still-running = { $job } 작업이 아직 진행 중입니다
 
-# en: aa7a60b9
-refusal-project-trash = 프로젝트를 휴지통으로 옮길 수 없습니다: { $error }
-
-# en: 29bb593b
-refusal-project-bin = 프로젝트를 휴지통으로 옮길 수 없습니다: { $error }
-
 # en: 50b6bdf4
 refusal-job-not-started = { $job } 작업을 시작할 수 없습니다
 

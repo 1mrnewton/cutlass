@@ -10,7 +10,7 @@
     {"id": "intensity", "name": "Intensity", "default": 1, "min": 0, "max": 2, "unit": "percent", "scale": [[1, "amount"]]}
   ],
   "passes": [
-    {"block": "invert", "params": {"amount": {"keys": [[0, 0], [0.06, 1], [0.12, 0], [0.5, 0]], "repeat": 0.5}}},
+    {"block": "invert", "params": {"amount": {"keys": [[0, 0], [0.06, 1], [0.12, 0], [1, 0]], "repeat": 1}}},
     {"block": "slices", "params": {"count": 10, "amount": {"jitter": {"rate": 8, "from": 0, "to": 0.1, "seed": 123}}, "seed": {"jitter": {"rate": 8, "from": 0, "to": 1000, "seed": 124}}}}
   ]
 }

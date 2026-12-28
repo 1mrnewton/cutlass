@@ -3544,33 +3544,153 @@ mod tests {
         }
     }
 
-    /// More than three flashes in a second can trigger seizures, and two
-    /// changes of colour can make a flash, whatever the colours picked.
-    #[test]
-    fn color_flash_never_flashes_more_than_three_times_a_second() {
-        let recipe = bundled_recipe("recipe/color-flash").unwrap();
-        let speed = recipe.controls.iter().find(|c| c.speed).unwrap();
-        // Which passes tint the picture, 240 times a second for 8 seconds.
-        let changes = |speed: f32| -> Vec<i64> {
-            let controls = std::collections::BTreeMap::from([("speed".to_owned(), speed)]);
-            let lit = |tick: i64| -> Vec<bool> {
-                recipe
-                    .steps_with(Micros(tick * 1_000_000 / 240), &controls)
-                    .iter()
-                    .map(|step| step.values[0] > 0.0)
-                    .collect()
-            };
-            (1..240 * 8)
-                .filter(|tick| lit(*tick) != lit(tick - 1))
-                .collect()
-        };
-        for value in [speed.min, speed.default, speed.max] {
-            let changes = changes(value);
-            assert!(!changes.is_empty(), "speed {value} never changes");
-            // Any seven changes in a row span a second, give or take a tick.
-            for run in changes.windows(7) {
-                assert!(run[6] - run[0] >= 239, "speed {value}: {run:?}");
+    /// `colour` through the blocks of `steps` that change the light of the
+    /// whole frame at once, as their shaders do; the others leave it.
+    fn lit(steps: &[super::Step], mut colour: [f32; 3]) -> [f32; 3] {
+        for step in steps {
+            let v = step.values;
+            let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+            colour = match step.block {
+                Block::Flash => std::array::from_fn(|i| colour[i] + (v[i + 1] - colour[i]) * v[0]),
+                Block::Invert => colour.map(|c| c + (1.0 - 2.0 * c) * v[0]),
+                Block::Grade => {
+                    let graded = colour.map(|c| (c + v[0] - 0.5) * v[1] + 0.5);
+                    graded.map(|c| luma(graded) + (c - luma(graded)) * v[2])
+                }
+                Block::Hue => {
+                    let (sin, cos) = v[0].to_radians().sin_cos();
+                    let mean = colour.iter().sum::<f32>() / 3.0;
+                    std::array::from_fn(|i| {
+                        let across = (colour[(i + 2) % 3] - colour[(i + 1) % 3]) * 0.57735;
+                        colour[i] * cos + across * sin + mean * (1.0 - cos)
+                    })
+                }
+                // Every other line, so half of it over the frame.
+                Block::Scanlines => colour.map(|c| c * (1.0 - v[0] / 2.0)),
+                _ => colour,
             }
+            .map(|c| c.clamp(0.0, 1.0));
+        }
+        colour
+    }
+
+    /// The places in `light`, relative luminances, where it has swung by a
+    /// tenth or more the other way from its last swing, the darker side
+    /// under 0.8: two such swings are one flash, as WCAG 2.3.1 counts them.
+    fn swings(light: &[f32]) -> Vec<usize> {
+        let mut found = Vec::new();
+        let (mut low, mut high) = (light[0], light[0]);
+        let mut rising = None;
+        for (at, now) in light.iter().copied().enumerate() {
+            if rising != Some(true) {
+                low = low.min(now);
+                if now - low >= 0.1 && low < 0.8 {
+                    (rising, high) = (Some(true), now);
+                    found.push(at);
+                    continue;
+                }
+            }
+            if rising != Some(false) {
+                high = high.max(now);
+                if high - now >= 0.1 && now < 0.8 {
+                    (rising, low) = (Some(false), now);
+                    found.push(at);
+                }
+            }
+        }
+        found
+    }
+
+    /// More than three flashes in a second can trigger seizures. Every
+    /// bundled effect stays within that at every speed, whatever its other
+    /// controls say and whatever the picture. The effects whose light moves
+    /// inside a shader are drawn and counted by the renderer's tests.
+    #[test]
+    fn no_bundled_effect_flashes_more_than_three_times_a_second() {
+        const TICKS: i64 = 240;
+        let pictures = [
+            [0.0; 3],
+            [0.5; 3],
+            [0.8; 3],
+            [1.0; 3],
+            [0.86, 0.12, 0.12],
+            [0.16, 0.27, 0.86],
+            [0.9, 0.78, 0.16],
+        ];
+        let mut flashing = Vec::new();
+        for recipe in bundled() {
+            let speeds = recipe.controls.iter().find(|control| control.speed).map_or(
+                vec![("speed", 1.0)],
+                |speed| {
+                    [speed.min, speed.default, speed.max]
+                        .map(|value| (speed.id.as_str(), value))
+                        .to_vec()
+                },
+            );
+            // The other controls as they come, then all the way up with the
+            // colours black and white in turn.
+            let mut full = std::collections::BTreeMap::new();
+            for (index, control) in recipe.controls.iter().enumerate() {
+                let colour = control.unit == super::ControlUnit::Colour;
+                let value = if colour && index % 2 == 0 {
+                    control.min
+                } else {
+                    control.max
+                };
+                full.insert(control.id.clone(), value);
+            }
+            for (id, speed) in speeds {
+                for mut controls in [std::collections::BTreeMap::new(), full.clone()] {
+                    controls.insert(id.to_owned(), speed);
+                    let steps: Vec<_> = (0..TICKS * 4)
+                        .map(|tick| recipe.steps_with(Micros(tick * 1_000_000 / TICKS), &controls))
+                        .collect();
+                    for picture in pictures {
+                        let light: Vec<f32> = steps
+                            .iter()
+                            .map(|steps| {
+                                let [r, g, b] = lit(steps, picture).map(|c| {
+                                    if c <= 0.04045 {
+                                        c / 12.92
+                                    } else {
+                                        ((c + 0.055) / 1.055).powf(2.4)
+                                    }
+                                });
+                                0.2126 * r + 0.7152 * g + 0.0722 * b
+                            })
+                            .collect();
+                        let found = swings(&light);
+                        if found.len() > 3 {
+                            flashing.push(recipe.id.as_str());
+                        }
+                        // Any seven swings in a row, three flashes and a
+                        // half, span a second, give or take a tick.
+                        for run in found.windows(7) {
+                            assert!(
+                                run[6] - run[0] >= TICKS as usize - 1,
+                                "{} at speed {speed} over {picture:?}: {run:?}",
+                                recipe.id
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        for id in [
+            "color-flash",
+            "strobe",
+            "flicker",
+            "glitch-flash",
+            "invert-flicker",
+            "color-glitch",
+            "error",
+            "interlace",
+            "white-flash",
+            "black-flash",
+            "blink",
+            "negative-stutter",
+        ] {
+            assert!(flashing.contains(&id), "{id} no longer flashes");
         }
     }
 

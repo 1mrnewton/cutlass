@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "id": "flicker",
   "name": "Flicker",
   "category": "Light",
@@ -11,7 +11,13 @@
     {
       "block": "grade",
       "params": {
-        "brightness": {"jitter": {"rate": 15, "from": -0.25, "to": 0.08, "seed": 101}}
+        "brightness": {"jitter": {"rate": 15, "from": -0.03, "to": 0.01, "seed": 101}}
+      }
+    },
+    {
+      "block": "grade",
+      "params": {
+        "brightness": {"keys": [[0, 0], [0.3, -0.25], [0.37, 0], [0.6, -0.16], [0.74, 0], [2.1, -0.22], [2.17, 0], [3.3, 0]], "repeat": 3.3, "ease": ["hold"]}
       }
     }
   ]

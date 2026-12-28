@@ -22,6 +22,9 @@ job-split-scenes = تقسيم المشاهد
 # en: 71900d94
 job-still = صورة ثابتة
 
+# en: 3de19ffa
+job-duplicate = تكرار المشروع
+
 # en: 3dca648a
 job-stopping = جارٍ الإيقاف
 

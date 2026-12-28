@@ -32,6 +32,15 @@ notice-deleted-items =
        *[other] { $count } itens excluídos
     }
 
+# en: 2371cb80
+notice-project-trashed = Projeto movido para a Lixeira: { $name }
+
+# en: 255a74a4
+notice-project-restored = Projeto restaurado: { $name }
+
+# en: bc888185
+notice-trash-emptied = A Lixeira agora está vazia
+
 # en: ed495820
 notice-moved = Item movido para { $place }: { $name }
 

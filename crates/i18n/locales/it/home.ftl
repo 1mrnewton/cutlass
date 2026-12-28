@@ -15,3 +15,30 @@ home-tab-projects = Progetti
 
 # en: 4c7cc74d
 home-tab-templates = Modelli
+
+# en: 9ffe0250
+home-tab-trash = Cestino
+
+# en: 6b87d125
+home-trash-none = Il Cestino è vuoto.
+
+# en: c43c1661
+home-trash-note = I progetti eliminati restano qui e occupano spazio finché non li ripristini o li elimini definitivamente.
+
+# en: 6cf7894d
+home-trash-empty = Vuota Cestino
+
+# en: b2d93d0a
+home-trash-date = Eliminato il { $date }
+
+# en: 3e9a4ef0
+home-restore = Ripristina
+
+# en: eaf8e2a7
+home-delete-for-good = Elimina definitivamente
+
+# en: 488522fb
+home-more = Opzioni per { $name }
+
+# en: 5f99286b
+home-duplicate = Duplica

@@ -36,6 +36,15 @@ notice-deleted-items =
        *[other] تم حذف { $count } عنصر
     }
 
+# en: 2371cb80
+notice-project-trashed = تم نقل { $name } إلى سلة المهملات
+
+# en: 255a74a4
+notice-project-restored = تمت استعادة { $name }
+
+# en: bc888185
+notice-trash-emptied = أصبحت سلة المهملات فارغة
+
 # en: ed495820
 notice-moved = تم نقل { $name } إلى { $place }
 

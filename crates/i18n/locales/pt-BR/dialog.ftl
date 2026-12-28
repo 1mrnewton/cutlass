@@ -84,3 +84,22 @@ dialog-transition-note = Este corte já tem a transição { $old }. Substituir p
 
 # en: 54738113
 dialog-transition-never = Não perguntar de novo
+
+# en: e719512c
+dialog-delete-project = Excluir projeto
+
+# en: 6ea71232
+dialog-delete-project-note = { $name } será movido para a Lixeira, de onde você pode restaurá-lo. Os vídeos, sons e imagens originais que você importou não serão alterados.
+
+# en: cd14eced
+dialog-delete-for-good-note = { $name } e tudo o que está na pasta do projeto serão excluídos. Esta ação não pode ser desfeita. Os vídeos, sons e imagens originais que você importou não serão alterados.
+
+# en: 15f29c42
+dialog-empty-trash-note =
+    { $count ->
+        [one] { $count } projeto será excluído definitivamente. Esta ação não pode ser desfeita. Os vídeos, sons e imagens originais que você importou não serão alterados.
+       *[other] { $count } projetos serão excluídos definitivamente. Esta ação não pode ser desfeita. Os vídeos, sons e imagens originais que você importou não serão alterados.
+    }
+
+# en: a617be91
+dialog-rename-project = Renomear projeto

@@ -22,6 +22,9 @@ job-split-scenes = सीन अलग करना
 # en: 71900d94
 job-still = स्टिल
 
+# en: 3de19ffa
+job-duplicate = प्रोजेक्ट डुप्लिकेट करें
+
 # en: 3dca648a
 job-stopping = रोका जा रहा है
 

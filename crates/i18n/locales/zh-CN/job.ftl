@@ -22,6 +22,9 @@ job-split-scenes = 按场景分割
 # en: 71900d94
 job-still = 保存静帧
 
+# en: 3de19ffa
+job-duplicate = 复制项目
+
 # en: 3dca648a
 job-stopping = 正在停止
 

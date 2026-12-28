@@ -22,6 +22,9 @@ job-split-scenes = Szenenteilung
 # en: 71900d94
 job-still = Einzelbild-Export
 
+# en: 3de19ffa
+job-duplicate = Projekt duplizieren
+
 # en: 3dca648a
 job-stopping = Wird gestoppt
 

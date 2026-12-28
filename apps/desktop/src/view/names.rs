@@ -105,6 +105,8 @@ fn every_control_at_home_has_a_name() {
     );
     window.state_mut().1.template.tab = template::HomeTab::Templates;
     unnamed(&mut window, "templates", &mut bad);
+    window.state_mut().1.template.tab = template::HomeTab::Trash;
+    unnamed(&mut window, "trash", &mut bad);
     assert_named(&mut bad);
     let _ = std::fs::remove_dir_all(&root);
 }

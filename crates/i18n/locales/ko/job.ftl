@@ -22,6 +22,9 @@ job-split-scenes = 장면별 분할
 # en: 71900d94
 job-still = 스틸 저장
 
+# en: 3de19ffa
+job-duplicate = 프로젝트 복제
+
 # en: 3dca648a
 job-stopping = 중지하는 중
 

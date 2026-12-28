@@ -84,3 +84,18 @@ dialog-transition-note = このカットには「{ $old }」が設定されて�
 
 # en: 54738113
 dialog-transition-never = 今後確認しない
+
+# en: e719512c
+dialog-delete-project = プロジェクトを削除
+
+# en: 6ea71232
+dialog-delete-project-note = 「{ $name }」をゴミ箱に移動します。ゴミ箱から元に戻せます。読み込んだ元のビデオ、サウンド、画像はそのまま残ります。
+
+# en: cd14eced
+dialog-delete-for-good-note = 「{ $name }」とそのフォルダの中身をすべて削除します。この操作は取り消せません。読み込んだ元のビデオ、サウンド、画像はそのまま残ります。
+
+# en: 15f29c42
+dialog-empty-trash-note = { $count } 件のプロジェクトを完全に削除します。この操作は取り消せません。読み込んだ元のビデオ、サウンド、画像はそのまま残ります。
+
+# en: a617be91
+dialog-rename-project = プロジェクトの名前を変更

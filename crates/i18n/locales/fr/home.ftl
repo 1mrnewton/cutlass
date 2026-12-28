@@ -15,3 +15,30 @@ home-tab-projects = Projets
 
 # en: 4c7cc74d
 home-tab-templates = Modèles
+
+# en: 9ffe0250
+home-tab-trash = Corbeille
+
+# en: 6b87d125
+home-trash-none = La corbeille est vide.
+
+# en: c43c1661
+home-trash-note = Les projets supprimés restent ici et occupent de l’espace jusqu’à ce que vous les restauriez ou les supprimiez définitivement.
+
+# en: 6cf7894d
+home-trash-empty = Vider la corbeille
+
+# en: b2d93d0a
+home-trash-date = Supprimé le { $date }
+
+# en: 3e9a4ef0
+home-restore = Restaurer
+
+# en: eaf8e2a7
+home-delete-for-good = Supprimer définitivement
+
+# en: 488522fb
+home-more = Options de { $name }
+
+# en: 5f99286b
+home-duplicate = Dupliquer

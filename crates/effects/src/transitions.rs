@@ -508,7 +508,7 @@ pub fn mix(
                     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                     let band = (y * 16 / h) as u32;
                     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let beat = (t * 12.0) as u32;
+                    let beat = (t * 6.0) as u32;
                     let jitter = (noise(band * 31 + beat) - 0.5) * strength * fw * 0.2;
                     let source = if noise(band * 7 + beat * 13) < t {
                         &to

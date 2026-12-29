@@ -233,7 +233,7 @@ menu-new-folder-with = New folder with selected item
 menu-make-proxy = Make proxy
 # Stops making the smaller copy, or lets go of it.
 menu-cancel-proxy = Cancel proxy
-# Gives a folder another name.
+# Gives a folder or a project another name.
 menu-rename = Rename
 # Makes an empty folder.
 menu-new-folder = New folder

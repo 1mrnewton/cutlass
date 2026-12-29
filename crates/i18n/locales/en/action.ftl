@@ -53,7 +53,7 @@ action-redo = Redo
 action-redo-y = Redo (second key)
 # Clip menu. Cuts the clip in two at the playhead.
 action-split = Split at the playhead
-# Edit menu and right-click menus. Deletes what is picked: clips, files or a sticker.
+# Edit menu and right-click menus. Deletes what is picked: clips, files, a sticker or a project.
 action-delete = Delete
 # Edit menu. Deletes the clip and closes the gap it leaves.
 action-ripple-delete = Ripple delete

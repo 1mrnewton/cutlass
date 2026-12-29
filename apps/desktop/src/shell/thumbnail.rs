@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use super::Shell;
 
@@ -19,8 +19,8 @@ pub(crate) struct ProjectPictures {
     /// Each project asked for, with its draft's time when it was asked, so
     /// a project is drawn once for each save.
     asked: HashMap<PathBuf, SystemTime>,
-    /// How many asked for have not landed yet.
-    waiting: usize,
+    /// Those asked for that have not landed yet, in order.
+    waiting: Vec<PathBuf>,
 }
 
 impl Shell {
@@ -36,8 +36,8 @@ impl Shell {
         let Some(thumbnails) = self.project_pictures.as_mut() else {
             return (file.is_file().then_some(file), false);
         };
-        while thumbnails.landed.try_recv().is_ok() {
-            thumbnails.waiting = thumbnails.waiting.saturating_sub(1);
+        while let Ok(landed) = thumbnails.landed.try_recv() {
+            thumbnails.waiting.retain(|waiting| *waiting != landed);
         }
         if let Some(saved) = cutlass_store::saved_at(project) {
             let stale = modified(&file).is_none_or(|drawn| drawn < saved);
@@ -46,10 +46,30 @@ impl Shell {
                 && thumbnails.ask.send(project.to_path_buf()).is_ok()
             {
                 thumbnails.asked.insert(project.to_path_buf(), saved);
-                thumbnails.waiting += 1;
+                thumbnails.waiting.push(project.to_path_buf());
             }
         }
-        (file.is_file().then_some(file), thumbnails.waiting > 0)
+        (
+            file.is_file().then_some(file),
+            !thumbnails.waiting.is_empty(),
+        )
+    }
+
+    /// Wait at most `limit` for `project`'s card picture, if it is being
+    /// drawn. Its files are open while it is, and on Windows a folder with
+    /// an open file in it cannot be moved.
+    pub(super) fn wait_for_project_picture(&mut self, project: &Path, limit: Duration) {
+        let Some(thumbnails) = self.project_pictures.as_mut() else {
+            return;
+        };
+        let until = Instant::now() + limit;
+        while thumbnails.waiting.iter().any(|waiting| waiting == project) {
+            let left = until.saturating_duration_since(Instant::now());
+            let Ok(landed) = thumbnails.landed.recv_timeout(left) else {
+                return;
+            };
+            thumbnails.waiting.retain(|waiting| *waiting != landed);
+        }
     }
 
     /// The frames of the template at `template`'s moving preview, in order,
@@ -97,7 +117,7 @@ impl Shell {
             ask,
             landed,
             asked: HashMap::new(),
-            waiting: 0,
+            waiting: Vec::new(),
         })
     }
 }

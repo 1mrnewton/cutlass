@@ -22,6 +22,9 @@ job-split-scenes = 依場景分割
 # en: 71900d94
 job-still = 儲存靜止影像
 
+# en: 3de19ffa
+job-duplicate = 製作專案副本
+
 # en: 3dca648a
 job-stopping = 正在停止
 

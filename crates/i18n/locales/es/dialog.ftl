@@ -84,3 +84,22 @@ dialog-transition-note = Este corte ya tiene la transición { $old }. ¿Reemplaz
 
 # en: 54738113
 dialog-transition-never = No volver a preguntar
+
+# en: e719512c
+dialog-delete-project = Eliminar proyecto
+
+# en: 6ea71232
+dialog-delete-project-note = { $name } se moverá a la Papelera, desde donde podrás restaurarlo. Los vídeos, sonidos e imágenes originales que importaste no se tocarán.
+
+# en: cd14eced
+dialog-delete-for-good-note = Se eliminará { $name } con todo lo que hay en su carpeta. Esto no se puede deshacer. Los vídeos, sonidos e imágenes originales que importaste no se tocarán.
+
+# en: 15f29c42
+dialog-empty-trash-note =
+    { $count ->
+        [one] Se eliminará definitivamente { $count } proyecto. Esto no se puede deshacer. Los vídeos, sonidos e imágenes originales que importaste no se tocarán.
+       *[other] Se eliminarán definitivamente { $count } proyectos. Esto no se puede deshacer. Los vídeos, sonidos e imágenes originales que importaste no se tocarán.
+    }
+
+# en: a617be91
+dialog-rename-project = Cambiar nombre del proyecto

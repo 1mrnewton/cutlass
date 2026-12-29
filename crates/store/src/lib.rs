@@ -33,6 +33,7 @@ mod repair;
 mod sound;
 mod stable;
 mod templates;
+mod trash;
 mod unplayed;
 mod upgrade;
 
@@ -76,6 +77,9 @@ pub use templates::{
     TemplateInside, TemplateSave, TemplateSummary, delete_template, list_templates,
     listed_template, plays_only_own_files, save_as_template, save_as_template_with,
     template_inside, use_template,
+};
+pub use trash::{
+    TrashedProject, delete_trashed, empty_trash, list_trash, restore_project, trash_project,
 };
 pub use upgrade::{BUILD, upgrade};
 

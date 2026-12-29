@@ -285,7 +285,7 @@ pub fn duplicate_project(path: &Path) -> Result<PathBuf, StoreError> {
 /// `false` when another copy has the name after all, as can happen only
 /// where Windows has the claim removed first: `whole` is then still where
 /// it was.
-fn move_over_claim(whole: &Path, claim: &Path) -> std::io::Result<bool> {
+pub(crate) fn move_over_claim(whole: &Path, claim: &Path) -> std::io::Result<bool> {
     match fs::rename(whole, claim) {
         Ok(()) => Ok(true),
         #[cfg(windows)]
@@ -415,7 +415,7 @@ pub fn clear_stopped_copies(root: &Path) {
     }
 }
 
-fn io_error(path: &Path, error: &std::io::Error) -> StoreError {
+pub(crate) fn io_error(path: &Path, error: &std::io::Error) -> StoreError {
     StoreError::Io {
         path: path.to_path_buf(),
         message: error.to_string(),

@@ -19,6 +19,8 @@ job-rerun-captions = Re-run captions
 job-split-scenes = Split scenes
 # Saves one frame as a picture.
 job-still = Still
+# Makes a copy of a whole project.
+job-duplicate = Duplicate project
 
 ## What it is doing just now
 

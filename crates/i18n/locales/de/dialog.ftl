@@ -84,3 +84,22 @@ dialog-transition-note = Dieser Schnitt hat bereits den Übergang { $old }. Durc
 
 # en: 54738113
 dialog-transition-never = Nicht mehr fragen
+
+# en: e719512c
+dialog-delete-project = Projekt löschen
+
+# en: 6ea71232
+dialog-delete-project-note = { $name } wird in den Papierkorb bewegt und kann von dort wiederhergestellt werden. Die Originale der importierten Videos, Töne und Bilder bleiben unberührt.
+
+# en: cd14eced
+dialog-delete-for-good-note = { $name } und alles im zugehörigen Ordner wird gelöscht. Das lässt sich nicht rückgängig machen. Die Originale der importierten Videos, Töne und Bilder bleiben unberührt.
+
+# en: 15f29c42
+dialog-empty-trash-note =
+    { $count ->
+        [one] { $count } Projekt wird endgültig gelöscht. Das lässt sich nicht rückgängig machen. Die Originale der importierten Videos, Töne und Bilder bleiben unberührt.
+       *[other] { $count } Projekte werden endgültig gelöscht. Das lässt sich nicht rückgängig machen. Die Originale der importierten Videos, Töne und Bilder bleiben unberührt.
+    }
+
+# en: a617be91
+dialog-rename-project = Projekt umbenennen

@@ -32,6 +32,15 @@ notice-deleted-items =
        *[other] { $count } éléments supprimés
     }
 
+# en: 2371cb80
+notice-project-trashed = Placé dans la corbeille : { $name }
+
+# en: 255a74a4
+notice-project-restored = Restauré : { $name }
+
+# en: bc888185
+notice-trash-emptied = La corbeille est maintenant vide
+
 # en: ed495820
 notice-moved = Déplacé vers { $place } : { $name }
 

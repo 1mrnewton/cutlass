@@ -31,6 +31,15 @@ notice-deleted-items =
        *[other] 已刪除 { $count } 個項目
     }
 
+# en: 2371cb80
+notice-project-trashed = 已將「{ $name }」移到垃圾桶
+
+# en: 255a74a4
+notice-project-restored = 已復原「{ $name }」
+
+# en: bc888185
+notice-trash-emptied = 垃圾桶已清空
+
 # en: ed495820
 notice-moved = 已將「{ $name }」移到「{ $place }」
 

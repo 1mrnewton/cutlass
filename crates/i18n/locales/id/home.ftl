@@ -15,3 +15,30 @@ home-tab-projects = Proyek
 
 # en: 4c7cc74d
 home-tab-templates = Templat
+
+# en: 9ffe0250
+home-tab-trash = Sampah
+
+# en: 6b87d125
+home-trash-none = Sampah kosong.
+
+# en: c43c1661
+home-trash-note = Proyek yang dihapus tetap di sini dan memakai ruang penyimpanan sampai Anda memulihkannya atau menghapusnya selamanya.
+
+# en: 6cf7894d
+home-trash-empty = Kosongkan Sampah
+
+# en: b2d93d0a
+home-trash-date = Dihapus { $date }
+
+# en: 3e9a4ef0
+home-restore = Pulihkan
+
+# en: eaf8e2a7
+home-delete-for-good = Hapus selamanya
+
+# en: 488522fb
+home-more = Opsi untuk { $name }
+
+# en: 5f99286b
+home-duplicate = Duplikat

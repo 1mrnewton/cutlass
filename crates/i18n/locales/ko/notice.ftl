@@ -31,6 +31,15 @@ notice-deleted-items =
        *[other] 항목 { $count }개를 삭제했습니다
     }
 
+# en: 2371cb80
+notice-project-trashed = ‘{ $name }’ 프로젝트를 휴지통으로 옮겼습니다
+
+# en: 255a74a4
+notice-project-restored = ‘{ $name }’ 프로젝트를 복원했습니다
+
+# en: bc888185
+notice-trash-emptied = 휴지통을 비웠습니다
+
 # en: ed495820
 notice-moved = ‘{ $name }’ 항목을 ‘{ $place }’ 폴더로 옮겼습니다
 

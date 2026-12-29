@@ -22,6 +22,9 @@ job-split-scenes = Divisão de cenas
 # en: 71900d94
 job-still = Captura de imagem estática
 
+# en: 3de19ffa
+job-duplicate = Duplicar projeto
+
 # en: 3dca648a
 job-stopping = Parando
 

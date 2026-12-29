@@ -247,6 +247,8 @@ pub(super) enum HomeTab {
     #[default]
     Projects,
     Templates,
+    /// Deleted projects.
+    Trash,
 }
 
 /// What the window keeps for templates between frames.
@@ -368,6 +370,7 @@ pub(super) fn home_tabs(ui: &mut Ui, view: &mut TemplateView) {
         for (tab, name) in [
             (HomeTab::Projects, t!("home-tab-projects")),
             (HomeTab::Templates, t!("home-tab-templates")),
+            (HomeTab::Trash, t!("home-tab-trash")),
         ] {
             if ui.add(ui::Choice::new(view.tab == tab, name)).clicked() {
                 view.tab = tab;

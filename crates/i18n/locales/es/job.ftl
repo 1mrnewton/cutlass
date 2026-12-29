@@ -22,6 +22,9 @@ job-split-scenes = División de escenas
 # en: 71900d94
 job-still = Exportación de imagen fija
 
+# en: 3de19ffa
+job-duplicate = Duplicar proyecto
+
 # en: 3dca648a
 job-stopping = Deteniendo
 

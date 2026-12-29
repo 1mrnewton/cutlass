@@ -18,7 +18,7 @@
       "block": "film_gate",
       "params": {
         "open": {"keys": [[0.2, 0.02], [1.4, 1]], "ease": ["in_out"]},
-        "time": {"clock": {"rate": 1}}
+        "time": {"clock": {"rate": 0.1666}}
       }
     }
   ]

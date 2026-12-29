@@ -21,7 +21,7 @@
       "params": {
         "saturation": 0.55,
         "contrast": 1.1,
-        "brightness": {"jitter": {"rate": 12, "from": -0.03, "to": 0.03, "seed": 92}}
+        "brightness": {"jitter": {"rate": 12, "from": -0.02, "to": 0.015, "seed": 92}}
       }
     },
     { "block": "flash", "params": {"amount": 0.15, "red": 1, "green": 0.8, "blue": 0.5} },

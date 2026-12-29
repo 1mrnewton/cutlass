@@ -13,7 +13,8 @@
     {"block": "gradient_map", "params": {"amount": 0.85, "low_red": 0, "low_green": 0.05, "low_blue": 0.15, "high_red": 0.3, "high_green": 1, "high_blue": 1}},
     {"block": "scanlines", "params": {"amount": 0.35, "count": 200}},
     {"block": "rgb_split", "params": {"x": 0.006}},
-    {"block": "grade", "params": {"brightness": {"jitter": {"rate": 12, "from": -0.08, "to": 0.04, "seed": 125}}}},
-    {"block": "hue"}
+    {"block": "grade", "params": {"brightness": {"jitter": {"rate": 12, "from": -0.03, "to": 0.01, "seed": 125}}}},
+    {"block": "hue"},
+    {"block": "grade", "params": {"brightness": {"jitter": {"rate": 2, "from": -0.06, "to": 0.03, "seed": 126}}}}
   ]
 }

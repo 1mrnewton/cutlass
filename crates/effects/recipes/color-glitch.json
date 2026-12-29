@@ -12,7 +12,7 @@
     {
       "block": "hue",
       "params": {
-        "degrees": {"jitter": {"rate": 8, "from": -180, "to": 180, "seed": 111}}
+        "degrees": {"jitter": {"rate": 2, "from": -180, "to": 180, "seed": 111}}
       }
     },
     {

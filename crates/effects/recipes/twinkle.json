@@ -10,6 +10,6 @@
     {"id": "intensity", "name": "Intensity", "default": 1, "min": 0, "max": 2, "unit": "percent", "scale": [[0, "amount"]]}
   ],
   "passes": [
-    {"block": "glow", "params": {"amount": {"wave": {"period": 0.8, "from": 0.2, "to": 1.6}}, "radius": 0.03, "threshold": 0.5}}
+    {"block": "glow", "params": {"amount": {"wave": {"period": 1, "from": 0.2, "to": 1.6}}, "radius": 0.03, "threshold": 0.5}}
   ]
 }

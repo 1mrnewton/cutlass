@@ -118,7 +118,7 @@ fn transition(kind: u32, t_in: f32, texel: vec2<i32>, size: vec2<f32>) -> vec4<f
     // Glitch.
     let strength = 1.0 - abs(2.0 * t - 1.0);
     let band = u32(texel.y) * 16u / u32(size.y);
-    let beat = u32(t * 12.0);
+    let beat = u32(t * 6.0);
     let jitter = (tr_noise(band * 31u + beat) - 0.5) * strength * size.x * 0.2;
     var which = 0u;
     if (tr_noise(band * 7u + beat * 13u) < t) {

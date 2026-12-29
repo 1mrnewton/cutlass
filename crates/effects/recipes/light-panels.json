@@ -14,6 +14,6 @@
     {"id": "seed", "name": "Seed", "default": 1, "min": 0, "max": 1000, "set": [[0, "seed"]]}
   ],
   "passes": [
-    {"block": "light_panels", "params": {"amount": 1, "time": {"clock": {"rate": 1}}, "count": 3}}
+    {"block": "light_panels", "params": {"amount": 1, "time": {"clock": {"rate": 0.15}}, "count": 3}}
   ]
 }

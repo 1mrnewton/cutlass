@@ -10,6 +10,7 @@
   ],
   "passes": [
     {"block": "noise", "params": {"amount": 0.6, "seed": {"jitter": {"rate": 30, "from": 0, "to": 1000, "seed": 118}}}},
-    {"block": "grade", "params": {"saturation": 0.3, "contrast": 1.2, "brightness": {"jitter": {"rate": 15, "from": -0.1, "to": 0.05, "seed": 119}}}}
+    {"block": "grade", "params": {"saturation": 0.3, "contrast": 1.2, "brightness": {"jitter": {"rate": 15, "from": -0.02, "to": 0.01, "seed": 119}}}},
+    {"block": "grade", "params": {"brightness": {"jitter": {"rate": 2, "from": -0.08, "to": 0.04, "seed": 120}}}}
   ]
 }

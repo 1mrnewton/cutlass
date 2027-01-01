@@ -67,6 +67,8 @@ pub struct McpServer<S> {
     version: String,
     /// The sink runs [`PROJECT_TOOLS`] too.
     projects: bool,
+    /// Object tools supplied by this host, separate from the model registry.
+    extra: Vec<(&'static str, Value)>,
 }
 
 impl<S: ToolSink> McpServer<S> {
@@ -78,7 +80,18 @@ impl<S: ToolSink> McpServer<S> {
             name: name.to_owned(),
             version: version.to_owned(),
             projects: false,
+            extra: Vec::new(),
         }
+    }
+
+    /// Offer a host tool whose arguments go to the sink as one JSON object.
+    pub fn add_tool(&mut self, name: &'static str, description: &str, schema: Value) {
+        self.extra.push((
+            name,
+            json!({
+                "name": name.replace('.', "_"), "description": description, "inputSchema": schema,
+            }),
+        ));
     }
 
     /// Serve [`PROJECT_TOOLS`] as well, which `sink` runs: a host on
@@ -183,6 +196,7 @@ impl<S: ToolSink> McpServer<S> {
     /// Each tool with its input schema, the project tools last when served.
     fn tool_list(&self) -> Vec<Value> {
         let mut tools = tool_list();
+        tools.extend(self.extra.iter().map(|(_, definition)| definition.clone()));
         if self.projects {
             tools.extend(PROJECT_TOOLS.iter().map(|tool| {
                 json!({
@@ -204,14 +218,18 @@ impl<S: ToolSink> McpServer<S> {
         let served = |tool: &&str| {
             TOOL_NAMES.contains(tool) || (self.projects && PROJECT_TOOLS.contains(tool))
         };
-        let Some(tool) = registry_name(name).filter(served) else {
+        let extra = self.extra.iter().find(|(_, spec)| spec["name"] == name);
+        let Some(tool) = registry_name(name)
+            .filter(served)
+            .or_else(|| extra.map(|e| e.0))
+        else {
             return Err((
                 -32602,
                 format!("unknown tool {name}; tools/list names the tools"),
             ));
         };
         let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
-        let arguments = if takes_object(tool) {
+        let arguments = if extra.is_some() || takes_object(tool) {
             arguments.to_string()
         } else {
             match input_text(name, &arguments) {

@@ -60,7 +60,7 @@ fn valid(part: &str) -> bool {
             && base.ends_with(|c: char| c.is_ascii_digit()))
 }
 
-fn location(root: &Path, folder: &str, name: &str) -> Result<PathBuf, ShellError> {
+pub(crate) fn location(root: &Path, folder: &str, name: &str) -> Result<PathBuf, ShellError> {
     if !valid(folder) || !valid(name) {
         return Err(ShellError::Unavailable(t!("refusal-title-name").to_owned()));
     }
@@ -73,7 +73,7 @@ fn location(root: &Path, folder: &str, name: &str) -> Result<PathBuf, ShellError
     Ok(dir.join(format!("{name}.json")))
 }
 
-fn scan(root: &Path) -> io::Result<Vec<(String, String)>> {
+pub(crate) fn scan(root: &Path) -> io::Result<Vec<(String, String)>> {
     let mut files = Vec::new();
     if !root.try_exists()? {
         return Ok(files);
@@ -108,7 +108,12 @@ fn scan(root: &Path) -> io::Result<Vec<(String, String)>> {
     Ok(files)
 }
 
-fn store(root: &Path, folder: &str, name: &str, title: &TitleClip) -> Result<(), ShellError> {
+pub(crate) fn store(
+    root: &Path,
+    folder: &str,
+    name: &str,
+    title: &TitleClip,
+) -> Result<(), ShellError> {
     let file = location(root, folder, name)?;
     if file.symlink_metadata().is_ok() {
         return Err(ShellError::Unavailable(

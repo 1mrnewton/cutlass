@@ -54,7 +54,7 @@ mod space;
 mod speed;
 mod sync;
 mod template;
-mod titles;
+pub(crate) mod titles;
 mod track_matte;
 mod under_dialog;
 

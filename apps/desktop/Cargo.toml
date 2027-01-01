@@ -40,6 +40,7 @@ cutlass-icons = { path = "../../crates/icons", version = "0.10.0" }
 cutlass-agent = { path = "../../crates/agent", version = "0.10.0", features = ["script"] }
 cutlass-settings = { path = "../../crates/settings", version = "0.10.0" }
 cutlass-logger = { path = "../../crates/logger", version = "0.10.0" }
+serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 cutlass-licenses = { path = "../../crates/licenses", version = "0.10.0" }
 cutlass-renderer-software = { path = "../../crates/renderer-software", version = "0.10.0" }

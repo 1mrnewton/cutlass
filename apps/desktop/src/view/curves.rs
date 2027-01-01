@@ -807,15 +807,15 @@ fn coordinate(ui: &mut Ui, width: f32, text: &mut String, axis: &str, value: f64
 
 type Shapes = std::collections::BTreeMap<String, Vec<GraphPoint>>;
 
-struct Library {
+pub(crate) struct Library {
     path: std::path::PathBuf,
-    shapes: Shapes,
+    pub(crate) shapes: Shapes,
     name: String,
     deleting: Option<String>,
 }
 
 impl Library {
-    fn open(path: &std::path::Path) -> std::io::Result<Self> {
+    pub(crate) fn open(path: &std::path::Path) -> std::io::Result<Self> {
         let shapes: Shapes = match cutlass_editor::read_preset_file(path)? {
             Some(bytes) => serde_json::from_slice(&bytes)?,
             None => Shapes::new(),
@@ -834,7 +834,7 @@ impl Library {
         })
     }
 
-    fn store(&mut self, shapes: Shapes) -> std::io::Result<()> {
+    pub(crate) fn store(&mut self, shapes: Shapes) -> std::io::Result<()> {
         if Self::open(&self.path)?.shapes != self.shapes {
             return Err(std::io::ErrorKind::AlreadyExists.into());
         }

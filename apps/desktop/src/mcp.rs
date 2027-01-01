@@ -44,6 +44,10 @@ use cutlass_agent::{
 };
 
 use crate::mcp_servers::McpServers;
+
+mod curves;
+pub(crate) mod preset;
+
 use crate::shell::{Shell, ShellError};
 
 /// Serve the project at `path` on stdin and stdout until stdin closes or
@@ -154,6 +158,7 @@ fn serve_with(
         cutlass_logger::info!("mcp: serving the projects in {}", projects.display());
         McpServer::new(Logged(host), "cutlass", env!("CARGO_PKG_VERSION")).with_projects()
     };
+    curves::register(&mut server);
     std::thread::Builder::new()
         .name("mcp client".to_owned())
         .spawn(move || read_lines(input, &events))
@@ -329,7 +334,12 @@ impl Own {
     /// changed and take up a settings change it made.
     fn run(&mut self, call: &ToolCall) -> ToolOutcome {
         self.read_settings_again();
-        let outcome = self.registry.run_tool(call);
+        let outcome = preset::run(
+            &mut self.registry.draft,
+            self.registry.settings.path(),
+            call,
+        )
+        .unwrap_or_else(|| self.registry.run_tool(call));
         match self.settle() {
             Ok(()) => outcome,
             Err(error) => failed(error),
@@ -1331,6 +1341,79 @@ mod tests {
         assert_eq!(looks, 3);
         assert!(next_event(&waiting, || None).is_none(), "no one is left");
         assert!(next_event(&waiting, || Some(Duration::from_secs(60))).is_none());
+    }
+
+    #[test]
+    fn mcp_curve_presets_round_trip_and_apply_to_matching_keys_together() {
+        let project = Project::new("saved-curves");
+        let (lines, heard, host) = typed_host_with(&project.0, &project.0.join("settings.json"));
+        let mut next = 0;
+        let mut ask = |name: &str, args: Value, error: bool| {
+            next += 1;
+            lines.send(call_line(next, name, args)).unwrap();
+            let answer = heard.answer(next, || {});
+            assert_eq!(answer["result"]["isError"], error, "{answer}");
+            said(&answer)
+        };
+        let opened = revision_of(&ask("draft_query", json!({"input":"project"}), false));
+        let rev = revision_of(&ask(
+            "draft_apply",
+            json!({
+                "expected_revision":opened,"requests":[
+                    {"op":"add_text","track_id":"words","segment_id":"intro","material_id":"txt",
+                     "start":0,"duration":2000000,"content":"Motion","face":"Arial.ttf"},
+                    {"op":"key_values","segment_id":"intro","offset":0,"values":[["KFTypePositionX",0],["KFTypePositionY",0]]},
+                    {"op":"key_values","segment_id":"intro","offset":1000000,"values":[["KFTypePositionX",0.1],["KFTypePositionY",0.2]]},
+                    {"op":"set_custom_keyframe_graph","segment_id":"intro","offset":1000000,"properties":["KFTypePositionX"],
+                     "points":[{"type":0,"point":{"x":0,"y":0}},{"type":1,"point":{"x":0.2,"y":1.1}},{"type":1,"point":{"x":0.6,"y":1}},{"type":0,"point":{"x":1,"y":1}}]}
+                ]
+            }),
+            false,
+        ));
+        let before = ask("draft_query", json!({"input":"segment intro"}), false);
+        let save = json!({"action":"save","name":"Glide","segment_id":"intro","property":"KFTypePositionX","offset":1000000,"expected_revision":rev});
+        ask("curve_preset", save.clone(), false);
+        ask("curve_preset", save, true);
+        let get = ask(
+            "curve_preset",
+            json!({"action":"get","name":"Glide"}),
+            false,
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&get).unwrap()["points"],
+            json!([[0.0, 0.0], [0.2, 1.1], [0.6, 1.0], [1.0, 1.0]])
+        );
+        ask(
+            "curve_preset",
+            json!({"action":"save","name":"Bad","expected_revision":rev,"points":[[0,0],[2,1],[1,1],[1,1]]}),
+            true,
+        );
+        let names = ask("curve_preset", json!({"action":"list"}), false);
+        assert_eq!(names, r#"["Glide"]"#);
+        let mut change = json!({"action":"apply","expected_revision":rev,"name":"Glide","segment_id":"intro","offset":1000000,"properties":["KFTypePositionX","KFTypePositionY"],"dry_run":true});
+        ask("curve_preset", change.clone(), false);
+        assert_eq!(
+            revision_of(&ask("draft_query", json!({"input":"project"}), false)),
+            rev
+        );
+        change["dry_run"] = json!(false);
+        let committed = ask("curve_preset", change, false);
+        assert_eq!(revision_of(&committed), rev + 1);
+        let changed = ask("draft_query", json!({"input":"segment intro"}), false);
+        assert!(
+            changed.contains("intro-KFTypePositionY-1000000-graph"),
+            "{changed}"
+        );
+        ask("draft_undo", json!({"input":(rev+1).to_string()}), false);
+        let after = ask("draft_query", json!({"input":"segment intro"}), false);
+        assert_eq!(
+            after.split_once(' ').unwrap().1,
+            before.split_once(' ').unwrap().1
+        );
+        let full = ask("draft_query", json!({"input":"full"}), false);
+        assert_eq!(full.matches("segment=").count(), 1);
+        drop(lines);
+        host.join().unwrap().unwrap();
     }
 
     #[test]

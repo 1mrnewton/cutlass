@@ -616,7 +616,8 @@ impl Shell {
         registry.set_speech_jobs(jobs);
         registry.set_track_jobs(track_jobs);
         registry.set_sync_jobs(sync_jobs);
-        let mut outcome = registry.run_tool(call);
+        let mut outcome = crate::mcp::preset::run(&mut registry.draft, &path, call)
+            .unwrap_or_else(|| registry.run_tool(call));
         let wants = registry.approver.wanted.take();
         let settings_now = registry.settings.get();
         let servers = std::mem::take(registry.mcp.transport_mut());

@@ -340,6 +340,7 @@ mod tests {
         ("unkey_values", &["key_values"]),
         ("remove_keyframe", &["add_keyframe"]),
         ("set_keyframe_graph", &["set_keyframes"]),
+        ("set_custom_keyframe_graph", &["set_keyframes"]),
         ("ungroup", &["create_compound"]),
         ("set_frameless", &["create_compound"]),
         ("set_inside", &["create_compound"]),

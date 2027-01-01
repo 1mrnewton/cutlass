@@ -31,7 +31,7 @@ mod clean_voice;
 mod clip_edge;
 mod clip_sound;
 mod cover;
-mod curves;
+pub(crate) mod curves;
 mod follow;
 mod frameless;
 mod grade;

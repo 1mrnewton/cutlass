@@ -984,6 +984,7 @@ pub struct Shell {
     saved_looks: cutlass_editor::LookShelf,
     /// Where the colour presets are kept, and the ones read from it.
     grades_file: Option<PathBuf>,
+    pub(crate) curve_file: Option<PathBuf>,
     /// The colour preset file was there and did not read, so
     /// `saved_grades` is not what it holds.
     grades_unread: bool,
@@ -1057,6 +1058,11 @@ pub struct Shell {
     blade: bool,
     /// Clips on a speed curve draw it on their bar.
     speed_curves: bool,
+    curve_editor: Option<SegmentId>,
+    // A gesture has its own revision namespace so a paused frame can
+    // change without invalidating the saved draft or recording history.
+    curve_preview: Option<(SegmentId, u64, Session)>,
+    curve_generation: u64,
     /// The marker tool drops a mark on the ruler or on a clip.
     selected_marker: Option<MarkerPick>,
     /// The beat tool drops a mark on an audio clip.
@@ -1275,6 +1281,7 @@ impl Shell {
             speech_speed_held: false,
             saved_looks: cutlass_editor::LookShelf::default(),
             grades_file: None,
+            curve_file: None,
             grades_unread: false,
             saved_grades: Vec::new(),
             stickers_folder: None,
@@ -1315,6 +1322,9 @@ impl Shell {
             drag_keys: cutlass_editor::DragKeys::default(),
             blade: false,
             speed_curves: false,
+            curve_editor: None,
+            curve_preview: None,
+            curve_generation: 0,
             selected_marker: None,
             beating: false,
             selected_beat: None,
@@ -1653,6 +1663,7 @@ impl Shell {
     /// Read and save the looks kept with "Save as preset" at `path` from
     /// now on. A file that is not there yet holds none.
     pub fn keep_presets_file(&mut self, path: PathBuf) {
+        self.curve_file = Some(path.with_file_name("curves.json"));
         self.saved_looks = cutlass_editor::LookShelf::open(path);
     }
 
@@ -2046,6 +2057,8 @@ impl Shell {
         self.view_origin = 0;
         self.selection.clear();
         self.clipboard.clear();
+        self.curve_editor = None;
+        self.curve_preview = None;
         self.clip_menu = None;
         self.blade = false;
         self.selected_marker = None;
@@ -2298,6 +2311,8 @@ impl Shell {
         self.view_origin = 0;
         self.selection.clear();
         self.clipboard.clear();
+        self.curve_editor = None;
+        self.curve_preview = None;
         self.clip_menu = None;
         self.blade = false;
         self.selected_marker = None;
@@ -3421,15 +3436,25 @@ impl Shell {
         // A render standing for this stretch plays in its place; else
         // pre-processed clips play their files.
         let key = self.render_key_if_any();
-        let render = key.and_then(|key| self.renders.at(key, Micros(time)));
-        let precompiled = render
-            .is_none()
+        let temporary = self.curve_preview.as_ref().and_then(|(id, rev, sample)| {
+            (self.selection.last() == Some(id) && main.revision() == *rev).then_some(sample)
+        });
+        let render = if temporary.is_none() {
+            key.and_then(|key| self.renders.at(key, Micros(time)))
+        } else {
+            None
+        };
+        let precompiled = (render.is_none() && temporary.is_none())
             .then(|| self.precompiled_session())
             .flatten();
         let (session, preview_cache, revision) = match (render, &precompiled) {
             (Some(render), _) => (&render.session, &self.renders.cache, None),
             (None, Some(copy)) => (&**copy, &self.precompiled.cache, Some(main.revision())),
-            (None, None) => (main, &self.preview_cache, Some(main.revision())),
+            (None, None) => (
+                temporary.unwrap_or(main),
+                &self.preview_cache,
+                temporary.is_none().then_some(main.revision()),
+            ),
         };
         // Inside a compound clip, the camera above sees its clips.
         let lent = render
@@ -3563,15 +3588,23 @@ impl Shell {
     pub fn preview_bytes(&self) -> Result<Picture, ShellError> {
         let main = self.session.as_ref().ok_or(ShellError::NoProject)?;
         let time = self.sample_time();
-        let render = self.rendered_at(time);
-        let precompiled = render
-            .is_none()
+        let temporary = self.curve_session();
+        let render = if temporary.is_none() {
+            self.rendered_at(time)
+        } else {
+            None
+        };
+        let precompiled = (render.is_none() && temporary.is_none())
             .then(|| self.precompiled_session())
             .flatten();
         let (session, cache, revision) = match (render, &precompiled) {
             (Some(render), _) => (&render.session, &self.renders.cache, None),
             (None, Some(copy)) => (&**copy, &self.precompiled.cache, Some(main.revision())),
-            (None, None) => (main, &self.preview_cache, Some(main.revision())),
+            (None, None) => (
+                temporary.unwrap_or(main),
+                &self.preview_cache,
+                temporary.is_none().then_some(main.revision()),
+            ),
         };
         let lent = render
             .is_none()
@@ -3727,6 +3760,7 @@ impl Shell {
             Some("copy") => self.copy_selected(),
             Some("cut") => self.cut_selected(),
             Some("paste") => self.paste(),
+            Some("curve_editor") => self.toggle_curve_editor(),
             // One key for both: it gives the sound back once it is off.
             Some("extract_audio") if self.recover_audio_enabled() => self.recover_audio(),
             Some("extract_audio") => self.extract_audio(),
@@ -9197,6 +9231,74 @@ impl Shell {
         self.blade
     }
 
+    pub(crate) fn toggle_curve_editor(&mut self) -> Result<(), ShellError> {
+        self.cancel_curve_preview();
+        if self.curve_editor_open() {
+            self.curve_editor = None;
+            return Ok(());
+        }
+        let [id] = self.selection.as_slice() else {
+            return Err(ShellError::Unavailable(
+                t!("refusal-curve-selection").to_owned(),
+            ));
+        };
+        self.refuse_locked(id)?;
+        self.curve_editor = Some(id.clone());
+        Ok(())
+    }
+
+    pub(crate) fn curve_editor_open(&self) -> bool {
+        self.selection.len() == 1 && self.curve_editor.as_ref() == self.selected()
+    }
+
+    pub(crate) fn cancel_curve_preview(&mut self) {
+        self.curve_preview = None;
+    }
+
+    pub(crate) fn preview_curve(&mut self, request: &Request) -> Result<(), ShellError> {
+        let id = self.selected().cloned().ok_or(ShellError::NoProject)?;
+        let main = self.session.as_ref().ok_or(ShellError::NoProject)?;
+        let draft = main
+            .preview(std::slice::from_ref(request))
+            .map_err(ShellError::Edit)?;
+        self.curve_generation = self.curve_generation.wrapping_add(1);
+        let sample = Session::open(draft).starting_at(u64::MAX - self.curve_generation);
+        self.curve_preview = Some((id, main.revision(), sample));
+        Ok(())
+    }
+
+    fn curve_session(&self) -> Option<&Session> {
+        let (id, revision, sample) = self.curve_preview.as_ref()?;
+        (self.selected() == Some(id) && self.revision() == Some(*revision)).then_some(sample)
+    }
+
+    pub(crate) fn speed_preview(&self, id: &SegmentId) -> Option<(Micros, Vec<(f64, f64)>)> {
+        let draft = self.curve_session()?.draft();
+        if self.selected() != Some(id) {
+            return None;
+        }
+        let (segment, _) = locate(draft, id)?;
+        let points = speed_curve(draft, segment)?;
+        Some((
+            segment.target.duration,
+            points.iter().map(|p| (p.x, p.y)).collect(),
+        ))
+    }
+
+    pub(crate) fn preview_speed_curve(
+        &mut self,
+        points: Vec<cutlass_model::SpeedPoint>,
+    ) -> Result<(), ShellError> {
+        let segment_id = self.selected().cloned().ok_or(ShellError::NoProject)?;
+        let speed_id = MaterialId::new(self.fresh("speed"));
+        self.preview_curve(&Request::SetCurveSpeed {
+            segment_id,
+            speed_id,
+            points,
+            ease: false,
+        })
+    }
+
     /// Clips on a speed curve draw it on their bar.
     pub fn speed_curves_shown(&self) -> bool {
         self.speed_curves
@@ -10484,6 +10586,7 @@ impl Shell {
     }
 
     fn apply_requests(&mut self, requests: &[Request]) -> Result<(), ShellError> {
+        self.cancel_curve_preview();
         if let Some(lane) = self.gap_lane.take() {
             let mut all = Vec::with_capacity(requests.len() + 1);
             all.push(lane);
@@ -27384,6 +27487,49 @@ pub(crate) mod tests {
         desktop.undo().unwrap();
         desktop.undo().unwrap();
         assert_eq!(desktop.draft().unwrap().tracks.len(), 1);
+    }
+
+    #[test]
+    fn a_curve_preview_changes_the_sample_without_a_history_entry() {
+        use cutlass_session::Request;
+        let temp = Temp::new();
+        trim_project(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let clip = desktop.draft().unwrap().tracks[0].segments[0].clone();
+        desktop.select_box([clip.id.clone()], false);
+        desktop.run_shortcut("alt+k").unwrap();
+        assert!(desktop.curve_editor_open());
+        let value = |at, x| Request::KeyValues {
+            segment_id: clip.id.clone(),
+            offset: Micros(at),
+            values: vec![("KFTypePositionX".into(), x)],
+        };
+        desktop
+            .apply_requests(&[value(0, 0.0), value(500_000, 1.0)])
+            .unwrap();
+        let mut points = cutlass_editor::curve::straight();
+        points[1].point.y = 1.0;
+        let edit = Request::SetCustomKeyframeGraph {
+            segment_id: clip.id.clone(),
+            offset: Micros(500_000),
+            properties: vec!["KFTypePositionX".into()],
+            points,
+        };
+        let revision = desktop.revision();
+        let before = desktop.draft().unwrap().clone();
+        desktop.preview_curve(&edit).unwrap();
+        let preview = desktop.curve_session().unwrap().draft().clone();
+        assert_eq!(preview.keyframe_graph_list.len(), 1);
+        assert_eq!(desktop.revision(), revision);
+        assert_eq!(desktop.draft().unwrap(), &before);
+        desktop.run_shortcut("alt+k").unwrap();
+        assert!(!desktop.curve_editor_open());
+        assert!(desktop.curve_session().is_none());
+        desktop.apply(edit).unwrap();
+        assert_eq!(desktop.draft().unwrap(), &preview);
+        desktop.undo().unwrap();
+        assert_eq!(desktop.draft().unwrap(), &before);
     }
 
     #[test]

@@ -34,6 +34,7 @@ pub const ACTIONS: &[(&str, &str)] = &[
     ("copy", "Copy"),
     ("cut", "Cut"),
     ("paste", "Paste"),
+    ("curve_editor", "Edit curves"),
     ("select_all", "Select all"),
     ("extract_audio", "Extract audio"),
     ("deactivate", "Turn a clip off or on"),
@@ -98,7 +99,8 @@ pub fn default_keys(action: &str) -> Option<&'static str> {
         "ungroup" => "primary+shift+g",
         "copy_attributes" => "primary+shift+c",
         "paste_attributes" => "primary+shift+v",
-        "speed_curves" => "alt+k",
+        "curve_editor" => "alt+k",
+        "speed_curves" => "shift+alt+k",
         "angle_viewer" => "alt+v",
         // These act only while the angle viewer is open.
         "angle_1" => "1",
@@ -220,6 +222,16 @@ impl Settings {
     /// user cleared stays cleared, and a default someone else already holds
     /// is left off.
     pub fn ensure_default_shortcuts(&mut self) {
+        // The original Alt+K opened the speed overlay. Keep any other
+        // assignment and never take a chord from another action.
+        if !self.shortcuts.iter().any(|s| s.action == "curve_editor")
+            && let Some(old) = self
+                .shortcuts
+                .iter_mut()
+                .find(|s| s.action == "speed_curves" && s.keys == "alt+k")
+        {
+            old.action = "curve_editor".to_owned();
+        }
         for (action, _) in ACTIONS {
             if self
                 .shortcuts
@@ -327,6 +339,27 @@ mod tests {
             seen.push(keys);
         }
         assert_eq!(action_label("future"), "future");
+    }
+
+    #[test]
+    fn upgrading_the_graph_shortcut_leaves_custom_bindings_alone() {
+        let mut settings = Settings::default();
+        settings.ensure_default_shortcuts();
+        settings
+            .shortcuts
+            .retain(|s| s.action != "curve_editor" && s.action != "duplicate");
+        settings.bind("speed_curves", "alt+k");
+        settings.bind("delete", "primary+d");
+        let mut custom = settings.clone();
+        custom.bind("speed_curves", "alt+j");
+        for _ in 0..2 {
+            settings.ensure_default_shortcuts();
+            custom.ensure_default_shortcuts();
+        }
+        assert_eq!(settings.action_for("alt+k"), Some("curve_editor"));
+        assert_eq!(settings.action_for("shift+alt+k"), Some("speed_curves"));
+        assert_eq!(settings.action_for("primary+d"), Some("delete"));
+        assert_eq!(custom.action_for("alt+j"), Some("speed_curves"));
     }
 
     #[test]

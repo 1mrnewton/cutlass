@@ -36,6 +36,29 @@ pub fn set_magnet(draft: &mut Draft, on: bool) -> Result<(), EditError> {
     Ok(())
 }
 
+/// After an in-place edit, avoid cloning every segment twice when the
+/// main lane already runs continuously from zero. A project opened with
+/// gaps or unsorted clips still needs the ordinary pack and its followers.
+pub(super) fn pack_in_place(draft: &mut Draft, linkage: &LinkageSettings) -> Result<(), EditError> {
+    let Some(main) = draft.tracks.iter().find(|track| track.is_main()) else {
+        return Ok(());
+    };
+    if !packs(draft.config.maintrack_adsorb, main) {
+        return Ok(());
+    }
+    let mut cursor = 0_i64;
+    for segment in &main.segments {
+        if segment.target.start.0 != cursor || segment.target.duration.0 < 0 {
+            let before = Before::of(draft);
+            return pack(draft, &before, &Waiting::default(), linkage);
+        }
+        cursor = cursor
+            .checked_add(segment.target.duration.0)
+            .ok_or(EditError::Range(cutlass_model::RangeError::EndOverflow))?;
+    }
+    Ok(())
+}
+
 /// Close gaps on the main lane. The order is the current start, and a tie
 /// keeps the order already in the lane. Followers of a clip that moved
 /// since `before`, and the clips grouped with it on other lanes, move as

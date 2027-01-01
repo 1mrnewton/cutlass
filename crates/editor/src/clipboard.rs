@@ -378,6 +378,111 @@ mod tests {
 
     use super::*;
 
+    fn animated_title() -> (Session, SegmentId) {
+        let mut session = session();
+        let id = SegmentId::new("title");
+        let key = |offset, value| Request::KeyValues {
+            segment_id: id.clone(),
+            offset: Micros(offset),
+            values: vec![("KFTypePositionX".into(), value)],
+        };
+        session
+            .apply(
+                0,
+                &[
+                    Request::AddText {
+                        track_id: "titles".into(),
+                        segment_id: id.clone(),
+                        material_id: "words".into(),
+                        start: Micros(0),
+                        duration: Micros(1_500_000),
+                        content: "Title ✨".into(),
+                        face: "Inter-Regular".into(),
+                    },
+                    key(0, 0.0),
+                    key(1_000_000, 1.0),
+                    ease(&id, "Ease In"),
+                ],
+            )
+            .unwrap();
+        (session, id)
+    }
+
+    fn ease(id: &SegmentId, name: &str) -> Request {
+        Request::SetKeyframeGraph {
+            segment_id: id.clone(),
+            offset: Micros(1_000_000),
+            graph: Some(name.into()),
+            properties: vec!["KFTypePositionX".into()],
+        }
+    }
+
+    fn segment<'a>(draft: &'a Draft, id: &SegmentId) -> &'a Segment {
+        draft
+            .tracks
+            .iter()
+            .flat_map(|row| &row.segments)
+            .find(|clip| clip.id == *id)
+            .unwrap()
+    }
+
+    #[test]
+    fn custom_graph_previews_commits_round_trips_and_undoes() {
+        let (mut session, id) = animated_title();
+        let before = session.draft().clone();
+        let mut points = before.keyframe_graph_list[0].graph_points.clone();
+        points[1].point.y = 0.85;
+        let request = |points| Request::SetCustomKeyframeGraph {
+            segment_id: id.clone(),
+            offset: Micros(1_000_000),
+            points,
+            properties: vec!["KFTypePositionX".into()],
+        };
+        let revision = session.revision();
+        for bad in [
+            vec![],
+            points[..3].to_vec(),
+            {
+                let mut bad = points.clone();
+                bad[1].point.x = -0.1;
+                bad
+            },
+            {
+                let mut bad = points.clone();
+                bad[2].point.y = f64::NAN;
+                bad
+            },
+        ] {
+            assert!(matches!(
+                session.apply(revision, &[request(bad)]),
+                Err(cutlass_session::EditError::Graph { .. })
+            ));
+        }
+        let edit = request(points.clone());
+        let preview = session.preview(std::slice::from_ref(&edit)).unwrap();
+        assert_eq!(session.revision(), revision);
+        assert_eq!(session.draft(), &before);
+        session.apply(revision, &[edit]).unwrap();
+        assert_eq!(session.draft(), &preview);
+        let saved = serde_json::to_string(session.draft()).unwrap();
+        let loaded: Draft = serde_json::from_str(&saved).unwrap();
+        assert_eq!(loaded.keyframe_graph_list.len(), 1);
+        assert_eq!(loaded.keyframe_graph_list[0].graph_points, points);
+        assert!(
+            cutlass_model::sample(
+                &segment(&loaded, &id).common_keyframes,
+                &loaded.keyframe_graph_list,
+                &["KFTypePositionX"],
+                500_000
+            )
+            .unwrap()
+            .unwrap()
+                > 0.5
+        );
+        session.undo().unwrap();
+        assert_eq!(session.draft(), &before);
+    }
+
     fn session() -> Session {
         let mut draft = Draft::empty("D");
         draft

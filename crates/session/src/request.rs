@@ -1530,6 +1530,13 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         properties: Vec<String>,
     },
+    /// Set the control points of the span ending at this key.
+    SetCustomKeyframeGraph {
+        segment_id: SegmentId,
+        offset: Micros,
+        points: Vec<cutlass_model::GraphPoint>,
+        properties: Vec<String>,
+    },
     /// Give the clip the in or out animation whose resource id is
     /// `animation`, lasting `duration`, or clear that side with `None`.
     SetAnimation {

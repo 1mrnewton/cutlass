@@ -140,6 +140,7 @@ pub fn with_transcript<'a>(entries: &[Entry<'a>]) -> Vec<Entry<'a>> {
 
 const SEP: Entry<'static> = Entry::Separator;
 
+const CURVES: Entry<'static> = done("curve-editor", Label::Id("action-curve-editor"), "⌥K");
 const COPY: Entry<'static> = done("copy", Label::Id("action-copy"), "⌘C");
 const CUT: Entry<'static> = done("cut", Label::Id("action-cut"), "⌘X");
 const COPY_ATTRIBUTES: Entry<'static> = done(
@@ -164,7 +165,7 @@ const GROUP: Entry<'static> = done("group", Label::Id("action-group"), "⌘G");
 const LINK_MEDIA: Entry<'static> = done("link-media", Label::Id("menu-link-media"), "");
 const UNGROUP: Entry<'static> = done("ungroup", Label::Id("action-ungroup"), "⇧⌘G");
 const VARIABLE_SPEED: Entry<'static> =
-    done("variable-speed", Label::Id("action-speed-curves"), "⌥K");
+    done("variable-speed", Label::Id("action-speed-curves"), "⌥⇧K");
 
 const RANGE: Entry<'static> = sub(
     "range",
@@ -217,6 +218,7 @@ macro_rules! video_menu {
         &[
             COPY,
             CUT,
+            CURVES,
             COPY_ATTRIBUTES,
             PASTE_ATTRIBUTES,
             DELETE,
@@ -286,6 +288,7 @@ const VIDEO_SILENT: &[Entry<'static>] = video_menu!(
 pub const MODEL: &[Entry<'static>] = &[
     COPY,
     CUT,
+    CURVES,
     COPY_ATTRIBUTES,
     PASTE_ATTRIBUTES,
     DELETE,
@@ -387,6 +390,7 @@ pub fn multicam_entries(silent: bool) -> &'static [Entry<'static>] {
 const AUDIO: &[Entry<'static>] = &[
     COPY,
     CUT,
+    CURVES,
     COPY_ATTRIBUTES,
     PASTE_ATTRIBUTES,
     DELETE,
@@ -424,6 +428,7 @@ macro_rules! lane_menu {
         &[
             COPY,
             CUT,
+            CURVES,
             COPY_ATTRIBUTES,
             PASTE_ATTRIBUTES,
             DELETE,
@@ -440,7 +445,6 @@ macro_rules! lane_menu {
             $($turn,)*
             DEACTIVATE,
             SEP,
-            VARIABLE_SPEED,
             RANGE,
         ]
     };
@@ -1422,6 +1426,7 @@ mod tests {
             [
                 "copy",
                 "cut",
+                "curve-editor",
                 "copy-attributes",
                 "paste-attributes",
                 "delete",
@@ -1589,7 +1594,6 @@ mod tests {
             "Group",
             "Ungroup",
             "Deactivate clip",
-            "Show variable speed animation",
             "Range",
         ];
         for kind in [
@@ -1823,6 +1827,7 @@ mod tests {
             [
                 "copy",
                 "cut",
+                "curve-editor",
                 "copy-attributes",
                 "paste-attributes",
                 "delete",

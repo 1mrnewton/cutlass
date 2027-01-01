@@ -1147,6 +1147,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::RemoveKeyframe { .. } => "remove_keyframe",
         Request::KeyValues { .. } => "key_values",
         Request::UnkeyValues { .. } => "unkey_values",
+        Request::SetCustomKeyframeGraph { .. } => "set_custom_keyframe_graph",
         Request::SetKeyframeGraph { .. } => "set_keyframe_graph",
         Request::SetAnimation { .. } => "set_animation",
         Request::KeyPose { .. } => "key_pose",

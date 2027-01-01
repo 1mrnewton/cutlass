@@ -23,6 +23,7 @@ mod clip_sound;
 mod clipboard;
 mod compound_text;
 mod controls;
+pub mod curve;
 mod drag_keys;
 mod effect_controls;
 mod effect_shelf;

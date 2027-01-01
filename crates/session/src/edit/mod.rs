@@ -1914,6 +1914,12 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             offset,
             properties,
         } => keyframe::unkey_values(draft, segment_id, *offset, properties),
+        Request::SetCustomKeyframeGraph {
+            segment_id,
+            offset,
+            points,
+            properties,
+        } => keyframe::set_custom_graph(draft, segment_id, *offset, points, properties),
         Request::SetKeyframeGraph {
             segment_id,
             offset,
@@ -2167,8 +2173,7 @@ pub(crate) fn apply_all_under(
             let named = name_record(draft, request);
             apply_request(draft, named.as_ref().unwrap_or(request))?;
             if !packed {
-                let before = carry::Before::of(draft);
-                magnet::pack(draft, &before, &carry::Waiting::default(), linkage)?;
+                magnet::pack_in_place(draft, linkage)?;
                 early::note_carried(draft, linkage, &mut carried);
                 note_held_lanes(draft, &mut held);
                 packed = true;

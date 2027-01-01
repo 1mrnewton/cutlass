@@ -74,7 +74,11 @@ pub(super) fn audio_speed_tab(
     body(ui, |ui| {
         ui.horizontal(|ui| {
             super::inspector::row_label(ui, t!("inspector-duration"));
-            let seconds = inspection.duration.0 as f64 / 1_000_000.0;
+            let seconds = shell
+                .speed_preview(&inspection.segment_id)
+                .map_or(inspection.duration, |(duration, _)| duration)
+                .0 as f64
+                / 1_000_000.0;
             super::inspector::value_box(ui, &format!("{seconds:.1}s"));
             super::inspector::later_badge(ui);
         })
@@ -151,7 +155,12 @@ fn picked(curve: Option<&[SpeedPoint]>) -> Pick {
     }
 }
 
-fn curve_page(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspection: &Inspection) {
+pub(super) fn curve_page(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    inspection: &Inspection,
+) {
     let curve = inspection.speed_curve.as_deref();
     let now = picked(curve);
     body(ui, |ui| {
@@ -203,13 +212,30 @@ fn curve_page(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspec
             return;
         };
         ui.add_space(8.0);
+        let before = state.speed_drag.clone();
         let points = crate::direction::island_here(ui, |ui| curve_graph(ui, state, curve));
         if let Some(points) = points {
-            send(shell, |shell| shell.set_speed_curve(&points));
+            shell.cancel_curve_preview();
+            if points != curve {
+                send(shell, |shell| shell.set_speed_curve(&points));
+            }
+        } else if let Some((_, points)) = &state.speed_drag
+            && before != state.speed_drag
+        {
+            let samples = points.iter().map(|&(x, y)| SpeedPoint::new(x, y)).collect();
+            if let Err(error) = shell.preview_speed_curve(samples) {
+                shell.cancel_curve_preview();
+                note(ui, &error.to_string());
+            }
+            ui.ctx().request_repaint();
         }
         ui.add_space(4.0);
         #[allow(clippy::cast_precision_loss)]
-        let seconds = inspection.duration.0 as f64 / 1_000_000.0;
+        let seconds = shell
+            .speed_preview(&inspection.segment_id)
+            .map_or(inspection.duration, |(duration, _)| duration)
+            .0 as f64
+            / 1_000_000.0;
         note(
             ui,
             &t!("inspector-speed-curve-help", seconds = decimal(seconds, 1)),

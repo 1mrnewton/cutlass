@@ -11,14 +11,15 @@
 use crate::request::Request;
 
 /// Whether `request` leaves every clip's start, length, lane and links as
-/// they are: a look or place change of one clip, the ones "Apply to all
-/// main captions" sends for every caption. Its handlers (`text` and
-/// `placement`) write the clip's material and its place in the picture and
-/// nothing else. A request not named here is taken to move clips.
+/// they are. Caption styling, placement, gain and graph edits only
+/// change properties or materials. Treat every other edit as a move.
 pub(super) fn keeps_every_clip_in_place(request: &Request) -> bool {
     matches!(
         request,
-        Request::SetTextSize { .. }
+        Request::SetVolume { .. }
+            | Request::SetKeyframeGraph { .. }
+            | Request::SetCustomKeyframeGraph { .. }
+            | Request::SetTextSize { .. }
             | Request::SetTextColor { .. }
             | Request::SetTextAlign { .. }
             | Request::SetTextPattern { .. }
@@ -301,6 +302,57 @@ mod tests {
         let walked_result = apply_walking_every_time(&mut walked, requests, settings);
         assert_eq!(quick_result, walked_result);
         assert_eq!(quick, walked);
+    }
+
+    #[test]
+    fn gain_and_graph_edits_keep_the_same_followers_as_a_full_walk() {
+        let mut draft = project(3);
+        draft.tracks[0].segments[0]
+            .common_keyframes
+            .push(cutlass_model::CommonKeyframeGroup {
+                property_type: "KFTypePositionX".to_owned(),
+                keyframe_list: [0, 500_000]
+                    .map(|time| cutlass_model::CommonKeyframe {
+                        time_offset: Micros(time),
+                        values: vec![0.5],
+                        ..Default::default()
+                    })
+                    .to_vec(),
+                ..Default::default()
+            });
+        let settings = LinkageSettings::default();
+        let gain = Request::SetVolume {
+            segment_id: "v0".into(),
+            volume: 0.5,
+        };
+        let clear = Request::SetKeyframeGraph {
+            segment_id: "v0".into(),
+            offset: Micros(500_000),
+            graph: None,
+            properties: vec![],
+        };
+        let custom = Request::SetCustomKeyframeGraph {
+            segment_id: "v0".into(),
+            offset: Micros(500_000),
+            properties: vec![],
+            points: (0..=3)
+                .map(|i| {
+                    let mut point = cutlass_model::GraphPoint::default();
+                    point.point.x = f64::from(i) / 3.0;
+                    point.kind = i64::from(i == 1 || i == 2);
+                    point.point.y = point.point.x;
+                    point
+                })
+                .collect(),
+        };
+        for request in [&gain, &clear, &custom] {
+            assert!(keeps_every_clip_in_place(request));
+            both_ways(&draft, std::slice::from_ref(request), &settings);
+        }
+        // The first edit closes the gap. The next one starts packed.
+        apply_all(&mut draft, &[custom], &settings).unwrap();
+        assert_eq!(draft.keyframe_graph_list.len(), 1);
+        both_ways(&draft, &[gain, clear], &settings);
     }
 
     #[test]

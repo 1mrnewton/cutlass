@@ -1195,3 +1195,41 @@ inspector-blur-twice = Twice
 inspector-blur-four-times = 4 times
 # A choice of inspector-blur-speed: six times, the most. Keep the number as a digit.
 inspector-blur-six-times = 6 times
+# Opens the editable graph between two keyframes.
+inspector-custom-curve = Custom curve
+# The two kinds of curve in the graph editor.
+inspector-curve-keys = Keyframes
+# Returns to the clip inspector.
+inspector-curve-done = Done
+# Shown when there is no keyframe interval to ease.
+inspector-curve-empty = Add two keyframes to the same setting, then open its graph.
+# How to edit a cubic curve. Handles are the round controls on the graph.
+inspector-curve-help = Drag a circle to bend the curve. Click the line to add a diamond with two handles. Esc cancels a drag.
+# The stored shape cannot be edited without replacing it.
+inspector-curve-preserve = Pick a preset or reset to start editing this curve.
+# Select every property with exactly the same two key times.
+inspector-curve-both = Link all
+# Hold a modifier to add properties to the current graph edit.
+inspector-curve-link-tip = Shift-click to link properties with matching key times.
+# A second property needs the same start and end times.
+inspector-curve-mismatch = Match the start and end keyframes to edit these properties together.
+# Open the user's library of saved easing curves.
+inspector-my-curves = My curves
+# Store the current curve under the given name.
+inspector-save-curve = Save curve
+# Explain which properties a saved curve will change.
+inspector-curve-reuse = Pick a curve to apply it to the selected properties. Use a new name to save another shape.
+# Show the motion of the selected span again.
+inspector-curve-replay = Replay
+# Adds a point to the current keyframe interval.
+inspector-curve-add = Add point
+# Help for adding an intermediate anchor.
+inspector-curve-add-tip = Add a point at the playhead or in the widest section
+# Seek into the selected keyframe interval.
+inspector-curve-middle = Preview the middle of this interval
+# Set tangent handles horizontally.
+inspector-curve-smooth = Smooth
+# Explains the tangent tool.
+inspector-curve-smooth-tip = Extend the handles on the selected point and level them
+# Remove an internal anchor from a curve.
+inspector-curve-remove = Remove point

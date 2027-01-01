@@ -167,6 +167,46 @@ pub fn set_keyframe_graph(
         ),
         None => None,
     };
+    let graph = preset.map(|preset| KeyframeGraph::of("", preset));
+    put_graph(draft, segment_id, offset, graph.as_ref(), properties)
+}
+
+pub(super) fn set_custom_graph(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    offset: Micros,
+    points: &[cutlass_model::GraphPoint],
+    properties: &[String],
+) -> Result<(), EditError> {
+    if !cutlass_model::editable_graph(points) {
+        return Err(EditError::Graph {
+            name: "Custom".to_owned(),
+        });
+    }
+    let graph = KeyframeGraph {
+        resource_id: "cutlass-custom".into(),
+        resource_name: "Custom".into(),
+        graph_points: points.to_vec(),
+        ..KeyframeGraph::default()
+    };
+    let offset = on_clip(draft, segment_id, offset);
+    put_graph(draft, segment_id, offset, Some(&graph), properties)
+}
+
+fn put_graph(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    offset: Micros,
+    graph: Option<&KeyframeGraph>,
+    properties: &[String],
+) -> Result<(), EditError> {
+    // A split, a pasted clip from an older build or a moved key may
+    // still refer to the id made for this position. Never overwrite it.
+    let mut taken: std::collections::HashSet<String> = draft
+        .keyframe_graph_list
+        .iter()
+        .map(|g| g.id.clone())
+        .collect();
     let segment = keyed(draft, segment_id, offset)?;
     let owner = segment.id.as_str().to_owned();
     let (mut old, mut new, mut spans) = (Vec::new(), Vec::new(), 0);
@@ -219,10 +259,18 @@ pub fn set_keyframe_graph(
         if !key.graph_id.is_empty() {
             old.push(std::mem::take(&mut key.graph_id));
         }
-        if let Some(preset) = preset {
-            let id = format!("{owner}-{}-{}-graph", group.property_type, offset.0);
+        if let Some(template) = graph {
+            let base = format!("{owner}-{}-{}-graph", group.property_type, offset.0);
+            let mut id = base.clone();
+            let mut suffix = 1;
+            while !taken.insert(id.clone()) {
+                suffix += 1;
+                id = format!("{base}-{suffix}");
+            }
             key.graph_id.clone_from(&id);
-            new.push(KeyframeGraph::of(id, preset));
+            let mut copy = template.clone();
+            copy.id = id;
+            new.push(copy);
         }
     }
     if spans == 0 {
@@ -232,13 +280,7 @@ pub fn set_keyframe_graph(
             EditError::NoKey
         });
     }
-    let list = &mut draft.keyframe_graph_list;
-    for graph in new {
-        match list.iter_mut().find(|kept| kept.id == graph.id) {
-            Some(kept) => *kept = graph,
-            None => list.push(graph),
-        }
-    }
+    draft.keyframe_graph_list.extend(new);
     prune(draft, &old);
     Ok(())
 }

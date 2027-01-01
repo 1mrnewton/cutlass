@@ -463,7 +463,9 @@ mod tests {
         let mut draft = source.draft().clone();
         let mut points = draft.keyframe_graph_list[0].graph_points.clone();
         points[1].point.y = 1.15;
-        draft.keyframe_graph_list[0].graph_points.clone_from(&points);
+        draft.keyframe_graph_list[0]
+            .graph_points
+            .clone_from(&points);
         let preset = TitleClip::capture(&draft, &id).unwrap();
         let json = serde_json::to_vec(&preset).unwrap();
         let saved: TitleClip = serde_json::from_slice(&json).unwrap();

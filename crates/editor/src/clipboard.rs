@@ -43,6 +43,8 @@ pub struct CopiedClip {
     /// title's words and a clip's fade off the project with the clip, so a
     /// paste puts back what is missing.
     pub materials: Arc<Materials>,
+    /// Graphs are stored on the draft, outside its material pools.
+    pub graphs: Vec<cutlass_model::KeyframeGraph>,
 }
 
 /// Why a copy or a paste does nothing.
@@ -95,6 +97,18 @@ pub fn copy_clips(
                 above: beside(index.checked_sub(1)),
                 below: beside(index.checked_add(1)),
                 offset: segment.target.start,
+                graphs: draft
+                    .keyframe_graph_list
+                    .iter()
+                    .filter(|graph| {
+                        segment
+                            .common_keyframes
+                            .iter()
+                            .flat_map(|group| &group.keyframe_list)
+                            .any(|key| !key.graph_id.is_empty() && key.graph_id == graph.id)
+                    })
+                    .cloned()
+                    .collect(),
                 segment,
                 marks,
                 beats,
@@ -250,6 +264,7 @@ pub fn paste_requests(
             });
         }
     }
+    let mut graphs = Vec::new();
     let mut marks = Vec::new();
     let mut beats = Vec::new();
     let mut ids = Vec::new();
@@ -277,6 +292,18 @@ pub fn paste_requests(
         let start = at.saturating_add(item.offset.0);
         let mut segment = item.segment.clone();
         segment.id = id.clone();
+        for key in segment
+            .common_keyframes
+            .iter_mut()
+            .flat_map(|group| &mut group.keyframe_list)
+        {
+            if let Some(saved) = item.graphs.iter().find(|g| g.id == key.graph_id) {
+                let mut graph = saved.clone();
+                graph.id = fresh("graph");
+                key.graph_id.clone_from(&graph.id);
+                graphs.push(graph);
+            }
+        }
         segment.target = TimeRange::new(start, segment.target.duration.0);
         let duration = segment.target.duration.0;
         for mark in &item.marks {
@@ -353,6 +380,9 @@ pub fn paste_requests(
         });
         ids.push(id);
     }
+    if !graphs.is_empty() {
+        places.insert(0, Request::RestoreGraphs { graphs });
+    }
     keep_partners(draft, copies, &ids, &mut places);
     for (segment_id, at, color) in marks {
         places.push(Request::AddTimeMark {
@@ -377,6 +407,125 @@ mod tests {
     use cutlass_session::Session;
 
     use super::*;
+
+    fn animated_title() -> (Session, SegmentId) {
+        let mut session = session();
+        let id = SegmentId::new("title");
+        let key = |offset, value| Request::KeyValues {
+            segment_id: id.clone(),
+            offset: Micros(offset),
+            values: vec![("KFTypePositionX".into(), value)],
+        };
+        session
+            .apply(
+                0,
+                &[
+                    Request::AddText {
+                        track_id: "titles".into(),
+                        segment_id: id.clone(),
+                        material_id: "words".into(),
+                        start: Micros(0),
+                        duration: Micros(1_500_000),
+                        content: "Title ✨".into(),
+                        face: "Inter-Regular".into(),
+                    },
+                    key(0, 0.0),
+                    key(1_000_000, 1.0),
+                    ease(&id, "Ease In"),
+                ],
+            )
+            .unwrap();
+        (session, id)
+    }
+
+    fn ease(id: &SegmentId, name: &str) -> Request {
+        Request::SetKeyframeGraph {
+            segment_id: id.clone(),
+            offset: Micros(1_000_000),
+            graph: Some(name.into()),
+            properties: vec!["KFTypePositionX".into()],
+        }
+    }
+
+    fn segment<'a>(draft: &'a Draft, id: &SegmentId) -> &'a Segment {
+        draft
+            .tracks
+            .iter()
+            .flat_map(|row| &row.segments)
+            .find(|clip| clip.id == *id)
+            .unwrap()
+    }
+
+    #[test]
+    fn saved_titles_keep_custom_curves_and_fit_the_new_duration_in_another_project() {
+        use crate::title_clip::TitleClip;
+        let (source, id) = animated_title();
+        let mut draft = source.draft().clone();
+        let mut points = draft.keyframe_graph_list[0].graph_points.clone();
+        points[1].point.y = 1.15;
+        draft.keyframe_graph_list[0].graph_points.clone_from(&points);
+        let preset = TitleClip::capture(&draft, &id).unwrap();
+        let json = serde_json::to_vec(&preset).unwrap();
+        let saved: TitleClip = serde_json::from_slice(&json).unwrap();
+        let mut dest = Session::open(Draft::empty("Other"));
+        let before = dest.draft().clone();
+        let mut fresh = counter();
+        let mut placed = Vec::new();
+        for length in [3_000_000, 750_000] {
+            let (requests, id) = saved
+                .insert(dest.draft(), Micros(500_000), Micros(length), &mut fresh)
+                .unwrap();
+            dest.apply(dest.revision(), &requests).unwrap();
+            let copy = segment(dest.draft(), &id);
+            assert_eq!(copy.target, TimeRange::new(500_000, length));
+            let keys = &copy.common_keyframes[0].keyframe_list;
+            assert_eq!(keys.len(), 2);
+            assert_eq!(keys[1].time_offset, Micros(length * 2 / 3));
+            assert!(
+                dest.draft()
+                    .keyframe_graph_list
+                    .iter()
+                    .any(|g| g.id == keys[1].graph_id && g.graph_points == points)
+            );
+            placed.push((copy.material_id.clone(), keys[1].graph_id.clone()));
+        }
+        assert_ne!(placed[0].0, placed[1].0);
+        assert_ne!(placed[0].1, placed[1].1);
+        assert_eq!(saved.duration(), Micros(1_500_000));
+        assert!(
+            saved
+                .insert(dest.draft(), Micros(0), Micros(0), &mut fresh)
+                .is_err()
+        );
+        dest.undo().unwrap();
+        dest.undo().unwrap();
+        assert_eq!(dest.draft(), &before);
+    }
+
+    #[test]
+    fn paste_keeps_its_easing_when_the_original_changes() {
+        let (mut session, id) = animated_title();
+        let copies = copy_clips(session.draft(), std::slice::from_ref(&id)).unwrap();
+        let (plan, ids) =
+            paste_requests(session.draft(), &copies, Micros(2_000_000), &mut counter()).unwrap();
+        session.apply(session.revision(), &plan).unwrap();
+        session
+            .apply(session.revision(), &[ease(&id, "Ease Out")])
+            .unwrap();
+        let draft = session.draft();
+        let halfway = |id| {
+            cutlass_model::sample(
+                &segment(draft, id).common_keyframes,
+                &draft.keyframe_graph_list,
+                &["KFTypePositionX"],
+                500_000,
+            )
+            .unwrap()
+            .unwrap()
+        };
+        assert!((halfway(&id) - 0.684_643).abs() < 1e-6);
+        assert!((halfway(&ids[0]) - 0.315_357).abs() < 1e-6);
+    }
 
     fn session() -> Session {
         let mut draft = Draft::empty("D");

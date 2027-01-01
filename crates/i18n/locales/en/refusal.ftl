@@ -435,3 +435,11 @@ refusal-slide-whole-frames = type a whole number of frames
 # a verb: an angle can be moved by one day at most in one go. Lower case and no full stop,
 # as the other refusals.
 refusal-slide-too-far = an angle slides up to a day at a time
+# A title clip preset was corrupt or the chosen duration merges keys.
+refusal-title-insert = Cannot insert this title. Check the preset and its duration.
+# A file name or subfolder is invalid.
+refusal-title-name = Choose a valid name and folder without path separators.
+# A saved title already uses the chosen name.
+refusal-title-exists = A preset with this name already exists in this folder.
+# The title preset folder cannot be opened or updated.
+refusal-title-file = Could not access the title preset. { $error }

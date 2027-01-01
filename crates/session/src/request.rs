@@ -1530,6 +1530,11 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         properties: Vec<String>,
     },
+    /// Restore the independent graphs of a clipboard snapshot before placing its clips.
+    #[serde(skip)]
+    RestoreGraphs {
+        graphs: Vec<cutlass_model::KeyframeGraph>,
+    },
     /// Give the clip the in or out animation whose resource id is
     /// `animation`, lasting `duration`, or clear that side with `None`.
     SetAnimation {

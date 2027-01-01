@@ -982,6 +982,7 @@ pub struct Shell {
     speech_speed_held: bool,
     /// The looks saved with "Save as preset", and their file.
     saved_looks: cutlass_editor::LookShelf,
+    title_directory: Option<PathBuf>,
     /// Where the colour presets are kept, and the ones read from it.
     grades_file: Option<PathBuf>,
     /// The colour preset file was there and did not read, so
@@ -1274,6 +1275,7 @@ impl Shell {
             settings_file: None,
             speech_speed_held: false,
             saved_looks: cutlass_editor::LookShelf::default(),
+            title_directory: None,
             grades_file: None,
             grades_unread: false,
             saved_grades: Vec::new(),
@@ -1653,6 +1655,8 @@ impl Shell {
     /// Read and save the looks kept with "Save as preset" at `path` from
     /// now on. A file that is not there yet holds none.
     pub fn keep_presets_file(&mut self, path: PathBuf) {
+        // i18n: not shown: directory beside the text style shelf.
+        self.title_directory = Some(path.with_file_name("Titles"));
         self.saved_looks = cutlass_editor::LookShelf::open(path);
     }
 
@@ -1713,6 +1717,63 @@ impl Shell {
             return Err(error);
         }
         self.set_notice(t!("notice-saved", name = name));
+        Ok(())
+    }
+
+    pub(crate) fn title_directory(&self) -> Option<&Path> {
+        self.title_directory.as_deref()
+    }
+
+    pub(crate) fn capture_title(
+        &self,
+    ) -> Result<cutlass_editor::title_clip::TitleClip, ShellError> {
+        let id = self.text_segment()?;
+        cutlass_editor::title_clip::TitleClip::capture(self.session_draft()?, &id)
+            .map_err(clipboard_error)
+    }
+
+    pub(crate) fn insert_title(
+        &mut self,
+        title: &cutlass_editor::title_clip::TitleClip,
+        length: Micros,
+    ) -> Result<(), ShellError> {
+        self.place_saved_title(title, length, None)
+    }
+
+    pub(crate) fn place_saved_title(
+        &mut self,
+        title: &cutlass_editor::title_clip::TitleClip,
+        length: Micros,
+        landing: Option<LibraryLanding>,
+    ) -> Result<(), ShellError> {
+        let draft = self.session_draft()?;
+        let mut fresh = FreshIds::new(draft, self.next_id);
+        let mut make = |prefix: &str| fresh.make(prefix);
+        let mut gap = None;
+        let (mut requests, id) = match landing {
+            Some(LibraryLanding::Row {
+                track_id, start, ..
+            }) => title.place(draft, start, length, Some(track_id), &mut make),
+            Some(LibraryLanding::NewLane { row, start, .. }) => {
+                gap = self.gap_lane_index(&TrackType::Text, row);
+                title.place(draft, start, length, None, &mut make)
+            }
+            None => title.insert(draft, self.playhead, length, &mut make),
+        }
+        .map_err(|_| ShellError::Unavailable(t!("refusal-title-insert").to_owned()))?;
+        if let Some(target) = gap {
+            for request in &mut requests {
+                if let Request::InsertTrackAt { index, .. } = request {
+                    *index = target;
+                }
+            }
+        }
+        let next = fresh.next;
+        self.apply_requests(&requests)?;
+        self.next_id = next;
+        self.reveal = Some(id.clone());
+        self.select(Some(id));
+        self.reveal_playhead();
         Ok(())
     }
 
@@ -4377,6 +4438,43 @@ impl Shell {
             });
         }
         let (kind, duration) = self.library_kind(material_id)?;
+        self.card_landing(
+            kind,
+            duration,
+            pointer,
+            gap,
+            material_id.starts_with(cutlass_editor::EFFECT_CARD_PREFIX),
+        )
+    }
+
+    pub(crate) fn title_landing(
+        &self,
+        length: Micros,
+        x: f64,
+        y: f64,
+        gap: Option<usize>,
+    ) -> Option<LibraryLanding> {
+        self.card_landing(
+            TrackType::Text,
+            length,
+            Pointer {
+                x: self.time_zero_x(x),
+                y,
+            },
+            gap,
+            false,
+        )
+    }
+
+    fn card_landing(
+        &self,
+        kind: TrackType,
+        duration: Micros,
+        pointer: Pointer,
+        gap: Option<usize>,
+        effect: bool,
+    ) -> Option<LibraryLanding> {
+        let draft = self.draft()?;
         let gesture = DropGesture {
             kind: kind.clone(),
             duration,
@@ -4400,7 +4498,7 @@ impl Shell {
                 duration,
             });
         }
-        if material_id.starts_with(cutlass_editor::EFFECT_CARD_PREFIX) {
+        if effect {
             let on_clip = hit_test(draft, self.scale(), pointer)
                 .ok()
                 .flatten()

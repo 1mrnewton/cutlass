@@ -94,6 +94,7 @@ pub(super) struct InspectorState {
     pub(super) tiles: HashMap<String, egui::TextureHandle>,
     /// The pose part the Graphs row eases.
     ease_part: Option<KeyedSetting>,
+    save_title: bool,
     /// The letters selected in a title's text box, as a first character
     /// and the one after the last, while the box has the keyboard and
     /// through a click on the Pattern row, which then styles them alone.
@@ -331,6 +332,11 @@ pub(super) fn clip_panel(
         Panel::Camera => super::camera::camera_panel(shell, ui, state),
         Panel::Other => note(ui, &inspection.material),
     });
+    if std::mem::take(&mut state.save_title)
+        && let Err(error) = super::titles::start(shell, view)
+    {
+        shell.notice_error(&error);
+    }
 }
 
 /// The picked transition: its name, how long it lasts between its
@@ -590,13 +596,21 @@ fn text_panel(
                 (0, _) => {
                     text_basic(shell, ui, state, inspection, caption);
                     ui.add_space(8.0);
-                    if ui
-                        .add(ui::Button::new(t!("inspector-save-preset")).text_size(12.0))
-                        .on_hover_text(t!("inspector-text-save"))
-                        .clicked()
-                    {
-                        send(shell, Shell::save_text_preset);
-                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add(ui::Button::new(t!("inspector-save-preset")).with_icon("plus"))
+                            .clicked()
+                        {
+                            state.save_title = true;
+                        }
+                        if ui
+                            .add(ui::Button::ghost(t!("inspector-save-style")))
+                            .on_hover_text(t!("inspector-text-save"))
+                            .clicked()
+                        {
+                            send(shell, Shell::save_text_preset);
+                        }
+                    });
                 }
                 (1, true) => {
                     caption_presets(shell, ui, state);

@@ -8960,6 +8960,7 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
         "group" => shell.group_enabled(),
         "ungroup" => shell.ungroup_enabled(),
         "copy-attributes" => shell.copy_attributes_enabled(),
+        "paste" => shell.has_clipboard(),
         "paste-attributes" => shell.paste_attributes_enabled(),
         "save-preset" => shell.can_save_preset(),
         // Only a video clip plays on a speed curve.
@@ -8982,6 +8983,8 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
             }
             "copy" => shell.copy_selected(),
             "cut" => shell.cut_selected(),
+            "paste" => shell.paste(),
+            "duplicate" => shell.duplicate_selected(),
             "delete" => shell.remove_selected(),
             "edit-freeze" => shell.freeze_frame(),
             "edit-reverse" => shell.toggle_reverse(),
@@ -20097,6 +20100,58 @@ mod tests {
             find(&clipped.shape, width, &mut found);
         }
         found
+    }
+
+    #[test]
+    fn clipboard_keys_duplicate_a_title_and_paste_the_original_selection() {
+        let (mut shell, temp) = blue_project("title-clipboard");
+        shell.add_title("title:default").unwrap();
+        let original = shell.selected().unwrap().clone();
+        let ctx = egui::Context::default();
+        let mut view = ViewState::new();
+        let frame = |shell: &mut Shell, view: &mut ViewState, events| {
+            let mut input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            crate::window::clipboard_input(&ctx, &mut input, false);
+            frame_once(&ctx, input.events, shell, view);
+        };
+        frame(&mut shell, &mut view, vec![]);
+        for k in [egui::Key::C, egui::Key::D, egui::Key::V] {
+            frame(
+                &mut shell,
+                &mut view,
+                vec![key(k, egui::Modifiers::COMMAND)],
+            );
+        }
+        let text: Vec<_> = shell
+            .draft()
+            .unwrap()
+            .tracks
+            .iter()
+            .filter(|track| track.kind == cutlass_model::TrackType::Text)
+            .flat_map(|track| &track.segments)
+            .collect();
+        assert_eq!(text.len(), 3);
+        assert_ne!(shell.selected(), Some(&original));
+        assert_eq!(
+            text.iter().filter(|s| s.target.start == Micros(0)).count(),
+            2
+        );
+        shell.undo().unwrap();
+        shell.undo().unwrap();
+        let remaining: Vec<_> = shell
+            .draft()
+            .unwrap()
+            .tracks
+            .iter()
+            .filter(|track| track.kind == cutlass_model::TrackType::Text)
+            .flat_map(|track| &track.segments)
+            .map(|s| s.id.clone())
+            .collect();
+        assert_eq!(remaining, [original]);
+        let _ = std::fs::remove_dir_all(temp);
     }
 
     #[test]

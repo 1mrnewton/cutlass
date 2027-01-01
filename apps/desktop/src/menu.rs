@@ -140,6 +140,8 @@ pub fn with_transcript<'a>(entries: &[Entry<'a>]) -> Vec<Entry<'a>> {
 
 const SEP: Entry<'static> = Entry::Separator;
 
+const DUPLICATE: Entry<'static> = done("duplicate", Label::Id("action-duplicate"), "⌘D");
+const PASTE: Entry<'static> = done("paste", Label::Id("action-paste"), "⌘V");
 const COPY: Entry<'static> = done("copy", Label::Id("action-copy"), "⌘C");
 const CUT: Entry<'static> = done("cut", Label::Id("action-cut"), "⌘X");
 const COPY_ATTRIBUTES: Entry<'static> = done(
@@ -217,6 +219,8 @@ macro_rules! video_menu {
         &[
             COPY,
             CUT,
+            PASTE,
+            DUPLICATE,
             COPY_ATTRIBUTES,
             PASTE_ATTRIBUTES,
             DELETE,
@@ -286,6 +290,8 @@ const VIDEO_SILENT: &[Entry<'static>] = video_menu!(
 pub const MODEL: &[Entry<'static>] = &[
     COPY,
     CUT,
+    PASTE,
+    DUPLICATE,
     COPY_ATTRIBUTES,
     PASTE_ATTRIBUTES,
     DELETE,
@@ -387,6 +393,8 @@ pub fn multicam_entries(silent: bool) -> &'static [Entry<'static>] {
 const AUDIO: &[Entry<'static>] = &[
     COPY,
     CUT,
+    PASTE,
+    DUPLICATE,
     COPY_ATTRIBUTES,
     PASTE_ATTRIBUTES,
     DELETE,
@@ -424,6 +432,8 @@ macro_rules! lane_menu {
         &[
             COPY,
             CUT,
+            PASTE,
+            DUPLICATE,
             COPY_ATTRIBUTES,
             PASTE_ATTRIBUTES,
             DELETE,
@@ -491,6 +501,8 @@ macro_rules! multi_menu {
         &[
             COPY,
             CUT,
+            PASTE,
+            DUPLICATE,
             COPY_ATTRIBUTES,
             PASTE_ATTRIBUTES,
             DELETE,
@@ -1411,7 +1423,14 @@ mod tests {
             let ids = ids(clip_entries(&kind));
             let at = |id: &str| ids.iter().position(|row| *row == id);
             let (copy, cut, delete) = (at("copy"), at("cut"), at("delete"));
-            assert!(copy.is_some() && copy < cut && cut < delete, "{kind:?}");
+            assert!(
+                copy.is_some()
+                    && copy < cut
+                    && cut < at("paste")
+                    && at("paste") < at("duplicate")
+                    && at("duplicate") < delete,
+                "{kind:?}"
+            );
         }
     }
 
@@ -1422,6 +1441,8 @@ mod tests {
             [
                 "copy",
                 "cut",
+                "paste",
+                "duplicate",
                 "copy-attributes",
                 "paste-attributes",
                 "delete",
@@ -1739,6 +1760,8 @@ mod tests {
             [
                 "Copy",
                 "Cut",
+                "Paste",
+                "Duplicate",
                 "Copy attributes",
                 "Paste attributes",
                 "Delete",
@@ -1823,6 +1846,8 @@ mod tests {
             [
                 "copy",
                 "cut",
+                "paste",
+                "duplicate",
                 "copy-attributes",
                 "paste-attributes",
                 "delete",

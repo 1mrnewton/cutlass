@@ -12,7 +12,7 @@
 //! paste opens a row of the same kind where that one stood, between the
 //! rows that were beside it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use cutlass_model::{
@@ -212,6 +212,21 @@ fn taken(
             .any(|(on, other)| on == track_id && hits(other))
 }
 
+/// Duplicate after the rightmost selected clip, leaving the clipboard alone.
+pub fn duplicate_requests(
+    draft: &Draft,
+    selection: &[SegmentId],
+    fresh: &mut dyn FnMut(&str) -> String,
+) -> Result<(Vec<Request>, Vec<SegmentId>), ClipboardMiss> {
+    let copies = copy_clips(draft, selection)?;
+    let at = copies
+        .iter()
+        .map(|item| item.segment.target.end())
+        .max_by_key(|time| time.0)
+        .ok_or(ClipboardMiss::Empty)?;
+    paste_requests(draft, &copies, at, fresh)
+}
+
 /// The requests that paste `copies` from `at` (time zero at the earliest),
 /// and the new clips' ids. `fresh` makes an unused id from a prefix such as
 /// `seg` or `track`. Markers past a clip's end and beats outside it are
@@ -241,15 +256,9 @@ pub fn paste_requests(
     }
     let at = at.0.max(0);
     let mut places = Vec::new();
-    if let Some(first) = copies.first() {
-        let mut gone = used_from(&first.materials, copies);
-        gone.retain(|id| draft.materials.get(id).is_none());
-        if !gone.by_id().is_empty() {
-            places.push(Request::RestoreMaterials {
-                materials: Box::new(gone),
-            });
-        }
-    }
+    let mut restore = Materials::default();
+    let mut restored = HashMap::new();
+    let mut groups = HashMap::new();
     let mut marks = Vec::new();
     let mut beats = Vec::new();
     let mut ids = Vec::new();
@@ -277,6 +286,50 @@ pub fn paste_requests(
         let start = at.saturating_add(item.offset.0);
         let mut segment = item.segment.clone();
         segment.id = id.clone();
+        if !segment.group_id.is_empty() {
+            segment.group_id = groups
+                .entry(segment.group_id)
+                .or_insert_with(|| fresh("group"))
+                .clone();
+        }
+        // Keep references to unchanged media. If a material changed after
+        // Copy, restore the snapshot under a new id. A compound always
+        // gets its own child, even while the two drafts still match.
+        for reference in segment
+            .extra_material_refs
+            .iter_mut()
+            .chain([&mut segment.material_id])
+        {
+            let Some(saved) = item.materials.get(reference.as_str()) else {
+                continue;
+            };
+            let nested = matches!(saved, cutlass_model::MaterialRef::Draft(_));
+            let current = draft.materials.get(reference.as_str());
+            if current == Some(saved) && !nested {
+                continue;
+            }
+            if !nested && let Some(previous) = restored.get(reference) {
+                *reference = MaterialId::clone(previous);
+                continue;
+            }
+            let mut pool = item.materials.only(reference.as_str());
+            let mut target = reference.clone();
+            if current.is_some() || restore.get(reference.as_str()).is_some() {
+                target = MaterialId::new(fresh("material"));
+                if !pool.copy_as(reference.as_str(), &target) {
+                    return Err(ClipboardMiss::Empty);
+                }
+                pool.retain(|id| id == target.as_str());
+            }
+            if nested
+                && let Some(child) = pool.drafts.first_mut().and_then(|m| m.draft.as_deref_mut())
+            {
+                child.id = fresh("draft").into();
+            }
+            restore.absorb(pool);
+            restored.insert(reference.clone(), target.clone());
+            *reference = target;
+        }
         segment.target = TimeRange::new(start, segment.target.duration.0);
         let duration = segment.target.duration.0;
         for mark in &item.marks {
@@ -353,6 +406,14 @@ pub fn paste_requests(
         });
         ids.push(id);
     }
+    if !restore.by_id().is_empty() {
+        places.insert(
+            0,
+            Request::RestoreMaterials {
+                materials: Box::new(restore),
+            },
+        );
+    }
     keep_partners(draft, copies, &ids, &mut places);
     for (segment_id, at, color) in marks {
         places.push(Request::AddTimeMark {
@@ -377,6 +438,122 @@ mod tests {
     use cutlass_session::Session;
 
     use super::*;
+
+    fn animated_title() -> (Session, SegmentId) {
+        let mut session = session();
+        let id = SegmentId::new("title");
+        let key = |offset, value| Request::KeyValues {
+            segment_id: id.clone(),
+            offset: Micros(offset),
+            values: vec![("KFTypePositionX".into(), value)],
+        };
+        session
+            .apply(
+                0,
+                &[
+                    Request::AddText {
+                        track_id: "titles".into(),
+                        segment_id: id.clone(),
+                        material_id: "words".into(),
+                        start: Micros(0),
+                        duration: Micros(1_500_000),
+                        content: "Title ✨".into(),
+                        face: "Inter-Regular".into(),
+                    },
+                    key(0, 0.0),
+                    key(1_000_000, 1.0),
+                    ease(&id, "Ease In"),
+                ],
+            )
+            .unwrap();
+        (session, id)
+    }
+
+    fn ease(id: &SegmentId, name: &str) -> Request {
+        Request::SetKeyframeGraph {
+            segment_id: id.clone(),
+            offset: Micros(1_000_000),
+            graph: Some(name.into()),
+            properties: vec!["KFTypePositionX".into()],
+        }
+    }
+
+    fn segment<'a>(draft: &'a Draft, id: &SegmentId) -> &'a Segment {
+        draft
+            .tracks
+            .iter()
+            .flat_map(|row| &row.segments)
+            .find(|clip| clip.id == *id)
+            .unwrap()
+    }
+
+    #[test]
+    fn paste_keeps_the_words_at_copy_time() {
+        let (mut session, id) = animated_title();
+        let copies = copy_clips(session.draft(), std::slice::from_ref(&id)).unwrap();
+        session
+            .apply(
+                session.revision(),
+                &[Request::SetTextContent {
+                    segment_id: id.clone(),
+                    content: "Changed".into(),
+                }],
+            )
+            .unwrap();
+        let (plan, ids) =
+            paste_requests(session.draft(), &copies, Micros(2_000_000), &mut counter()).unwrap();
+        session.apply(session.revision(), &plan).unwrap();
+        let words = |id| {
+            let draft = session.draft();
+            let material = &segment(draft, id).material_id;
+            draft
+                .materials
+                .texts
+                .iter()
+                .find(|text| text.id == *material)
+                .unwrap()
+                .words()
+                .unwrap()
+                .into_owned()
+        };
+        assert_eq!(words(&id), "Changed");
+        assert_eq!(words(&ids[0]), "Title ✨");
+    }
+
+    #[test]
+    fn duplicate_starts_after_the_selection_and_preserves_its_gaps() {
+        let mut session = session();
+        let before = session.draft().clone();
+        let (requests, ids) =
+            duplicate_requests(&before, &["a".into(), "b".into()], &mut counter()).unwrap();
+        session.apply(0, &requests).unwrap();
+        assert_eq!(
+            segment(session.draft(), &ids[0]).target.start,
+            Micros(4_000_000)
+        );
+        assert_eq!(
+            segment(session.draft(), &ids[1]).target.start,
+            Micros(6_000_000)
+        );
+        session.undo().unwrap();
+        assert_eq!(session.draft(), &before);
+    }
+
+    #[test]
+    fn duplicated_groups_do_not_select_the_original_clips() {
+        let mut draft = session().draft().clone();
+        for clip in &mut draft.tracks[0].segments {
+            clip.group_id = "original".into();
+        }
+        let (requests, ids) =
+            duplicate_requests(&draft, &["a".into(), "b".into()], &mut counter()).unwrap();
+        let mut session = Session::open(draft);
+        session.apply(0, &requests).unwrap();
+        let copied = &segment(session.draft(), &ids[0]).group_id;
+        assert!(!copied.is_empty());
+        assert_ne!(copied, "original");
+        assert_eq!(copied, &segment(session.draft(), &ids[1]).group_id);
+    }
 
     fn session() -> Session {
         let mut draft = Draft::empty("D");

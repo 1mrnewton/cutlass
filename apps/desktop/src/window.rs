@@ -93,6 +93,9 @@ pub fn run() -> eframe::Result {
         eframe::NativeOptions {
             viewport,
             wgpu_options: wgpu_options(),
+            // The timeline has its own clipboard. Even an empty OS clipboard
+            // must deliver the paste chord. Route field edits in raw_input_hook.
+            clipboard_shortcuts: false,
             ..Default::default()
         },
         Box::new(move |creation| {
@@ -408,7 +411,60 @@ impl DesktopWindow {
     }
 }
 
+/// Keep the original chord for the timeline and shortcut recorder.
+/// Text fields consume clipboard events instead of the corresponding keys.
+pub(crate) fn clipboard_input(ctx: &egui::Context, input: &mut egui::RawInput, editing: bool) {
+    use egui::{Event, Key, ViewportCommand};
+    input.events.retain_mut(|event| {
+        let Event::Key {
+            key,
+            modifiers,
+            pressed: true,
+            ..
+        } = event
+        else {
+            return true;
+        };
+        let windows = cfg!(target_os = "windows");
+        let command = modifiers.command_only();
+        let copy = *key == Key::Copy
+            || (command && *key == Key::C)
+            || (windows && modifiers.ctrl && *key == Key::Insert);
+        let cut = *key == Key::Cut
+            || (command && *key == Key::X)
+            || (windows && modifiers.shift && *key == Key::Delete && editing);
+        let paste = *key == Key::Paste
+            || (command && *key == Key::V)
+            || (windows && modifiers.shift && *key == Key::Insert);
+        if !editing {
+            if copy || cut || paste {
+                *key = if copy {
+                    Key::C
+                } else if cut {
+                    Key::X
+                } else {
+                    Key::V
+                };
+                *modifiers = egui::Modifiers::COMMAND;
+            }
+        } else if copy {
+            *event = Event::Copy;
+        } else if cut {
+            *event = Event::Cut;
+        } else if paste {
+            ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
+            ctx.request_repaint();
+            return false;
+        }
+        true
+    });
+}
+
 impl eframe::App for DesktopWindow {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        clipboard_input(ctx, input, ctx.text_edit_focused());
+    }
+
     /// Clear to nothing: the view paints the whole main window, and a menu's
     /// window shows only its panel and shadow.
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -524,6 +580,35 @@ impl eframe::App for DesktopWindow {
 #[cfg(test)]
 mod tests {
     use super::icon;
+
+    #[test]
+    fn clipboard_chords_reach_the_timeline_even_without_system_text() {
+        use egui::{Event, Key, Modifiers};
+        let ctx = egui::Context::default();
+        let keys = [Key::C, Key::X, Key::V].map(|key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        });
+        let mut input = egui::RawInput {
+            events: keys.to_vec(),
+            ..Default::default()
+        };
+        super::clipboard_input(&ctx, &mut input, false);
+        assert_eq!(input.events, keys);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {
+            super::clipboard_input(&ctx, &mut input, true);
+        });
+        output.textures_delta.clear();
+        assert_eq!(input.events, [Event::Copy, Event::Cut]);
+        assert!(
+            output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .contains(&egui::ViewportCommand::RequestPaste)
+        );
+    }
 
     #[test]
     fn both_icons_decode_square_and_opaque_in_the_middle() {

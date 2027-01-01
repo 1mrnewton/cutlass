@@ -120,7 +120,9 @@ pub use clip_sound::{
     ClipSound, NO_SOUND_CLIP, NO_VOICE_CLIP, clip_sound, normalize_requests, sound_clip,
     voice_clips, voice_requests,
 };
-pub use clipboard::{ClipboardMiss, CopiedClip, copy_clips, paste_requests, rehome};
+pub use clipboard::{
+    ClipboardMiss, CopiedClip, copy_clips, duplicate_requests, paste_requests, rehome,
+};
 pub use compound_text::{CompoundText, compound_text_request, compound_texts};
 pub use controls::{MAX_VOLUME, SPEED_MARKS, speed_at, speed_position, volume_at, volume_position};
 pub use drag_keys::DragKeys;

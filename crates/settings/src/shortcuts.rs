@@ -34,6 +34,7 @@ pub const ACTIONS: &[(&str, &str)] = &[
     ("copy", "Copy"),
     ("cut", "Cut"),
     ("paste", "Paste"),
+    ("duplicate", "Duplicate"),
     ("select_all", "Select all"),
     ("extract_audio", "Extract audio"),
     ("deactivate", "Turn a clip off or on"),
@@ -98,6 +99,7 @@ pub fn default_keys(action: &str) -> Option<&'static str> {
         "ungroup" => "primary+shift+g",
         "copy_attributes" => "primary+shift+c",
         "paste_attributes" => "primary+shift+v",
+        "duplicate" => "primary+d",
         "speed_curves" => "alt+k",
         "angle_viewer" => "alt+v",
         // These act only while the angle viewer is open.

@@ -81,6 +81,7 @@ pub const MENUS: &[Menu] = &[
             item("cut", Label::Id("action-cut")),
             item("copy", Label::Id("action-copy")),
             item("paste", Label::Id("action-paste")),
+            item("duplicate", Label::Id("action-duplicate")),
             item("delete", Label::Id("action-delete")),
             item("ripple_delete", Label::Id("action-ripple-delete")),
             item("select_all", Label::Id("action-select-all")),

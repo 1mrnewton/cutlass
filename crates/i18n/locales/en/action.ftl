@@ -68,6 +68,8 @@ action-copy = Copy
 action-cut = Cut
 # Edit menu. Puts in what was copied or cut.
 action-paste = Paste
+# Edit menu. Place a copy just after the selected clips.
+action-duplicate = Duplicate
 # Edit menu. Picks every clip.
 action-select-all = Select all
 # Clip menu and right-click menu. Puts a video's sound on a track of its own.

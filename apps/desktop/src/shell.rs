@@ -3727,6 +3727,7 @@ impl Shell {
             Some("copy") => self.copy_selected(),
             Some("cut") => self.cut_selected(),
             Some("paste") => self.paste(),
+            Some("duplicate") => self.duplicate_selected(),
             // One key for both: it gives the sound back once it is off.
             Some("extract_audio") if self.recover_audio_enabled() => self.recover_audio(),
             Some("extract_audio") => self.extract_audio(),
@@ -9125,8 +9126,38 @@ impl Shell {
 
     /// Copy the selection, then remove it. One undo puts the clips back.
     pub fn cut_selected(&mut self) -> Result<(), ShellError> {
-        self.copy_selected()?;
+        let copies =
+            copy_clips(self.session_draft()?, &self.selection).map_err(|miss| match miss {
+                ClipboardMiss::Locked => ShellError::Locked,
+                ClipboardMiss::Empty => {
+                    ShellError::Unavailable(t!("refusal-nothing-selected").to_owned())
+                }
+            })?;
         self.remove_selected()?;
+        self.clipboard = copies;
+        self.clip_menu = None;
+        Ok(())
+    }
+
+    /// Place a copy after the selection without borrowing the clipboard.
+    pub fn duplicate_selected(&mut self) -> Result<(), ShellError> {
+        let draft = self.session_draft()?;
+        if self.selection.is_empty() {
+            return Err(ShellError::Unavailable(
+                t!("refusal-nothing-selected").to_owned(),
+            ));
+        }
+        let mut fresh = FreshIds::new(draft, self.next_id);
+        let (requests, ids) =
+            cutlass_editor::duplicate_requests(draft, &self.selection, &mut |prefix| {
+                fresh.make(prefix)
+            })
+            .map_err(clipboard_error)?;
+        let next = fresh.next;
+        self.apply_requests(&requests)?;
+        self.next_id = next;
+        self.reveal = ids.first().cloned();
+        self.selection = ids;
         self.clip_menu = None;
         Ok(())
     }
@@ -27384,6 +27415,37 @@ pub(crate) mod tests {
         desktop.undo().unwrap();
         desktop.undo().unwrap();
         assert_eq!(desktop.draft().unwrap().tracks.len(), 1);
+    }
+
+    #[test]
+    fn duplicate_selects_the_copy_and_keeps_the_clipboard_and_playhead() {
+        let temp = Temp::new();
+        trim_project(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let clips = desktop.draft().unwrap().tracks[0].segments.clone();
+        desktop.select_box([clips[0].id.clone()], false);
+        desktop.run_shortcut("primary+c").unwrap();
+        let kept = desktop.clipboard.clone();
+        let playhead = desktop.playhead;
+        let before = desktop.draft().unwrap().clone();
+        desktop.select_box([clips[1].id.clone()], false);
+        desktop.run_shortcut("primary+d").unwrap();
+        assert_eq!(desktop.clipboard, kept);
+        assert_eq!(desktop.playhead, playhead);
+        let copy = desktop.selected().unwrap();
+        assert_ne!(*copy, clips[1].id);
+        let pasted = desktop
+            .draft()
+            .unwrap()
+            .tracks
+            .iter()
+            .flat_map(|r| &r.segments)
+            .find(|s| &s.id == copy)
+            .unwrap();
+        assert_eq!(pasted.target.start, clips[1].target.end());
+        desktop.undo().unwrap();
+        assert_eq!(desktop.draft().unwrap(), &before);
     }
 
     #[test]

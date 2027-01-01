@@ -68,6 +68,8 @@ action-copy = Copy
 action-cut = Cut
 # Edit menu. Puts in what was copied or cut.
 action-paste = Paste
+# Clip menu. Open or close the graph editor in the inspector.
+action-curve-editor = Edit curves
 # Edit menu. Picks every clip.
 action-select-all = Select all
 # Clip menu and right-click menu. Puts a video's sound on a track of its own.

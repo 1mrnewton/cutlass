@@ -381,6 +381,32 @@ pub struct GraphPoint {
     pub rest: Map<String, Value>,
 }
 
+/// An editable graph is a chain of cubics with fixed endpoints. Tangents
+/// may cross (Cubic Ease) and overshoot vertically (Rebound).
+#[must_use]
+pub fn editable_graph(points: &[GraphPoint]) -> bool {
+    if points.len() < 4 || !(points.len() - 1).is_multiple_of(3) {
+        return false;
+    }
+    let last = points.len() - 1;
+    if (points[0].point.x, points[0].point.y) != (0.0, 0.0)
+        || (points[last].point.x, points[last].point.y) != (1.0, 1.0)
+    {
+        return false;
+    }
+    points.iter().enumerate().all(|(i, p)| {
+        let start = i - i % 3;
+        p.point.x.is_finite()
+            && p.point.y.is_finite()
+            && if i % 3 == 0 {
+                p.kind == 0 && (i == 0 || p.point.x > points[i - 3].point.x)
+            } else {
+                p.kind == 1
+                    && (points[start].point.x..=points[start + 3].point.x).contains(&p.point.x)
+            }
+    })
+}
+
 impl KeyframeGraph {
     /// The graph `id` holding `preset`'s curve.
     #[must_use]
@@ -414,7 +440,7 @@ impl KeyframeGraph {
 /// x the share is that anchor's y, so a chain that ends in a piece with no
 /// width (the hold curve's jump) lands on its last value at the key.
 /// Points that are not such a chain, or not finite, have none.
-fn graph_ease(points: &[GraphPoint], along: f64) -> Option<f64> {
+pub fn graph_ease(points: &[GraphPoint], along: f64) -> Option<f64> {
     if points.len() < 4 || !(points.len() - 1).is_multiple_of(3) {
         return None;
     }

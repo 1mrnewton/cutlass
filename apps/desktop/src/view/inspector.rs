@@ -94,6 +94,7 @@ pub(super) struct InspectorState {
     pub(super) tiles: HashMap<String, egui::TextureHandle>,
     /// The pose part the Graphs row eases.
     ease_part: Option<KeyedSetting>,
+    pub(super) curves: super::curves::Editor,
     /// The letters selected in a title's text box, as a first character
     /// and the one after the last, while the box has the keyboard and
     /// through a click on the Pattern row, which then styles them alone.
@@ -116,6 +117,11 @@ pub(super) struct Focus {
 }
 
 impl InspectorState {
+    pub(super) fn cancel_curves(&mut self, shell: &mut Shell) {
+        self.speed_drag = None;
+        self.curves.cancel(shell);
+    }
+
     /// Open `focus` the next time the panel draws, after any reset for a
     /// newly picked clip.
     pub(super) fn focus(&mut self, focus: Focus) {
@@ -221,7 +227,12 @@ fn leading_tabs(shell: &Shell, panel: Panel) -> Vec<Leading> {
 /// while the body scrolls. A newly picked clip starts its tabs, pages and
 /// sections afresh, and a tab a menu row asked for opens here; picking
 /// another tab starts it on its first page.
-pub(super) fn clip_tabs(shell: &Shell, ui: &mut Ui, view: &mut ViewState, inspection: &Inspection) {
+pub(super) fn clip_tabs(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    view: &mut ViewState,
+    inspection: &Inspection,
+) {
     let panel = shell.panel().unwrap_or(Panel::Other);
     let mut labels: Vec<&str> = leading_tabs(shell, panel)
         .into_iter()
@@ -270,6 +281,10 @@ pub(super) fn clip_tabs(shell: &Shell, ui: &mut Ui, view: &mut ViewState, inspec
             state.open.insert(section.to_owned());
         }
     }
+    if shell.curve_editor_open() {
+        super::curves::header(shell, ui, state, inspection, panel);
+        return;
+    }
     let tab = state.tab;
     // A template is one closed clip with a panel of its own.
     if shell.selected_template().is_some() {
@@ -295,6 +310,10 @@ pub(super) fn clip_panel(
 ) {
     let panel = shell.panel().unwrap_or(Panel::Other);
     let state = &mut view.inspector;
+    if shell.curve_editor_open() && !inspection.locked {
+        super::curves::panel(shell, ui, state, inspection);
+        return;
+    }
     if inspection.locked {
         note(ui, t!("inspector-locked"));
     }
@@ -2388,52 +2407,56 @@ fn key_buttons(ui: &mut Ui, keys: &cutlass_editor::ClipKeys, playhead: Micros) -
     ];
     ui.spacing_mut().item_spacing.x = KEY_GAP;
     for (which, live, tip) in buttons {
-        let sense = if live { Sense::click() } else { Sense::hover() };
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(KEY_BUTTON, 24.0), sense);
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, live, tip));
-        let color = if !live {
-            tokens::FAINT
-        } else if response.hovered() {
-            tokens::TEXT
-        } else {
-            tokens::MUTED
-        };
-        let c = rect.center();
-        let painter = ui.painter();
-        match which {
-            KeyStep::Back | KeyStep::Forward => {
-                let toward = if which == KeyStep::Back { -1.0 } else { 1.0 };
-                let points = vec![
-                    c + Vec2::new(4.0 * toward, 0.0),
-                    c + Vec2::new(-3.0 * toward, -4.5),
-                    c + Vec2::new(-3.0 * toward, 4.5),
-                ];
-                painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
-            }
-            KeyStep::Toggle => {
-                let points = vec![
-                    c + Vec2::new(0.0, -6.0),
-                    c + Vec2::new(6.0, 0.0),
-                    c + Vec2::new(0.0, 6.0),
-                    c + Vec2::new(-6.0, 0.0),
-                ];
-                let (fill, edge) = if on {
-                    (tokens::ACCENT, tokens::ACCENT)
-                } else {
-                    (Color32::TRANSPARENT, color)
-                };
-                painter.add(egui::Shape::convex_polygon(
-                    points,
-                    fill,
-                    Stroke::new(1.2, edge),
-                ));
-            }
-        }
-        if response.on_hover_text(tip).clicked() {
+        if key_button(ui, which, on, live, tip) {
             pressed = Some(which);
         }
     }
     pressed
+}
+
+pub(super) fn key_button(ui: &mut Ui, which: KeyStep, on: bool, live: bool, tip: &str) -> bool {
+    let sense = if live { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(KEY_BUTTON, 24.0), sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, live, tip));
+    let color = if !live {
+        tokens::FAINT
+    } else if response.hovered() {
+        tokens::TEXT
+    } else {
+        tokens::MUTED
+    };
+    let c = rect.center();
+    let painter = ui.painter();
+    match which {
+        KeyStep::Back | KeyStep::Forward => {
+            let toward = if which == KeyStep::Back { -1.0 } else { 1.0 };
+            let points = vec![
+                c + Vec2::new(4.0 * toward, 0.0),
+                c + Vec2::new(-3.0 * toward, -4.5),
+                c + Vec2::new(-3.0 * toward, 4.5),
+            ];
+            painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+        }
+        KeyStep::Toggle => {
+            let points = vec![
+                c + Vec2::new(0.0, -6.0),
+                c + Vec2::new(6.0, 0.0),
+                c + Vec2::new(0.0, 6.0),
+                c + Vec2::new(-6.0, 0.0),
+            ];
+            let (fill, edge) = if on {
+                (tokens::ACCENT, tokens::ACCENT)
+            } else {
+                (Color32::TRANSPARENT, color)
+            };
+            painter.add(egui::Shape::convex_polygon(
+                points,
+                fill,
+                Stroke::new(1.2, edge),
+            ));
+        }
+    }
+    response.on_hover_text(tip).clicked()
 }
 
 /// The Graphs row for the span of keys the playhead is in: None, then
@@ -2495,15 +2518,37 @@ pub(super) fn ease_rows(
     let Some((_, _, keys)) = parts.iter().find(|(part, _, _)| *part == picked) else {
         return;
     };
-    if let Some(graph) = graph_row(ui, keys) {
+    if ui
+        .add(ui::Choice::new(
+            // i18n: not shown: the graph resource name stored in the project.
+            keys.graph.as_deref() == Some("Custom"),
+            t!("inspector-custom-curve"),
+        ))
+        .clicked()
+    {
+        state.curves.pick(picked.names().first().copied());
+        send(shell, Shell::toggle_curve_editor);
+    }
+    if let Some(graph) = graph_row(ui, keys, false) {
         send(shell, |shell| shell.ease_setting_keys(picked, graph));
     }
 }
 
-fn graph_row(ui: &mut Ui, keys: &cutlass_editor::ClipKeys) -> Option<Option<String>> {
+pub(super) fn graph_row(
+    ui: &mut Ui,
+    keys: &cutlass_editor::ClipKeys,
+    editing: bool,
+) -> Option<Option<String>> {
     let mut picked = None;
     ui.add_space(ROW_GAP);
-    row_label(ui, t!("inspector-graphs"));
+    row_label(
+        ui,
+        if editing {
+            t!("inspector-page-presets")
+        } else {
+            t!("inspector-graphs")
+        },
+    );
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(6.0);
         let straight = cutlass_editor::KeyGraph {
@@ -2516,7 +2561,15 @@ fn graph_row(ui: &mut Ui, keys: &cutlass_editor::ClipKeys) -> Option<Option<Stri
                 .map(|graph| (Some(graph.name.clone()), graph)),
         );
         for (name, graph) in curves {
-            let on = name == keys.graph;
+            // In the editor Reset already removes the graph. Avoid showing
+            // identical tiles for a straight line and the Linear preset.
+            if editing && name.is_none() {
+                continue;
+            }
+            let on = name == keys.graph
+                || (editing
+                    && keys.graph.is_none()
+                    && graph.name == cutlass_model::GRAPH_PRESETS[0].name);
             let (rect, response) = ui.allocate_exact_size(Vec2::new(48.0, 40.0), Sense::click());
             let painter = ui.painter();
             painter.rect_filled(rect, CornerRadius::same(6), BOX);

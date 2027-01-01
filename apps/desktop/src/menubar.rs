@@ -103,6 +103,7 @@ pub const MENUS: &[Menu] = &[
             item("copy_attributes", Label::Id("action-copy-attributes")),
             item("paste_attributes", Label::Id("action-paste-attributes")),
             None,
+            item("curve_editor", Label::Id("action-curve-editor")),
             item("speed_curves", Label::Id("action-speed-curves")),
         ],
     },

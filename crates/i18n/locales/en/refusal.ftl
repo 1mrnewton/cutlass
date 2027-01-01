@@ -435,3 +435,7 @@ refusal-slide-whole-frames = type a whole number of frames
 # a verb: an angle can be moved by one day at most in one go. Lower case and no full stop,
 # as the other refusals.
 refusal-slide-too-far = an angle slides up to a day at a time
+# The graph editor changes one selected clip at a time.
+refusal-curve-selection = Select one clip to edit its curves.
+# The file holding the user's saved easing curves could not be read or written.
+refusal-curve-file = Could not update saved curves. Reopen My curves and try again. { $error }

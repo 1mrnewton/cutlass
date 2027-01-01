@@ -31,6 +31,7 @@ mod clean_voice;
 mod clip_edge;
 mod clip_sound;
 mod cover;
+mod export_codecs;
 mod follow;
 mod frameless;
 mod grade;
@@ -272,6 +273,7 @@ pub struct ViewState {
     transcribe_search: String,
     /// The dialog's choices; its path is `export_path`.
     export: ExportRequest,
+    export_codecs: Option<export_codecs::Availability>,
     /// The movie file the export writes.
     export_format: cutlass_export::MovieFormat,
     /// A typed bitrate in Mbps, used instead of the quality step.
@@ -438,6 +440,7 @@ impl Default for ViewState {
             transcribe_with: None,
             transcribe_search: String::new(),
             export: ExportRequest::default(),
+            export_codecs: None,
             export_format: cutlass_export::MovieFormat::Mp4,
             export_mbps: None,
             replace_prompt: None,
@@ -12236,23 +12239,20 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
             export.codec = format.first_picture();
         }
         choices_row(ui, t!("export-codec"), |ui| {
-            for codec in [
-                CodecId::H264,
-                CodecId::Hevc,
-                CodecId::Av1,
-                CodecId::Mpeg4,
-                CodecId::Vp8,
-                CodecId::Vp9,
-                CodecId::Mpeg2,
-                CodecId::Prores,
-                CodecId::Mjpeg,
-            ] {
+            let codecs = view.export_codecs.get_or_insert_with(|| {
+                export_codecs::Availability::start(ui.ctx().clone(), shell.encoder_probe())
+            });
+            for codec in export_codecs::PICTURE {
                 if !fits(codec) {
                     continue;
                 }
                 let name = cutlass_export::codec_name(codec);
-                let label = ui::Choice::new(export.codec == codec, name);
-                if ui.add_enabled(shell.encodes(codec), label).clicked() {
+                let available = codecs.get(codec);
+                let mut label = ui::Choice::new(export.codec == codec, name);
+                if available.is_none() {
+                    label = label.tip(t!("export-checking-codec"));
+                }
+                if ui.add_enabled(available == Some(true), label).clicked() {
                     export.codec = codec;
                 }
             }

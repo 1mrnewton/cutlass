@@ -1195,3 +1195,5 @@ inspector-blur-twice = Twice
 inspector-blur-four-times = 4 times
 # A choice of inspector-blur-speed: six times, the most. Keep the number as a digit.
 inspector-blur-six-times = 6 times
+# Keeps formatting only, separate from a complete title clip.
+inspector-save-style = Save style

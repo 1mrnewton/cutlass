@@ -54,6 +54,7 @@ mod space;
 mod speed;
 mod sync;
 mod template;
+pub(crate) mod titles;
 mod track_matte;
 mod under_dialog;
 
@@ -331,6 +332,7 @@ pub struct ViewState {
     dialogs: Dialogs,
     library_query: String,
     library_shelf: Shelf,
+    titles: titles::Library,
     /// The library cards picked, by card id, and the card a Shift-click
     /// range starts from.
     library_picked: Vec<String>,
@@ -467,6 +469,7 @@ impl Default for ViewState {
             dialogs: Dialogs::new(),
             library_query: String::new(),
             library_shelf: Shelf::Media,
+            titles: titles::Library::default(),
             library_picked: Vec::new(),
             library_anchor: None,
             library_box: None,
@@ -3405,6 +3408,11 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
     let mut column = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     let shelf = view.library_shelf;
     let stock = shelf == Shelf::Media && view.library_stock;
+    // Searching the library has no effect while naming a new preset.
+    if shelf == Shelf::Text && view.titles.saving() {
+        titles::show(shell, &mut column, view);
+        return;
+    }
     ui::Field::new(&mut view.library_query)
         .hint(if stock {
             t!("library-search-stock")
@@ -3437,6 +3445,10 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
         }
     }
     if shelf == Shelf::Text {
+        column.add_space(8.0);
+        if titles::show(shell, &mut column, view) {
+            return;
+        }
         column.add_space(8.0);
         let import = column
             .add_enabled(
@@ -9046,6 +9058,15 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
             "ungroup" => shell.ungroup_selected(),
             "copy-attributes" => shell.copy_attributes(),
             "paste-attributes" => shell.paste_attributes(),
+            "save-preset"
+                if shell.selection().len() == 1
+                    && matches!(
+                        shell.panel(),
+                        Some(crate::shell::Panel::Text | crate::shell::Panel::Caption)
+                    ) =>
+            {
+                titles::start(shell, view)
+            }
             "save-preset" => shell.save_preset(),
             "range-in" => shell.mark_clip_in(),
             "range-out" => shell.mark_clip_out(),
@@ -9455,11 +9476,11 @@ fn release_library_drop(
 ) {
     // Off the lanes, or with nothing held, the card is carried as itself.
     ui.data_mut(|data| data.insert_temp(library_bar_id(), false));
-    let Some(carried) = egui::DragAndDrop::payload::<LibraryDrop>(ui.ctx()).map(|drop| drop.all())
-    else {
+    let title = egui::DragAndDrop::payload::<titles::Drag>(ui.ctx());
+    let carried = egui::DragAndDrop::payload::<LibraryDrop>(ui.ctx()).map(|drop| drop.all());
+    if title.is_none() && carried.is_none() {
         return;
-    };
-    let material_id = carried[0].clone();
+    }
     let Some(pos) = ui.input(|input| input.pointer.interact_pos()) else {
         return;
     };
@@ -9479,6 +9500,34 @@ fn release_library_drop(
     // Mark where the card really goes, which may be another lane or a new
     // one, and carry it as the clip it makes: a bar its length from the
     // pointer, in place of the card.
+    if let Some(title) = title {
+        if pos.x < lanes_left {
+            return;
+        }
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Copy);
+        if let Some(landing) = y.and_then(|y| shell.title_landing(title.length, x, y, gap)) {
+            paint_library_landing(shell, ui, &landing, boxes, lanes_left);
+            if let Some((rect, kind, name)) = drop_bar(shell, &landing, pos, title.name.clone()) {
+                let layer =
+                    egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("title-bar"));
+                let painter = crate::direction::painter_over(ui.ctx(), layer).with_clip_rect(
+                    Rect::from_x_y_ranges(lanes_left..=tracks.right(), tracks.y_range()),
+                );
+                paint_drop_bar(&painter, rect, &kind, &name);
+            }
+            if ui.input(|input| input.pointer.primary_released()) {
+                let _ = egui::DragAndDrop::take_payload::<titles::Drag>(ui.ctx());
+                if let Err(error) =
+                    shell.place_saved_title(&title.title, title.length, Some(landing))
+                {
+                    shell.notice_error(&error);
+                }
+            }
+        }
+        return;
+    }
+    let Some(carried) = carried else { return };
+    let material_id = carried[0].clone();
     let landing = y.and_then(|y| {
         if carried.len() > 1 {
             shell.media_landing(&carried, x, y, gap)
@@ -20100,6 +20149,108 @@ mod tests {
     }
 
     #[test]
+    fn the_title_context_menu_saves_an_insertable_preset() {
+        let (mut shell, temp) = blue_project_at_size("preset-menu", 480, 270);
+        shell.keep_presets_file(temp.join("Presets").join("text.json"));
+        shell.add_title("title:default").unwrap();
+        shell.toggle_keyframe().unwrap();
+        shell.seek(Micros(1_000_000));
+        shell.set_position(0.3, 0.0).unwrap();
+        shell.seek(Micros(500_000));
+        let ctx = egui::Context::default();
+        let mut view = ViewState::new();
+        let locate = |shell: &mut Shell, view: &mut ViewState, label: &str| {
+            frame_once(&ctx, vec![], shell, view);
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            out.textures_delta.clear();
+            text_pos(&out, label).unwrap_or_else(|| panic!("missing {label}: {:?}", galleys(&out)))
+                + Vec2::splat(4.0)
+        };
+        frame_once(&ctx, vec![], &mut shell, &mut view);
+        shell
+            .apply(cutlass_session::Request::SetKeyframeGraph {
+                segment_id: shell.selected().unwrap().clone(),
+                offset: Micros(1_000_000),
+                graph: Some("Ease In".into()),
+                properties: vec!["KFTypePositionX".into()],
+            })
+            .unwrap();
+        shell.open_clip_menu(400.0, 590.0);
+        let button = locate(&mut shell, &mut view, "Save preset");
+        click(&ctx, button, &mut shell, &mut view);
+        assert!(view.library_shelf == Shelf::Text);
+        let button = locate(&mut shell, &mut view, "Save title preset");
+        click(&ctx, button, &mut shell, &mut view);
+        let button = locate(&mut shell, &mut view, "Insert at playhead");
+        let original = shell.selected().cloned();
+        let before = shell.draft().unwrap().clone();
+        click(&ctx, button, &mut shell, &mut view);
+        assert_eq!(shell.draft().unwrap().keyframe_graph_list.len(), 2);
+        shell.undo().unwrap();
+        assert_eq!(shell.draft().unwrap(), &before);
+        {
+            shell.select(original);
+            let builder = egui_kittest::Harness::builder().with_size(Vec2::new(1366.0, 768.0));
+            let builder = if std::env::var_os("CUTLASS_RENDER_DIR").is_some() {
+                builder.wgpu()
+            } else {
+                builder
+            };
+            let mut harness = builder.build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, ViewState::new()),
+            );
+            harness.run_steps(3);
+            harness.state_mut().0.open_clip_menu(400.0, 590.0);
+            harness.run_steps(3);
+            keep_picture(&mut harness, "title-menu");
+            let (shell, view) = harness.state_mut();
+            shell.close_clip_menu();
+            titles::start(shell, view).unwrap();
+            harness.run_steps(3);
+            keep_picture(&mut harness, "title-preset");
+            use egui_kittest::kittest::Queryable as _;
+            harness.get_by_label("Save title preset").click();
+            harness.run_steps(4);
+            keep_picture(&mut harness, "title-insert");
+            assert!(harness.get_by_label("Insert at playhead").rect().bottom() < 334.0);
+            let preset = harness.get_by_label("Preset 2").rect().center();
+            let before = harness.state().0.draft().unwrap().clone();
+            harness.hover_at(preset);
+            harness.run_steps(2);
+            harness.drag_at(preset);
+            harness.run_steps(2);
+            let target = Pos2::new(552.0, 530.0);
+            harness.hover_at(target);
+            harness.run_steps(3);
+            assert!(egui::DragAndDrop::payload::<titles::Drag>(&harness.ctx).is_some());
+            keep_picture(&mut harness, "title-drag");
+            harness.drop_at(target);
+            harness.run_steps(3);
+            let shell = &mut harness.state_mut().0;
+            let draft = shell.draft().unwrap();
+            let copy = draft
+                .tracks
+                .iter()
+                .flat_map(|t| &t.segments)
+                .find(|s| Some(&s.id) == shell.selected())
+                .unwrap();
+            assert!(copy.target.start.0 > 0);
+            assert_eq!(copy.target.duration, Micros(3_000_000));
+            assert_eq!(draft.keyframe_graph_list.len(), 2);
+            shell.undo().unwrap();
+            assert_eq!(shell.draft().unwrap(), &before);
+        }
+        let _ = std::fs::remove_dir_all(temp);
+    }
+
+    #[test]
     fn the_diamond_keys_the_picture_and_the_graphs_show_between_keys() {
         let temp = std::env::temp_dir().join(format!("cutlass-keys-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp);
@@ -23645,12 +23796,16 @@ mod tests {
 
     /// A project of one blue clip two seconds long on a 64 by 32 canvas.
     fn blue_project(name: &str) -> (Shell, std::path::PathBuf) {
+        blue_project_at_size(name, 64, 32)
+    }
+
+    fn blue_project_at_size(name: &str, width: i32, height: i32) -> (Shell, std::path::PathBuf) {
         let temp =
             std::env::temp_dir().join(format!("cutlass-cover-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp);
         let mut draft = cutlass_model::Draft::empty("draft");
-        draft.canvas_config.width = 64;
-        draft.canvas_config.height = 32;
+        draft.canvas_config.width = width;
+        draft.canvas_config.height = height;
         draft
             .materials
             .material_colors

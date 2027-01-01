@@ -78,6 +78,7 @@ mod template_view;
 mod text_catalog;
 mod text_effect;
 mod title;
+pub mod title_clip;
 mod tools;
 mod transition_shelf;
 mod transport;

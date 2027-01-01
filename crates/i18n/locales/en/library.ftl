@@ -174,3 +174,31 @@ library-proxy = Proxy
 library-proxy-making = Making a proxy: { $percent }%
 # Over a file's card, while another copy is being made.
 library-proxy-waiting = Waiting to make a proxy
+# A tab of complete, reusable text clips.
+library-my-presets = My presets
+# The built-in text styles tab.
+library-titles = Titles
+# The full title, including its animation.
+library-save-title = Save title
+# Label for a preset's destination folder.
+library-preset-folder = Folder
+# Name of the default folder for animated text presets.
+library-title-folder = My titles
+# Empty text clip library.
+library-no-titles = Right-click a title and choose Save preset to keep its text, timing and keyframes here.
+# The number of keyframes on a saved clip.
+library-title-keys = { $number } keys
+# Help beside the duration of a saved title.
+library-title-timing = Keyframes and animations scale to the new duration. The saved preset stays unchanged.
+# Button to add a whole clip at the playhead.
+library-insert-title = Insert at playhead
+# The user is about to permanently delete one preset file.
+library-delete-title = Delete “{ $name }”?
+# Human-readable duration unit.
+library-seconds = sec
+# Help in the form for saving a text clip.
+library-keep-title = Includes text, style, duration, keyframes and curves.
+# Reload the list from the presets folder.
+library-refresh-presets = Refresh
+# Commit the full title to the selected preset folder.
+library-save-title-button = Save title preset

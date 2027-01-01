@@ -44,6 +44,10 @@ use cutlass_agent::{
 };
 
 use crate::mcp_servers::McpServers;
+
+pub(crate) mod preset;
+mod titles;
+
 use crate::shell::{Shell, ShellError};
 
 /// Serve the project at `path` on stdin and stdout until stdin closes or
@@ -154,6 +158,7 @@ fn serve_with(
         cutlass_logger::info!("mcp: serving the projects in {}", projects.display());
         McpServer::new(Logged(host), "cutlass", env!("CARGO_PKG_VERSION")).with_projects()
     };
+    titles::register(&mut server);
     std::thread::Builder::new()
         .name("mcp client".to_owned())
         .spawn(move || read_lines(input, &events))
@@ -329,7 +334,12 @@ impl Own {
     /// changed and take up a settings change it made.
     fn run(&mut self, call: &ToolCall) -> ToolOutcome {
         self.read_settings_again();
-        let outcome = self.registry.run_tool(call);
+        let outcome = preset::run(
+            &mut self.registry.draft,
+            self.registry.settings.path(),
+            call,
+        )
+        .unwrap_or_else(|| self.registry.run_tool(call));
         match self.settle() {
             Ok(()) => outcome,
             Err(error) => failed(error),
@@ -1331,6 +1341,93 @@ mod tests {
         assert_eq!(looks, 3);
         assert!(next_event(&waiting, || None).is_none(), "no one is left");
         assert!(next_event(&waiting, || Some(Duration::from_secs(60))).is_none());
+    }
+
+    #[test]
+    fn mcp_title_presets_retime_the_keys_and_change_only_the_new_words() {
+        let project = Project::new("saved-titles");
+        let (lines, heard, host) = typed_host_with(&project.0, &project.0.join("settings.json"));
+        let mut next = 0;
+        let mut ask = |name: &str, args: Value, error: bool| {
+            next += 1;
+            lines.send(call_line(next, name, args)).unwrap();
+            let answer = heard.answer(next, || {});
+            assert_eq!(answer["result"]["isError"], error, "{answer}");
+            said(&answer)
+        };
+        let opened = revision_of(&ask("draft_query", json!({"input":"project"}), false));
+        let rev = revision_of(&ask(
+            "draft_apply",
+            json!({
+                "expected_revision":opened,"requests":[
+                    {"op":"add_text","track_id":"words","segment_id":"intro","material_id":"txt",
+                     "start":0,"duration":2000000,"content":"Motion","face":"Arial.ttf"},
+                    {"op":"key_values","segment_id":"intro","offset":0,"values":[["KFTypePositionX",0],["KFTypePositionY",0]]},
+                    {"op":"key_values","segment_id":"intro","offset":1000000,"values":[["KFTypePositionX",0.1],["KFTypePositionY",0.2]]},
+                    {"op":"set_keyframe_graph","segment_id":"intro","offset":1000000,"graph":"Ease In"}
+                ]
+            }),
+            false,
+        ));
+        let before = ask("draft_query", json!({"input":"segment intro"}), false);
+        let mut save = json!({"action":"save","folder":"Openers","name":"Slide","segment_id":"intro","expected_revision":opened});
+        ask("title_preset", save.clone(), true);
+        save["expected_revision"] = json!(rev);
+        ask("title_preset", save.clone(), false);
+        ask("title_preset", save.clone(), true);
+        save["folder"] = json!("..");
+        ask("title_preset", save, true);
+        let files = ask("title_preset", json!({"action":"list"}), false);
+        assert_eq!(
+            serde_json::from_str::<Value>(&files).unwrap(),
+            json!([{"folder":"Openers","name":"Slide"}])
+        );
+        let mut change = json!({"action":"insert","expected_revision":rev,"folder":"Openers","name":"Slide","start":3000000,"duration":1000000,"content":"New words","dry_run":true});
+        ask("title_preset", change.clone(), false);
+        assert_eq!(
+            revision_of(&ask("draft_query", json!({"input":"project"}), false)),
+            rev
+        );
+        change["dry_run"] = json!(false);
+        let committed = ask("title_preset", change, false);
+        assert_eq!(revision_of(&committed), rev + 1);
+        let id = committed
+            .split_once("segment_id=")
+            .unwrap()
+            .1
+            .split_whitespace()
+            .next()
+            .unwrap();
+        let copy = ask(
+            "draft_query",
+            json!({"input":format!("segment {id}")}),
+            false,
+        );
+        assert!(copy.contains("start=3000000 duration=1000000"), "{copy}");
+        assert!(copy.contains(r#""time_offset":500000"#), "{copy}");
+        let material = copy
+            .split_once("material=")
+            .unwrap()
+            .1
+            .split_whitespace()
+            .next()
+            .unwrap();
+        let words = ask(
+            "draft_query",
+            json!({"input":format!("material {material}")}),
+            false,
+        );
+        assert!(words.contains("New words"), "{words}");
+        ask("draft_undo", json!({"input":(rev+1).to_string()}), false);
+        let after = ask("draft_query", json!({"input":"segment intro"}), false);
+        assert_eq!(
+            after.split_once(' ').unwrap().1,
+            before.split_once(' ').unwrap().1
+        );
+        let full = ask("draft_query", json!({"input":"full"}), false);
+        assert_eq!(full.matches("segment=").count(), 1);
+        drop(lines);
+        host.join().unwrap().unwrap();
     }
 
     #[test]

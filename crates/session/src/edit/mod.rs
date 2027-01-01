@@ -1914,6 +1914,18 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             offset,
             properties,
         } => keyframe::unkey_values(draft, segment_id, *offset, properties),
+        Request::RestoreGraphs { graphs } => {
+            for graph in graphs {
+                if graph.id.is_empty() || draft.keyframe_graph_list.iter().any(|g| g.id == graph.id)
+                {
+                    return Err(EditError::Graph {
+                        name: graph.id.clone(),
+                    });
+                }
+                draft.keyframe_graph_list.push(graph.clone());
+            }
+            Ok(())
+        }
         Request::SetKeyframeGraph {
             segment_id,
             offset,

@@ -706,7 +706,11 @@ pub fn show<'a>(
     ctx.data_mut(|data| data.insert_temp(last_shown_id(), frame));
     let window = ctx.input(|input| input.viewport().inner_rect);
     let opens = crate::direction::opens(ctx, at);
-    let (Some(window), false) = (window, ctx.embed_viewports()) else {
+    // A DX12 swap chain can be opaque even when the viewport requests
+    // transparency. Its shadow and submenu allowance then paint black.
+    // Use the in-window menu, including its scrolling and nested panels.
+    let embedded = cfg!(target_os = "windows") || ctx.embed_viewports();
+    let (Some(window), false) = (window, embedded) else {
         let mut screen = ctx.content_rect().shrink(EDGE);
         if let Some(opens) = opens {
             screen = opens.turn(screen);
@@ -2223,6 +2227,32 @@ mod tests {
             assert_eq!(sub_reach(ui.ctx(), screen, menu, full.y, GAP_ROW), None);
         });
         output.textures_delta.clear();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_keeps_the_clip_menu_on_the_main_surface() {
+        let ctx = Context::default();
+        ctx.set_embed_viewports(false);
+        let mut input = egui::RawInput::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        input.screen_rect = Some(rect);
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .inner_rect = Some(rect);
+        let mut output = ctx.run_ui(input, |ui| {
+            show(
+                ui.ctx(),
+                ui.scope_id().with("menu"),
+                rect.center(),
+                VIDEO,
+                &|_| true,
+            );
+        });
+        output.textures_delta.clear();
+        assert_eq!(output.viewport_output.len(), 1);
     }
 
     #[test]

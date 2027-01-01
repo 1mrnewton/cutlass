@@ -32,6 +32,8 @@ export-video = Video
 export-format = Format
 # The name of a row: the way the picture or the sound is packed, such as H.264.
 export-codec = Codec
+# Tooltip on a video codec while checking the platform encoder.
+export-checking-codec = Checking encoder availability…
 # The name of a row: the kinds of ProRes, such as 422 HQ.
 export-profile = Profile
 # The name of a row. The four choices below follow.

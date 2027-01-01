@@ -10202,15 +10202,22 @@ impl Shell {
 
     /// An encoder for `codec` opens on this machine.
     pub fn encodes(&self, codec: CodecId) -> bool {
-        // Export hands the encoder RGBA pictures, so ask for those.
-        self.encoders
-            .open(&CodecParams::with_format(
-                codec,
-                1280,
-                720,
-                cutlass_decode::PixelFormat::Rgba8,
-            ))
-            .is_ok()
+        self.encoder_probe()(codec)
+    }
+
+    /// The dialog can check the same RGBA input off the UI thread.
+    pub(crate) fn encoder_probe(&self) -> impl Fn(CodecId) -> bool + Send + 'static {
+        let encoders = self.encoders.clone();
+        move |codec| {
+            encoders
+                .open(&CodecParams::with_format(
+                    codec,
+                    1280,
+                    720,
+                    cutlass_decode::PixelFormat::Rgba8,
+                ))
+                .is_ok()
+        }
     }
 
     /// The jobs that failed, the oldest first: what each was and why, until

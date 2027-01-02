@@ -1243,6 +1243,8 @@ pub struct Shell {
     /// The playhead is being dragged, so the preview shows a clip's picture
     /// on its way to the asked one.
     scrubbing: bool,
+    /// Clip edges, indexed once per draft revision during a ruler drag.
+    scrub_edges: Option<(u64, cutlass_editor::SnapTable)>,
     /// The preview error last logged, so a frame that fails every repaint
     /// is logged once.
     preview_error: Option<String>,
@@ -1404,6 +1406,7 @@ impl Shell {
             shown_revision: std::cell::Cell::new(None),
             shown_without: None,
             scrubbing: false,
+            scrub_edges: None,
             preview_error: None,
             chrome: Chrome::default(),
         }
@@ -3021,6 +3024,47 @@ impl Shell {
         Ok(time)
     }
 
+    /// A drag can land on the exact cut, including a subframe audio edge.
+    /// A plain click still goes to the nearest project frame.
+    pub(crate) fn drag_ruler(&mut self, x: f64) -> Result<bool, ShellError> {
+        let raw = cutlass_editor::time_at(self.pixel_size, self.time_zero_x(x))
+            .ok_or(ShellError::Zoom)?;
+        let threshold = self.snap_threshold();
+        let edge = if threshold.0 >= 0
+            && let Some(revision) = self.revision()
+        {
+            if self
+                .scrub_edges
+                .as_ref()
+                .is_none_or(|(rev, _)| *rev != revision)
+            {
+                let lanes = self.lanes();
+                let times = lanes
+                    .iter()
+                    .flat_map(|lane| &lane.clips)
+                    .filter(|clip| clip.duration.0 > 0)
+                    .flat_map(|clip| {
+                        [
+                            clip.start,
+                            Micros(clip.start.0.saturating_add(clip.duration.0)),
+                        ]
+                    })
+                    .filter(|time| time.0 >= 0);
+                self.scrub_edges = Some((revision, cutlass_editor::SnapTable::clip_edges(times)));
+            }
+            self.scrub_edges
+                .as_ref()
+                .and_then(|(_, edges)| edges.nearest_fixed(raw, threshold))
+        } else {
+            None
+        };
+        let time = edge.map_or_else(|| self.nearest_frame(raw), |target| target.time);
+        if time != self.playhead {
+            self.seek(time);
+        }
+        Ok(edge.is_some())
+    }
+
     fn project_rate(&self) -> FrameRate {
         self.draft()
             .and_then(Draft::frame_rate)
@@ -3551,6 +3595,9 @@ impl Shell {
     /// pictures on the way to the asked time instead of holding the frame.
     pub fn set_scrubbing(&mut self, scrubbing: bool) {
         self.scrubbing = scrubbing;
+        if !scrubbing {
+            self.scrub_edges = None;
+        }
     }
 
     /// The preview shows an earlier picture while the one asked for
@@ -17269,6 +17316,40 @@ pub(crate) mod tests {
         if imported == 0 {
             eprintln!("skipped: ../local-files has none of the sample names");
         }
+    }
+
+    #[test]
+    fn ruler_drag_obeys_zoom_scroll_and_the_snap_override() {
+        let temp = Temp::new();
+        color_project(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let end = desktop.lanes()[0].clips[0].duration;
+        for scale in [0.0001, 0.00025] {
+            // Show the last half of the clip. A wider viewport would fit
+            // the whole cut and reveal_playhead would scroll back to zero.
+            desktop.pixel_size = scale;
+            desktop.view_origin = end.0 / 2;
+            let edge = (end.0 - desktop.view_origin) as f64 * scale;
+            desktop.lane_width = edge;
+            assert!(desktop.drag_ruler(edge - 12.0).unwrap());
+            assert_eq!(desktop.playhead(), end);
+            assert!(!desktop.drag_ruler(edge - 13.0).unwrap());
+            assert!(desktop.playhead() < end);
+            desktop.set_drag_keys(cutlass_editor::DragKeys {
+                no_snap: true,
+                ..Default::default()
+            });
+            assert!(!desktop.drag_ruler(edge - 10.0).unwrap());
+            assert!(desktop.playhead() < end);
+            desktop.set_drag_keys(Default::default());
+            assert!(desktop.drag_ruler(edge - 10.0).unwrap());
+            desktop.toggle_snap();
+            assert!(!desktop.drag_ruler(edge - 10.0).unwrap());
+            desktop.toggle_snap();
+        }
+        desktop.set_scrubbing(false);
+        assert!(desktop.scrub_edges.is_none());
     }
 
     #[test]

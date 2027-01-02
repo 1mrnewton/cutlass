@@ -8442,12 +8442,14 @@ fn ruler_and_lanes(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: R
         ui.scope_id().with("ruler"),
         Sense::CLICK | Sense::DRAG,
     );
-    let mut scrubbing = false;
+    let mark_at =
+        |x: f32| Rect::from_min_size(Pos2::new(x - 5.5, ruler.top() + 2.0), Vec2::new(11.0, 14.0));
+    let mut scrubbing = ruler_hit.dragged();
+    let mut pointer = (scrubbing || ruler_hit.drag_stopped())
+        .then(|| ruler_hit.interact_pointer_pos())
+        .flatten();
     if (lanes_left..=tracks.right()).contains(&playhead_x) {
-        let mark = Rect::from_min_size(
-            Pos2::new(playhead_x - 5.5, ruler.top() + 2.0),
-            Vec2::new(11.0, 14.0),
-        );
+        let mark = mark_at(playhead_x);
         let response = ui.interact(mark, ui.scope_id().with("playhead"), Sense::DRAG);
         // The line drags too, over the lanes and the clips on them.
         let line = Rect::from_min_max(
@@ -8473,32 +8475,41 @@ fn ruler_and_lanes(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: R
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             }
             scrubbing |= grab.dragged();
-            if grab.dragged()
-                && let Some(pointer) = grab.interact_pointer_pos()
-            {
-                let x = f64::from(pointer.x - lanes_left).max(0.0);
-                if let Err(error) = shell.seek_ruler(x) {
-                    shell.notice_error(&error);
-                }
+            if grab.dragged() || grab.drag_stopped() {
+                pointer = grab.interact_pointer_pos();
             }
         }
-        ui.painter()
-            .rect_filled(mark, CornerRadius::same(3), tokens::PLAYHEAD);
+        response.on_hover_text(t!("timeline-playhead"));
+    }
+    let mut snapped = false;
+    if let Some(pointer) = pointer {
+        let x = f64::from(pointer.x - lanes_left).max(0.0);
+        match shell.drag_ruler(x) {
+            Ok(held) => snapped = held && scrubbing,
+            Err(error) => shell.notice_error(&error),
+        }
+    }
+    shell.set_scrubbing(scrubbing);
+    // Paint the resolved position in this frame, including a fast release.
+    let playhead_x = lane_x(
+        lanes_left,
+        shell.pixel_size(),
+        shell.view_origin().0,
+        shell.playhead().0,
+    );
+    if (lanes_left..=tracks.right()).contains(&playhead_x) {
+        let mark = mark_at(playhead_x);
+        let color = if snapped {
+            tokens::GUIDE
+        } else {
+            tokens::PLAYHEAD
+        };
+        ui.painter().rect_filled(mark, CornerRadius::same(3), color);
         ui.painter().vline(
             playhead_x,
             mark.bottom()..=tracks.bottom(),
-            egui::Stroke::new(1.0, tokens::PLAYHEAD),
+            egui::Stroke::new(1.0, color),
         );
-        response.on_hover_text(t!("timeline-playhead"));
-    }
-    shell.set_scrubbing(scrubbing || ruler_hit.dragged());
-    if ruler_hit.dragged()
-        && let Some(pointer) = ruler_hit.interact_pointer_pos()
-    {
-        let x = f64::from(pointer.x - lanes_left).max(0.0);
-        if let Err(error) = shell.seek_ruler(x) {
-            shell.notice_error(&error);
-        }
     }
     paint_rendered_spans(shell, ui, lanes_left, ruler);
     let marker_clicked = paint_ruler_markers(shell, ui, lanes_left, ruler);
@@ -20535,6 +20546,62 @@ mod tests {
             .into_iter()
             .min_by(|a, b| (a - guess).abs().total_cmp(&(b - guess).abs()))
             .expect("a playhead line")
+    }
+
+    #[test]
+    fn dragging_the_playhead_or_ruler_snaps_to_both_clip_edges() {
+        let (mut shell, temp) = open_span("scrub-edges", 2_000_000);
+        let revision = shell.revision();
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let mut frame = |shell: &mut Shell, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, &mut view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        frame(&mut shell, vec![]);
+        let out = frame(&mut shell, vec![]);
+        let left = shell_playhead_x(&out, 202.0);
+        let right = left + (shell.pixel_size() * 2_000_000.0) as f32;
+        let y = text_pos(&out, "00:00")
+            .or_else(|| text_pos(&out, "00:00:00"))
+            .unwrap()
+            .y
+            + 4.0;
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // Pick up the cap, the line below it, then the ruler away from the cap.
+        for (from, edge, offset, expected) in [
+            (Pos2::new(left, y), right, -8.0, 2_000_000),
+            (Pos2::new(right, y + 95.0), left, 8.0, 0),
+            (Pos2::new((left + right) / 2.0, y), right, 8.0, 2_000_000),
+        ] {
+            let to = Pos2::new(edge + offset, from.y);
+            frame(
+                &mut shell,
+                vec![egui::Event::PointerMoved(from), button(from, true)],
+            );
+            let held = frame(&mut shell, vec![egui::Event::PointerMoved(to)]);
+            assert_eq!(shell.playhead(), Micros(expected), "drag from {from:?}");
+            assert!(held.shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::LineSegment { points, stroke } if stroke.color == tokens::GUIDE
+                    && (points[0].x - edge).abs() < 1.0 && points[0].x == points[1].x)));
+            frame(&mut shell, vec![button(to, false)]);
+            assert_eq!(shell.playhead(), Micros(expected));
+        }
+        assert_eq!(shell.revision(), revision);
+        let _ = std::fs::remove_dir_all(temp);
     }
 
     #[test]

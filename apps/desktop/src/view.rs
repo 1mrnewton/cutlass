@@ -30,6 +30,7 @@ mod camera;
 mod clean_voice;
 mod clip_edge;
 mod clip_sound;
+mod clock;
 mod cover;
 mod follow;
 mod frameless;
@@ -313,6 +314,7 @@ pub struct ViewState {
     /// placed them, newest last, so the box drawn matches the picture on
     /// the canvas and never runs ahead of it.
     stage_seen: Vec<(u64, Vec<cutlass_editor::StageBox>)>,
+    position_edit: Option<String>,
     /// The action-safe and title-safe frames are drawn over the canvas.
     preview_guides: bool,
     /// The preview fills the screen.
@@ -456,6 +458,7 @@ impl Default for ViewState {
             brush_trace: Vec::new(),
             draw_trace: Vec::new(),
             stage_seen: Vec::new(),
+            position_edit: None,
             preview_guides: false,
             preview_full: false,
             lane_heights: std::collections::HashMap::new(),
@@ -6767,7 +6770,6 @@ fn paint_canvas(ui: &Ui, frame: Rect, texture: egui::TextureId, rect: Rect, blac
 /// The timecode, play button, zoom, and preview buttons.
 fn transport_bar(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect) {
     let live = shell.draft().is_some();
-    let ink = if live { tokens::TEXT } else { tokens::MUTED };
     // A narrow preview drops what it has no room for: the guides button
     // first, then the zoom buttons, and the timecode keeps the playhead
     // alone.
@@ -6776,24 +6778,7 @@ fn transport_bar(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
         && rect.width() / 2.0 - PLAY_RADIUS - TRANSPORT_GAP >= ROUND_REACH + 120.0;
     let taken = if angles { 80.0 } else { 0.0 };
     let room = transport_room(rect.width() - taken, live);
-    let font = FontId::monospace(tokens::TIMECODE_SIZE);
-    let both = format!("{}  /  {}", shell.timecode(), duration_label(shell));
-    let fits = ui
-        .painter()
-        .layout_no_wrap(both.clone(), font.clone(), ink)
-        .size()
-        .x
-        + TRANSPORT_EDGE
-        + TRANSPORT_GAP
-        <= rect.width() / 2.0 - PLAY_RADIUS;
-    let timecode = if fits { both } else { shell.timecode() };
-    ui.painter().text(
-        Pos2::new(rect.left() + TRANSPORT_EDGE, rect.center().y),
-        Align2::LEFT_CENTER,
-        timecode,
-        font,
-        ink,
-    );
+    clock::show(shell, ui, &mut view.position_edit, rect);
     let play = Rect::from_center_size(rect.center(), Vec2::splat(PLAY_RADIUS * 2.0));
     let play_response = ui.interact(play, ui.scope_id().with("play"), Sense::click());
     if play_response.clicked() {
@@ -28548,6 +28533,67 @@ mod tests {
         assert!(off.glow_color.is_empty() && off.shadow_color.is_empty());
         drop(harness);
         let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn the_transport_seeks_by_timecode_and_frame_and_escape_cancels() {
+        let (mut shell, temp) = open_span("clock", 6_000_000);
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let frame = |shell: &mut Shell, view: &mut ViewState, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let revision = shell.revision();
+        let mut enter = |value: &str, end: egui::Key| {
+            frame(&mut shell, &mut view, vec![]);
+            let output = frame(&mut shell, &mut view, vec![]);
+            let time = shell.timecode();
+            let suffix = format!("  /  {}", duration_label(&shell));
+            let label = format!("{time}{suffix}");
+            let origin = text_pos(&output, &label).expect("transport label");
+            assert!(!galleys(&output).iter().any(|s| s.starts_with("# ")));
+            let pos = origin + Vec2::splat(4.0);
+            for pressed in [true, false] {
+                frame(
+                    &mut shell,
+                    &mut view,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            assert!(view.position_edit.is_some(), "click on {label}");
+            let opened = frame(&mut shell, &mut view, vec![]);
+            let input = text_pos(&opened, &time).expect("editable timecode");
+            assert!(input.distance(origin) < 1.0, "{input:?} vs {origin:?}");
+            let duration = text_pos(&opened, &suffix).expect("duration stays visible");
+            let typed = frame(&mut shell, &mut view, vec![egui::Event::Text(value.into())]);
+            assert_eq!(text_pos(&typed, &suffix), Some(duration));
+            frame(&mut shell, &mut view, vec![key(end, egui::Modifiers::NONE)]);
+            assert!(view.position_edit.is_none());
+            shell.playhead()
+        };
+        assert_eq!(enter("00:00:02:15", egui::Key::Enter), Micros(2_500_000));
+        assert_eq!(enter("30", egui::Key::Enter), Micros(1_000_000));
+        assert_eq!(enter("00:00:03:00", egui::Key::Escape), Micros(1_000_000));
+        assert_eq!(enter("999", egui::Key::Enter), Micros(6_000_000));
+        assert_eq!(shell.revision(), revision);
+        let _ = std::fs::remove_dir_all(temp);
     }
 
     #[test]

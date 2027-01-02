@@ -10610,7 +10610,7 @@ impl Shell {
         }
     }
 
-    fn cut_duration(&self) -> Micros {
+    pub(crate) fn cut_duration(&self) -> Micros {
         let Some(draft) = self.draft() else {
             return Micros(0);
         };

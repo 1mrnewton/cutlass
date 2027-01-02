@@ -152,7 +152,7 @@ pub use group_move::{
     ClipMove, MovePlan, NewLane, move_requests, plan_move, plan_move_between,
     plan_move_between_with, plan_move_with,
 };
-pub use hit::{BadScale, Hit, Pointer, TimelineScale, hit_test};
+pub use hit::{BadScale, Hit, Pointer, TimelineScale, hit_test, time_at};
 pub use inside::{try_with_inside, with_inside};
 pub use inspector::{
     BACKGROUND_ALPHA_START, BACKGROUND_ROUND_START, CURVE_START, GLOW_RANGE_START,

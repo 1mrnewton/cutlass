@@ -24,25 +24,52 @@ impl SnapTable {
         each_target(draft, ignore.as_slice(), &mut |time, kind| {
             targets.push(SnapTarget { time, kind });
         });
+        Self::sorted(targets)
+    }
+
+    /// Only clip starts and ends, for dragging the playhead along a ruler.
+    #[must_use]
+    pub fn clip_edges(times: impl IntoIterator<Item = Micros>) -> Self {
+        Self::sorted(
+            times
+                .into_iter()
+                .map(|time| SnapTarget {
+                    time,
+                    kind: SnapKind::SegmentEdge,
+                })
+                .collect(),
+        )
+    }
+
+    fn sorted(mut targets: Vec<SnapTarget>) -> Self {
         targets.sort_unstable_by_key(|target| (target.time, target.kind.rank()));
         targets.dedup_by_key(|target| target.time);
         Self { targets }
     }
-}
 
-impl Snapping for SnapTable {
-    /// The same answer as [`crate::snap`], from the targets either side of
-    /// `time`.
-    fn nearest(&self, time: Micros, playhead: Micros, threshold: Micros) -> Option<SnapTarget> {
+    /// A playhead drag must never snap back to its own previous position.
+    #[must_use]
+    pub fn nearest_fixed(&self, time: Micros, threshold: Micros) -> Option<SnapTarget> {
         let limit = u64::try_from(threshold.0).ok()?;
         let mut best = None;
-        consider(&mut best, playhead, SnapKind::Playhead, time.0, limit);
         let after = self.targets.partition_point(|target| target.time < time);
         let before = after.checked_sub(1);
         for index in before.into_iter().chain([after]) {
             if let Some(target) = self.targets.get(index) {
                 consider(&mut best, target.time, target.kind, time.0, limit);
             }
+        }
+        best.map(Best::target)
+    }
+}
+
+impl Snapping for SnapTable {
+    fn nearest(&self, time: Micros, playhead: Micros, threshold: Micros) -> Option<SnapTarget> {
+        let limit = u64::try_from(threshold.0).ok()?;
+        let mut best = None;
+        consider(&mut best, playhead, SnapKind::Playhead, time.0, limit);
+        if let Some(target) = self.nearest_fixed(time, threshold) {
+            consider(&mut best, target.time, target.kind, time.0, limit);
         }
         best.map(Best::target)
     }
@@ -59,6 +86,21 @@ mod tests {
 
     use super::*;
     use crate::snap::{snap, snap_span};
+
+    #[test]
+    fn the_ruler_uses_the_closest_cut_and_breaks_ties_earlier() {
+        let edges = SnapTable::clip_edges([Micros(30), Micros(10), Micros(30)]);
+        let at = |x, limit| {
+            edges
+                .nearest_fixed(Micros(x), Micros(limit))
+                .map(|t| t.time)
+        };
+        assert_eq!(at(20, 10), Some(Micros(10)));
+        assert_eq!(at(21, 10), Some(Micros(30)));
+        assert_eq!(at(20, 9), None);
+        assert_eq!(at(10, -1), None);
+        assert_eq!(at(31, 1), Some(Micros(30)));
+    }
 
     /// The same numbers on every run (SplitMix64).
     struct Dice(u64);

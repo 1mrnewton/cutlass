@@ -8288,7 +8288,6 @@ fn ruler_and_lanes(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: R
     if shell.clip_dragging() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
         shell.escape_clip_drag();
     }
-    let snap_at = shell.snap_line();
     let rows = shell.lanes();
     let kinds: Vec<(bool, f32)> = rows
         .iter()
@@ -8420,6 +8419,7 @@ fn ruler_and_lanes(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: R
         shell.view_origin().0,
         shell.playhead().0,
     );
+    let snap_at = shell.snap_line();
     if let Some(time) = snap_at {
         let x = lane_x(
             lanes_left,
@@ -8482,12 +8482,16 @@ fn ruler_and_lanes(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: R
                 }
             }
         }
-        ui.painter()
-            .rect_filled(mark, CornerRadius::same(3), tokens::PLAYHEAD);
+        let color = if snap_at == Some(shell.playhead()) {
+            tokens::GUIDE
+        } else {
+            tokens::PLAYHEAD
+        };
+        ui.painter().rect_filled(mark, CornerRadius::same(3), color);
         ui.painter().vline(
             playhead_x,
             mark.bottom()..=tracks.bottom(),
-            egui::Stroke::new(1.0, tokens::PLAYHEAD),
+            egui::Stroke::new(1.0, color),
         );
         response.on_hover_text(t!("timeline-playhead"));
     }
@@ -9494,7 +9498,8 @@ fn release_library_drop(
         if carried.len() > 1 {
             name = format!("{name} +{}", carried.len() - 1);
         }
-        drop_bar(shell, landing, pos, name)
+        let at = landing_position(shell, landing, lanes_left, pos.y);
+        drop_bar(shell, landing, at, name)
     });
     ui.data_mut(|data| data.insert_temp(library_bar_id(), bar.is_some()));
     if let Some((rect, kind, name)) = bar {
@@ -9644,8 +9649,31 @@ fn library_bar_id() -> egui::Id {
     egui::Id::unique("library-bar-shown")
 }
 
+/// Keep the floating bar aligned with its landing while the pointer
+/// moves within the snap window.
+fn landing_position(
+    shell: &Shell,
+    landing: &crate::shell::LibraryLanding,
+    lanes_left: f32,
+    pointer_y: f32,
+) -> Pos2 {
+    use crate::shell::LibraryLanding;
+    let start = match landing {
+        LibraryLanding::Row { start, .. } | LibraryLanding::NewLane { start, .. } => *start,
+    };
+    Pos2::new(
+        lane_x(
+            lanes_left,
+            shell.pixel_size(),
+            shell.view_origin().0,
+            start.0,
+        ),
+        pointer_y,
+    )
+}
+
 /// The bar a library card is carried as over the lanes: its left edge at
-/// the pointer, as long as the clip it lands as at this zoom, as tall as
+/// the landing, as long as the clip it lands as at this zoom, as tall as
 /// its kind's clips, the pointer a third of the way down. With it, the
 /// kind and the name. `None` for a transition, which lands on a cut.
 fn drop_bar(
@@ -11103,6 +11131,8 @@ fn paint_clip(
         if response.drag_started_by(egui::PointerButton::Primary)
             && let Some(pos) = pointer_pos(ui, &response)
         {
+            // A drag can first be reported several pixels past the press.
+            let pos = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
             let grab = (pos.x - clip_rect.left(), pos.y - clip_rect.top());
             shell.begin_clip_drag(clip.id.clone(), None, (pos.x, pos.y), grab);
             if !ui.input(|input| input.modifiers.shift) && !shell.is_selected(&clip.id) {
@@ -11137,10 +11167,18 @@ fn paint_clip(
                     LaneSpot::On(row) => shell.preview_move(clip.id.clone(), x, editor_lane_y(row)),
                     LaneSpot::Between(row) => shell.preview_move_between(clip.id.clone(), x, row),
                 }
-                let floating = Rect::from_min_size(
-                    Pos2::new(pos.x - grab_x, pos.y - grab_y),
-                    clip_rect.size(),
-                );
+                let left = shell
+                    .snapped_start(&clip.id)
+                    .map_or(pos.x - grab_x, |start| {
+                        lane_x(
+                            lanes_left,
+                            shell.pixel_size(),
+                            shell.view_origin().0,
+                            start.0,
+                        )
+                    });
+                let floating =
+                    Rect::from_min_size(Pos2::new(left, pos.y - grab_y), clip_rect.size());
                 if !shell.drag_escaped(&clip.id) {
                     paint_floating_clip(shell, ui, lane, clip, floating, lanes_left);
                 }
@@ -11341,7 +11379,16 @@ fn paint_clip_keys(
             .dragged_by(egui::PointerButton::Primary)
             .then(|| ui.input(|input| input.pointer.interact_pos()))
             .flatten();
-        let at = dragged_to.map_or(x, |pos| pos.x.clamp(clip_rect.left(), clip_rect.right()));
+        let drag_time = |shell: &Shell, pos: Pos2| {
+            let x = pos.x.clamp(clip_rect.left(), clip_rect.right());
+            let delta = (f64::from(x - clip_rect.left()) / shell.pixel_size()).round() as i64;
+            let time = Micros(clip.start.0.saturating_add(delta));
+            shell.key_drag_time(time, clip.start, clip.duration)
+        };
+        let at = dragged_to.map_or(x, |pos| {
+            let to = drag_time(shell, pos);
+            clip_rect.left() + (to.0 - clip.start.0) as f32 * pixel_size
+        });
         let on = shell.playhead() == time;
         let color = if response.hovered() || response.dragged_by(egui::PointerButton::Primary) || on
         {
@@ -11375,10 +11422,8 @@ fn paint_clip_keys(
         if response.drag_stopped_by(egui::PointerButton::Primary)
             && let Some(pos) = ui.input(|input| input.pointer.interact_pos())
         {
-            let x = pos.x.clamp(clip_rect.left(), clip_rect.right());
-            let to = clip.start.0
-                + (f64::from(x - clip_rect.left()) / shell.pixel_size()).round() as i64;
-            if let Err(error) = shell.move_clip_key(&clip.id, time, Micros(to)) {
+            let to = drag_time(shell, pos);
+            if let Err(error) = shell.move_clip_key(&clip.id, time, to) {
                 shell.notice_error(&error);
             }
         } else if response.clicked() {
@@ -22424,6 +22469,79 @@ mod tests {
         assert_eq!(tracks[0].segments[0].id.as_str(), "only");
         assert!(tracks[1].is_main() && tracks[1].segments.is_empty());
         let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn a_key_over_the_playhead_keeps_within_its_clip_and_obeys_auto_snap() {
+        let (mut shell, temp) = open_span("key-snap", 2_000_000);
+        shell.seek(Micros(1_000_000));
+        let time = Micros(1_001_000);
+        assert_eq!(
+            shell.key_drag_time(time, Micros(0), Micros(2_000_000)),
+            shell.playhead()
+        );
+        assert_eq!(shell.key_drag_time(time, time, Micros(10_000)), time);
+        shell.toggle_snap();
+        assert_eq!(
+            shell.key_drag_time(time, Micros(0), Micros(2_000_000)),
+            time
+        );
+        let _ = std::fs::remove_dir_all(temp);
+    }
+
+    #[test]
+    fn a_clip_follows_the_playhead_snap_before_and_after_release() {
+        let (mut shell, temp) = open_span("clock-snap", 2_000_000);
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let frame = |shell: &mut Shell, view: &mut ViewState, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        shell.seek(Micros(1_000_000));
+        frame(&mut shell, &mut view, vec![]);
+        let out = frame(&mut shell, &mut view, vec![]);
+        let from = text_pos(&out, "segment").unwrap() + Vec2::new(40.0, 0.0);
+        let to = from + Vec2::new((shell.pixel_size() * 1_000_000.0) as f32 + 8.0, 0.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &mut shell,
+            &mut view,
+            vec![egui::Event::PointerMoved(from), button(from, true)],
+        );
+        frame(&mut shell, &mut view, vec![egui::Event::PointerMoved(to)]);
+        let held = frame(&mut shell, &mut view, vec![]);
+        assert_eq!(shell.snap_line(), Some(Micros(1_000_000)));
+        let snapped_x = shell_playhead_x(&out, from.x);
+        let text = text_pos(&held, "segment").expect("floating label");
+        assert!(
+            (text.x - snapped_x - 8.0).abs() < 1.0,
+            "floating label at {text:?}, snap at {snapped_x}"
+        );
+        frame(&mut shell, &mut view, vec![button(to, false)]);
+        assert_eq!(
+            shell.draft().unwrap().tracks[0].segments[0].target.start,
+            Micros(1_000_000)
+        );
+        shell.undo().unwrap();
+        assert_eq!(
+            shell.draft().unwrap().tracks[0].segments[0].target.start,
+            Micros(0)
+        );
+        let _ = std::fs::remove_dir_all(temp);
     }
 
     #[test]

@@ -4167,6 +4167,26 @@ impl Shell {
             .any(|pending| &pending.segment_id == id)
     }
 
+    /// Keep the floating clip on the planned edge while the pointer
+    /// moves inside the snap window, without changing the grab offset.
+    pub(crate) fn snapped_start(&self, id: &SegmentId) -> Option<Micros> {
+        let lead = self.pending_moves.first()?;
+        (lead.snap_line.is_some() && &lead.segment_id == id).then_some(lead.start)
+    }
+
+    /// A key diamond can line up with the playhead within its own clip.
+    pub(crate) fn key_drag_time(&self, time: Micros, start: Micros, length: Micros) -> Micros {
+        let end = start.0.saturating_add(length.0);
+        if (start.0..=end).contains(&self.playhead.0)
+            && u64::try_from(self.snap_threshold().0)
+                .is_ok_and(|limit| time.0.abs_diff(self.playhead.0) <= limit)
+        {
+            self.playhead
+        } else {
+            time
+        }
+    }
+
     /// A snap target the trim or move preview is holding.
     #[must_use]
     pub fn snap_line(&self) -> Option<Micros> {

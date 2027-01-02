@@ -7,7 +7,7 @@ use cutlass_session::{Request, TrimEdge};
 use crate::act::frame_margin;
 use crate::hit::{BadScale, Pointer, TimelineScale, hit_test, lane_at, time_at};
 use crate::lane::{Lane, lanes_for};
-use crate::snap::{DraftSnap, Snapping, snap};
+use crate::snap::{DraftSnap, Snapping, snap_span};
 
 /// Why a gesture could not name a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,15 +144,17 @@ pub fn drop_gesture(draft: &Draft, gesture: &DropGesture) -> Result<DropOutcome,
         Ok(None) => return Ok(DropOutcome::Miss),
         Err(BadScale) => return Err(GestureError::BadScale),
     };
-    let snapped = snap(
+    // A library clip has a known length too. Align either end just as
+    // when moving the same clip after insertion.
+    let snapped = snap_span(
         draft,
         hit.time,
+        gesture.duration,
         gesture.playhead,
         gesture.snap_threshold,
         None,
     )
-    .map(|target| target.time)
-    .unwrap_or(hit.time);
+    .map_or(hit.time, |(start, _)| start);
     let start = Micros(snapped.0.max(0));
     let rows = lanes_for(draft, gesture.scale.empty_lanes);
     let placed = placement(
@@ -896,6 +898,29 @@ mod tests {
             }
         );
         assert!(draft.tracks[0].segments.is_empty());
+    }
+
+    #[test]
+    fn the_back_of_a_library_clip_can_land_on_the_playhead() {
+        let mut draft = Draft::empty("D");
+        draft.tracks[0].id = TrackId::new("main");
+        for (threshold, start) in [(100, 2_000_000), (99, 2_000_100), (-1, 2_000_100)] {
+            let gesture = drop_at(
+                TrackType::Video,
+                1_000_000,
+                2_000_100.0,
+                8.0,
+                3_000_000,
+                threshold,
+            );
+            assert_eq!(
+                drop_gesture(&draft, &gesture).unwrap(),
+                DropOutcome::Place {
+                    track_id: TrackId::new("main"),
+                    start: Micros(start),
+                }
+            );
+        }
     }
 
     #[test]

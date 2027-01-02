@@ -5,7 +5,7 @@
 #   apps/android/on-emulator.sh 35 ./gradlew connectedDebugAndroidTest
 #
 # The number is the Android API level; the command runs in apps/android. For
-# a computer a person works on, as CI's own Mac is: the virtual device is
+# a computer a person works on, not CI's: the virtual device is
 # made in a temporary folder and nothing in the SDK is changed. Gradle runs
 # device tests on every device it finds, and they replace the Cutlass
 # installed there, so ANDROID_SERIAL names this emulator alone: a phone

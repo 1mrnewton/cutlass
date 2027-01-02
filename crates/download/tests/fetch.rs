@@ -49,6 +49,10 @@ struct Asked {
     most_requests: usize,
     most_files: usize,
     order: Vec<String>,
+    /// The first pieces asked for are answered only once this many requests
+    /// are open together: a busy machine may start a client's connections
+    /// one after another, each done before the next.
+    gather: usize,
 }
 
 /// One request, from when it was read until its answer is about to go out.
@@ -69,6 +73,24 @@ impl Open {
         Self {
             asked: Arc::clone(asked),
             file: file.to_owned(),
+        }
+    }
+
+    /// Wait until `gather` requests were open together, ten seconds at most,
+    /// after which nothing waits for them again.
+    fn gathered(&self) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let mut now = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+            if now.most_requests >= now.gather {
+                return;
+            }
+            if Instant::now() > deadline {
+                now.gather = 0;
+                return;
+            }
+            drop(now);
+            thread::sleep(Duration::from_millis(1));
         }
     }
 }
@@ -150,7 +172,11 @@ fn serve(body: Vec<u8>, ranges: bool) -> Server {
                     requests.fetch_add(1, Ordering::SeqCst);
                     let file = line.split_whitespace().nth(1).unwrap_or_default();
                     let open = Open::new(&asked, file);
-                    // Give the other connections time to overlap.
+                    // The one-byte probe comes alone, before any piece.
+                    if range.is_some_and(|(start, end)| end - start > 1) {
+                        open.gathered();
+                    }
+                    // Time for one connection too many to show.
                     thread::sleep(Duration::from_millis(5));
                     let total = body.len() as u64;
                     let ignored = range.is_some()
@@ -253,6 +279,7 @@ fn job(url: &str, destination: &Path, checksum: Option<Checksum>) -> Job {
 fn a_file_comes_in_pieces_over_several_connections_and_its_checksum_is_checked() {
     let bytes = body(100_000);
     let server = serve(bytes.clone(), true);
+    server.asked().gather = 4;
     let temp = Temp::new("pieces");
     let destination = temp.0.join("incoming").join("file.bin");
     let mut fetcher = Fetcher::with(Http::new(), 4, 8_000);
@@ -552,6 +579,7 @@ fn until(what: &str, mut met: impl FnMut() -> bool) {
 fn two_files_are_fetched_at_once_and_the_rest_wait_their_turn() {
     let bytes = body(100_000);
     let server = serve(bytes.clone(), true);
+    server.asked().gather = 4;
     let temp = Temp::new("at-once");
     let mut fetcher = Fetcher::with(Http::new(), 2, 5_000);
     let files: Vec<_> = (0..6)
@@ -588,6 +616,7 @@ fn a_file_is_asked_on_no_more_connections_than_it_is_given_and_on_half_in_the_ba
     for (priority, connections) in [(Priority::Visible, 4), (Priority::Background, 2)] {
         let bytes = body(100_000);
         let server = serve(bytes.clone(), true);
+        server.asked().gather = connections;
         let temp = Temp::new("connections");
         let mut fetcher = Fetcher::with(Http::new(), 4, 2_000);
         let (id, destination) =

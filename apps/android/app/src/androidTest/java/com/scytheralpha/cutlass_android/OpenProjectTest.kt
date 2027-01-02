@@ -12,8 +12,11 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -71,6 +74,17 @@ class OpenProjectTest {
         compose.waitForIdle()
     }
 
+    /**
+     * Wait until the project on screen has opened, which the Home button
+     * does not wait for: the door does one thing after another, and this is
+     * behind the opening. A folder deleted before that is made again by it.
+     */
+    private fun waitForOpen() {
+        val opened = CountDownLatch(1)
+        EditorDoor.shared.leave(opened::countDown)
+        assertTrue("the project did not open", opened.await(60, TimeUnit.SECONDS))
+    }
+
     @Test
     fun a_tapped_project_opens_without_the_list_read_again() {
         compose.setContent { AppScreen(::read) }
@@ -96,6 +110,7 @@ class OpenProjectTest {
         assertEquals(listOf(false), reads.toList())
 
         // Deleted meanwhile, the list is shown instead.
+        waitForOpen()
         File(project).deleteRecursively()
         ended.emulateSavedInstanceStateRestore()
         waitForText("New project")

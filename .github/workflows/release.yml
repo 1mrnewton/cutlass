@@ -111,17 +111,9 @@ jobs:
           - runner: macos-15-intel
             arch: x86_64
             lipo: x86_64
-    # The Apple Silicon app is built on the self-hosted Mac labelled
-    # cutlass-mac when the repository variable SELF_HOSTED_MAC is 'true'; set
-    # it to anything else while that Mac is away and the job goes back to
-    # GitHub. The Intel app stays on GitHub's Intel Mac: scripts/pgo_profile.py
-    # profiles the host's processor only. Releases come only from tags, which
-    # a fork cannot push here.
-    runs-on: >-
-      ${{ matrix.arch == 'aarch64'
-      && vars.SELF_HOSTED_MAC == 'true'
-      && fromJSON('["self-hosted", "cutlass-mac"]')
-      || matrix.runner }}
+    # Each app is built on a Mac of its own kind: scripts/pgo_profile.py
+    # profiles the host's processor only.
+    runs-on: ${{ matrix.runner }}
     env:
       DMG: Cutlass-${{ matrix.arch }}.dmg
     steps:
@@ -445,21 +437,14 @@ jobs:
     # App Store Connect for testers to be given it. That needs the app's
     # record in App Store Connect, under com.scytheralpha.cutlassapp. Without
     # the key, or for a pre-release tag, the app is only built, unsigned.
-    # The draft release does not wait on this job. It runs on the self-hosted
-    # Mac under SELF_HOSTED_MAC, as the Apple Silicon macOS job does; that
-    # Mac needs Xcode 27 with the iOS platform installed. The project is in
-    # Xcode 27's format (project.xcproj), which Xcode 26 cannot open, so on
-    # GitHub it runs on the `xcode-27` image (a preview in Nov 2026) with
-    # the Xcode the project was last saved by.
+    # The draft release does not wait on this job. The project is in Xcode
+    # 27's format (project.xcproj), which Xcode 26 cannot open, so it runs on
+    # the `xcode-27` image with the Xcode the project was last saved by.
     needs: version
-    runs-on: >-
-      ${{ vars.SELF_HOSTED_MAC == 'true'
-      && fromJSON('["self-hosted", "cutlass-mac"]')
-      || 'xcode-27' }}
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v4
       - name: Xcode 27.2
-        if: runner.environment == 'github-hosted'
         run: echo "DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer" >> "$GITHUB_ENV"
       - name: Xcode version
         run: xcodebuild -version

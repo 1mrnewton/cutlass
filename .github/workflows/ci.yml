@@ -270,46 +270,16 @@ jobs:
             platform: cutlass-platform-windows
             binary: debug/cutlass.exe
             python: python
-    # Windows runs on the self-hosted runner labelled cutlass-windows when the
-    # repository variable SELF_HOSTED_WINDOWS is 'true', and macOS on the one
-    # labelled cutlass-mac when SELF_HOSTED_MACOS is 'true'; set either to
-    # anything else while its machine is off and the job goes back to
-    # GitHub. The expression below sends a pull request from a fork to
-    # GitHub's machines, but it is not what keeps a fork off ours: a
-    # pull_request run uses the pull request's own copy of this file, so
-    # the expression can be rewritten there. What keeps a fork off is the
-    # repository setting "Approval for running fork pull request workflows
-    # from contributors", which has to stay at "Require approval for all
-    # external contributors" for as long as a self-hosted runner is
-    # registered here.
-    runs-on: >-
-      ${{ (github.event_name != 'pull_request'
-      || github.event.pull_request.head.repo.full_name == github.repository)
-      && (matrix.os == 'windows-latest' && vars.SELF_HOSTED_WINDOWS == 'true'
-      && fromJSON('["self-hosted", "cutlass-windows"]')
-      || matrix.os == 'macos-latest' && vars.SELF_HOSTED_MACOS == 'true'
-      && fromJSON('["self-hosted", "cutlass-mac"]'))
-      || matrix.os }}
+    # Every job in this file runs on GitHub's machines, never on one of our
+    # own: the repository is public, and a pull request runs its own copy of
+    # this file with its own code.
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - name: Build folder kept between runs
-        # A self-hosted runner keeps its build outside the checkout, which
-        # checkout empties each run, so later runs rebuild only what changed.
-        # Past 40 GB it starts again from empty, so the disk never fills.
-        if: runner.environment == 'self-hosted'
-        shell: bash
-        run: |
-          dir="${RUNNER_WORKSPACE}-target"
-          if [ -d "$dir" ] && [ "$(du -sk "$dir" | cut -f1)" -gt 41943040 ]; then
-            echo "Build folder is over 40 GB; emptying it."
-            rm -rf "$dir"
-          fi
-          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-        if: runner.environment == 'github-hosted'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
@@ -321,19 +291,18 @@ jobs:
         run: cargo nextest run -p cutlass -p ${{ matrix.platform }} --all-targets --no-fail-fast
       - name: Every transition and effect with this system's shader compiler
         # The Linux job draws on a software Vulkan GPU, which says nothing
-        # about Direct3D's compiler. GitHub's own machines have no GPU to
-        # count on. Eight at once: each test holds a GPU of its own and
-        # about half a gigabyte, and one for each of the Windows runner's 24
-        # threads left its 16 GB none free, which took eight times as long.
-        if: ${{ !cancelled() && runner.environment == 'self-hosted' }}
+        # about Direct3D's compiler or Metal's. GitHub's Windows machine has
+        # no GPU, so Direct3D draws on the processor there; the shaders go
+        # through the same compiler.
+        if: ${{ !cancelled() }}
         env:
           CUTLASS_REQUIRE_GPU: '1'
           WGPU_BACKEND: ${{ runner.os == 'Windows' && 'dx12' || 'metal' }}
-        run: cargo nextest run -p cutlass-render --no-fail-fast --test-threads 8
+        run: cargo nextest run -p cutlass-render --no-fail-fast
       - name: Smoke test
         run: |
           cargo build -p cutlass
-          ${{ matrix.python }} scripts/smoke.py ${{ env.CARGO_TARGET_DIR || 'target' }}/${{ matrix.binary }}
+          ${{ matrix.python }} scripts/smoke.py target/${{ matrix.binary }}
 
   android:
     # The phone app: the Rust crates it loads are linted for Android, the
@@ -342,69 +311,36 @@ jobs:
     # app and runs its unit tests. On main and on pull requests into main the
     # device tests then run on an API 35 x86_64 emulator, which needs KVM,
     # and the export service's again on API 34, below the change it makes.
-    # Like the macOS desktop job, it runs on the self-hosted runner labelled
-    # cutlass-mac when SELF_HOSTED_MACOS is 'true', where the emulators are
-    # arm64, as nearly every phone is, and is sent to GitHub's machine for a
-    # pull request from a fork; the note on the desktop job says why that
-    # alone does not keep a fork off the runner. That Mac needs a JDK and the
-    # Android SDK in the runner's environment (JAVA_HOME, ANDROID_HOME), with
-    # an NDK r30, the emulator and the two system images installed.
     # Full runs only.
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.base_ref == 'main') }}
     # A device test that hangs would hold the machine for GitHub's six hours.
     timeout-minutes: 150
-    runs-on: >-
-      ${{ vars.SELF_HOSTED_MACOS == 'true'
-      && (github.event_name != 'pull_request'
-      || github.event.pull_request.head.repo.full_name == github.repository)
-      && fromJSON('["self-hosted", "cutlass-mac"]')
-      || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     env:
       NDK_VERSION: 30.0.16248370
     steps:
       - uses: actions/checkout@v4
-      - name: Build folder kept between runs
-        # As the desktop job's, but of its own. Past 20 GB it starts again
-        # from empty.
-        if: runner.environment == 'self-hosted'
-        run: |
-          dir="${RUNNER_WORKSPACE}-target-android"
-          if [ -d "$dir" ] && [ "$(du -sk "$dir" | cut -f1)" -gt 20971520 ]; then
-            echo "Build folder is over 20 GB; emptying it."
-            rm -rf "$dir"
-          fi
-          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
       - name: ALSA headers for the host build the bindings generator reads
-        if: runner.environment == 'github-hosted'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
           targets: aarch64-linux-android, x86_64-linux-android
       - uses: Swatinem/rust-cache@v2
-        if: runner.environment == 'github-hosted'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-ndk@4.1.2
       - uses: actions/setup-java@v4
-        if: runner.environment == 'github-hosted'
         with:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@v4
-        if: runner.environment == 'github-hosted'
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
-      - name: NDK r30 already here
-        if: runner.environment == 'self-hosted'
-        run: |
-          ndk=$(ls -d "$ANDROID_HOME"/ndk/30.* | sort -V | tail -1)
-          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
       - name: NDK r30
-        if: runner.environment == 'github-hosted'
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
@@ -422,13 +358,13 @@ jobs:
         working-directory: apps/android
         run: ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest lintDebug
       - name: KVM for the emulator
-        if: runner.environment == 'github-hosted' && (github.event_name != 'pull_request' || github.base_ref == 'main')
+        if: github.event_name != 'pull_request' || github.base_ref == 'main'
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Device tests on an emulator
-        if: runner.environment == 'github-hosted' && (github.event_name != 'pull_request' || github.base_ref == 'main')
+        if: github.event_name != 'pull_request' || github.base_ref == 'main'
         uses: reactivecircus/android-emulator-runner@v2
         with:
           # The editor draws with compute shaders, which need guest Vulkan.
@@ -444,12 +380,9 @@ jobs:
           disable-animations: true
           working-directory: apps/android
           script: ./device-tests.sh
-      - name: Device tests on an emulator of our own
-        if: runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.base_ref == 'main')
-        run: apps/android/on-emulator.sh 35 ./device-tests.sh
       - name: The export service on Android 14
         # Up to Android 14 it asks for another type than from Android 15 on.
-        if: runner.environment == 'github-hosted' && (github.event_name != 'pull_request' || github.base_ref == 'main')
+        if: github.event_name != 'pull_request' || github.base_ref == 'main'
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -459,9 +392,6 @@ jobs:
           disable-animations: true
           working-directory: apps/android
           script: ./gradlew --no-daemon connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.scytheralpha.cutlass_android.ExportServiceTest
-      - name: The export service on Android 14, on an emulator of our own
-        if: runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.base_ref == 'main')
-        run: apps/android/on-emulator.sh 34 ./gradlew --no-daemon connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.scytheralpha.cutlass_android.ExportServiceTest
 
   ios:
     # The iPhone app: the Rust library and its Swift bindings are built as
@@ -469,40 +399,16 @@ jobs:
     # and Xcode builds the app for the simulator, unsigned: Release, which
     # must hold no test code and must name in its privacy manifest what it
     # uses, and Debug, whose own checks are Swift too. Nothing is run in a
-    # simulator. Like the macOS desktop job, it runs on the self-hosted
-    # runner labelled cutlass-mac when SELF_HOSTED_MACOS is 'true', and is
-    # sent to GitHub's machine for a pull request from a fork; the note on
-    # the desktop job says why that alone does not keep a fork off the
-    # runner. That Mac needs Xcode 27 with the iOS platform installed. The
-    # project is in Xcode 27's format, so on GitHub it runs on the `xcode-27`
-    # image, as the `ios` job of release.yml does.
+    # simulator. The project is in Xcode 27's format, so it runs on the
+    # `xcode-27` image, as the `ios` job of release.yml does.
     # Full runs only.
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.base_ref == 'main') }}
     timeout-minutes: 90
-    runs-on: >-
-      ${{ vars.SELF_HOSTED_MACOS == 'true'
-      && (github.event_name != 'pull_request'
-      || github.event.pull_request.head.repo.full_name == github.repository)
-      && fromJSON('["self-hosted", "cutlass-mac"]')
-      || 'xcode-27' }}
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v4
-      - name: Build folder kept between runs
-        # As the desktop job's, but of its own and linked in as target/,
-        # where the Xcode project looks for the Rust library. Past 15 GB it
-        # starts again from empty.
-        if: runner.environment == 'self-hosted'
-        run: |
-          dir="${RUNNER_WORKSPACE}-target-ios"
-          if [ -d "$dir" ] && [ "$(du -sk "$dir" | cut -f1)" -gt 15728640 ]; then
-            echo "Build folder is over 15 GB; emptying it."
-            rm -rf "$dir"
-          fi
-          mkdir -p "$dir"
-          ln -sfn "$dir" target
       - name: Xcode 27.2
-        if: runner.environment == 'github-hosted'
         run: echo "DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer" >> "$GITHUB_ENV"
       - name: Xcode version
         run: xcodebuild -version
@@ -510,7 +416,6 @@ jobs:
         with:
           targets: aarch64-apple-ios, aarch64-apple-ios-sim
       - uses: Swatinem/rust-cache@v2
-        if: runner.environment == 'github-hosted'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Rust library and bindings
@@ -647,49 +552,24 @@ jobs:
     # The macOS release build as Cutlass.app and a DMG, signed ad hoc until a
     # Developer ID is set up (CODESIGN_IDENTITY and NOTARY_PROFILE). The
     # binary inside the bundle runs the same smoke test, and the DMG is kept
-    # as an artifact. It runs when `changes` says so. Like the macOS
-    # desktop job, it runs on the self-hosted runner labelled cutlass-mac
-    # when SELF_HOSTED_MACOS is 'true', and is sent to GitHub's machine for
-    # a pull request from a fork; the note on the desktop job says why that
-    # alone does not keep a fork off the runner.
+    # as an artifact. It runs when `changes` says so.
     needs: changes
     if: needs.changes.outputs.packaging == 'true'
     timeout-minutes: 90
-    runs-on: >-
-      ${{ vars.SELF_HOSTED_MACOS == 'true'
-      && (github.event_name != 'pull_request'
-      || github.event.pull_request.head.repo.full_name == github.repository)
-      && fromJSON('["self-hosted", "cutlass-mac"]')
-      || 'macos-latest' }}
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build folder kept between runs
-        # As the desktop job: the release build lands beside its debug build,
-        # and past 40 GB the folder starts again from empty.
-        if: runner.environment == 'self-hosted'
-        shell: bash
-        run: |
-          dir="${RUNNER_WORKSPACE}-target"
-          if [ -d "$dir" ] && [ "$(du -sk "$dir" | cut -f1)" -gt 41943040 ]; then
-            echo "Build folder is over 40 GB; emptying it."
-            rm -rf "$dir"
-          fi
-          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
-          # The bundled models' downloads too, which the checkout's own
-          # target folder would lose each run.
-          echo "CUTLASS_MODEL_CACHE=${RUNNER_WORKSPACE}-models" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools
       - uses: Swatinem/rust-cache@v2
-        if: runner.environment == 'github-hosted'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build
         # As release.yml builds: the H.264 codec optimised from a profile.
         run: python3 scripts/pgo.py -p cutlass
       - name: Bundle
-        run: python3 scripts/macos_bundle.py ${{ env.CARGO_TARGET_DIR || 'target' }}/release/cutlass dist
+        run: python3 scripts/macos_bundle.py target/release/cutlass dist
       - name: Smoke test the bundle
         run: python3 scripts/smoke.py dist/Cutlass.app/Contents/MacOS/cutlass
       - uses: actions/upload-artifact@v4
@@ -702,46 +582,18 @@ jobs:
     # a code signing certificate is set up (SIGNTOOL_CERT). The installer is
     # run silently, the installed binary runs the smoke test, and the
     # uninstaller removes it and its registry keys; the installer is kept.
-    # It runs when `changes` says so. Like the Windows desktop job,
-    # it runs on the self-hosted runner labelled cutlass-windows when
-    # SELF_HOSTED_WINDOWS is 'true', and is sent to GitHub's machine for a
-    # pull request from a fork; the note on the desktop job says why that
-    # alone does not keep a fork off the runner.
-    # That machine needs NSIS installed beforehand and PowerShell 7 (pwsh).
-    # A build takes about 25 minutes; one that hangs is stopped at 90
-    # instead of holding the runner for GitHub's six hours.
+    # It runs when `changes` says so. A build takes about 25 minutes; one
+    # that hangs is stopped at 90 instead of GitHub's six hours.
     needs: changes
     if: needs.changes.outputs.packaging == 'true'
     timeout-minutes: 90
-    runs-on: >-
-      ${{ vars.SELF_HOSTED_WINDOWS == 'true'
-      && (github.event_name != 'pull_request'
-      || github.event.pull_request.head.repo.full_name == github.repository)
-      && fromJSON('["self-hosted", "cutlass-windows"]')
-      || 'windows-latest' }}
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build folder kept between runs
-        # The desktop job's folder: the release build lands beside its debug
-        # build, and later runs rebuild only what changed. Past 40 GB it
-        # starts again from empty, so the disk never fills.
-        if: runner.environment == 'self-hosted'
-        shell: bash
-        run: |
-          dir="${RUNNER_WORKSPACE}-target"
-          if [ -d "$dir" ] && [ "$(du -sk "$dir" | cut -f1)" -gt 41943040 ]; then
-            echo "Build folder is over 40 GB; emptying it."
-            rm -rf "$dir"
-          fi
-          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
-          # The bundled models' downloads too, which the checkout's own
-          # target folder would lose each run.
-          echo "CUTLASS_MODEL_CACHE=${RUNNER_WORKSPACE}-models" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools
       - uses: Swatinem/rust-cache@v2
-        if: runner.environment == 'github-hosted'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build
@@ -750,23 +602,15 @@ jobs:
       - name: NSIS
         shell: bash
         run: |
-          # A self-hosted runner's account is not an administrator, so
-          # NSIS must already be installed there; only GitHub's runner
-          # installs it.
           nsis="C:/Program Files (x86)/NSIS"
           if ! command -v makensis && [ ! -x "$nsis/makensis.exe" ]; then
-            if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
-              choco install nsis -y --no-progress
-            else
-              echo "::error::NSIS is not installed on this runner; install it once as an administrator (choco install nsis)"
-              exit 1
-            fi
+            choco install nsis -y --no-progress
           fi
           echo "$nsis" >> "$GITHUB_PATH"
       - name: Check what the installer deletes
         run: python -m unittest discover -s scripts -p "test_*.py"
       - name: Package
-        run: python scripts/windows_installer.py ${{ env.CARGO_TARGET_DIR || 'target' }}/release/cutlass.exe dist/Cutlass-setup.exe
+        run: python scripts/windows_installer.py target/release/cutlass.exe dist/Cutlass-setup.exe
       - name: Install, smoke test and uninstall
         shell: pwsh
         run: |

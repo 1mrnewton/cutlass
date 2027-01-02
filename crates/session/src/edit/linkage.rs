@@ -1004,49 +1004,62 @@ mod tests {
     }
 
     /// An edit holds every clip against where it lay. Its cost may grow
-    /// with the project and not with its square: with a search for each
-    /// clip that did not move, or for each blend, this takes many times
-    /// the bound in a debug build.
+    /// with the project and not with its square: eight times the clips take
+    /// about eight times as long, and with a search for each clip that did
+    /// not move, or for each blend, over thirty times. One is held against
+    /// the other since a bound in seconds is too tight for a slow computer
+    /// or too loose for a quick one.
     #[test]
     fn an_edit_in_a_very_long_project_looks_for_no_clip_that_did_not_move() {
-        let mut draft = crate::edit::test_draft("D");
-        draft.config.maintrack_adsorb = true;
-        for index in 0..40_000_i64 {
-            let blend = MaterialId::new(format!("blend{index}"));
+        const SHORT: usize = 5_000;
+        const LONG: usize = 40_000;
+        let project = |clips: usize| {
+            let mut draft = crate::edit::test_draft("D");
+            draft.config.maintrack_adsorb = true;
+            for index in 0..clips {
+                let blend = MaterialId::new(format!("blend{index}"));
+                draft
+                    .materials
+                    .transitions
+                    .push(cutlass_model::MaterialTransition {
+                        id: blend.clone(),
+                        duration: Micros(500_000),
+                        ..Default::default()
+                    });
+                let start = i64::try_from(index).unwrap() * 2_000_000;
+                let mut clip = Segment::new(
+                    format!("clip{index}"),
+                    "media",
+                    TimeRange::new(start, 2_000_000),
+                );
+                clip.extra_material_refs.push(blend);
+                draft.tracks[0].segments.push(clip);
+            }
             draft
-                .materials
-                .transitions
-                .push(cutlass_model::MaterialTransition {
-                    id: blend.clone(),
-                    duration: Micros(500_000),
-                    ..Default::default()
-                });
-            let mut clip = Segment::new(
-                format!("clip{index}"),
-                "media",
-                TimeRange::new(index * 2_000_000, 2_000_000),
-            );
-            clip.extra_material_refs.push(blend);
-            draft.tracks[0].segments.push(clip);
-        }
-        let request = [Request::SetVolume {
-            segment_id: "clip20000".into(),
-            volume: 0.5,
-        }];
+        };
         let settings = cutlass_model::LinkageSettings::default();
-        let quickest = (0..3)
-            .map(|_| {
-                let mut draft = draft.clone();
-                let started = std::time::Instant::now();
-                crate::edit::apply_all(&mut draft, &request, &settings).unwrap();
-                let took = started.elapsed();
-                assert_eq!(draft.tracks[0].segments[20_000].volume, 0.5);
-                assert_eq!(draft.materials.transitions.len(), 40_000);
-                took
-            })
-            .min()
-            .unwrap();
-        assert!(quickest < std::time::Duration::from_secs(2), "{quickest:?}");
+        let edit = |draft: &Draft| {
+            let clips = draft.tracks[0].segments.len();
+            let request = [Request::SetVolume {
+                segment_id: format!("clip{}", clips / 2).into(),
+                volume: 0.5,
+            }];
+            let mut draft = draft.clone();
+            let started = std::time::Instant::now();
+            crate::edit::apply_all(&mut draft, &request, &settings).unwrap();
+            let took = started.elapsed();
+            assert_eq!(draft.tracks[0].segments[clips / 2].volume, 0.5);
+            assert_eq!(draft.materials.transitions.len(), clips);
+            took
+        };
+        let (short, long) = (project(SHORT), project(LONG));
+        // By turns, so a computer busy for a while slows both.
+        let (mut quick, mut slow) = (std::time::Duration::MAX, std::time::Duration::MAX);
+        for _ in 0..3 {
+            quick = quick.min(edit(&short));
+            slow = slow.min(edit(&long));
+        }
+        assert!(slow < quick * 20, "{slow:?} against {quick:?}");
     }
 
     #[test]

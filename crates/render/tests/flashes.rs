@@ -22,8 +22,6 @@ const SPOTS: usize = (SIZE.0 / SPOT * (SIZE.1 / SPOT)) as usize;
 const FPS: i64 = 60;
 /// Three flashes, as swings.
 const MOST: usize = 6;
-/// Renderers at work at once.
-const WORKERS: usize = 8;
 
 const BLACK: [u8; 4] = [0, 0, 0, 255];
 const GREY: [u8; 4] = [128, 128, 128, 255];
@@ -140,36 +138,50 @@ fn most(frames: &[[f32; SPOTS]], window: usize) -> usize {
         .unwrap_or(0)
 }
 
-/// `check` over `items` on a few renderers at once; what it says of each.
-fn over<T: Sync>(items: &[T], check: impl Fn(&Renderer, &T) -> Vec<String> + Sync) -> Vec<String> {
-    if Renderer::for_test().expect("a GPU is required").is_none() {
-        eprintln!("skipped: no GPU");
-        return Vec::new();
-    }
-    std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..WORKERS)
-            .map(|worker| {
-                let check = &check;
-                scope.spawn(move || {
-                    let renderer = Renderer::headless().expect("a GPU");
-                    items
-                        .iter()
-                        .skip(worker)
-                        .step_by(WORKERS)
-                        .flat_map(|item| check(&renderer, item))
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|worker| worker.join().expect("a worker"))
-            .collect()
-    })
+/// Which of the items a test looks at: every `of`th from the `at`th.
+#[derive(Clone, Copy)]
+struct Part {
+    at: usize,
+    of: usize,
 }
 
-#[test]
-fn no_effect_with_its_own_light_flashes_more_than_three_times_a_second() {
+/// A test for each part of what `$check` goes over. nextest runs each in a
+/// process of its own, so they run side by side with one GPU device to a
+/// process: with eight in one, Mesa's software GPU once crashed in CI.
+macro_rules! in_parts {
+    ($check:path: $($test:ident = $at:literal),+ $(,)?) => {
+        const PARTS: usize = [$($at),+].len();
+        $(
+            #[test]
+            fn $test() {
+                $check(super::Part { at: $at, of: PARTS });
+            }
+        )+
+    };
+}
+
+/// `check` over this part of `items`; what it says of each.
+fn over<T>(items: &[T], part: Part, check: impl Fn(&Renderer, &T) -> Vec<String>) -> Vec<String> {
+    let Some(renderer) = Renderer::for_test().expect("a GPU is required") else {
+        eprintln!("skipped: no GPU");
+        return Vec::new();
+    };
+    items
+        .iter()
+        .skip(part.at)
+        .step_by(part.of)
+        .flat_map(|item| check(&renderer, item))
+        .collect()
+}
+
+mod no_effect_with_its_own_light_flashes_more_than_three_times_a_second {
+    in_parts!(super::effects:
+        part_1 = 0, part_2 = 1, part_3 = 2, part_4 = 3,
+        part_5 = 4, part_6 = 5, part_7 = 6, part_8 = 7,
+    );
+}
+
+fn effects(part: Part) {
     let recipes: Vec<&Recipe> = bundled()
         .iter()
         .filter(|recipe| {
@@ -181,7 +193,7 @@ fn no_effect_with_its_own_light_flashes_more_than_three_times_a_second() {
         .collect();
     assert!(recipes.len() > 40, "{}", recipes.len());
     let linear = linear();
-    let failed = over(&recipes, |renderer, recipe| {
+    let failed = over(&recipes, part, |renderer, recipe| {
         let canvas = renderer.canvas(SIZE.0, SIZE.1).expect("canvas");
         let speed = recipe.controls.iter().find(|control| control.speed);
         let mut speeds = speed.map_or(vec![1.0], |c| vec![c.min, c.default, c.max]);
@@ -217,11 +229,17 @@ fn no_effect_with_its_own_light_flashes_more_than_three_times_a_second() {
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
+mod no_transition_flashes_more_than_three_times {
+    in_parts!(super::transitions:
+        part_1 = 0, part_2 = 1, part_3 = 2, part_4 = 3,
+        part_5 = 4, part_6 = 5, part_7 = 6, part_8 = 7,
+    );
+}
+
 /// A whole transition may last less than a second, so all of it counts.
-#[test]
-fn no_transition_flashes_more_than_three_times() {
+fn transitions(part: Part) {
     let linear = linear();
-    let failed = over(&TransitionKind::every(), |renderer, kind| {
+    let failed = over(&TransitionKind::every(), part, |renderer, kind| {
         let canvas = renderer.canvas(SIZE.0, SIZE.1).expect("canvas");
         let mut failed = Vec::new();
         for (from, to) in [(GREY, GREY), (BLACK, WHITE), (RED, RED), (YELLOW, YELLOW)] {

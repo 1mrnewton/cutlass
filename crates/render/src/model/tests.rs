@@ -910,9 +910,13 @@ fn a_model_asked_for_ahead_is_sent_by_another_thread_and_drawn_the_same() {
 
     // One nobody waits for any more does not stay.
     let gone = read(&cube(json!({})));
+    // Held back until then: one sent before it is let go stays until a
+    // frame is drawn, and none is here.
+    let turn = renderer.sending.lock().unwrap();
     assert!(!renderer.model_ready(&gone));
     let left = Arc::downgrade(&gone);
     drop(gone);
+    drop(turn);
     while left.strong_count() > 0 {
         std::thread::yield_now();
     }

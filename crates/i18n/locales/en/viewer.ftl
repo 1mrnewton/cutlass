@@ -99,3 +99,9 @@ viewer-scene-move-tip = Drag to move it. Hold Shift for a fine move.
 # fingers on a trackpad; Cmd-scroll is the scroll wheel with that key held; to fit is to
 # show the whole scene again.
 viewer-scene-zoom-tip = Pinch or Cmd-scroll to zoom. Double-click to fit.
+
+# Clickable transport clock, in hours, minutes, seconds and frames.
+viewer-seek-time = Current timecode
+viewer-seek-time-tip = Enter HH:MM:SS:FF, a frame number from 0, or a step like +10 or -5. Enter to seek, Esc to cancel.
+# An invalid timecode leaves the playhead where it was.
+viewer-seek-invalid = Enter a valid timecode (HH:MM:SS:FF) or frame number.
